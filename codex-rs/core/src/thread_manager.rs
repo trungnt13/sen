@@ -2289,6 +2289,13 @@ impl ThreadManager {
                 options.dynamic_tools =
                     crate::handoff::native_side_reader(&options.initial_history);
                 crate::handoff::project_native_side(&options.initial_history, source_history_mode)?
+            } else if is_side_source(options.thread_source.as_ref()) {
+                // Session startup omits the remaining images if the model accepts only text.
+                crate::handoff::project_side(
+                    &options.initial_history,
+                    source_history_mode,
+                    options.config.handoff.max_history_bytes.get(),
+                )?
             } else {
                 crate::handoff::project(
                     &options.initial_history,
@@ -3067,7 +3074,10 @@ impl ThreadManagerState {
             .as_deref()
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        if side && native_runtime.is_some() {
+        if side {
+            thread_extension_init.insert(crate::external_runtime::SideAgentToolsDisabled(
+                config.multi_agent_v2.disable_native_tools,
+            ));
             let parent = match &initial_history {
                 InitialHistory::Resumed(_) => initial_history
                     .get_session_meta()

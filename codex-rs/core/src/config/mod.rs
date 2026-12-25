@@ -307,9 +307,9 @@ impl Default for GhostSnapshotConfig {
 pub(crate) const AGENTS_MD_MAX_BYTES: usize = DEFAULT_PROJECT_DOC_MAX_BYTES; // 32 KiB
 pub(crate) const DEFAULT_AGENT_MAX_THREADS: Option<usize> = Some(6);
 pub(crate) const DEFAULT_MULTI_AGENT_V2_MAX_CONCURRENT_THREADS_PER_SESSION: usize = 3;
-pub(crate) const DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS: i64 = 10_000;
+pub(crate) const DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS: i64 = 30_000;
 pub(crate) const DEFAULT_MULTI_AGENT_V2_MAX_WAIT_TIMEOUT_MS: i64 = 3600 * 1000;
-pub(crate) const DEFAULT_MULTI_AGENT_V2_DEFAULT_WAIT_TIMEOUT_MS: i64 = 30_000;
+pub(crate) const DEFAULT_MULTI_AGENT_V2_DEFAULT_WAIT_TIMEOUT_MS: i64 = 300_000;
 const DEFAULT_MULTI_AGENT_V2_TOOL_NAMESPACE: &str = "agents";
 
 pub(crate) const HARD_MIN_MULTI_AGENT_V2_TIMEOUT_MS: i64 = 0;
@@ -1680,7 +1680,7 @@ impl MultiAgentV2Config {
             expose_spawn_agent_service_tier: false,
             require_spawn_agent_model: true,
             subagent_model_list: None,
-            wait_agent_enabled: false,
+            wait_agent_enabled: true,
             interrupt_at_item_boundary: false,
             disable_native_tools: false,
             disable_direct_message: true,
@@ -3248,15 +3248,26 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
         .unwrap_or(DEFAULT_MULTI_AGENT_V2_MAX_CONCURRENT_THREADS_PER_SESSION);
     let default =
         MultiAgentV2Config::defaults_for_max_concurrency(max_concurrent_threads_per_session);
-    let min_wait_timeout_ms = base
-        .and_then(|config| config.min_wait_timeout_ms)
-        .unwrap_or(default.min_wait_timeout_ms);
     let max_wait_timeout_ms = base
         .and_then(|config| config.max_wait_timeout_ms)
         .unwrap_or(default.max_wait_timeout_ms);
-    let default_wait_timeout_ms = base
-        .and_then(|config| config.default_wait_timeout_ms)
-        .unwrap_or(default.default_wait_timeout_ms);
+    let configured_default_wait_ms = base.and_then(|config| config.default_wait_timeout_ms);
+    // Fit unset limits to the configured ones, so one short value still loads.
+    let min_wait_timeout_ms = base
+        .and_then(|config| config.min_wait_timeout_ms)
+        .unwrap_or_else(|| {
+            default
+                .min_wait_timeout_ms
+                .min(max_wait_timeout_ms)
+                .min(configured_default_wait_ms.unwrap_or(i64::MAX))
+                .max(HARD_MIN_MULTI_AGENT_V2_TIMEOUT_MS)
+        });
+    let default_wait_timeout_ms = configured_default_wait_ms.unwrap_or_else(|| {
+        default
+            .default_wait_timeout_ms
+            .max(min_wait_timeout_ms)
+            .min(max_wait_timeout_ms)
+    });
     let usage_hint_text = base
         .and_then(|config| config.usage_hint_text.as_ref())
         .cloned()
@@ -4717,12 +4728,13 @@ impl Config {
             .as_ref()
             .and_then(|agents| agents.interrupt_message)
             .unwrap_or(true);
-        let background_terminal_min_timeout = cfg
-            .background_terminal_min_timeout
-            .unwrap_or(MIN_EMPTY_YIELD_TIME_MS);
         let background_terminal_max_timeout = cfg
             .background_terminal_max_timeout
             .unwrap_or(DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS);
+        // A shorter configured maximum lowers the default minimum instead of failing.
+        let background_terminal_min_timeout = cfg
+            .background_terminal_min_timeout
+            .unwrap_or(MIN_EMPTY_YIELD_TIME_MS.min(background_terminal_max_timeout));
         if background_terminal_min_timeout == 0
             || background_terminal_min_timeout > background_terminal_max_timeout
             || std::time::Instant::now()

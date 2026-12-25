@@ -2,6 +2,8 @@ use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
 use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
+use codex_context_fragments::side_conversation_boundary;
+use codex_context_fragments::side_conversation_boundary_text;
 use codex_history::CodexHarnessMetadata;
 use codex_history::HEARTBEAT_CONTENT_KIND;
 use codex_history::InitialHistory;
@@ -27,6 +29,7 @@ use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_utils_string::serialized_json_bytes;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub(crate) enum PortableHistory {
     Visible,
@@ -41,54 +44,204 @@ pub(crate) fn project(
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    project_history(history, history_mode, Selection::Handoff(max_history_bytes))
+    select(
+        &reconstruct(history, history_mode),
+        Selection::Handoff(max_history_bytes),
+    )
+}
+
+/// A Side stays usable without media that the destination cannot receive.
+pub(crate) fn project_side(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+    max_history_bytes: usize,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    select(
+        &reconstruct(history, history_mode),
+        Selection::SideCopy(max_history_bytes),
+    )
 }
 
 pub(crate) fn project_native_side(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    project_history(history, history_mode, Selection::NativeSide)
+    let completed = history
+        .get_rollout_items()
+        .iter()
+        .filter_map(|item| match item.event_msg() {
+            Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
+                Some(turn.turn_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    select(
+        &reconstruct(history, history_mode),
+        Selection::NativeSide(completed),
+    )
 }
 
-enum Selection {
-    Handoff(usize),
-    NativeSide,
+/// Rebuilds a Side for another provider or runtime. Its own messages take priority over the
+/// parent reference, and the boundary keeps the two apart. Without `images`, the destination
+/// accepts only text.
+pub(crate) fn project_side_switch(
+    history: &[ResponseItemEnvelope],
+    max_history_bytes: usize,
+    native: bool,
+    images: bool,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    let mut history = history.to_vec();
+    if !images {
+        for item in &mut history {
+            omit_media(item, /*keep_inline_images*/ false);
+        }
+    }
+    let index = history
+        .iter()
+        .rposition(|item| side_boundary_reference(&item.item).is_some());
+    // Older Sides could lose their boundary in compaction. Treat all of their messages as
+    // reference, because parent requests must not become active.
+    let (parent, own) = match index {
+        Some(index) => (&history[..index], &history[index + 1..]),
+        None => (&history[..], &[][..]),
+    };
+    let own = select(own, Selection::SideCopy(max_history_bytes))?;
+    let mut remaining = max_history_bytes;
+    for envelope in &own {
+        remaining = remaining.saturating_sub(serialized_json_bytes(envelope.item.as_ref())?);
+    }
+    if native {
+        remaining = remaining.min(NATIVE_SIDE_REFERENCE_MAX_KIB * 1024);
+    }
+    let mut boundary = ResponseItemEnvelope::new(side_conversation_boundary());
+    let mut pin = true;
+    if let ResponseItem::Message {
+        content,
+        internal_chat_message_metadata_passthrough: metadata,
+        ..
+    } = Arc::make_mut(&mut boundary.item)
+    {
+        // Desktop puts its own parent reference after the fixed text.
+        if let Some(reference) =
+            index.and_then(|index| side_boundary_reference(&history[index].item))
+            && let cost = serialized_json_bytes(reference)?
+            && cost <= remaining
+        {
+            remaining -= cost;
+            let text = side_conversation_boundary_text() + reference;
+            pin = text.len() <= NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
+            *content = vec![ContentItem::InputText { text }].into();
+        }
+        metadata.get_or_insert_default().content_item_metadata =
+            Some(vec![ContentItemMetadata::harness()]);
+    }
+    boundary.metadata = Some(CodexHarnessMetadata {
+        inherited_user_message: true,
+        portable_handoff: true,
+        retain_across_windows: pin.then_some(true),
+        retain_in_children: Some(false),
+        ..Default::default()
+    });
+    let mut items = select(parent, Selection::SideCopy(remaining))?;
+    items.push(boundary);
+    items.extend(own);
+    Ok(items)
 }
 
-fn project_history(
+/// Returns what follows the fixed text of a Side boundary.
+fn side_boundary_reference(item: &ResponseItem) -> Option<&str> {
+    let ResponseItem::Message {
+        role,
+        content,
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: metadata,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    match content.as_slice() {
+        [ContentItem::InputText { text }]
+            if role == "user" && !is_authored(metadata.as_ref(), /*index*/ 0) =>
+        {
+            text.strip_prefix(&side_conversation_boundary_text())
+        }
+        _ => None,
+    }
+}
+
+const OMITTED_MEDIA: &str = "[Attachment omitted: too large or not supported by this model]";
+
+/// Replaces media with a note, so that the text of its message is kept.
+pub(crate) fn omit_media(envelope: &mut ResponseItemEnvelope, keep_inline_images: bool) {
+    let omit = |part: &ContentItem| {
+        matches!(
+            part,
+            ContentItem::InputImage { .. } | ContentItem::InputAudio { .. }
+        ) && !(keep_inline_images && is_inline_image(part))
+    };
+    if !matches!(envelope.item.as_ref(), ResponseItem::Message { content, .. } if content.iter().any(omit))
+    {
+        return;
+    }
+    if let ResponseItem::Message { content, .. } = Arc::make_mut(&mut envelope.item) {
+        for part in Arc::make_mut(content).iter_mut().filter(|part| omit(part)) {
+            *part = ContentItem::InputText {
+                text: OMITTED_MEDIA.to_owned(),
+            };
+        }
+    }
+}
+
+fn is_inline_image(part: &ContentItem) -> bool {
+    matches!(part, ContentItem::InputImage { image: ImageReference::Inline { image_url }, .. }
+    if image_url.split_once(',').is_some_and(|(header, data)| {
+        !data.is_empty()
+            && matches!(
+                header,
+                "data:image/png;base64"
+                    | "data:image/jpeg;base64"
+                    | "data:image/gif;base64"
+                    | "data:image/webp;base64"
+            )
+    }))
+}
+
+fn reconstruct(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
-    selection: Selection,
-) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    let (side, max_history_bytes) = match selection {
-        Selection::Handoff(bytes) => (false, bytes),
-        Selection::NativeSide => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024),
-    };
-    let completed = if side {
-        history
-            .get_rollout_items()
-            .iter()
-            .filter_map(|item| match item.event_msg() {
-                Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
-                    Some(turn.turn_id.as_str())
-                }
-                _ => None,
-            })
-            .collect::<HashSet<_>>()
-    } else {
-        HashSet::new()
-    };
-    let reconstructed = ContextManager::reconstruct_rollout(
+) -> Vec<ResponseItemEnvelope> {
+    ContextManager::reconstruct_rollout(
         history.get_rollout_items(),
         history_mode,
         |context_ids| ContextManager::new(context_ids, /*retention*/ None),
         TruncationPolicy::Bytes(0),
-    );
+    )
+    .history
+}
+
+enum Selection<'a> {
+    Handoff(usize),
+    /// Like a handoff, but notes media that is unsupported or does not fit.
+    SideCopy(usize),
+    /// The latest exchange among these completed turns.
+    NativeSide(HashSet<&'a str>),
+}
+
+fn select(
+    items: &[ResponseItemEnvelope],
+    selection: Selection<'_>,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    let note_media = matches!(selection, Selection::SideCopy(_));
+    let (side, max_history_bytes, completed) = match selection {
+        Selection::Handoff(bytes) | Selection::SideCopy(bytes) => (false, bytes, HashSet::new()),
+        Selection::NativeSide(completed) => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024, completed),
+    };
     let mut candidates = Vec::new();
     let mut last_source_turn = None;
     let mut turn_id = crate::session::new_submission_id();
-    let mut items = reconstructed.history.iter();
+    let mut items = items.iter();
     let mut source_exchange = None;
     let has_text = |text: &str| !if side { text.trim() } else { text }.is_empty();
     // Side scans backwards and stops after the user and assistant messages of one turn.
@@ -150,22 +303,15 @@ fn project_history(
                     ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } if side => {
                         continue;
                     }
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. }
+                        if note_media =>
+                    {
+                        OMITTED_MEDIA.len()
+                    }
                     ContentItem::InputImage {
                         image: ImageReference::Inline { image_url },
                         ..
-                    } if image_url.split_once(',').is_some_and(|(header, data)| {
-                        !data.is_empty()
-                            && matches!(
-                                header,
-                                "data:image/png;base64"
-                                    | "data:image/jpeg;base64"
-                                    | "data:image/gif;base64"
-                                    | "data:image/webp;base64"
-                            )
-                    }) =>
-                    {
-                        image_url.len()
-                    }
+                    } if is_inline_image(part) => image_url.len(),
                     ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => {
                         return Err(CodexErr::InvalidRequest(
                             "handoff supports only inline PNG, JPEG, GIF, and WebP media"
@@ -276,8 +422,15 @@ fn project_history(
         if payload_bytes.saturating_add(separator) > remaining {
             continue;
         }
-        let envelope = materialize(index);
-        let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        let mut envelope = materialize(index);
+        if note_media {
+            omit_media(&mut envelope, /*keep_inline_images*/ true);
+        }
+        let mut cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        if note_media && cost > remaining {
+            omit_media(&mut envelope, /*keep_inline_images*/ false);
+            cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        }
         if cost <= remaining {
             remaining -= cost;
             items.push((index, envelope));

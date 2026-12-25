@@ -1400,7 +1400,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::ShellSnapshot,
         key: "shell_snapshot",
         stage: Stage::Stable,
-        default_enabled: true,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::LoginShellPackagePath,
@@ -1422,7 +1422,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::ShellSnapshotV2,
         key: "shell_snapshot_v2",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::DeferredExecutor,

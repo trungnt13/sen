@@ -520,7 +520,7 @@ pub struct ConfigToml {
     pub tool_output_token_limit: Option<usize>,
 
     /// Minimum poll window for background terminal output (`write_stdin`), in milliseconds.
-    /// Default: `5000` (5 seconds).
+    /// Default: `30000` (30 seconds), or the configured maximum if shorter.
     pub background_terminal_min_timeout: Option<u64>,
 
     /// Maximum poll window for background terminal output (`write_stdin`), in milliseconds.

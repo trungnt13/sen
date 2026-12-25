@@ -33,16 +33,9 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::fs;
-use test_case::test_case;
 
 const TEST_COMMAND: &str = "git version";
 const SAVED_PREFIX: &str = r#"["git", "version"]"#;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ModelSpecialty {
-    Cyber,
-    General,
-}
 
 fn configure_saved_prefix_and_guardian(config: &mut Config) {
     let policy_path = config.codex_home.join("rules/default.rules");
@@ -116,41 +109,20 @@ async fn submit_model_turn(test: &TestCodex, model: &str, prompt: &str) -> Resul
     test.submit_text_turn(prompt).await
 }
 
-#[test_case(ModelSpecialty::Cyber; "cyber unified exec is reviewed")]
-#[test_case(ModelSpecialty::General; "general unified exec keeps saved approval")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn saved_prefix_only_bypasses_guardian_for_general_models(
-    model_specialty: ModelSpecialty,
-) -> Result<()> {
+async fn saved_prefix_bypasses_guardian_for_general_models() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
     skip_if_wine_exec!(Ok(()), "Guardian command reviews require host-native paths");
 
     let server = start_mock_server().await;
     let builder = test_codex();
-    let mut builder = builder
-        .with_model_info_override("gpt-5.4", move |model| {
-            if model_specialty == ModelSpecialty::Cyber {
-                model.model_specialty = Some(MODEL_SPECIALTY_CYBER.to_string());
-            }
-        })
-        .with_config(configure_saved_prefix_and_guardian);
+    let mut builder = builder.with_config(configure_saved_prefix_and_guardian);
     let test = builder.build_with_auto_env(&server).await?;
-    let expected_guardian_review_count = match model_specialty {
-        ModelSpecialty::General => 0,
-        ModelSpecialty::Cyber => 1,
-    };
-
-    let mut response_bodies = vec![command_response(
-        "parent-saved-prefix-command",
-        "saved-prefix-command",
-    )?];
-    for review_index in 0..expected_guardian_review_count {
-        response_bodies.push(guardian_allow_response(&format!(
-            "guardian-saved-prefix-review-{review_index}"
-        )));
-    }
-    response_bodies.push(sse_completed("parent-saved-prefix-complete"));
+    let response_bodies = vec![
+        command_response("parent-saved-prefix-command", "saved-prefix-command")?,
+        sse_completed("parent-saved-prefix-complete"),
+    ];
     let responses = mount_sse_sequence(&server, response_bodies).await;
 
     submit_model_turn(&test, "gpt-5.4", "run the saved-prefix command").await?;
@@ -162,16 +134,13 @@ async fn saved_prefix_only_bypasses_guardian_for_general_models(
             request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
         })
         .count();
-    assert_eq!(guardian_request_count, expected_guardian_review_count);
+    assert_eq!(guardian_request_count, 0);
 
     let advertised_saved_prefix = requests[0]
         .message_input_texts("developer")
         .iter()
         .any(|message| message.contains(SAVED_PREFIX));
-    assert_eq!(
-        advertised_saved_prefix,
-        model_specialty == ModelSpecialty::General,
-    );
+    assert!(advertised_saved_prefix);
     assert!(
         responses
             .function_call_output_text("saved-prefix-command")

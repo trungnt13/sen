@@ -122,6 +122,15 @@ pub(crate) struct InputQueueEntry {
     pub(crate) additional_context: Option<SubmittedAdditionalContext>,
 }
 
+impl TurnInput {
+    /// Whether the user selected skills or capabilities that need loading.
+    pub(crate) fn has_selections(&self) -> bool {
+        matches!(self, Self::UserInput { content, .. }
+            if content.iter().any(|part| matches!(part,
+                ResolvedUserInput::Skill { .. } | ResolvedUserInput::Mention { .. })))
+    }
+}
+
 impl InputQueueEntry {
     pub(crate) fn input_and_context(&self) -> (&TurnInput, Option<&SubmittedAdditionalContext>) {
         (&self.input, self.additional_context.as_ref())
@@ -617,27 +626,36 @@ impl Session {
         Ok(self.input_queue.take_eligible(task))
     }
 
-    /// Native selections need a full prompt. Leave the entire batch in order
-    /// instead of draining and reattaching it across a possible handoff.
-    pub(crate) async fn take_for_native_steering(
+    /// Skill and capability selections must be loaded before delivery. Unless
+    /// `loaded` matches the queued user input, leave the entire batch in order
+    /// and return that input for the caller to load. Call `reserve` only when
+    /// the batch is ready: an unused reservation blocks delivery.
+    pub(crate) async fn take_for_native_steering<T>(
         &self,
         context: &TurnContext,
-    ) -> Vec<InputQueueEntry> {
+        loaded: Option<&[TurnInput]>,
+        reserve: impl FnOnce() -> Option<T> + Send,
+    ) -> Result<Option<(T, Vec<InputQueueEntry>)>, Vec<TurnInput>> {
         let mut active = self.active_turn.lock().await;
         let Some(task) = active.as_mut().and_then(|turn| turn.task_for_mut(context)) else {
             // Stop can detach the task after the steering branch wakes. Keep
             // polling Claude for interrupt acknowledgement and confirmed idle.
-            return Vec::new();
+            return Ok(None);
         };
         task.pending_input.mail_deferred = false;
-        if task.pending_input.items.iter().any(|entry| {
-            matches!(&entry.input, TurnInput::UserInput { content, .. }
-                if content.iter().any(|part| matches!(part,
-                    ResolvedUserInput::Skill { .. } | ResolvedUserInput::Mention { .. })))
-        }) {
-            return Vec::new();
+        if let Some(selected) = task.pending_input.selections()
+            && loaded != Some(selected.as_slice())
+        {
+            return Err(selected);
         }
-        self.input_queue.take_eligible(task)
+        Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
+    }
+
+    /// The next queued message, if it selects skills or capabilities.
+    pub(crate) async fn front_selection(&self, context: &TurnContext) -> Option<TurnInput> {
+        let active = self.active_turn.lock().await;
+        let task = active.as_ref()?.task_for(context)?;
+        task.pending_input.front_selection().cloned()
     }
 
     pub(crate) async fn take_current_turn_mail(
@@ -802,6 +820,22 @@ impl TurnInputQueue {
         std::mem::take(self).into_items()
     }
 
+    fn selections(&self) -> Option<Vec<TurnInput>> {
+        let user_input = || {
+            let items = self.items.iter().map(|entry| &entry.input);
+            items.filter(|input| matches!(input, TurnInput::UserInput { .. }))
+        };
+        user_input()
+            .any(TurnInput::has_selections)
+            .then(|| user_input().cloned().collect())
+    }
+
+    /// Exclude a message with additional context, which needs a full prompt.
+    pub(crate) fn front_selection(&self) -> Option<&TurnInput> {
+        let entry = self.items.first()?;
+        (entry.input.has_selections() && entry.additional_context.is_none()).then_some(&entry.input)
+    }
+
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
         Self::text_steer(self.items.first()?)
     }
@@ -828,15 +862,16 @@ impl TurnInputQueue {
         (self.front_text_steer()?.0 == order).then(|| self.items.remove(/*index*/ 0))
     }
 
-    pub(crate) fn take_user_text_steer_prefix(
+    /// `fits` also receives the text of a plain text entry.
+    pub(crate) fn take_user_steer_prefix(
         &mut self,
-        mut fits: impl FnMut(&str) -> bool,
+        mut fits: impl FnMut(&InputQueueEntry, Option<&str>) -> bool,
     ) -> Vec<InputQueueEntry> {
         let count = self
             .items.iter()
             .take_while(|entry| {
                 matches!(&entry.input, TurnInput::UserInput { metadata, .. } if metadata.origin.is_user())
-                    && Self::text_steer(entry).is_some_and(|(_, text)| fits(text))
+                    && fits(entry, Self::text_steer(entry).map(|(_, text)| text))
             })
             .count();
         let inputs = self.items.drain(..count).collect();

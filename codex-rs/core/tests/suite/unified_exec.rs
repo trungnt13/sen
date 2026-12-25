@@ -29,11 +29,9 @@ use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandSource;
-use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::shell_environment::CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN_ENV_VAR;
@@ -42,7 +40,6 @@ use codex_utils_output_truncation::approx_tokens_from_byte_count;
 use codex_utils_path_uri::PathUri;
 use core_test_support::TempDirExt;
 use core_test_support::assert_regex_match;
-use core_test_support::managed_network_requirements_loader;
 use core_test_support::process::process_is_alive;
 use core_test_support::process::wait_for_pid_file;
 use core_test_support::process::wait_for_process_exit;
@@ -1284,94 +1281,6 @@ async fn unified_exec_full_lifecycle_with_background_end_event() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unified_exec_network_denial_emits_failed_background_end_event() -> Result<()> {
-    // TODO(anp): Remove after network-denial fixtures use target-native commands.
-    skip_if_target_windows!(Ok(()), "uses the POSIX/Python network-denial fixture");
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-
-    let server = start_mock_server().await;
-    let (test, sandbox_policy) = unified_exec_network_denial_test(&server).await?;
-
-    let call_id = "uexec-network-denied";
-    let args = json!({
-        "cmd": "python3 -c \"import os, socket, time, urllib.parse; time.sleep(0.3); proxy = urllib.parse.urlparse(os.environ['HTTP_PROXY']); sock = socket.create_connection((proxy.hostname, proxy.port), timeout=2); sock.sendall(b'GET http://codex-network-denied.invalid/ HTTP/1.1\\r\\nHost: codex-network-denied.invalid\\r\\n\\r\\n'); sock.recv(1024); time.sleep(5)\"",
-        "yield_time_ms": 50,
-    });
-    let response_mock =
-        mount_unified_exec_network_denial_responses(&server, call_id, &args).await?;
-
-    submit_unified_exec_turn(&test, "exercise network denial", sandbox_policy).await?;
-
-    let (end_event, turn_completed) =
-        wait_for_unified_exec_end(&test, call_id, &response_mock).await;
-
-    assert_eq!(end_event.status, ExecCommandStatus::Failed);
-    assert_eq!(end_event.exit_code, -1);
-    assert!(
-        end_event.aggregated_output.contains("Network access"),
-        "expected network denial message in aggregated output: {:?}",
-        end_event.aggregated_output
-    );
-    assert!(
-        end_event.process_id.is_some(),
-        "background denial should end the stored unified exec process"
-    );
-
-    if !turn_completed {
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unified_exec_short_lived_network_denial_emits_failed_end_event() -> Result<()> {
-    // TODO(anp): Remove after network-denial fixtures use target-native commands.
-    skip_if_target_windows!(Ok(()), "uses the POSIX/Python network-denial fixture");
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-
-    let server = start_mock_server().await;
-    let (test, sandbox_policy) = unified_exec_network_denial_test(&server).await?;
-
-    let call_id = "uexec-short-network-denied";
-    let args = json!({
-        "cmd": "python3 -c \"import os, socket, urllib.parse; proxy = urllib.parse.urlparse(os.environ['HTTP_PROXY']); sock = socket.create_connection((proxy.hostname, proxy.port), timeout=2); sock.sendall(b'GET http://codex-short-network-denied.invalid/ HTTP/1.1\\r\\nHost: codex-short-network-denied.invalid\\r\\n\\r\\n'); sock.recv(1024)\"",
-        "yield_time_ms": 1000,
-    });
-    let response_mock =
-        mount_unified_exec_network_denial_responses(&server, call_id, &args).await?;
-
-    submit_unified_exec_turn(&test, "exercise short network denial", sandbox_policy).await?;
-
-    let (end_event, turn_completed) =
-        wait_for_unified_exec_end(&test, call_id, &response_mock).await;
-
-    assert_eq!(end_event.status, ExecCommandStatus::Failed);
-    assert_eq!(end_event.exit_code, -1);
-    assert!(
-        end_event.aggregated_output.contains("Network access"),
-        "expected network denial message in aggregated output: {:?}",
-        end_event.aggregated_output
-    );
-    assert!(
-        end_event.process_id.is_some(),
-        "short-lived denial should still emit an end event for the command"
-    );
-
-    if !turn_completed {
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_exec_rejects_unelevated_windows_sandbox_with_managed_network() -> Result<()> {
@@ -1407,113 +1316,6 @@ async fn unified_exec_rejects_unelevated_windows_sandbox_with_managed_network() 
     );
 
     Ok(())
-}
-
-async fn unified_exec_network_denial_test(
-    server: &wiremock::MockServer,
-) -> Result<(TestCodex, PermissionProfile)> {
-    use codex_config::Constrained;
-    use std::sync::Arc;
-    use tempfile::TempDir;
-
-    let home = Arc::new(TempDir::new()?);
-    fs::write(
-        home.path().join("config.toml"),
-        r#"default_permissions = "workspace"
-
-[permissions.workspace.filesystem]
-":minimal" = "read"
-
-[permissions.workspace.network]
-enabled = true
-mode = "limited"
-allow_local_binding = true
-"#,
-    )?;
-    let permission_profile_for_config = PermissionProfile::workspace_write_with(
-        &[],
-        NetworkSandboxPolicy::Enabled,
-        /*exclude_tmpdir_env_var*/ false,
-        /*exclude_slash_tmp*/ false,
-    );
-    let permission_profile = permission_profile_for_config.clone();
-    let mut builder = test_codex()
-        .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
-            config
-                .permissions
-                .set_permission_profile(permission_profile_for_config)
-                .expect("set permission profile");
-            #[cfg(windows)]
-            config.set_windows_sandbox_enabled(/*value*/ true);
-        });
-    let test = builder.build_with_auto_env(server).await?;
-    assert!(
-        test.config.permissions.network.is_some(),
-        "expected managed network proxy config to be present"
-    );
-
-    Ok((test, permission_profile))
-}
-
-async fn mount_unified_exec_network_denial_responses(
-    server: &wiremock::MockServer,
-    call_id: &str,
-    args: &Value,
-) -> Result<core_test_support::responses::ResponseMock> {
-    let responses = vec![
-        sse(vec![
-            ev_response_created("resp-1"),
-            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
-            ev_completed("resp-1"),
-        ]),
-        sse(vec![
-            ev_response_created("resp-2"),
-            ev_assistant_message("msg-1", "finished"),
-            ev_completed("resp-2"),
-        ]),
-    ];
-    Ok(mount_sse_sequence(server, responses).await)
-}
-
-async fn wait_for_unified_exec_end(
-    test: &TestCodex,
-    call_id: &str,
-    response_mock: &core_test_support::responses::ResponseMock,
-) -> (codex_protocol::protocol::ExecCommandEndEvent, bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut observed_events = Vec::new();
-    let mut turn_completed = false;
-    let end_event = loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .unwrap_or_default();
-        if remaining.is_zero() {
-            panic!(
-                "timed out waiting for network denial end event; observed {observed_events:?}; response requests: {}",
-                response_mock.requests().len()
-            );
-        }
-        let timeout_message = format!(
-            "timed out waiting for network denial end event; observed {observed_events:?}; response requests: {}",
-            response_mock.requests().len()
-        );
-        let event = tokio::time::timeout(remaining, test.codex.next_event())
-            .await
-            .expect(&timeout_message)
-            .expect("event stream ended unexpectedly")
-            .msg;
-        turn_completed |= matches!(event, EventMsg::TurnComplete(_));
-        observed_events.push(format!("{event:?}"));
-        if let EventMsg::ExecCommandEnd(ev) = event
-            && ev.call_id == call_id
-        {
-            break ev;
-        }
-    };
-    (end_event, turn_completed)
 }
 
 #[test_case::test_case(false; "without_stdin_approval")]

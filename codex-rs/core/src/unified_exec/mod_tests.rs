@@ -492,15 +492,31 @@ async fn multi_unified_exec_sessions() -> anyhow::Result<()> {
 #[test_case::test_case(true; "cancelled during approval")]
 #[tokio::test]
 async fn failed_launch_releases_only_its_own_id(drop_launch: bool) -> anyhow::Result<()> {
-    use crate::session::tests::make_session_and_context_with_rx;
+    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
     use crate::state::ActiveTurn;
     use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
     use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+    use codex_protocol::protocol::AskForApproval;
     use codex_protocol::protocol::EventMsg;
     use codex_protocol::protocol::ReviewDecision;
 
     skip_if_sandbox!(Ok(()));
-    let (session, turn, events) = make_session_and_context_with_rx().await;
+    let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
+        codex_login::CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.permissions.approval_policy =
+                crate::config::Constrained::allow_any(AskForApproval::OnRequest);
+            // Full Access, the default, never prompts for escalation.
+            config
+                .permissions
+                .set_permission_profile(
+                    codex_protocol::models::PermissionProfile::workspace_write(),
+                )
+                .expect("restricted profile should be allowed");
+        },
+    )
+    .await;
     *session.active_turn.lock().await = Some(ActiveTurn::default());
     let manager = &session.services.unified_exec_manager;
     let context = UnifiedExecContext::new(

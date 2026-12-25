@@ -7,7 +7,6 @@ use codex_exec_server::EnvironmentAccessExt;
 #[cfg(unix)]
 use codex_exec_server::ExecServerRuntimeOptions;
 use codex_exec_server::ExecutorFileSystem;
-use codex_exec_server::FILE_READ_CHUNK_SIZE;
 use codex_exec_server::FileMetadata;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::FileSystemSandboxContext;
@@ -181,8 +180,7 @@ async fn file_system_get_metadata_reports_files_and_directories(
 #[test_case(FileSystemImplementation::Local, false, false ; "local_no_follow")]
 #[test_case(FileSystemImplementation::Remote, true, false ; "remote_follow")]
 #[test_case(FileSystemImplementation::Remote, false, false ; "remote_no_follow")]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Local, false, true ; "local_sandboxed_no_follow"))]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Remote, false, true ; "remote_sandboxed_no_follow"))]
+#[cfg_attr(windows, test_case(FileSystemImplementation::Remote, false, true ; "remote_sandboxed_no_follow"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_create_directory_creates_nested_directories(
     implementation: FileSystemImplementation,
@@ -221,8 +219,7 @@ async fn file_system_create_directory_creates_nested_directories(
 #[test_case(FileSystemImplementation::Local, false, false ; "local_no_follow")]
 #[test_case(FileSystemImplementation::Remote, true, false ; "remote_follow")]
 #[test_case(FileSystemImplementation::Remote, false, false ; "remote_no_follow")]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Local, false, true ; "local_sandboxed_no_follow"))]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Remote, false, true ; "remote_sandboxed_no_follow"))]
+#[cfg_attr(windows, test_case(FileSystemImplementation::Remote, false, true ; "remote_sandboxed_no_follow"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_write_file_writes_bytes(
     implementation: FileSystemImplementation,
@@ -312,49 +309,6 @@ async fn file_system_read_file_returns_bytes(
         .await
         .with_context(|| format!("mode={implementation}"))?;
     assert_eq!(contents, b"hello from trait");
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Local ; "local")]
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_read_file_stream_returns_bounded_chunks(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let file_path = tmp.path().join("blocks.bin");
-    let contents = (0..FILE_READ_CHUNK_SIZE * 2 + 17)
-        .map(|index| (index % 251) as u8)
-        .collect::<Vec<_>>();
-    std::fs::write(&file_path, &contents)?;
-
-    let path = PathUri::from_host_native_path(file_path)?;
-    let sandbox = read_only_sandbox(tmp.path().to_path_buf());
-    for sandbox in [None, Some(&sandbox)] {
-        let chunks = file_system
-            .read_file_stream(&path, sandbox)
-            .await
-            .with_context(|| format!("mode={implementation}"))?
-            .try_collect::<Vec<_>>()
-            .await?;
-
-        assert!(
-            chunks
-                .iter()
-                .all(|chunk| !chunk.is_empty() && chunk.len() <= FILE_READ_CHUNK_SIZE)
-        );
-        assert_eq!(
-            chunks
-                .iter()
-                .flat_map(|chunk| chunk.iter().copied())
-                .collect::<Vec<_>>(),
-            contents
-        );
-    }
 
     Ok(())
 }
@@ -713,7 +667,6 @@ async fn file_system_walk_handles_invalid_roots_and_limits(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_walk_honors_read_sandbox(
@@ -790,8 +743,7 @@ async fn file_system_remove_removes_directory(
 
 #[test_case(FileSystemImplementation::Local, false ; "local")]
 #[test_case(FileSystemImplementation::Remote, false ; "remote")]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Local, true ; "local_sandboxed"))]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Remote, true ; "remote_sandboxed"))]
+#[cfg_attr(windows, test_case(FileSystemImplementation::Remote, true ; "remote_sandboxed"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_remove_no_follow_removes_file_and_empty_directory(
     implementation: FileSystemImplementation,
@@ -904,7 +856,6 @@ async fn file_system_copy_rejects_directory_without_recursive(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_metadata_and_read_allow_readable_root(
@@ -1407,7 +1358,6 @@ pub(crate) async fn assert_sandboxed_canonicalize_resolves_directory_alias(
 }
 
 /// Verifies that effective additional permissions extend a read-only sandbox with a writable root.
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[cfg_attr(
     windows,

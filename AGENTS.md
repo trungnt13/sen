@@ -1,6 +1,6 @@
 # SEN repository instructions
 
-Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
+Read [the fork guide](docs/porting-from-codex.md) first. It governs workflow, validation, compatibility and delivery. Keep fork policy there and coding conventions here.
 
 ## Transparency and information ownership
 
@@ -28,8 +28,8 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 - Prefer native trait methods returning `impl Future<Output = T> + Send` over `#[async_trait]` or `#[allow(async_fn_in_trait)]`. Implementations may use `async fn` when they satisfy that contract.
 - Do not create small helper methods used only once.
 - Instrument async function definitions with `#[tracing::instrument(...)]`, not futures at call sites. Check whether the callee or its immediate implementation is already instrumented.
-- For MCP tool mutation and calls, prefer existing abstractions in `codex-rs/codex-mcp/src/mcp_connection_manager.rs` rather than plumbing changes through unrelated layers.
-- Let incremental request checks decide whether to reuse a session; do not call `reset_client_session` unnecessarily.
+- For MCP tool mutation and calls, prefer existing abstractions in `codex-rs/codex-mcp/src/connection_manager.rs` rather than plumbing changes through unrelated layers.
+- Let incremental request checks decide whether to reuse a session. Avoid unnecessary resets.
 
 ### Structure and change size
 
@@ -37,7 +37,6 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 - Target modules under 500 lines excluding tests. Above roughly 800 lines, put new functionality in another module unless there is a strong documented reason not to.
 - Keep central TUI files focused on orchestration, especially `app.rs`, `chatwidget.rs`, and `bottom_pane` composer, footer, and module files. Avoid new standalone `chatwidget.rs` methods unless trivial.
 - Move related tests and type/module documentation with extracted implementation.
-- Keep nonmechanical changes under 800 changed lines and complex logic changes under 500. For larger changes, identify the smallest coherent stage using actual dependencies and call sites.
 
 ### Generated files and build inputs
 
@@ -45,25 +44,16 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 - After changing Rust dependencies in `Cargo.toml` or `Cargo.lock`, run `just bazel-lock-update` from the repository root and include the `MODULE.bazel.lock` update.
 - For new compile-time file access (`include_str!`, `include_bytes!`, `sqlx::migrate!`, etc.), update the crate's `BUILD.bazel` inputs (`compile_data`, `build_script_data`, or test data). Cargo success does not establish Bazel correctness.
 
-## Compatibility and model context
-
-Check changes against app-server APIs, raw response events (`rawResponseItem/*`, including experimental events), CLI arguments, config loading, and resuming existing rollouts.
-
-For model-visible context:
+## Model context
 
 - Build history incrementally; do not rewrite it.
 - Avoid frequent context changes that break caching.
 - Flag new individual items that can exceed 1K tokens as P0 for additional manual review.
 
-Preserve inherited Linux, macOS, Windows, and mixed app-server/exec-server OS compatibility unless an approved change is explicitly platform-specific. Local checks, fork CI, and release coverage follow the fork guide; they are not proof of every supported configuration. Use the `remote-tests` skill when writing tests for mixed-OS execution.
+## Test conventions
 
-## Validation and tests
+Follow the [validation rules](docs/porting-from-codex.md#validate-narrowly) before writing or running tests. When tests are requested for agent changes, prefer integration tests of user-visible behavior.
 
-Validate behavior with end-to-end live checks as described in the [fork guide](docs/porting-from-codex.md#validate-narrowly). Start with one small, real scenario that matches the PR. Broaden and deepen the scenarios only on unexpected degradation. Write or run other tests only when explicitly requested, or to repair existing cases and update required snapshots.
-
-- After code changes, run `just fmt` from `codex-rs`. For large Rust changes, use scoped `just fix -p <crate>`; avoid workspace-wide Clippy by default.
-- Allow Rust commands to finish; a build lock can explain a delay. Do not kill them by PID.
-- Prefer integration tests for agent changes. Cover the major logic changes and user-visible behaviors.
 - Reuse existing helpers. Avoid tests for static values or negative tests for removed logic.
 - Prefer `pretty_assertions::assert_eq` on whole objects rather than separate field assertions.
 - Avoid mutating process environment in tests; pass environment-derived flags or dependencies instead.
@@ -71,8 +61,6 @@ Validate behavior with end-to-end live checks as described in the [fork guide](d
 - Avoid test-only functions in production implementation.
 
 ### UI snapshots
-
-Changes to user-visible UI or text require corresponding `insta` coverage: update an existing snapshot or add a test when none covers the behavior.
 
 - Generate snapshots with the affected focused tests, not the entire TUI suite by default.
 - From the repository root, inspect pending snapshots with `cargo insta pending-snapshots --manifest-path codex-rs/tui/Cargo.toml`; read relevant `*.snap.new` files or use `cargo insta show`.
@@ -97,7 +85,7 @@ Exercise the public JSON-RPC API. Use `TestAppServer::builder().build()` and `se
 
 ### Benchmarks
 
-Use `divan` for new benchmarks. Run relevant benchmarks with `just bench`; `just bench-smoke` runs a single iteration when a benchmark smoke check is needed.
+Use `divan` for new benchmarks.
 
 ## TUI code
 
@@ -114,7 +102,7 @@ Follow [TUI styles](codex-rs/tui/styles.md) and applicable nested `AGENTS.md` fi
 
 ## App-server protocol
 
-These constraints apply especially to `app-server-protocol/src/protocol/common.rs` and `v2.rs`.
+These constraints apply especially to `app-server-protocol/src/protocol/common.rs` and the modules under `app-server-protocol/src/protocol/v2/`.
 
 - Add active API surface only to v2, not v1.
 - Name request, response, and notification payloads `*Params`, `*Response`, and `*Notification`.
@@ -136,7 +124,7 @@ These constraints apply especially to `app-server-protocol/src/protocol/common.r
 
 ### Schemas and coverage
 
-After API shape changes, run `just write-app-server-schema`; also use `--experimental` when experimental fixtures are affected. Validate changed behavior with focused `codex-app-server-protocol` checks under the fork guide. Rely on schema generation and behavioral tests, not boilerplate tests checking individual experimental markers.
+After API shape changes, run `just write-app-server-schema`; also use `--experimental` when experimental fixtures are affected. Avoid boilerplate tests for individual experimental markers.
 
 ## Python and documentation
 

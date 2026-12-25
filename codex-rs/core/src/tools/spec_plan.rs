@@ -74,6 +74,7 @@ use codex_features::Feature;
 use codex_features::SleepToolMode;
 use codex_login::AuthManager;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
+use codex_message_board::MessageBoardTool;
 use codex_model_provider_info::WireApi;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
@@ -245,11 +246,27 @@ pub(crate) fn build_tool_router(
         &mut registry,
     );
     let suppress_native = suppress_native_search(turn_context, apps_enabled);
+    // A Side opened on Claude has no board. One that switched keeps its binding for the return.
+    let claude_side = matches!(
+        NativeRuntime::for_model(&model_info.slug),
+        Some((NativeRuntime::ClaudeCode, _))
+    ) && session
+        .services
+        .thread_extension_data
+        .get::<crate::external_runtime::SideAgentToolsDisabled>()
+        .is_some();
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
         suppress_native,
-        extension_tool_executors(session, step_store),
+        extension_tool_executors(session, step_store).filter(|tool| {
+            let tool = tool.tool_name();
+            !(claude_side
+                && tool.namespace == turn_context.config.multi_agent_v2.tool_namespace
+                && MessageBoardTool::DISCUSSION
+                    .iter()
+                    .any(|board| board.name() == tool.name))
+        }),
         &mut registry,
     );
     append_dynamic_tool_runtimes(turn_context, model_info, dynamic_tools, &mut registry);
@@ -1408,10 +1425,11 @@ fn register_code_mode_executors(
         for (name, tool) in &code_mode_tool_names {
             let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
             let args = match tool.name.as_str() {
-                "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}",
+                "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}; to await a long command, run it directly with a yield_time_ms that covers it; don't detach it and poll its log",
                 "write_stdin" if tool.is_default_namespace() => "{session_id, reason, yield_time_ms?} to poll or {session_id, chars} to type; in the same script, poll while exec_command or a poll returns session_id",
                 "get_context_remaining" if tool.is_default_namespace() => "{}",
                 "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
+                "wait_agent" if agent && model_messages.multi_agent_tool_parameters_override("wait_agent").is_none() => "{reason, timeout_ms?}: returns early on agent updates, so wait minutes rather than polling",
                 "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
                 "read_post" if agent => "{message_id}",
                 _ => continue,

@@ -36,9 +36,12 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         && multi_agent_messages.root.catalog_override().is_none()
         && config.requires_spawn_agent_model()
     {
-        return Some(MultiAgentRoleInstructions::Configured(
-            "Agents share your workspace. Check list_agents and reuse workers via followup_task before spawn_agent. Specify model, fork_turns=none and a self-contained assignment. Board posts are passive.".into(),
-        ));
+        let mut hint = "Agents share your workspace. Check list_agents and reuse workers via followup_task before spawn_agent. Specify model, fork_turns=none and a self-contained assignment. Board posts are passive.".to_string();
+        if config.wait_agent_enabled {
+            hint.push(' ');
+            hint.push_str(codex_prompts::MULTI_AGENT_WAIT_POLICY);
+        }
+        return Some(MultiAgentRoleInstructions::Configured(hint));
     }
     let snapshot = resolve_usage_hints(
         &turn_context.config.multi_agent_v2,
