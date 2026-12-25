@@ -24,8 +24,6 @@ use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::CompactionTurnMetadata;
 use crate::runtime_auth::RuntimeAuthSlot;
-use crate::shell_snapshot::ShellSnapshot;
-use crate::shell_snapshot::SnapshotCredentialBrokerState;
 use crate::state::ActiveTurn;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_analytics::ThreadProductUpdate;
@@ -1685,61 +1683,11 @@ impl Session {
                 Some(shell) => shell,
                 None => tokio::task::spawn_blocking(shell::default_user_shell).await?,
             };
-            let credential_broker_available = (config.features.enabled(Feature::NetworkProxy)
-                || config.features.enabled(Feature::CredentialMasking))
-                && config
-                    .config_layer_stack
-                    .requirements()
-                    .network
-                    .as_ref()
-                    .is_none_or(|network| network.value.enabled != Some(false));
-            let credential_broker_configured = credential_broker_available
-                && (config.features.enabled(Feature::CredentialMasking)
-                    || effective_config
-                        .get("features")
-                        .and_then(|features| features.get("network_proxy"))
-                        .and_then(|network_proxy| network_proxy.get("credential_broker"))
-                        .and_then(TomlValue::as_bool)
-                        .unwrap_or(false));
-            let credential_broker_active = credential_broker_configured
-                && config
-                    .permissions
-                    .network
-                    .as_ref()
-                    .is_some_and(crate::config::NetworkProxySpec::credential_broker_enabled);
-            let prefer_executor_shell_snapshots = config.features.enabled(Feature::ShellSnapshotV2)
-                && config.features.enabled(Feature::ShellTool)
-                && config.features.enabled(Feature::UnifiedExec);
-            let use_executor_shell_snapshots =
-                prefer_executor_shell_snapshots && !credential_broker_active;
-            let shell_snapshot = if config.features.enabled(Feature::ShellSnapshot)
-                && (!use_executor_shell_snapshots || credential_broker_available)
-            {
-                let snapshot_credential_broker = credential_broker_available.then(|| {
-                    let state = if credential_broker_active {
-                        SnapshotCredentialBrokerState::Starting
-                    } else {
-                        SnapshotCredentialBrokerState::Inactive
-                    };
-                    watch::channel(state).0
-                });
-                ShellSnapshot::new(
-                    config.codex_home.clone(),
-                    thread_id,
-                    session_telemetry.clone(),
-                    state_db_ctx.clone(),
-                    snapshot_credential_broker,
-                    prefer_executor_shell_snapshots,
-                )
-            } else {
-                ShellSnapshot::disabled()
-            };
             let inherited_environments = inherited_environments.unwrap_or_default();
             let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),
                 session_configuration.environment_defaults(),
-                shell_snapshot,
                 environment_selections,
                 inherited_environments,
                 config.features.enabled(Feature::DeferredExecutor),
@@ -1887,17 +1835,6 @@ impl Session {
             } else {
                 (None, None)
             };
-            if let Some(network_proxy) = network_proxy.as_ref()
-                && config
-                    .permissions
-                    .network
-                    .as_ref()
-                    .is_some_and(crate::config::NetworkProxySpec::credential_broker_enabled)
-            {
-                turn_environments.set_snapshot_credential_broker(
-                    SnapshotCredentialBrokerState::Ready(network_proxy.proxy()),
-                );
-            }
 
             // Hooks and extensions share one stable thread-owned MCP runtime handle.
             let mcp_runtime = Arc::new(McpRuntime::empty(

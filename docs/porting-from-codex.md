@@ -185,7 +185,11 @@ In native GNU/Linux builds, keep the system allocator. Before threads start, the
 
 ### Tokio worker cap
 
-In the [Linux multi-thread runtime](../codex-rs/arg0/src/lib.rs), unless `TOKIO_WORKER_THREADS` is set, cap Tokio workers at `min(CPUs, 8)` or `min(CPUs, 2)` for x86-64-v3 musl PGO. The [Code Mode host](../codex-rs/code-mode-host/src/main.rs) uses a current-thread runtime. Keep macOS and Windows defaults.
+**Do not change the Linux x86-64-v3 musl PGO default of `min(available CPUs, 4)` without explicit owner approval.** Preserve it during upstream syncs and memory tuning. Four gives concurrent sessions more scheduling capacity than two while limiting the memory and idle CPU cost of extra workers. This is a policy choice, not a measured optimum.
+
+Worker count does not prevent child termination when a Tokio worker retires. Keep [Linux child creation](../codex-rs/utils/pty/src/linux_spawn.rs) on process-lifetime threads because Linux delivers the parent-death signal when the creating thread exits.
+
+For other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs), keep the cap at `min(available CPUs, 8)`. Honor `TOKIO_WORKER_THREADS` on all Linux builds. The [Code Mode host](../codex-rs/code-mode-host/src/main.rs) uses a current-thread runtime. Keep macOS and Windows defaults.
 
 ### SEN branding
 
@@ -481,7 +485,9 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 
 ### Shell snapshots
 
-Default `shell_snapshot_v2` to true and `shell_snapshot` (v1) to false. V1 writes the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. V2 keeps it in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup. Keep both upstream stages and switches. V2 takes precedence when both are on; returning to v1 requires `shell_snapshot = true` and `shell_snapshot_v2 = false`.
+Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup.
+
+SEN removed v1 because it wrote the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. Keep `shell_snapshot` as a removed feature: accept the key but ignore it. In syncs, drop upstream changes to `core/src/shell_snapshot*.rs`, v1 snapshot tasks and caches, and command wrapping that sources a snapshot file. Keep `shell-command/src/shell_snapshot*.rs`, which v2 uses.
 
 ### Background terminal waits
 
@@ -519,14 +525,14 @@ Discover persistent user sessions across clients. Keep the creation client as me
 ### Retired multi-agent V1 execution
 
 - Retain V1 config and version decoding, collaboration events, canonical rollouts, projections and transcript readers. Do not restore V1 registrations, schemas, handlers or close/resume adapters. A V1 session exposes no V1 tools.
-- Default new sessions to the [V2 runtime](../codex-rs/protocol/src/protocol.rs) and local Board. Honor the catalog’s version selection; V2 and V3 share the runtime but retain distinct behavior. Default to the `agents` namespace and three concurrent threads including the root. Show spawn metadata, model overrides and `wait_agent`. Show the standard `wait_agent` signature in compact native `exec` unless the catalog overrides its parameters. Keep the effective signature in `ALL_TOOLS`. When it is enabled, give every agent that can delegate the same [wait policy](../codex-rs/prompts/src/multi_agent_instructions.rs): do non-overlapping work first, wait in minutes, and hand long waits to a lower-cost worker when context is large. Keep it free of model names. Default `wait_agent` timeouts to a 30-second minimum, 5-minute default and 1-hour maximum; fit unset limits to configured ones. Hide direct messages and service-tier overrides. Keep `followup_task` and passive Board posts.
+- Default new sessions to the [V2 runtime](../codex-rs/protocol/src/protocol.rs) and local Board. Honor the catalog’s version selection; V2 and V3 share the runtime but retain distinct behavior. Default to the `agents` namespace and three concurrent threads including the root. Show spawn metadata, model overrides and `wait_agent`. Show the standard `spawn_agent`, `followup_task` and `wait_agent` signatures in compact native `exec` unless the catalog overrides them. Keep the effective signatures in `ALL_TOOLS`. When `wait_agent` is enabled, give every agent that can delegate the same [wait policy](../codex-rs/prompts/src/multi_agent_instructions.rs): do non-overlapping work first, wait in minutes, and hand long waits to a lower-cost worker when context is large. Keep it free of model names. Default `wait_agent` timeouts to a 30-second minimum, 5-minute default and 1-hour maximum; fit unset limits to configured ones. Hide direct messages and service-tier overrides. Keep `followup_task` and passive Board posts.
 - Preserve recorded versions, canonical bytes and metadata-less V1 resumes. Only explicit `features.multi_agent_v2 = true` upgrades V1. A new thread started disabled stays disabled. A temporary opt-out on resume must not overwrite the saved version in turn records or compaction checkpoints.
 - `agents.enabled = false`, `--no-subagents` and `features.multi_agent_v2 = false` disable subagent tools and the automatic Board. `features.agent_message_board = false` disables only the native Board. Keep explicit host connections separate.
 - During sync distinguish execution producers from readers. Check `multi_agent_v1`, `create_spawn_agent_tool_v1`, `SpawnConfigVersion`, `spawn_agent_with_source`, `close_agent` and `resume_agent`. Preserve mailbox, residency, tree shutdown, native runtimes and [suspended descendant loading](../codex-rs/core/src/agent/control/suspended.rs).
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Full forks keep the parent's guidance and catalog in requests: never filter an inherited prefix, append the child's restrictions after it. Reject deeper creation before child preparation, including requests outside the model tool path.
+Only roots spawn agents. Use more root threads for a larger swarm. Cap `[agents] max_depth` at 1 when loading config, so shared configs still load. Root is 0. Keep the shared tree code and saved nested sessions. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Full forks keep the parent's guidance and catalog in requests: never filter an inherited prefix, append the child's restrictions after it. Reject deeper creation before child preparation, including requests outside the model tool path. Do not describe nesting in prompts or tool text: the missing tool and the refused call enforce it.
 
 ### Agent identity and instructions
 

@@ -143,7 +143,8 @@ pub(crate) async fn spawn_child_async(request: SpawnChildRequest<'_>) -> std::io
         }
     }
 
-    cmd.kill_on_drop(true).spawn()
+    cmd.kill_on_drop(true);
+    codex_utils_pty::process_group::spawn_on_stable_thread(cmd)
 }
 
 #[cfg(test)]

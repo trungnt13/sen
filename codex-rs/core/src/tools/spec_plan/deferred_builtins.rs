@@ -164,7 +164,7 @@ pub(super) fn prompt_hint(
     }.to_owned();
     if let Some(fields) = &function.parameters.properties {
         if fields.contains_key("agent_type") {
-            hint.push_str(" Omit agent_type unless requested; check role constraints first.");
+            hint.push_str(" Set agent_type only if instructed; check role constraints first.");
         }
         if fields.contains_key("model") {
             if function

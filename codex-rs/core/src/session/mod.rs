@@ -67,7 +67,6 @@ use crate::session::step_settings::ModelInfoOverrides;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::step_settings::StepSettings;
 use crate::session::turn_context::TurnEnvironment;
-use crate::shell_snapshot::SnapshotCredentialBrokerState;
 use crate::stream_events_utils::mark_thread_memory_mode_polluted_if_external_context;
 use crate::turn_metadata::TurnMetadataState;
 use crate::turn_timing::now_unix_timestamp_ms;
@@ -2178,9 +2177,6 @@ impl Session {
             .cloned()
         else {
             self.services.network_proxy.store(None);
-            self.services
-                .turn_environments
-                .set_snapshot_credential_broker(SnapshotCredentialBrokerState::Inactive);
             return;
         };
 
@@ -2207,9 +2203,6 @@ impl Session {
         // listeners and must not be exposed as active managed proxy runtimes.
         if !spec.enabled() {
             self.services.network_proxy.store(None);
-            self.services
-                .turn_environments
-                .set_snapshot_credential_broker(SnapshotCredentialBrokerState::Inactive);
             return;
         }
         let managed_proxy_routing =
@@ -2223,14 +2216,6 @@ impl Session {
         {
             if let Err(err) = spec.apply_to_started_proxy(started_proxy.as_ref()).await {
                 warn!("failed to refresh managed network proxy for sandbox change: {err}");
-            } else {
-                self.services
-                    .turn_environments
-                    .set_snapshot_credential_broker(if spec.credential_broker_enabled() {
-                        SnapshotCredentialBrokerState::Ready(started_proxy.proxy())
-                    } else {
-                        SnapshotCredentialBrokerState::Inactive
-                    });
             }
             return;
         }
@@ -2250,25 +2235,11 @@ impl Session {
         .await
         {
             Ok((started_proxy, _session_network_proxy)) => {
-                if spec.credential_broker_enabled() {
-                    self.services
-                        .turn_environments
-                        .set_snapshot_credential_broker(SnapshotCredentialBrokerState::Ready(
-                            started_proxy.proxy(),
-                        ));
-                }
                 self.services
                     .network_proxy
                     .store(Some(Arc::new(started_proxy)));
             }
             Err(err) => {
-                self.services
-                    .turn_environments
-                    .set_snapshot_credential_broker(if spec.credential_broker_enabled() {
-                        SnapshotCredentialBrokerState::Unavailable
-                    } else {
-                        SnapshotCredentialBrokerState::Inactive
-                    });
                 warn!("failed to start managed network proxy for sandbox change: {err}");
             }
         }

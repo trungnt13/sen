@@ -820,7 +820,8 @@ async fn load_config_resolves_agent_controls() -> std::io::Result<()> {
         ),
         (
             false,
-            2,
+            // Values above 1 load as 1.
+            1,
             Some("gpt-5.6-terra"),
             Some(ReasoningEffort::High),
             false,

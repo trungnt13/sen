@@ -1,11 +1,9 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use codex_async_utils::CancelErr;
 use codex_async_utils::OrCancelExt;
 use codex_network_proxy::PROXY_ACTIVE_ENV_KEY;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
 use uuid::Uuid;
@@ -19,12 +17,11 @@ use crate::sandboxing::ExecRequest;
 use crate::sandboxing::execute_env;
 use crate::session::TurnInput;
 use crate::session::turn_context::TurnContext;
-use crate::shell::Shell;
 use crate::state::TaskKind;
+#[cfg(unix)]
 use crate::tools::runtimes::RuntimePathPrepends;
 #[cfg(unix)]
 use crate::tools::runtimes::apply_package_path_prepend;
-use crate::tools::runtimes::maybe_wrap_shell_lc_with_snapshot;
 use crate::tools::runtimes::strip_managed_proxy_env;
 use crate::user_shell_command::user_shell_command_record_item;
 use codex_protocol::exec_output::ExecToolCallOutput;
@@ -143,16 +140,6 @@ pub(crate) async fn execute_user_shell_command(
         .await;
         return;
     };
-    let shell_snapshot = turn_environment
-        .shell_snapshot(
-            &cwd,
-            &display_command,
-            environment_shell,
-            &turn_context.config,
-            /*sandbox*/ None,
-        )
-        .await;
-    let shell_snapshot_location = shell_snapshot.as_ref().map(|snapshot| snapshot.path());
     let shell_environment_policy = turn_environment.shell_environment_policy();
     let mut exec_env_map = create_env(shell_environment_policy, Some(session.thread_id));
     inject_session_env(&mut exec_env_map, session.session_id());
@@ -160,13 +147,9 @@ pub(crate) async fn execute_user_shell_command(
     if exec_env_map.contains_key(PROXY_ACTIVE_ENV_KEY) {
         strip_managed_proxy_env(&mut exec_env_map);
     }
-    let exec_command = prepare_user_shell_exec_command(
-        &display_command,
-        environment_shell,
-        shell_snapshot_location.as_ref(),
-        &shell_environment_policy.r#set,
-        &mut exec_env_map,
-    );
+    // On non-Unix targets, arg0 has already prepended the package path to the process PATH.
+    #[cfg(unix)]
+    apply_package_path_prepend(&mut exec_env_map, &mut RuntimePathPrepends::default());
 
     let call_id = Uuid::new_v4().to_string();
     let raw_command = command;
@@ -199,7 +182,7 @@ pub(crate) async fn execute_user_shell_command(
     let permission_profile = PermissionProfile::Disabled;
     // `/shell` is the explicit full-access escape hatch, so it must not inherit a managed proxy.
     let exec_env = ExecRequest::new(
-        exec_command,
+        display_command.clone(),
         cwd.clone(),
         exec_env_map,
         timeout_ms.unwrap_or(USER_SHELL_TIMEOUT_MS).into(),
@@ -355,68 +338,6 @@ async fn send_user_shell_error(session: &Session, turn_context: &TurnContext, me
         .await;
 }
 
-fn prepare_user_shell_exec_command(
-    display_command: &[String],
-    shell: &Shell,
-    shell_snapshot: Option<&AbsolutePathBuf>,
-    shell_environment_set: &HashMap<String, String>,
-    exec_env_map: &mut HashMap<String, String>,
-) -> Vec<String> {
-    #[cfg(unix)]
-    {
-        prepare_user_shell_exec_command_with_path_prepend(
-            display_command,
-            shell,
-            shell_snapshot,
-            shell_environment_set,
-            exec_env_map,
-            apply_package_path_prepend,
-        )
-    }
-
-    #[cfg(not(unix))]
-    {
-        maybe_wrap_shell_lc_with_snapshot(
-            display_command,
-            shell,
-            shell_snapshot,
-            shell_environment_set,
-            exec_env_map,
-            // On non-Unix targets, arg0 has already prepended the package path
-            // to the process PATH before create_env() builds exec_env_map.
-            // RuntimePathPrepends is only needed for Unix shell snapshot replay.
-            &RuntimePathPrepends::default(),
-        )
-    }
-}
-
-/// Prepares a user-shell command after adding runtime-owned PATH entries.
-///
-/// The callback mutates the live exec environment for commands that are not
-/// wrapped with a shell snapshot and records only the runtime-owned entries so
-/// snapshot wrapping can reapply them after restoring the user's snapshot PATH.
-#[cfg(unix)]
-fn prepare_user_shell_exec_command_with_path_prepend(
-    display_command: &[String],
-    shell: &Shell,
-    shell_snapshot: Option<&AbsolutePathBuf>,
-    shell_environment_set: &HashMap<String, String>,
-    exec_env_map: &mut HashMap<String, String>,
-    prepend_runtime_path: impl FnOnce(&mut HashMap<String, String>, &mut RuntimePathPrepends),
-) -> Vec<String> {
-    let explicit_env_overrides = shell_environment_set.clone();
-    let mut runtime_path_prepends = RuntimePathPrepends::default();
-    prepend_runtime_path(exec_env_map, &mut runtime_path_prepends);
-    maybe_wrap_shell_lc_with_snapshot(
-        display_command,
-        shell,
-        shell_snapshot,
-        &explicit_env_overrides,
-        exec_env_map,
-        &runtime_path_prepends,
-    )
-}
-
 async fn persist_user_shell_output(
     session: &Session,
     turn_context: &TurnContext,
@@ -460,7 +381,3 @@ async fn persist_user_shell_output(
         .inject_no_new_turn(vec![output_item], Some(turn_context))
         .await;
 }
-
-#[cfg(all(test, unix))]
-#[path = "user_shell_tests.rs"]
-mod tests;

@@ -399,9 +399,9 @@ fn build_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        // The v3 PGO build uses less anonymous memory with two workers.
+        // Keep the v3 PGO cap at four unless the owner approves a change (fork guide: Tokio worker cap).
         let max_workers = match option_env!("ASM_BUILD_VARIANT") {
-            Some("x86-64-v3-pgo") if cfg!(all(target_arch = "x86_64", target_env = "musl")) => 2,
+            Some("x86-64-v3-pgo") if cfg!(all(target_arch = "x86_64", target_env = "musl")) => 4,
             _ => MAX_DEFAULT_WORKER_THREADS,
         };
         builder.worker_threads(cpus.min(max_workers));

@@ -489,7 +489,7 @@ done
             });
         }
     }
-    let mut child = SnapshotCapture::spawn(&mut command).map_err(|err| {
+    let mut child = SnapshotCapture::spawn(command).map_err(|err| {
         (
             "spawn_failed",
             internal_error(format!("cannot capture shell snapshot: {err}")),

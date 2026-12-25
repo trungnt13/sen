@@ -37,12 +37,8 @@ use tracing::instrument::WithSubscriber;
 
 use crate::session::ExecutorDiscoveryPrewarm;
 use crate::session::ThreadEnvironmentDefaults;
-use crate::session::turn_context::ShellSnapshotCache;
-use crate::session::turn_context::ShellSnapshotTask;
 use crate::session::turn_context::TurnEnvironment;
 use crate::shell::Shell;
-use crate::shell_snapshot::ShellSnapshot;
-use crate::shell_snapshot::SnapshotCredentialBrokerState;
 
 mod attachment;
 mod state;
@@ -196,9 +192,6 @@ struct ResolvedEnvironment {
     user_home_dir: Option<PathUri>,
     executor_platform_os: Option<String>,
     temporary_directories: Option<Vec<PathUri>>,
-    shell_snapshot: ShellSnapshotTask,
-    shell_snapshot_builder: ShellSnapshot,
-    shell_snapshot_cache: ShellSnapshotCache,
     shell_snapshot_v2_supported: bool,
     installed_config: Option<EnvironmentConfig>,
 }
@@ -219,9 +212,6 @@ impl ResolvedEnvironment {
         let mut environment =
             TurnEnvironment::from_attachment(selection, config_origin, attachment, self.shell);
         environment.executor_platform_os = self.executor_platform_os;
-        environment.shell_snapshot = self.shell_snapshot;
-        environment.shell_snapshot_builder = Some(Box::new(self.shell_snapshot_builder));
-        environment.shell_snapshot_cache = self.shell_snapshot_cache;
         environment.shell_snapshot_v2_supported = self.shell_snapshot_v2_supported;
         environment.user_home_dir = self.user_home_dir;
         environment.temporary_directories = self.temporary_directories;
@@ -298,7 +288,6 @@ impl SelectedTurnEnvironment {
         attachment: Arc<EnvironmentAttachment>,
         detach_on_drop: Arc<DropGuard>,
         local_shell: &Shell,
-        shell_snapshot: &ShellSnapshot,
         executor_discovery: Option<&ExecutorDiscoveryPrewarm>,
     ) -> Self {
         if matches!(self.selection.config, EnvironmentConfigState::Pending) {
@@ -323,7 +312,6 @@ impl SelectedTurnEnvironment {
                 self.binding_id.clone(),
                 /*pending_completion*/ None,
                 local_shell,
-                shell_snapshot,
                 executor_discovery,
             );
         }
@@ -393,7 +381,6 @@ pub(crate) struct ThreadEnvironments {
     // Delegation survives a clear and reselection, but the chosen executor can change.
     delegated_ids: HashSet<String>,
     local_shell: Shell,
-    shell_snapshot: ShellSnapshot,
     non_blocking_snapshots: bool,
     executor_discovery: Option<ExecutorDiscoveryPrewarm>,
     state: Mutex<ThreadEnvironmentsState>,
@@ -514,7 +501,6 @@ impl ThreadEnvironments {
         environment_manager: Arc<EnvironmentManager>,
         local_shell: Shell,
         thread_defaults: ThreadEnvironmentDefaults,
-        shell_snapshot: ShellSnapshot,
         selections: &[TurnEnvironmentSelection],
         inherited: TurnEnvironmentSnapshot,
         non_blocking_snapshots: bool,
@@ -536,7 +522,7 @@ impl ThreadEnvironments {
                 let binding = DelegatedBinding {
                     inherited_offline: parent_env.inherited_offline(),
                 };
-                let (resolution, owner) = parent_env.inherit_startup(requested, &shell_snapshot);
+                let (resolution, owner) = parent_env.inherit_startup(requested);
                 (executor, resolution, owner, Some(Arc::new(binding)))
             } else {
                 (
@@ -571,7 +557,6 @@ impl ThreadEnvironments {
                     binding_id,
                     /*pending_completion*/ None,
                     &local_shell,
-                    &shell_snapshot,
                     executor_discovery.as_ref(),
                 )
             })
@@ -585,7 +570,6 @@ impl ThreadEnvironments {
             environment_manager,
             delegated_ids,
             local_shell,
-            shell_snapshot,
             non_blocking_snapshots,
             executor_discovery,
             state: Mutex::new(ThreadEnvironmentsState {
@@ -623,46 +607,11 @@ impl ThreadEnvironments {
                     attachment,
                     Arc::new(detach_on_drop),
                     &self.local_shell,
-                    &self.shell_snapshot,
                     self.executor_discovery.as_ref(),
                 )
             })
             .collect();
         state.connection_events = Some(connection_events);
-    }
-
-    fn start_shell_snapshot_task(
-        shell_snapshot: ShellSnapshot,
-        environment: Arc<Environment>,
-        cwd: PathUri,
-        shell: Option<Shell>,
-        config: &EnvironmentConfigState,
-    ) -> ShellSnapshotTask {
-        // Protected snapshots require the command's sandbox and are captured lazily.
-        if shell_snapshot.should_rebuild_inherited() {
-            return futures::future::ready(None).boxed().shared();
-        }
-        let EnvironmentConfigState::Ready(config) = config else {
-            return futures::future::ready(None).boxed().shared();
-        };
-        let shell_snapshot = shell_snapshot
-            .build(
-                environment,
-                cwd,
-                shell,
-                /*allow_login_shell*/ true,
-                config.shell_environment_policy.clone(),
-                /*sandbox*/ None,
-            )
-            .boxed()
-            .shared();
-        drop(tokio::spawn(
-            shell_snapshot
-                .clone()
-                .in_current_span()
-                .with_current_subscriber(),
-        ));
-        shell_snapshot
     }
 
     /// Updates the selected list before waking work that was waiting on the previous selection.
@@ -853,27 +802,13 @@ impl ThreadEnvironments {
                         attachment,
                         detach_on_drop,
                         &self.local_shell,
-                        &self.shell_snapshot,
                         self.executor_discovery.as_ref(),
                     )
                 };
                 environment.pending_completion =
                     environment.pending_completion.and_then(apply_config);
-                let shell_settings_changed = matches!(
-                    (&environment.selection.config, &selected_environment.config),
-                    (EnvironmentConfigState::Ready(previous), EnvironmentConfigState::Ready(current))
-                        if previous.allow_login_shell != current.allow_login_shell
-                            || previous.shell_environment_policy != current.shell_environment_policy
-                );
                 environment.selection = selected_environment;
                 environment.config_origin = config_origin;
-                if shell_settings_changed
-                    && !environment.attachment.environment.is_remote()
-                    && self.shell_snapshot.should_rebuild_inherited()
-                    && let Some(Ok(resolved)) = environment.resolution.clone().now_or_never()
-                {
-                    self.restart_shell_snapshot(&mut environment, resolved);
-                }
                 next.push(environment);
                 continue;
             }
@@ -919,7 +854,6 @@ impl ThreadEnvironments {
                 binding_id,
                 pending_completion,
                 &self.local_shell,
-                &self.shell_snapshot,
                 self.executor_discovery.as_ref(),
             );
             next.push(selected);
@@ -949,7 +883,6 @@ impl ThreadEnvironments {
         binding_id: Option<Arc<DelegatedBinding>>,
         pending_completion: Option<watch::Sender<Option<PendingConfigurationResult>>>,
         local_shell: &Shell,
-        shell_snapshot: &ShellSnapshot,
         executor_discovery: Option<&ExecutorDiscoveryPrewarm>,
     ) -> SelectedTurnEnvironment {
         let (pending_completion, configuration_ready) =
@@ -967,14 +900,12 @@ impl ThreadEnvironments {
             let selection = selection.clone();
             let attachment = Arc::clone(&attachment);
             let local_shell = local_shell.clone();
-            let shell_snapshot = shell_snapshot.clone();
             let executor_discovery = executor_discovery.cloned();
             async move {
                 let resolved = Self::resolve_environment(
                     selection.clone(),
                     Arc::clone(&attachment.environment),
                     local_shell,
-                    shell_snapshot,
                     configuration_ready,
                 )
                 .await?;
@@ -1150,69 +1081,8 @@ impl ThreadEnvironments {
         }
         thread_defaults.common = defaults;
         for environment in environments.iter_mut() {
-            let shell_settings_changed = environment.config_origin
-                == EnvironmentConfigOrigin::Thread
-                && matches!(
-                    &environment.selection.config,
-                    EnvironmentConfigState::Ready(previous)
-                        if previous.allow_login_shell != thread_defaults.common.allow_login_shell
-                            || previous.shell_environment_policy != thread_defaults.common.shell_environment_policy
-                );
             environment.refresh_thread_config(thread_defaults);
-            if shell_settings_changed
-                && !environment.attachment.environment.is_remote()
-                && self.shell_snapshot.should_rebuild_inherited()
-                && let Some(Ok(resolved)) = environment.resolution.clone().now_or_never()
-            {
-                self.restart_shell_snapshot(environment, resolved);
-            }
         }
-    }
-
-    pub(crate) fn set_snapshot_credential_broker(&self, broker: SnapshotCredentialBrokerState) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut configured = self
-            .configured
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !self.shell_snapshot.set_credential_broker(broker) {
-            return;
-        }
-
-        for selected in state
-            .environments
-            .iter_mut()
-            .chain(&mut configured.environments)
-        {
-            if !selected.attachment.environment.is_remote()
-                && let Some(Ok(resolved)) = selected.resolution.clone().now_or_never()
-            {
-                self.restart_shell_snapshot(selected, resolved);
-            }
-        }
-    }
-
-    fn restart_shell_snapshot(
-        &self,
-        selected: &mut SelectedTurnEnvironment,
-        resolved: ResolvedEnvironment,
-    ) {
-        let shell_snapshot = Self::start_shell_snapshot_task(
-            self.shell_snapshot.clone(),
-            Arc::clone(&selected.attachment.environment),
-            selected.selection.cwd.clone(),
-            resolved.shell.clone(),
-            &selected.selection.config,
-        );
-        selected.resolution = futures::future::ready(Ok(ResolvedEnvironment {
-            shell_snapshot,
-            shell_snapshot_cache: Arc::default(),
-            shell_snapshot_v2_supported: cfg!(unix)
-                && !self.shell_snapshot.should_rebuild_inherited(),
-            ..resolved
-        }))
-        .boxed()
-        .shared();
     }
 
     /// Combines persisted thread roots with installed attachment roots, keeping
@@ -1267,7 +1137,6 @@ impl ThreadEnvironments {
         selection: TurnEnvironmentSelection,
         environment: Arc<Environment>,
         local_shell: Shell,
-        shell_snapshot: ShellSnapshot,
         configuration_ready: Option<PendingConfiguration>,
     ) -> TurnEnvironmentResult {
         let environment_id = &selection.environment_id;
@@ -1295,7 +1164,9 @@ impl ThreadEnvironments {
         // Resolve the attachment only after both prerequisites are ready.
         let ((), installed_config) = tokio::try_join!(connection_ready, configuration_ready)?;
         let executor_platform_os;
-        let (shell, user_home_dir, temporary_dirs, snapshot_v2) = if environment.is_remote() {
+        let (shell, user_home_dir, temporary_dirs, shell_snapshot_v2_supported) = if environment
+            .is_remote()
+        {
             match environment.info().await {
                 Ok(info) => {
                     executor_platform_os = info.platform_os;
@@ -1333,28 +1204,11 @@ impl ThreadEnvironments {
                 cfg!(unix),
             )
         };
-        let shell_snapshot_builder = shell_snapshot.clone();
-        let snapshot_config = installed_config
-            .clone()
-            .map(EnvironmentConfigState::Ready)
-            .unwrap_or(selection.config);
-        let task = Self::start_shell_snapshot_task(
-            shell_snapshot,
-            Arc::clone(&environment),
-            selection.cwd,
-            shell.clone(),
-            &snapshot_config,
-        );
-        let shell_snapshot_v2_supported = snapshot_v2
-            && (environment.is_remote() || !shell_snapshot_builder.should_rebuild_inherited());
         Ok(ResolvedEnvironment {
             shell,
             user_home_dir,
             executor_platform_os,
             temporary_directories: temporary_dirs,
-            shell_snapshot: task,
-            shell_snapshot_builder,
-            shell_snapshot_cache: Arc::default(),
             shell_snapshot_v2_supported,
             installed_config,
         })

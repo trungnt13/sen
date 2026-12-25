@@ -330,7 +330,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
         "fork_turns": fork_turns,
         "model": "gpt-5.6-sol",
     });
-    let namespace = "collaboration";
+    let namespace = "agents";
     let parent_wait = responses::ev_completed("parent-wait");
     let child_wait = responses::ev_response_created("child-spawn");
     let server = responses::start_websocket_server(vec![
@@ -352,24 +352,19 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             vec![
                 child_wait.clone(),
                 responses::ev_function_call_with_namespace(
-                    "spawn-grandchild",
+                    "list-agents",
                     namespace,
-                    "spawn_agent",
-                    &spawn_args.to_string(),
+                    "list_agents",
+                    "{}",
                 ),
                 responses::ev_completed("child-spawn"),
             ],
             vec![responses::ev_completed("child-done")],
         ],
-        vec![
-            vec![responses::ev_completed("grandchild-warm")],
-            vec![responses::ev_completed("grandchild-done")],
-        ],
     ])
     .await;
     // Spawned agents can submit their first turn before the warmup sends a frame.
     server.allow_skipping_warmup(/*connection_index*/ 1);
-    server.allow_skipping_warmup(/*connection_index*/ 2);
     let _hold_parent = server.gate_response_event(&parent_wait);
     let release_child = server.gate_response_event(&child_wait);
     let codex_home = TempDir::new()?;
@@ -379,7 +374,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
         .with_provider_config("supports_standalone_web_search = true")
         .enable_feature(Feature::StandaloneWebSearch)
         .with_root_config("web_search = \"live\"")
-        .with_extra_config("[agents]\nmax_depth = 3\n[features.multi_agent_v2]\nenabled = true")
+        .with_extra_config("[features.multi_agent_v2]\nenabled = true")
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -448,9 +443,6 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     let child_next = server
         .wait_for_generation(/*connection_index*/ 1, /*generation_index*/ 1)
         .await?;
-    let grandchild = server
-        .wait_for_generation(/*connection_index*/ 2, /*generation_index*/ 0)
-        .await?;
 
     let expected_exclusions = if experimental_raw_events {
         "tools"
@@ -463,20 +455,23 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             Some(expected_exclusions)
         );
     }
-    for request in [&child_first, &grandchild] {
-        let body = request.body_json();
-        let tools = body["input"]
-            .as_array()
-            .and_then(|items| {
-                items
-                    .iter()
-                    .rev()
-                    .find(|item| item["type"] == "additional_tools")
-            })
-            .unwrap_or(&body);
-        assert!(tools.to_string().contains("### `web__run`"));
-    }
-    let metadata = [child_first, child_next, grandchild].map(|request| {
+    let body = child_first.body_json();
+    let tools = body["input"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .rev()
+                .find(|item| item["type"] == "additional_tools")
+        })
+        .unwrap_or(&body);
+    // SEN defers web search and keeps its browsing hint in the exec description.
+    assert!(
+        tools
+            .to_string()
+            .contains("Honor explicit requests to browse")
+    );
+    let metadata = [child_first, child_next].map(|request| {
         let body = request.body_json();
         let metadata = parse_json_header(
             body["client_metadata"]["x-codex-turn-metadata"]
@@ -498,13 +493,10 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             metadata["parent_response_id"].as_str(),
             metadata["mcp_request_meta"].as_str(),
         )),
-        [(Some("before"), None, None, None); 3],
+        [(Some("before"), None, None, None); 2],
     );
     assert_eq!(metadata[0]["turn_id"], metadata[1]["turn_id"]);
     assert_eq!(metadata[0]["parent_turn_id"], json!(turn.id));
-    assert_eq!(metadata[2]["parent_turn_id"], metadata[0]["turn_id"]);
-    assert_ne!(metadata[2]["thread_id"], metadata[0]["thread_id"]);
-    assert_ne!(metadata[2]["turn_id"], metadata[0]["turn_id"]);
     Ok(())
 }
 

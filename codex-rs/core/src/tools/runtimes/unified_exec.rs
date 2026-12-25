@@ -15,15 +15,12 @@ use crate::sandboxing::SandboxPermissions;
 use crate::session::command_approval::CommandApproval;
 use crate::session::turn_context::TurnEnvironment;
 use crate::shell::ShellType;
-use crate::shell_snapshot::ShellSnapshotSandbox;
-use crate::shell_snapshot::snapshot_read_permissions;
 use crate::tools::flat_tool_name;
 use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
 use crate::tools::network_approval::NetworkApprovalSpec;
 use crate::tools::network_approval::remote_network_proxy_launch;
 use crate::tools::runtimes::RuntimePathPrepends;
 use crate::tools::runtimes::exec_env_for_sandbox_permissions;
-use crate::tools::runtimes::maybe_wrap_shell_lc_with_snapshot;
 use crate::tools::runtimes::prepare_powershell_command_for_windows_sandbox;
 use crate::tools::sandboxing::Approvable;
 use crate::tools::sandboxing::ApprovalAction;
@@ -44,6 +41,7 @@ use crate::unified_exec::UnifiedExecProcessManager;
 use codex_features::Feature;
 use codex_file_system::WindowsSandboxSelection;
 use codex_network_proxy::CREDENTIAL_BROKER_ACTIVE_ENV_KEY;
+use codex_network_proxy::CredentialBrokerContext;
 use codex_network_proxy::NetworkProxy;
 use codex_network_proxy::RemoteCredentialMasking;
 use codex_network_proxy::RemoteNetworkProxyConfig;
@@ -52,7 +50,6 @@ use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::WarningEvent;
 use codex_sandboxing::SandboxCommand;
-use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use codex_shell_command::powershell::prefix_powershell_script_with_utf8;
 use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
@@ -62,7 +59,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 mod launch;
-mod snapshot_metrics;
 
 use launch::with_launch_failure_events;
 
@@ -222,12 +218,6 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         let base_command = &prepared.resolved.command;
         let requested_shell = &prepared.resolved.shell.shell;
         let windows_sandbox_proxy_settings_mode = ctx.session.windows_sandbox_proxy_settings_mode;
-        let session_shell = ctx.session.user_shell();
-        let environment_shell = prepared
-            .turn_environment
-            .shell
-            .as_ref()
-            .unwrap_or(session_shell.as_ref());
         let (file_system_sandbox_policy, _) = attempt.permissions.to_runtime_permissions();
         let launch_sandbox_permissions = sandbox_permissions_preserving_denied_reads(
             prepared.permissions.sandbox_permissions,
@@ -240,65 +230,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             launch_sandbox_permissions,
         ));
         let environment_is_remote = prepared.turn_environment.environment().is_remote();
-        let credential_broker_available = !environment_is_remote
-            && req.network.is_some()
-            && ctx
-                .step_context
-                .turn
-                .config
-                .permissions
-                .network
-                .as_ref()
-                .is_some_and(crate::config::NetworkProxySpec::credential_broker_enabled);
-        let shell = if credential_broker_available {
-            requested_shell
-        } else {
-            environment_shell
-        };
-        let snapshot_metrics =
-            snapshot_metrics::SnapshotMetrics::start(req, &ctx.step_context.turn.config);
-        let shell_snapshot = if environment_is_remote
-            || credential_broker_available
-                && launch_sandbox_permissions.requires_escalated_permissions()
-        {
-            None
-        } else {
-            // TODO(anp): Make shell snapshot lookup accept PathUri.
-            let native_cwd = prepared
-                .cwd
-                .to_abs_path()
-                .map_err(|err| ToolError::Rejected(err.to_string()))?;
-            prepared
-                .turn_environment
-                .shell_snapshot(
-                    &native_cwd,
-                    base_command,
-                    shell,
-                    &ctx.step_context.turn.config,
-                    Some(ShellSnapshotSandbox::new(
-                        attempt,
-                        managed_network,
-                        &prepared.turn_environment.selection.environment_id,
-                        prepared.permissions.additional_permissions.as_ref(),
-                    )),
-                )
-                .await
-        };
-        let snapshot_wait = snapshot_metrics
-            .as_ref()
-            .map(|metrics| metrics.started_at.elapsed());
-        let shell_snapshot_location = shell_snapshot.as_ref().map(|snapshot| snapshot.path());
-        let mut env = exec_env_for_sandbox_permissions(&req.env, launch_sandbox_permissions);
-        let snapshot_credential_context = if let Some(snapshot) = shell_snapshot.as_ref()
-            && (managed_network.is_some() || prepared.resolved.shell.is_posix_login())
-        {
-            Some(snapshot.restore_credentials(
-                &mut env,
-                prepared.turn_environment.shell_environment_policy(),
-            ))
-        } else {
-            None
-        };
+        let env = exec_env_for_sandbox_permissions(&req.env, launch_sandbox_permissions);
         let (mut env, prepared_route, network_proxy_launch) = match managed_network {
             Some(network) if environment_is_remote => {
                 let (mut launch, credential_masking) = remote_network_proxy_launch(
@@ -334,8 +266,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 (env, None, Some(launch))
             }
             Some(network) => {
-                let child_environment = snapshot_credential_context
-                    .unwrap_or_default()
+                let child_environment = CredentialBrokerContext::default()
                     .prepare_child_environment(
                         network,
                         env,
@@ -355,65 +286,6 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             }
             None => (env, None, None),
         };
-        if let Some(snapshot) = shell_snapshot.as_ref() {
-            snapshot.restore_fail_open_aliases(
-                &mut env,
-                Some(&prepared.turn_environment.selection.environment_id),
-            );
-        }
-        if managed_network.is_some()
-            && !environment_is_remote
-            && shell.shell_type == ShellType::Sh
-            && env
-                .get(CREDENTIAL_BROKER_ACTIVE_ENV_KEY)
-                .is_some_and(|active| active == "1")
-            && let Some(startup_env) = shell_snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.protected_startup_env())
-        {
-            env.insert(
-                super::SNAPSHOT_ORIGINAL_POSIX_ENV_ENV_KEY.to_string(),
-                startup_env.to_string(),
-            );
-        }
-        super::prepare_brokered_shell_snapshot_env(
-            &mut env,
-            shell_snapshot_location.as_ref(),
-            shell,
-        );
-        if env
-            .get(CREDENTIAL_BROKER_ACTIVE_ENV_KEY)
-            .is_some_and(|active| active == "1")
-            && let Some(snapshot) = shell_snapshot.as_ref()
-        {
-            for key in snapshot.startup_credential_keys() {
-                if !super::is_valid_shell_variable_name(key) {
-                    continue;
-                }
-                let (prefix, value) = match env.get(key) {
-                    Some(value) => (super::SNAPSHOT_BROKERED_VALUE_ENV_PREFIX, value.clone()),
-                    None => (super::SNAPSHOT_BROKERED_UNSET_ENV_PREFIX, "1".to_string()),
-                };
-                env.insert(format!("{prefix}{key}"), value);
-            }
-        }
-        let mut explicit_env_overrides = req.explicit_env_overrides.clone();
-        if let Some(network) = managed_network
-            && !environment_is_remote
-        {
-            let broker = network.credential_broker_environment(&env);
-            for key in broker
-                .credential_keys
-                .into_iter()
-                .chain(broker.context_keys)
-            {
-                if !codex_network_proxy::is_credential_broker_provider_env_key(&key)
-                    && let Some(value) = env.get(&key)
-                {
-                    explicit_env_overrides.insert(key, value.clone());
-                }
-            }
-        }
         #[cfg(unix)]
         let runtime_path_prepends = {
             let mut runtime_path_prepends = RuntimePathPrepends::default();
@@ -434,7 +306,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         let mut command = base_command.to_vec();
         if ctx.session.enabled(Feature::LoginShellPackagePath)
             && prepared.resolved.shell.is_posix_login()
-            && !explicit_env_overrides.contains_key("PATH")
+            && !req.explicit_env_overrides.contains_key("PATH")
             && let Ok(info) = prepared.turn_environment.environment().info().await
             && let Some(command_with_path_prepends) = prepared
                 .resolved
@@ -443,33 +315,17 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         {
             command = command_with_path_prepends;
         }
-        let mut snapshot_used = false;
-        if !environment_is_remote {
-            let wrapped = maybe_wrap_shell_lc_with_snapshot(
-                &command,
-                shell,
-                shell_snapshot_location.as_ref(),
-                &explicit_env_overrides,
-                &env,
-                &runtime_path_prepends,
-            );
-            snapshot_used = wrapped != command;
-            command = wrapped;
-        }
-        let brokered_shell_snapshot_missing = !environment_is_remote
-            && managed_network.is_some()
+        if !environment_is_remote
+            && let Some(network) = managed_network
             && env
                 .get(codex_network_proxy::CREDENTIAL_BROKER_ACTIVE_ENV_KEY)
                 .is_some_and(|active| active == "1")
             && command
                 .get(1)
                 .is_some_and(|flag| matches!(flag.as_str(), "-lc" | "-c"))
-            && !shell_snapshot_location
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.exists());
-        if brokered_shell_snapshot_missing && let Some(network) = managed_network {
+        {
             network.restore_and_disable_brokered_credentials(&mut env, &mut command);
-            let message = "Credential masking is unavailable because a protected shell snapshot could not be created. This command will run with unmasked credentials.";
+            let message = "Credential masking is unavailable for this shell. This command will run with unmasked credentials.";
             tracing::warn!("{message}");
             ctx.session
                 .send_event(
@@ -480,15 +336,9 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 )
                 .await;
         }
-        if let Some(metrics) = snapshot_metrics
-            && let Some(wait) = snapshot_wait
-        {
-            let outcome = if snapshot_used { "used" } else { "fallback" };
-            metrics.record(&ctx.step_context.session_telemetry, wait, outcome);
-        }
         if req.shell_snapshot.is_some() {
             let exports =
-                runtime_path_prepends.shell_exports_after_snapshot(&explicit_env_overrides);
+                runtime_path_prepends.shell_exports_after_snapshot(&req.explicit_env_overrides);
             if !exports.is_empty()
                 && let Some(script) = command.get_mut(2)
             {
@@ -496,7 +346,10 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             }
         }
         if !environment_is_remote
-            && matches!(shell.shell_type, ShellType::PowerShell | ShellType::Cmd)
+            && matches!(
+                requested_shell.shell_type,
+                ShellType::PowerShell | ShellType::Cmd
+            )
             && env
                 .get(CREDENTIAL_BROKER_ACTIVE_ENV_KEY)
                 .is_some_and(|active| active == "1")
@@ -532,25 +385,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         } else {
             command
         };
-        let snapshot_permissions = shell_snapshot_location
-            .as_ref()
-            .filter(|_| {
-                env.get(codex_network_proxy::CREDENTIAL_BROKER_ACTIVE_ENV_KEY)
-                    .is_some_and(|active| active == "1")
-            })
-            .and_then(|path| {
-                snapshot_read_permissions(
-                    path,
-                    &prepared
-                        .turn_environment
-                        .permission_profile_with_workspace_roots(),
-                    attempt.sandbox_cwd,
-                )
-            });
-        let additional_permissions = merge_permission_profiles(
-            prepared.permissions.additional_permissions.as_ref(),
-            snapshot_permissions.as_ref(),
-        );
+        let additional_permissions = prepared.permissions.additional_permissions.clone();
         let executor_managed = self.uses_executor_managed_process_sandbox(req);
         let permissions = TerminalPermissions::for_launch(
             &prepared.turn_environment,
@@ -566,7 +401,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 SandboxPermissions::UseDefault
             },
             prepared.permissions.additional_permissions.as_ref(),
-            snapshot_permissions.as_ref(),
+            /*internal_permissions*/ None,
         );
         let permissions = if attempt.sandbox_override
             == SandboxOverride::EscalatedSandboxWithRestrictions
@@ -627,9 +462,8 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             windows_sandbox_proxy_settings_mode,
             prepared,
         );
-        let mut process =
+        let process =
             with_launch_failure_events(launch, req, ctx, &mut self.command_approval).await?;
-        process._shell_snapshot = shell_snapshot;
         Ok(UnifiedExecAttempt {
             launch_started_at_ms,
             command_approval: std::mem::take(&mut self.command_approval),
