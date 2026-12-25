@@ -381,6 +381,7 @@ def config(home, work, port, case):
         "features.apps": False,
         "features.plugins": False,
         "features.shell_snapshot": False,
+        "features.shell_snapshot_v2": False,
         "features.code_mode": case == "turns",
         "features.code_mode_only": case == "turns",
         "check_for_update_on_startup": False,
