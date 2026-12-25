@@ -485,7 +485,9 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 
 ### Shell snapshots
 
-Default `shell_snapshot_v2` to true and `shell_snapshot` (v1) to false. V1 writes the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. V2 keeps it in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup. Keep both upstream stages and switches. V2 takes precedence when both are on; returning to v1 requires `shell_snapshot = true` and `shell_snapshot_v2 = false`.
+Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup.
+
+SEN removed v1 because it wrote the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. Keep `shell_snapshot` as a removed feature: accept the key but ignore it. In syncs, drop upstream changes to `core/src/shell_snapshot*.rs`, v1 snapshot tasks and caches, and command wrapping that sources a snapshot file. Keep `shell-command/src/shell_snapshot*.rs`, which v2 uses.
 
 ### Background terminal waits
 
