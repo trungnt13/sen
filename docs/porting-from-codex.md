@@ -25,9 +25,10 @@ Check disk space before Cargo. For heavy builds on `tn`, verify both target and 
 [Local Cargo wrapper](../scripts/local-cargo.py) rules:
 
 - Ordinary local recipes, generators, package assembly, source runners and VS Code Rust checks use `dev-small`. Pass `--profile dev-small` to direct Cargo builds, runs, checks and Clippy. Preserve explicit overrides; nextest uses `--cargo-profile` for Cargo, not `--profile`. Leave CI, benchmarks, Dylint, Windows setup, sandbox smoke utilities and VS Code run/test profiles alone.
-- Isolate workspace outputs with the checkout’s absolute [Rust wrapper](../scripts/local-rustc-workspace.sh); share registry dependencies. Honor overrides, including disabling, with private targets when isolation is lost. Clippy replaces the wrapper and needs a checkout-private cache even for explicit targets.
-- Serialize build, check, Clippy and nextest per cache. Keep paths stable, preserve `CARGO_LOG`, and inspect main’s `.agents/dev-build-cache/<date>/` inputs and fingerprint reasons before diagnosing a rebuild. Preserve interactive I/O without holding the build lock through execution. Finish wrapper and direct Cargo commands before switching or releasing a checkout.
-- Only prune inactive caches on Linux with Python 3.11+, full process visibility, no cache consumers or Rust build/editor processes, and the native profile lock. Check paths relative to directory descriptors; reject symlink directories and escapes. Use the two-day cutoff on `incremental` mtime or latest `deps` file access/modification. Age alone is insufficient. Log removals and skipped paths; preserve uncertain data.
+- Give each checkout its own cache in main’s `codex-rs/target/checkouts/`, so builds in different checkouts never wait for each other. Keep the checkout’s absolute [Rust wrapper](../scripts/local-rustc-workspace.sh) so explicit shared targets stay isolated. Honor overrides, including disabling, with private targets when isolation is lost.
+- Serialize build, check, Clippy and nextest within a checkout only. Keep paths stable, preserve `CARGO_LOG`, and inspect main’s `.agents/dev-build-cache/<date>/` inputs and fingerprint reasons before diagnosing a rebuild. Preserve interactive I/O without holding the build lock through execution. Finish wrapper and direct Cargo commands before switching or releasing a checkout.
+- While editing, run `just check -p <crate>` until it compiles. Run `just build-dev` when a binary is needed.
+- On Linux, each managed build removes other checkouts’ caches after two idle days, or after one idle hour, oldest first, while free space is below 200 GiB. It also removes its own incremental state after two days. Skip caches whose wrapper or Cargo lock is held or that contain a running executable. Never prune explicit targets. Log removals.
 
 ### Validate narrowly
 
@@ -102,7 +103,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `69820490a3b0ad6165d553142a0f6ffd8e2488b1`, 2026-12-24. Subject: Track model list changes and prevent stale cache loads after denial (#70606).
+Last incorporated commit: `f8cc658d4616a071489aa0d2d67a04b57cb20412`, 2026-12-25. Subject: Restrict new rollout logs and the session index to their owner on Unix (#70646).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 
@@ -230,6 +231,8 @@ SEN’s runtime default for new sessions, including local folders without a proj
 ### Catalog-bound model providers
 
 Keep native inference separate from SEN tool execution. Use [provider routing](model-providers.md#catalog-bound-model-providers) and [native runtime rules](model-providers.md#native-model-runtimes) for model selection, credentials, process ownership and transport limits.
+
+Continue interrupted native turns like HTTP turns: automatically after a managed daemon restart, and when Desktop sends an empty turn with trigger `resume_interrupted_task`. Send a short continuation prompt because the runtime owns its transcript. Never resend the original prompt.
 
 ### Minimal diagnostics
 

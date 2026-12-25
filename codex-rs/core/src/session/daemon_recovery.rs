@@ -8,7 +8,7 @@ use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 
 /// The initial input and turn-start injections have entered the rollout writer.
-pub(super) struct RecordedTurnInput;
+pub(crate) struct RecordedTurnInput;
 
 impl RunningTask {
     /// A flush can capture this turn's startup input even while later mail is in flight.
