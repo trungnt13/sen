@@ -1949,8 +1949,11 @@ impl MessageProcessor {
                 self.plugin_processor.plugin_uninstall(params).await
             }
             ClientRequest::ModelList { params, .. } => {
+                // Desktop shows this list as its whole picker, with no separate default catalog.
+                let include_default_catalog =
+                    app_server_client_name.as_deref() == Some("Codex Desktop");
                 self.catalog_processor
-                    .model_list(request_id.clone(), params)
+                    .model_list(request_id.clone(), params, include_default_catalog)
                     .await
             }
             ClientRequest::ExperimentalFeatureList { params, .. } => {

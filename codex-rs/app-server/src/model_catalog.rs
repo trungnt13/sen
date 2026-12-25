@@ -14,6 +14,7 @@ use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_models_manager::CatalogLookupPurpose;
+use codex_models_manager::CatalogModel;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -303,10 +304,25 @@ impl ModelCatalog {
             .await;
         let external_models = &config.external_models;
         let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
+        // Gemini's own list has no other destinations, so the unscoped picker adds them.
+        if provider_scope.is_none()
+            && active_has_bound_catalog
+            && config.model_provider.wire_api == WireApi::GeminiInteractions
+            && config.model_catalog.is_none()
+        {
+            for model in codex_models_manager::bundled_models() {
+                if catalog.iter().all(|entry| entry.slug != model.slug) {
+                    catalog.push(CatalogModel {
+                        model: model.clone().into(),
+                        origin: ModelOrigin::Bundled,
+                    });
+                }
+            }
+        }
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
         let bound_scope = provider_scope.filter(|id| config.has_bound_model_catalog(id));
-        catalog.retain(|entry| {
+        catalog.retain_mut(|entry| {
             let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
                 return bound_scope.is_none() && requirements.check_native_model(model).is_ok();
@@ -326,6 +342,9 @@ impl ModelCatalog {
                 }
                 &config.model_provider
             };
+            if provider.wire_api != WireApi::Responses {
+                Arc::make_mut(&mut entry.model).input_modalities = vec![InputModality::Text];
+            }
             !provider.is_removed_cloud_provider()
                 && provider.api_key().is_ok()
                 && (provider.wire_api != WireApi::GeminiInteractions
@@ -373,11 +392,6 @@ impl ModelCatalog {
                 .map(|(index, _)| index);
             for (index, preset) in presets.iter_mut().enumerate() {
                 preset.is_default = Some(index) == default_index;
-            }
-        }
-        if config.model_provider.wire_api != WireApi::Responses {
-            for preset in &mut presets {
-                preset.input_modalities = vec![InputModality::Text];
             }
         }
         if let Some(positions) = positions {

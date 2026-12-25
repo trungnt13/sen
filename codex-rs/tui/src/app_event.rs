@@ -1721,6 +1721,12 @@ pub(crate) enum AppEvent {
         request_id: uuid::Uuid,
         result: Result<Vec<ModelPreset>, String>,
     },
+    /// Other destinations for a chat on a provider that lists only its own models.
+    SwitchModelsLoaded {
+        request_id: uuid::Uuid,
+        provider: Option<String>,
+        models: Vec<ModelPreset>,
+    },
     /// Finished the API-key compatibility check; do not check the same catalog again.
     ApiKeyCompatModelsLoaded {
         request_id: uuid::Uuid,
