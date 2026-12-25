@@ -439,9 +439,9 @@ Default `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewa
 
 Keep model catalog overrides. Without a catalog override, `code_mode_only = false` selects mixed mode. Setting `code_mode = false` alone opts out of both modes; explicit `code_mode_only = true` still requires Code Mode.
 
-When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
+When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `wait_agent`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
 
-For SEN-managed Code Mode Only, project winning standard nested tools into inline callable signatures: the context getter, deferred agent list/spawn/follow-up, patch, shell, stdin, headroom and ranked search. Use the existing schema renderer and effective bindings; keep required arguments, constraints, configured waits and platform guidance. Preserve custom contracts and rich permission schemas. Keep complete nested definitions in `ALL_TOOLS` and full deferred results in search. Use the same entry for initial and incremental delivery. Read needed indexed keys together with independent work in one cell; reuse reads only while the same index remains current.
+For SEN-managed Code Mode Only, project winning standard nested tools into inline callable signatures: the context getter, deferred agent list/spawn/follow-up/wait, patch, shell, stdin, headroom and ranked search. Use the existing schema renderer and effective bindings; keep required arguments, constraints, configured waits and platform guidance. Preserve custom contracts and rich permission schemas. Keep complete nested definitions in `ALL_TOOLS` and full deferred results in search. Use the same entry for initial and incremental delivery. Read needed indexed keys together with independent work in one cell; reuse reads only while the same index remains current.
 
 Keep Memento direct-only for recovery. Keep shared path, peer and pagination rules at namespace scope and concise defaults on operations for flattened providers; preserve types, field names, limits, offset semantics and model overrides. Do not duplicate its schemas inside Code Mode.
 
@@ -455,7 +455,7 @@ Measure the serialized tools array (including Responses Lite `additional_tools`)
 | Memo append / list / read / search / write | 75 / 115 / 145 / 130 / 75 |
 | Memento namespaces combined / whole tools array | 1,350 / 5,000 |
 
-Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
+Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, other waits and other built-ins unchanged.
 
 Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
 
