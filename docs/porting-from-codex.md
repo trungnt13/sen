@@ -102,7 +102,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `69820490a3b0ad6165d553142a0f6ffd8e2488b1`, 2026-12-24. Subject: Track model list changes and prevent stale cache loads after denial (#70606).
+Last incorporated commit: `f8cc658d4616a071489aa0d2d67a04b57cb20412`, 2026-12-25. Subject: Restrict new rollout logs and the session index to their owner on Unix (#70646).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 
