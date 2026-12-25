@@ -83,8 +83,8 @@ def prune_caches(cache: Path, own_lock: Path) -> list[str]:
         cache.parent.glob("*.lock"), key=lambda path: path.stat().st_mtime
     ):
         low_space = shutil.disk_usage(cache.parent).free < MIN_FREE_BYTES
-        idle = time.time() - lock_path.stat().st_mtime
-        if idle < (3600 if low_space else STALE_AFTER):
+        idle_limit = 3600 if low_space else STALE_AFTER
+        if time.time() - lock_path.stat().st_mtime < idle_limit:
             break
         other = lock_path.with_name(lock_path.name.removesuffix(".lock"))
         if lock_path == own_lock:
@@ -98,6 +98,8 @@ def prune_caches(cache: Path, own_lock: Path) -> list[str]:
                 lock_cargo(held, other)
             except BlockingIOError:
                 continue
+            if time.time() - lock_path.stat().st_mtime < idle_limit:
+                continue  # Used while this process was checking it.
             if other.is_dir() and not runs_executable(other):
                 shutil.rmtree(other)
                 removed.append(other.name)
@@ -234,7 +236,11 @@ def main() -> int:
             print(f"Waiting for local Cargo cache: {cache}", file=sys.stderr)
             fcntl.flock(lock, fcntl.LOCK_EX)
         if managed:
-            log.write(f"pruned={prune_caches(cache, lock_path)}\n".encode())
+            try:
+                pruned = prune_caches(cache, lock_path)
+            except OSError as error:  # Cleanup must never fail a build.
+                pruned = f"stopped: {error}"
+            log.write(f"pruned={pruned}\n".encode())
             log.flush()
         with subprocess.Popen(
             ["cargo", *args], env=env, stderr=subprocess.PIPE
@@ -244,6 +250,8 @@ def main() -> int:
                 sys.stderr.buffer.write(chunk)
                 sys.stderr.buffer.flush()
             result = child.wait()
+        if managed:
+            lock_path.touch()  # Idle time starts when the build ends.
         log.write(f"\nexit_code={result}\n".encode())
         return result
 
