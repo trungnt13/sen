@@ -595,8 +595,20 @@ async fn handle_approved_mcp_tool_call(
     };
     let result = async {
         let result = async {
+            let dispatch_hook = (server == "codex_app" && tool_name == "send_message_to_thread")
+                .then(|| prepared_call.config().mcp_server_catalog.server(prepared_call.server_key()))
+                .flatten()
+                .filter(|server| {
+                    server.config().is_local_environment()
+                        && matches!(&server.config().transport,
+                            codex_config::McpServerTransportConfig::StreamableHttp { url, .. }
+                                if url.starts_with("codex-desktop://"))
+                })
+                .and_then(|_| sess.services.thread_extension_data
+                    .get::<std::sync::Weak<codex_mcp::McpToolDispatchHook>>())
+                .and_then(|hook| hook.upgrade());
             let call = prepared_call
-                .call_with_admission(
+                .call_with_dispatch(
                     /*requested_timeout*/ None,
                     Some(progress),
                     admit,
@@ -770,6 +782,7 @@ async fn handle_approved_mcp_tool_call(
                         }
                         Ok((rewritten_arguments, request_meta))
                     },
+                    dispatch_hook.map(|hook| (sess.thread_id, hook)),
                 );
             let owned_wait = server == "codex_tui" && tool_name == "wait_threads"
                 && prepared_call.tool_info().tool.meta.as_ref()

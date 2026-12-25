@@ -738,6 +738,8 @@ Show all supported efforts, including Max/Ultra, in one list without “More rea
 
 ### Desktop agent-created worktrees
 
+After approval, app-server delivers `codex_app.send_message_to_thread` itself when the target is loaded on this host, or is saved here and the call omits `hostId`. For an explicit remote `hostId` and an unloaded target, try Desktop first and deliver locally only if the request definitely was not sent. Send `hostId: "local"` and unknown targets only to Desktop. Never deliver twice. When Desktop reconnects, update only the `codex_app` endpoint and headers of loaded chats.
+
 On the thread host, app-server handles recognized `codex_app.create_worktree` and `attach_worktree` dynamic tools. Create or attach durable managed worktrees. Do not change chat cwd, workspace roots, or skills. Return paths for explicit execution. Do not call the Desktop handler that changes workspace. Keep explicit navigation.
 
 Reject explicitly untrusted chat or source projects. Allow unset trust, like TUI. Require non-ephemeral chats, local execution, and durable attachments. Allow immediate completion with `allowAsync: true`. Recover partial registration without duplicate checkouts. Verify attachment rendering and next-turn skill retention in Desktop. Backend checks are not enough.

@@ -67,6 +67,7 @@ use codex_features::Features;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::openai_models::ModelAccessPrograms;
+use codex_protocol::turn_input::delegated_prompt;
 use codex_utils_absolute_path::canonicalize_existing_preserving_symlinks;
 use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -1301,19 +1302,6 @@ fn validate_prompt(prompt: &str, max_bytes: usize) -> Result<(), String> {
         return Err("prompt exceeded the maximum context budget".to_string());
     }
     Ok(())
-}
-
-fn delegated_prompt(source_thread_id: &str, prompt: &str) -> String {
-    let escape = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    format!(
-        "<codex_delegation>\n  <source_thread_id>{}</source_thread_id>\n  <input>{}</input>\n</codex_delegation>",
-        escape(source_thread_id),
-        escape(prompt)
-    )
 }
 
 fn parse_delegated_prompt(prompt: &str) -> Option<(String, String)> {

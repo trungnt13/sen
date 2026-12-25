@@ -124,7 +124,7 @@ mod session_expiry_transport;
 #[path = "stdio_handshake.rs"]
 mod stdio_handshake;
 #[path = "streamable_http_retry.rs"]
-mod streamable_http_retry;
+pub(super) mod streamable_http_retry;
 
 use self::session_expiry_transport::serve_http_transport;
 use self::session_expiry_transport::spawn_http_transport;
@@ -163,6 +163,22 @@ pub(crate) trait ByteStream:
 }
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> ByteStream for T {}
 
+/// A single negotiated HTTP peer. Superseding it affects subsequent operations,
+/// not an operation already handed to that peer.
+pub struct HttpPeer {
+    pub client: Arc<dyn HttpClient>,
+    pub headers: HashMap<String, String>,
+    pub superseded: CancellationToken,
+}
+
+type HttpPeerFactory = Arc<dyn Fn() -> Result<HttpPeer> + Send + Sync>;
+
+#[derive(Clone)]
+enum HttpClientSource {
+    Fixed(Arc<dyn HttpClient>),
+    Replaceable(HttpPeerFactory),
+}
+
 enum PendingTransport {
     ByteStream {
         transport: Box<dyn ByteStream>,
@@ -171,6 +187,7 @@ enum PendingTransport {
         transport: Box<StdioServerTransport>,
     },
     StreamableHttp {
+        superseded: Option<CancellationToken>,
         transport: StreamableHttpClientTransport<StreamableHttpClientAdapter>,
         handshake_rejection: Option<Arc<std::sync::OnceLock<String>>>,
         handshake_cleanup: Option<RecoveryHandshakeGuard>,
@@ -199,6 +216,7 @@ struct ReadySession {
     service: Arc<RunningService<RoleClient, ElicitationClientService>>,
     oauth: Option<OAuthRuntime>,
     session_expired: CancellationToken,
+    superseded: Option<CancellationToken>,
 }
 
 impl ReadySession {
@@ -242,7 +260,7 @@ enum TransportRecipe {
         keyring_backend_kind: AuthKeyringBackendKind,
         pinned_credential_store: Arc<OnceLock<ResolvedOAuthCredentialStore>>,
         originator: AuthStorageOriginator,
-        http_client: Arc<dyn HttpClient>,
+        http_client: HttpClientSource,
         auth_provider: Option<Arc<dyn AuthProviderResolver>>,
         redirect_mode: StreamableHttpRedirectMode,
         oauth_refresh_mode: McpOAuthRefreshMode,
@@ -847,13 +865,52 @@ impl RmcpClient {
             keyring_backend_kind,
             pinned_credential_store: Arc::new(OnceLock::new()),
             originator: AuthStorageOriginator::current(),
-            http_client,
+            http_client: HttpClientSource::Fixed(http_client),
             auth_provider,
             redirect_mode,
             oauth_refresh_mode,
             request_hook,
             handshake: Arc::default(),
         };
+        Self::new_http(transport_recipe, protocol_mode, apps_prefetch).await
+    }
+
+    /// Connects to a replaceable authenticated local HTTP peer. Each new
+    /// handshake snapshots its destination and headers together.
+    pub async fn new_replaceable_http_client(
+        server_name: &str,
+        url: &str,
+        peer_factory: HttpPeerFactory,
+        protocol_mode: McpProtocolMode,
+        store_mode: OAuthCredentialsStoreMode,
+        keyring_backend_kind: AuthKeyringBackendKind,
+    ) -> Result<Self> {
+        let transport_recipe = TransportRecipe::StreamableHttp {
+            server_name: server_name.to_string(),
+            url: url.to_string(),
+            bearer_token: None,
+            http_headers: None,
+            env_http_headers: None,
+            oauth_config: None,
+            store_mode,
+            keyring_backend_kind,
+            pinned_credential_store: Arc::new(OnceLock::new()),
+            originator: AuthStorageOriginator::current(),
+            http_client: HttpClientSource::Replaceable(peer_factory),
+            auth_provider: None,
+            redirect_mode: StreamableHttpRedirectMode::Disabled,
+            oauth_refresh_mode: McpOAuthRefreshMode::default(),
+            request_hook: None,
+            handshake: Arc::default(),
+        };
+        Self::new_http(transport_recipe, protocol_mode, std::sync::Weak::new()).await
+    }
+
+    async fn new_http(
+        transport_recipe: TransportRecipe,
+        protocol_mode: McpProtocolMode,
+        apps_prefetch: std::sync::Weak<crate::AppsPrefetch>,
+    ) -> Result<Self> {
         let transport = Box::pin(Self::create_pending_transport_inner(
             &transport_recipe,
             InitializeMode::Normal,
@@ -1384,18 +1441,20 @@ impl RmcpClient {
             ToolCallTimeout::PerRequest { initial, follow_up } => (Some(initial), Some(follow_up)),
         };
         let shutdown = &self.task_shutdown;
-        let result = match self
-            .run_service_operation_with_pause_state(
-                "tools/call",
-                initial_timeout,
-                pause_state.clone(),
-                move |session| {
-                    let service = Arc::clone(&session.service);
-                    let oauth = session.oauth.clone();
-                    let rmcp_params = rmcp_params.clone();
-                    let send_elicitation = send_elicitation.clone();
-                    let pause_state = pause_state.clone();
-                    async move {
+        let result =
+            match self
+                .run_service_operation_with_pause_state(
+                    "tools/call",
+                    initial_timeout,
+                    pause_state.clone(),
+                    move |session| {
+                        let service = Arc::clone(&session.service);
+                        let oauth = session.oauth.clone();
+                        let replaceable_peer = session.superseded.is_some();
+                        let rmcp_params = rmcp_params.clone();
+                        let send_elicitation = send_elicitation.clone();
+                        let pause_state = pause_state.clone();
+                        async move {
                         // Resolve from this service, not a cached startup capability or another
                         // service observed before recovery. Local policy failures never send a call.
                         let meta = (|| {
@@ -1430,6 +1489,9 @@ impl RmcpClient {
                             )));
                         }
                         let mut request = rmcp::model::CallToolRequest::new(rmcp_params);
+                        if replaceable_peer {
+                            request.extensions.insert(crate::request_input::ReplaceablePeer);
+                        }
                         // Each task RPC gets its own hook edits on top of the caller's
                         // original metadata. Only tools/call retries reuse these edits.
                         let task_meta = if modern_session { meta.clone() } else { None };
@@ -1497,22 +1559,33 @@ impl RmcpClient {
                             .map(Ok)
                     }
                     .boxed()
-                },
-            )
-            .await
-        {
-            Ok(Ok(result)) => {
-                let result = match result {
-                    ToolResponse::Complete(result) => Ok(result),
-                    ToolResponse::Pending(task) => {
-                        task.finish(follow_up_timeout, shutdown, on_progress).await
-                    }
-                };
-                self.persist_oauth_tokens().await;
-                result
-            }
-            Ok(Err(error)) | Err(error) => Err(error),
-        };
+                    },
+                )
+                .await
+            {
+                Ok(Ok(result)) => {
+                    let result = match result {
+                        ToolResponse::Complete(result) => Ok(result),
+                        ToolResponse::Pending(task) => {
+                            task.finish(follow_up_timeout, shutdown, on_progress).await
+                        }
+                    };
+                    self.persist_oauth_tokens().await;
+                    result
+                }
+                Err(error)
+                    if matches!(
+                        &self.transport_recipe,
+                        TransportRecipe::StreamableHttp {
+                            http_client: HttpClientSource::Replaceable(_),
+                            ..
+                        }
+                    ) && crate::service_error::initial_http_request_not_sent(&error) =>
+                {
+                    return Err(crate::service_error::ToolRequestNotSent.into());
+                }
+                Ok(Err(error)) | Err(error) => Err(error),
+            };
         match result {
             Ok(result) => Ok(result),
             Err(error) => {
@@ -1812,6 +1885,15 @@ impl RmcpClient {
                 request_hook,
                 handshake,
             } => {
+                let (http_client, http_headers, superseded) = match http_client {
+                    HttpClientSource::Replaceable(factory) => {
+                        let peer = factory()?;
+                        (peer.client, Some(peer.headers), Some(peer.superseded))
+                    }
+                    HttpClientSource::Fixed(client) => {
+                        (Arc::clone(client), http_headers.clone(), None)
+                    }
+                };
                 let has_configured_headers = matches!(
                     bearer_token,
                     Some(StreamableHttpBearerToken::ProvidedByHttpClient)
@@ -1822,7 +1904,7 @@ impl RmcpClient {
                         .as_ref()
                         .is_some_and(|headers| !headers.is_empty());
                 let default_headers =
-                    build_default_headers(http_headers.clone(), env_http_headers.clone())?;
+                    build_default_headers(http_headers, env_http_headers.clone())?;
                 let auth_provider =
                     if bearer_token.is_some() || default_headers.contains_key(AUTHORIZATION) {
                         None
@@ -1903,7 +1985,7 @@ impl RmcpClient {
                         initial_tokens.clone(),
                         credential_store,
                         default_headers.clone(),
-                        Arc::clone(http_client),
+                        Arc::clone(&http_client),
                         has_configured_headers,
                         *redirect_mode,
                         *oauth_refresh_mode,
@@ -1933,7 +2015,7 @@ impl RmcpClient {
                                 StreamableHttpClientTransportConfig::with_uri(url.clone())
                                     .auth_header(access_token);
                             let mut adapter = StreamableHttpClientAdapter::new(
-                                Arc::clone(http_client),
+                                Arc::clone(&http_client),
                                 default_headers,
                                 /*auth_provider*/ None,
                                 has_configured_headers,
@@ -1947,6 +2029,7 @@ impl RmcpClient {
                             let transport =
                                 spawn_http_transport(adapter, http_config, initialize_cancellation);
                             Ok(PendingTransport::StreamableHttp {
+                                superseded,
                                 handshake_rejection,
                                 transport,
                                 handshake_cleanup,
@@ -1957,12 +2040,15 @@ impl RmcpClient {
                 } else {
                     let mut http_config =
                         StreamableHttpClientTransportConfig::with_uri(url.clone());
+                    if superseded.is_some() {
+                        http_config.reinit_on_expired_session = false;
+                    }
                     if let Some(StreamableHttpBearerToken::Resolved(bearer_token)) = bearer_token {
                         http_config = http_config.auth_header(bearer_token.clone());
                     }
 
                     let mut adapter = StreamableHttpClientAdapter::new(
-                        Arc::clone(http_client),
+                        Arc::clone(&http_client),
                         default_headers,
                         auth_provider,
                         has_configured_headers,
@@ -1976,6 +2062,7 @@ impl RmcpClient {
                     let transport =
                         spawn_http_transport(adapter, http_config, initialize_cancellation);
                     Ok(PendingTransport::StreamableHttp {
+                        superseded,
                         handshake_rejection,
                         transport,
                         handshake_cleanup,
@@ -2018,6 +2105,10 @@ impl RmcpClient {
                 )
                 .boxed()
         };
+        let superseded = match &pending_transport {
+            PendingTransport::StreamableHttp { superseded, .. } => superseded.clone(),
+            _ => None,
+        };
         let mut discovery = None;
         let (transport, oauth_runtime, handshake_cleanup, rejection) = match pending_transport {
             PendingTransport::ByteStream { transport } => (
@@ -2049,6 +2140,7 @@ impl RmcpClient {
                 transport,
                 handshake_cleanup,
                 handshake_rejection,
+                superseded: _,
             } => (
                 serve_http_transport(
                     client_service(),
@@ -2209,6 +2301,7 @@ impl RmcpClient {
             service: Arc::new(service),
             oauth: oauth_runtime,
             session_expired,
+            superseded,
         }))
     }
 
@@ -2262,7 +2355,11 @@ impl RmcpClient {
         E: Into<ClientOperationError>,
     {
         let mut session = self.current_session().await?;
-        let reply_expired = session.is_expired();
+        let reply_expired = session.is_expired()
+            || session
+                .superseded
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled);
         let operation_timeout = if reply_expired {
             let deadline = timeout.map(|duration| Instant::now() + duration);
             let _remaining = remaining_operation_timeout(label, timeout, deadline)?;
@@ -2312,7 +2409,36 @@ impl RmcpClient {
         .await
         {
             Ok(result) => Ok(result),
+            Err(ClientOperationError::Service(rmcp::service::ServiceError::TransportSend(
+                error,
+            ))) if session
+                .superseded
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+                && error
+                    .error
+                    .downcast_ref()
+                    .is_some_and(crate::service_error::http_request_not_sent) =>
+            {
+                // Refused/missing Unix sockets and superseded peers cannot have
+                // received the POST. Reinitialize once, then attempt the request.
+                let recovered = self.reinitialize_after_session_expiry(&session).await?;
+                Self::run_service_operation_with_transient_retries(
+                    label,
+                    operation_timeout,
+                    pause_state,
+                    &|| operation(&recovered),
+                )
+                .await
+                .map_err(Into::into)
+            }
             Err(error) if Self::is_session_expired_404(&error) => {
+                if session.superseded.is_some() {
+                    // A Desktop request may already have reached the application.
+                    // Expiry only allows the next operation to establish a fresh session.
+                    session.expire();
+                    return Err(anyhow!("Desktop connection was lost or replaced"));
+                }
                 if reply_expired {
                     session.expire();
                     return Err(error.into());

@@ -326,6 +326,20 @@ pub struct TurnStartOptions {
     pub inherited_client_metadata: HashMap<String, String>,
 }
 
+/// Builds the retained Desktop delegation envelope with escaped XML text nodes.
+pub fn delegated_prompt(source_thread_id: &str, prompt: &str) -> String {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    format!(
+        "<codex_delegation>\n  <source_thread_id>{}</source_thread_id>\n  <input>{}</input>\n</codex_delegation>",
+        escape(source_thread_id),
+        escape(prompt)
+    )
+}
+
 /// What Core did with input submitted through `start_or_steer_turn`.
 ///
 /// Started and Steered only mean Core accepted the input for turn processing. They

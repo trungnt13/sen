@@ -288,7 +288,7 @@ impl McpServerView {
                     retries == 0 || at.elapsed() >= crate::rmcp_client::reconnect_backoff(retries)
                 }
                 #[cfg(unix)]
-                StartupRetry::DesktopSocket(path) => path.exists(),
+                StartupRetry::DesktopSocket(link) => link.socket_exists().unwrap_or(false),
             }
     }
 

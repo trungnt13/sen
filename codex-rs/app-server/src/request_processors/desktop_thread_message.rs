@@ -1,0 +1,274 @@
+//! Delivers an approved Desktop MCP message to an unambiguous local saved thread.
+
+use super::thread_input::ensure_direct_input_allowed;
+use super::thread_processor::ThreadRequestProcessor;
+use super::thread_processor::ThreadResumeTarget;
+use super::thread_processor::thread_resume_account;
+use crate::config_manager::ModelSelection;
+use anyhow::Context;
+use anyhow::Result;
+use codex_app_server_protocol::ThreadResumeParams;
+use codex_mcp::McpDispatchPhase;
+use codex_mcp::McpToolDispatchAdmission;
+use codex_protocol::ThreadId;
+use codex_protocol::items::FunctionCallOutputKind;
+use codex_protocol::mcp::CallToolResult;
+use codex_protocol::models::FunctionCallOutputBody;
+use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::turn_input::AnnotatedResponseItem;
+use codex_protocol::turn_input::ResponseItemAnnotations;
+use codex_protocol::turn_input::TurnInput;
+use codex_protocol::turn_input::TurnInputRequest;
+use codex_protocol::turn_input::TurnInputSubmission;
+use codex_protocol::turn_input::delegated_prompt;
+use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
+use codex_thread_store::ReadThreadParams;
+use serde::Deserialize;
+use serde_json::Value;
+use serde_json::json;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SendArguments {
+    host_id: Option<String>,
+    thread_id: String,
+    prompt: String,
+    model: Option<String>,
+    thinking: Option<ReasoningEffort>,
+}
+
+pub(crate) fn install(processor: &ThreadRequestProcessor) -> Arc<codex_mcp::McpToolDispatchHook> {
+    let owner = processor.clone();
+    let hook: Arc<codex_mcp::McpToolDispatchHook> =
+        Arc::new(move |source, args, phase, admission| {
+            let owner = owner.clone();
+            Box::pin(async move { deliver(&owner, source, args, phase, admission).await })
+        });
+    let _ = processor
+        .thread_state_manager
+        .mcp_tool_dispatch
+        .set(Arc::downgrade(&hook));
+    hook
+}
+
+#[tracing::instrument(skip_all)]
+async fn deliver(
+    processor: &ThreadRequestProcessor,
+    source_id: ThreadId,
+    arguments: Value,
+    phase: McpDispatchPhase,
+    admission: McpToolDispatchAdmission<'_>,
+) -> Result<Option<CallToolResult>> {
+    let Ok(args) = serde_json::from_value::<SendArguments>(arguments) else {
+        return Ok(None);
+    };
+    let Ok(target_id) = ThreadId::from_string(&args.thread_id) else {
+        return Ok(None);
+    };
+    // "local" means the Desktop machine, not this SSH server. Other aliases
+    // are opaque here: a loaded UUID is authoritative, but a cold copy can have
+    // been moved. Give Desktop first refusal for explicitly routed cold chats.
+    if args.host_id.as_deref() == Some("local") {
+        return Ok(None);
+    }
+    let is_loaded = processor.thread_manager.get_thread(target_id).await.is_ok();
+    if !is_loaded && args.host_id.is_some() && phase == McpDispatchPhase::BeforeRemote {
+        return Ok(None);
+    }
+
+    let target = match processor
+        .thread_store
+        .read_thread(ReadThreadParams {
+            thread_id: target_id,
+            include_archived: true,
+            include_history: false,
+        })
+        .await
+    {
+        Ok(target) => target,
+        Err(error) if error.is_missing_for_read(target_id) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let ineligible = |reason: &str| match phase {
+        McpDispatchPhase::BeforeRemote => Ok(None),
+        McpDispatchPhase::RemoteNotSent => anyhow::bail!(
+            "Desktop connection was lost or replaced; local delegation is not available: {reason}"
+        ),
+    };
+    if target_id == source_id {
+        return ineligible("cannot delegate to the calling thread");
+    }
+    if target.rollout_path.is_none() || target.archived_at.is_some() {
+        return ineligible("the target must be an unarchived saved local thread");
+    }
+    if matches!(
+        target.source,
+        codex_protocol::protocol::SessionSource::SubAgent(
+            codex_protocol::protocol::SubAgentSource::ThreadSpawn { .. }
+        )
+    ) && !is_loaded
+    {
+        return ineligible("a cold subagent must be resumed through its parent");
+    }
+    let source = processor.thread_manager.get_thread(source_id).await?;
+    if source.configured_snapshot().await.ephemeral
+        || source.session_isolation() != codex_extension_api::SessionIsolation::Inherit
+    {
+        return ineligible("the calling thread is ephemeral or isolated");
+    }
+    if target.creator_account_id.is_some() || target.creator_user_id.is_some() {
+        let source = source
+            .read_thread(
+                /*include_archived*/ false, /*include_history*/ false,
+            )
+            .await?;
+        if target.creator_account_id != source.creator_account_id
+            || target.creator_user_id != source.creator_user_id
+        {
+            return ineligible("the target belongs to another account or workspace");
+        }
+    }
+    if let Err(error) = thread_resume_account::check_owner(
+        &processor.config.features,
+        &processor.auth_manager,
+        &target,
+    ) {
+        return ineligible(&error.message);
+    }
+    let prompt = delegated_prompt(&source_id.to_string(), &args.prompt);
+    if args.prompt.trim().is_empty() || prompt.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
+        return ineligible("the delegated prompt is empty or exceeds the turn input limit");
+    }
+    if args
+        .model
+        .as_deref()
+        .is_some_and(|model| model.trim().is_empty())
+    {
+        return ineligible("the model must not be empty");
+    }
+
+    if !is_loaded {
+        let owner = processor.clone();
+        let thread_id = args.thread_id.clone();
+        // Once Core registers the thread, app-server must finish attaching its
+        // listener even if the calling turn cancels or times out. This task only
+        // loads the target; submission still needs current admission below.
+        processor
+            .background_tasks
+            .spawn(async move {
+                owner
+                    .thread_resume(
+                        ThreadResumeTarget::DaemonRecovery(None),
+                        ThreadResumeParams {
+                            thread_id,
+                            exclude_turns: true,
+                            ..Default::default()
+                        },
+                        /*app_server_client_name*/ None,
+                        /*app_server_client_version*/ None,
+                        Default::default(),
+                    )
+                    .await
+            })
+            .await
+            .context("Local delegation could not resume the target thread")?
+            .map_err(|error| anyhow::anyhow!(error.message))?;
+    }
+    // Archive and delete both take the exclusive list permit. Recheck after a
+    // cold load, which needs its own permit and can race either operation.
+    let mut permit = processor
+        .thread_list_state_permit
+        .acquire_resume(/*shared*/ true)
+        .await
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    permit.finish_probe();
+    if processor
+        .pending_thread_unloads
+        .lock()
+        .await
+        .contains_key(&target_id)
+    {
+        return ineligible("the target thread is closing");
+    }
+    let thread = processor
+        .thread_manager
+        .get_thread(target_id)
+        .await
+        .context("The target is unavailable or must be resumed through its parent")?;
+    if thread.configured_snapshot().await.ephemeral
+        || thread.session_isolation() != codex_extension_api::SessionIsolation::Inherit
+    {
+        return ineligible("the target is ephemeral or isolated");
+    }
+    if thread
+        .read_thread(
+            /*include_archived*/ true, /*include_history*/ false,
+        )
+        .await?
+        .archived_at
+        .is_some()
+    {
+        return ineligible("the target is archived");
+    }
+    if let Err(error) = ensure_direct_input_allowed(&thread).await {
+        return ineligible(&error.message);
+    }
+    processor
+        .config_manager
+        .check_thread_model_provider_for_selection(
+            &thread,
+            ModelSelection::CurrentWindow(args.model.as_deref()),
+        )
+        .await?;
+    let input = TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
+        item: ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: None,
+            name: Some("send_message_to_thread".to_owned()),
+            namespace: Some("codex_app".to_owned()),
+            output: FunctionCallOutputPayload {
+                body: FunctionCallOutputBody::Text(prompt),
+                success: None,
+            },
+            internal_chat_message_metadata_passthrough: None,
+        },
+        annotations: ResponseItemAnnotations {
+            retain: true,
+            kind: Some(FunctionCallOutputKind::Delegation),
+        },
+    });
+    admission.begin_delivery()?;
+    let outcome = thread
+        .start_or_steer_turn(TurnInputRequest::new(input).with_thread_settings(
+            ThreadSettingsOverrides {
+                model: args.model,
+                effort: args.thinking.map(Some),
+                ..Default::default()
+            },
+        ))
+        .await?;
+    match outcome {
+        TurnInputSubmission::Started { turn_id, .. }
+        | TurnInputSubmission::Steered { turn_id, .. } => Ok(Some(CallToolResult {
+            content: vec![
+                json!({"type": "text", "text": json!({"threadId": args.thread_id, "turnId": turn_id}).to_string()}),
+            ],
+            structured_content: None,
+            is_error: Some(false),
+            meta: None,
+        })),
+        TurnInputSubmission::NotSubmitted {
+            reason: codex_core::NotSubmittedReason::ServerDraining,
+        } => anyhow::bail!("The server is draining and did not accept the delegation"),
+        TurnInputSubmission::NotSubmitted { reason } => ineligible(&format!(
+            "the target did not accept the delegation: {reason:?}"
+        )),
+        TurnInputSubmission::Accepted => {
+            anyhow::bail!("The target accepted delegation without a start or steer confirmation")
+        }
+    }
+}

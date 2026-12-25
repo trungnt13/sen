@@ -64,6 +64,7 @@ const HTTP_HEADER_ENV_DENYLIST: &[&str] = &[
 pub struct RouteAwareHttpClient {
     follow_redirects: RouteAwareClientPool,
     stop_redirects: RouteAwareClientPool,
+    unix_socket: bool,
 }
 
 /// Streaming response state held between the initial HTTP response and
@@ -77,6 +78,36 @@ pub(crate) struct PendingRouteAwareHttpBodyStream {
 /// by the exec-server route and the local [`HttpClient`] backend.
 pub(crate) struct RouteAwareHttpRequestRunner {
     client: RouteAwareClientPool,
+    unix_socket: bool,
+}
+
+pub(crate) enum HttpRunError {
+    Rpc(JSONRPCErrorError),
+    UnixConnect(String),
+}
+
+impl From<JSONRPCErrorError> for HttpRunError {
+    fn from(error: JSONRPCErrorError) -> Self {
+        Self::Rpc(error)
+    }
+}
+
+impl From<HttpRunError> for JSONRPCErrorError {
+    fn from(error: HttpRunError) -> Self {
+        match error {
+            HttpRunError::Rpc(error) => error,
+            HttpRunError::UnixConnect(message) => internal_error(message),
+        }
+    }
+}
+
+impl From<HttpRunError> for ExecServerError {
+    fn from(error: HttpRunError) -> Self {
+        match error {
+            HttpRunError::Rpc(error) => Self::HttpRequest(error.message),
+            HttpRunError::UnixConnect(message) => Self::RequestNotSent(message),
+        }
+    }
 }
 
 impl RouteAwareHttpClient {
@@ -87,11 +118,13 @@ impl RouteAwareHttpClient {
         Self {
             follow_redirects: pool.clone(),
             stop_redirects: pool,
+            unix_socket: true,
         }
     }
 
     pub fn new(http_client_factory: HttpClientFactory) -> Self {
         Self {
+            unix_socket: false,
             follow_redirects: RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
                 http_client_factory.clone(),
                 // Delegated HTTP targets arbitrary endpoints; route class only labels diagnostics.
@@ -120,7 +153,10 @@ impl RouteAwareHttpClient {
             HttpRedirectPolicy::Follow => self.follow_redirects.clone(),
             HttpRedirectPolicy::Stop => self.stop_redirects.clone(),
         };
-        RouteAwareHttpRequestRunner { client }
+        RouteAwareHttpRequestRunner {
+            client,
+            unix_socket: self.unix_socket,
+        }
     }
 }
 
@@ -136,8 +172,7 @@ impl HttpClient for RouteAwareHttpClient {
                     stream_response: false,
                     ..params
                 })
-                .await
-                .map_err(|error| ExecServerError::HttpRequest(error.message))?;
+                .await?;
             Ok(response)
         }
         .boxed()
@@ -154,8 +189,7 @@ impl HttpClient for RouteAwareHttpClient {
                     stream_response: true,
                     ..params
                 })
-                .await
-                .map_err(|error| ExecServerError::HttpRequest(error.message))?;
+                .await?;
             let pending_stream = pending_stream.ok_or_else(|| {
                 ExecServerError::Protocol(
                     "http request stream did not return a response body stream".to_string(),
@@ -174,8 +208,7 @@ impl RouteAwareHttpRequestRunner {
     pub(crate) async fn run(
         &self,
         params: HttpRequestParams,
-    ) -> Result<(HttpRequestResponse, Option<PendingRouteAwareHttpBodyStream>), JSONRPCErrorError>
-    {
+    ) -> Result<(HttpRequestResponse, Option<PendingRouteAwareHttpBodyStream>), HttpRunError> {
         let method = Method::from_bytes(params.method.as_bytes())
             .map_err(|error| invalid_params(format!("http/request method is invalid: {error}")))?;
         let url = Url::parse(&params.url)
@@ -185,7 +218,8 @@ impl RouteAwareHttpRequestRunner {
             scheme => {
                 return Err(invalid_params(format!(
                     "http/request only supports http and https URLs, got {scheme}"
-                )));
+                ))
+                .into());
             }
         }
 
@@ -213,11 +247,26 @@ impl RouteAwareHttpRequestRunner {
             Ok(response) => response,
             Err(error) => {
                 request_span.record("error.type", "request");
-                let error_message = error.to_string();
+                let connect_failed = self.unix_socket
+                    && error.is_connect()
+                    && !error.is_timeout()
+                    && std::iter::successors(std::error::Error::source(&error), |cause| {
+                        cause.source()
+                    })
+                    .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+                    .any(|cause| {
+                        matches!(
+                            cause.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        )
+                    });
+                let message = format!("http/request failed: {error}");
                 log_send_error(&method, error);
-                return Err(internal_error(format!(
-                    "http/request failed: {error_message}"
-                )));
+                return Err(if connect_failed {
+                    HttpRunError::UnixConnect(message)
+                } else {
+                    internal_error(message).into()
+                });
             }
         };
         let status = response.status().as_u16();

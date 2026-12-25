@@ -39,6 +39,10 @@ use crate::tool_task::TaskOptions;
 
 static NEXT_INPUT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Local request metadata for calls that may be retried on a replacement peer.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplaceablePeer;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequiredInput {
@@ -73,6 +77,7 @@ pub(crate) async fn request(
     cancellation: RequestCancellation,
     tasks: Option<TaskOptions>,
 ) -> Result<(ServerResult, Option<TaskCancellation>), ServiceError> {
+    let replaceable_peer = request.extensions().get::<ReplaceablePeer>().is_some();
     let mut state_only_rounds = 0;
     let mut submitted_verification_proof = false;
     // Even a private peer can return a task ID after the caller's last poll.
@@ -97,22 +102,28 @@ pub(crate) async fn request(
             None => send.await,
         };
         let (result, guard) = response.map_err(|error| {
-            if submitted_verification_proof
-                && let ServiceError::TransportSend(transport) = &error
-                && !matches!(
-                    transport
-                        .error
-                        .downcast_ref::<StreamableHttpError<StreamableHttpClientAdapterError>>(),
-                    Some(StreamableHttpError::AuthRequired(_))
-                )
-            {
-                // Session recovery must not replay the original operation after a
-                // continuation (which may already have consumed a signed proof).
-                // Auth challenges already return without replaying the operation.
-                invalid("MCP continuation failed; the operation was not restarted")
-            } else {
-                error
+            if let ServiceError::TransportSend(transport) = &error {
+                let http_error = transport
+                    .error
+                    .downcast_ref::<StreamableHttpError<StreamableHttpClientAdapterError>>();
+                if replaceable_peer
+                    && round > 0
+                    && http_error.is_some_and(crate::service_error::http_request_not_sent)
+                {
+                    // The peer answered the initial operation. Failure to send a
+                    // continuation must never be reported as an unsent operation.
+                    return invalid(
+                        "Desktop connection was lost or replaced; the operation was not restarted",
+                    );
+                }
+                if submitted_verification_proof
+                    && !matches!(http_error, Some(StreamableHttpError::AuthRequired(_)))
+                {
+                    // A continuation may already have consumed a signed proof.
+                    return invalid("MCP continuation failed; the operation was not restarted");
+                }
             }
+            error
         })?;
         let input = match result {
             ServerResult::InputRequiredResult(result) => {

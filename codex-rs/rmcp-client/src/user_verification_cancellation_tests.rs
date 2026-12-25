@@ -727,6 +727,7 @@ async fn blocked_oauth_persistence_does_not_retain_the_installed_service() -> an
         service: Arc::clone(&previous.service),
         oauth: Some(oauth),
         session_expired: previous.session_expired.clone(),
+        superseded: None,
     });
     drop(previous);
     let Some(OAuthRuntime::Legacy(persistor)) = client.install_ready_session(replacement).await?

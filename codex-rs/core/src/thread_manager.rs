@@ -3158,15 +3158,27 @@ impl ThreadManagerState {
         }
         let session_source = session_source.unwrap_or_else(|| self.session_source.clone());
         if let Some(parent_id) = parent_thread_id
-            && thread_extension_init
+            && let Some(parent) = self.threads.read().await.get(&parent_id)
+        {
+            let parent_data = parent.thread_extension_data();
+            if thread_extension_init
                 .get::<crate::UsageAttributionPolicy>()
                 .is_none()
-            && let Some(parent) = self.threads.read().await.get(&parent_id)
-            && let Some(policy) = parent
-                .thread_extension_data()
-                .get::<crate::UsageAttributionPolicy>()
-        {
-            thread_extension_init.insert(*policy);
+                && let Some(policy) = parent_data.get::<crate::UsageAttributionPolicy>()
+            {
+                thread_extension_init.insert(*policy);
+            }
+            #[cfg(unix)]
+            if matches!(
+                session_source,
+                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+            ) && thread_extension_init
+                .get::<codex_mcp::DesktopMcpLink>()
+                .is_none()
+                && let Some(link) = parent_data.get::<codex_mcp::DesktopMcpLink>()
+            {
+                thread_extension_init.insert(link.fork());
+            }
         }
         if thread_extension_init.get::<InheritedSessionId>().is_some()
             && (session_source.is_non_root_agent()

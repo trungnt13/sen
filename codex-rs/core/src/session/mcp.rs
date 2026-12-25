@@ -226,7 +226,7 @@ impl Session {
             .local_environment_cwd()
             .map(|cwd| cwd.to_path_buf())
             .unwrap_or_else(|| host_fallback_cwd.to_path_buf());
-        McpRuntimeContext::new(
+        let context = McpRuntimeContext::new(
             self.services.turn_environments.environment_manager(),
             local_process_cwd,
         )
@@ -234,7 +234,15 @@ impl Session {
         .with_selected_environments(
             environments.all_selections().into(),
             environments.mcp_executors(),
-        )
+        );
+        #[cfg(unix)]
+        let context = context.with_desktop_link(
+            self.services
+                .thread_extension_data
+                .get::<codex_mcp::DesktopMcpLink>()
+                .map(|link| (*link).clone()),
+        );
+        context
     }
 
     pub(crate) async fn runtime_mcp_servers(

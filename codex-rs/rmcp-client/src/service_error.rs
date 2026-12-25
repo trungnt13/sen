@@ -45,6 +45,51 @@ impl ClientOperationError {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Desktop connection was lost or replaced")]
+pub(crate) struct ToolRequestNotSent;
+
+/// Whether the initial MCP tool request definitely did not reach the peer.
+/// An error while waiting for an accepted task never gets this marker.
+pub fn is_tool_request_not_sent(error: &Error) -> bool {
+    error.is::<ToolRequestNotSent>()
+}
+
+pub(crate) fn initial_http_request_not_sent(error: &Error) -> bool {
+    if let Some(ClientOperationError::Service(ServiceError::TransportSend(error))) =
+        error.downcast_ref()
+    {
+        return error
+            .error
+            .downcast_ref()
+            .is_some_and(http_request_not_sent);
+    }
+    is_initialize_request_not_sent(error)
+}
+
+/// Whether the local HTTP peer was unavailable before initialization could be sent.
+pub fn is_initialize_request_not_sent(error: &Error) -> bool {
+    error
+        .chain()
+        .find_map(|source| source.downcast_ref::<rmcp::service::ClientInitializeError>())
+        .and_then(crate::rmcp_client::streamable_http_retry::handshake_http_error)
+        .is_some_and(|(_, error)| http_request_not_sent(error))
+}
+
+pub(crate) fn http_request_not_sent(
+    error: &StreamableHttpError<StreamableHttpClientAdapterError>,
+) -> bool {
+    matches!(
+        error,
+        StreamableHttpError::Client(
+            StreamableHttpClientAdapterError::HttpRequest(ExecServerError::RequestNotSent(_))
+                | StreamableHttpClientAdapterError::HandshakeHttpRequest(
+                    ExecServerError::RequestNotSent(_)
+                )
+        )
+    )
+}
+
 /// Returns the server's structured protocol error, including its original data.
 pub fn mcp_error(error: &Error) -> Option<&ErrorData> {
     match error.downcast_ref::<ClientOperationError>()? {

@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use anyhow::Context;
 use anyhow::Result;
 use codex_config::AppToolApproval;
 use codex_config::McpServerAuth;
@@ -26,6 +27,7 @@ use rmcp::model::ReadResourceResult;
 use rmcp::model::Resource;
 use rmcp::model::ResourceTemplate;
 use serde_json::Value as JsonValue;
+use tokio::time::Instant;
 
 use crate::McpConfig;
 use crate::McpServerKey;
@@ -211,6 +213,47 @@ impl fmt::Debug for McpBinding {
             .field("tools", &self.catalog.tools)
             .field("server_count", &self.sources.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// Whether the host gets first refusal or a confirmed unsent call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum McpDispatchPhase {
+    BeforeRemote,
+    RemoteNotSent,
+}
+
+/// A host-local dispatcher for approved model tool calls. Return `None` only
+/// before attempting a local delivery to leave the MCP request unchanged.
+pub type McpToolDispatchHook = dyn for<'a> Fn(
+        codex_protocol::ThreadId,
+        JsonValue,
+        McpDispatchPhase,
+        McpToolDispatchAdmission<'a>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<CallToolResult>>>
+    + Send
+    + Sync;
+
+/// Rechecks the original call's admission just before submitting a local side effect.
+pub struct McpToolDispatchAdmission<'a> {
+    admit: &'a (dyn Fn() -> Result<()> + Send + Sync),
+    delivery_started: &'a AtomicBool,
+    budget: Option<(Instant, Duration)>,
+}
+
+impl McpToolDispatchAdmission<'_> {
+    pub fn begin_delivery(&self) -> Result<()> {
+        (self.admit)()?;
+        if let Some((deadline, timeout)) = self.budget
+            && Instant::now() >= deadline
+        {
+            return Err(codex_rmcp_client::request_timeout_error(
+                "tools/call",
+                timeout,
+            ));
+        }
+        self.delivery_started.store(true, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -503,6 +546,30 @@ impl PreparedMcpCall {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(Option<JsonValue>, Option<JsonValue>)>>,
     {
+        self.call_with_dispatch(
+            requested_timeout,
+            on_progress,
+            admit,
+            prepare,
+            /*dispatch*/ None,
+        )
+        .await
+    }
+
+    /// Optionally dispatches in-process under the same catalog and admission
+    /// checks as the remote request.
+    pub async fn call_with_dispatch<'a, F, Fut>(
+        &self,
+        requested_timeout: Option<Duration>,
+        on_progress: Option<&'a TaskProgress<'a>>,
+        admit: impl Fn() -> Result<()> + Send + Sync,
+        prepare: F,
+        dispatch: Option<(codex_protocol::ThreadId, Arc<McpToolDispatchHook>)>,
+    ) -> Result<CallToolResult>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(Option<JsonValue>, Option<JsonValue>)>>,
+    {
         let effective_timeout = match (self.client.tool_timeout, requested_timeout) {
             (Some(server_timeout), Some(requested_timeout)) => {
                 Some(server_timeout.min(requested_timeout))
@@ -511,13 +578,59 @@ impl PreparedMcpCall {
         };
         let server_name = self.server_name();
         let tool_name = self.tool_info().tool.name.to_string();
+        // Local preparation and submission have wall-clock limits. Remote
+        // calls keep RMCP's own deadline, which pauses during user elicitation.
+        let dispatch_local =
+            async |thread_id, arguments, phase, hook: &Arc<McpToolDispatchHook>| {
+                admit()?;
+                let delivery_started = AtomicBool::new(false);
+                let budget = effective_timeout.map(|timeout| (Instant::now() + timeout, timeout));
+                let operation = hook(
+                    thread_id,
+                    arguments,
+                    phase,
+                    McpToolDispatchAdmission {
+                        admit: &admit,
+                        delivery_started: &delivery_started,
+                        budget,
+                    },
+                );
+                let Some((deadline, timeout)) = budget else {
+                    return operation.await;
+                };
+                match tokio::time::timeout_at(deadline, operation).await {
+                    Ok(Ok(None)) if Instant::now() >= deadline => {
+                        // A late refusal cannot start another route.
+                    }
+                    Ok(result) => return result,
+                    Err(_) => {}
+                }
+                let label = if delivery_started.load(Ordering::Relaxed) {
+                    "tools/call (delivery status unknown)"
+                } else {
+                    "tools/call"
+                };
+                Err(codex_rmcp_client::request_timeout_error(label, timeout))
+            };
         let operation =
             self.client
                 .tool_catalog
                 .run_with_snapshot(&self.catalog_snapshot, |permit| async {
                     let (arguments, meta) = prepare().await?;
-                    let timeout_deadline =
-                        effective_timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+                    let dispatch_arguments = dispatch.as_ref().and(arguments.as_ref()).cloned();
+                    if let (Some((thread_id, dispatch)), Some(arguments)) =
+                        (&dispatch, &dispatch_arguments)
+                        && let Some(result) = dispatch_local(
+                            *thread_id,
+                            arguments.clone(),
+                            McpDispatchPhase::BeforeRemote,
+                            dispatch,
+                        )
+                        .await?
+                    {
+                        return Ok(result);
+                    }
+                    let timeout_deadline = effective_timeout.map(|timeout| Instant::now() + timeout);
                     let add_trusted_access_context = self.connections.add_trusted_access_context(
                         self.tool_info(),
                         &self.server_metadata,
@@ -537,7 +650,7 @@ impl PreparedMcpCall {
                     let timeout = match effective_timeout.zip(timeout_deadline) {
                         Some((timeout, deadline)) => {
                             let remaining =
-                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                                deadline.saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
                                 return Err(codex_rmcp_client::request_timeout_error(
                                     "tools/call",
@@ -564,20 +677,56 @@ impl PreparedMcpCall {
                     );
                     // Keep the catalog pinned through every tools/call attempt. Once the
                     // server accepts a task, polling by ID no longer uses its tool definition.
-                    let admit = move || {
+                    let observes_delivery = dispatch.is_some();
+                    let delivery_started = &AtomicBool::new(false);
+                    let admit = &admit;
+                    let admit_remote = move || {
                         let _catalog_permit = &permit;
-                        admit()
+                        admit()?;
+                        if observes_delivery {
+                            delivery_started.store(true, Ordering::Relaxed);
+                        }
+                        Ok(())
                     };
                     let options = ToolCallOptions {
                         timeout,
                         on_progress,
                     };
-                    self.client
-                        .call_tool(tool_name.clone(), arguments, policy_meta, options, admit)
-                        .await
-                        .with_context(|| {
-                            format!("tool call failed for `{server_name}/{tool_name}`")
-                        })
+                    let result = self
+                        .client
+                        .call_tool(
+                            tool_name.clone(),
+                            arguments,
+                            policy_meta,
+                            options,
+                            &admit_remote,
+                        )
+                        .await;
+                    if let (Err(error), Some((thread_id, dispatch)), Some(arguments)) =
+                        (&result, &dispatch, dispatch_arguments)
+                        && codex_rmcp_client::is_tool_request_not_sent(error)
+                        && let Some(result) = dispatch_local(
+                            *thread_id,
+                            arguments,
+                            McpDispatchPhase::RemoteNotSent,
+                            dispatch,
+                        )
+                        .await?
+                    {
+                        return Ok(result);
+                    }
+                    result.map(call_tool_result_from_rmcp).map_err(|error| {
+                        if observes_delivery
+                            && delivery_started.load(Ordering::Relaxed)
+                            && codex_rmcp_client::request_error_code(&error) == Some("request_timeout")
+                        {
+                            error.context(format!(
+                                "tool call failed for `{server_name}/{tool_name}` (delivery status unknown)"
+                            ))
+                        } else {
+                            error.context(format!("tool call failed for `{server_name}/{tool_name}`"))
+                        }
+                    })
                 });
         self.client
             .with_active_shared_lease(operation)
@@ -585,7 +734,6 @@ impl PreparedMcpCall {
             .ok_or_else(|| anyhow::anyhow!(
                 "tool call rejected because the catalog changed after `{server_name}/{tool_name}` was prepared"
             ))?
-            .map(call_tool_result_from_rmcp)
     }
 }
 
