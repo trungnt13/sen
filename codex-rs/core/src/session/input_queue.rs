@@ -77,6 +77,9 @@ pub enum TurnInput {
         kind: Option<FunctionCallOutputKind>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_steer: bool,
+        /// The item to display when native preparation has replaced the model's item.
+        #[serde(skip)]
+        original: Option<Arc<ResponseItem>>,
         #[serde(flatten, with = "turn_input_response_item")]
         item: ResponseItemEnvelope,
     },
@@ -954,6 +957,7 @@ mod tests {
         item,
         kind: None,
         is_steer: false,
+        original: None,
     })]
     fn response_item_serde_preserves_legacy_shape_and_rejects_metadata(
         variant: &str,

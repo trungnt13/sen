@@ -590,6 +590,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 - In parent-owned child transcripts, display full plaintext assignments and messages in both directions, live and replayed. Never display ciphertext. Preserve main summaries. Use the known role in the header and dim `key: value` rows for supplied non-message arguments. Persist display metadata locally; do not infer missing values or parse assignment text.
 - After initialization, `asmTranscript/enable` version 1 opts this connection into display. TUI opts in before reading and after reconnect. Otherwise omit `interAgentMessage` from snapshots, pages and notifications. Preserve normal history, summaries and storage cursors. Skip filtered pages until a visible row or EOF. Never render communications as user messages.
+- Show messages delivered from other chats as `functionCallOutput` items on every runtime. Native runtimes convert them to labeled context only for the prompt and model history.
 - Check live and Desktop display separately from interoperability. A stock-reader pass is not rendering evidence.
 
 ### Derived history storage

@@ -1354,6 +1354,7 @@ async fn pending_turn_input(
                 },
                 kind,
                 is_steer: false,
+                original: None,
             }
         }
         SubmittedTurnInput::ResponseItem(item)

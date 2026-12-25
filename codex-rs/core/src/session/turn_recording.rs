@@ -299,6 +299,7 @@ pub(crate) async fn record_pending_input(
             item,
             kind,
             is_steer,
+            original,
         } => {
             sess.record_input_item(
                 turn_context,
@@ -313,7 +314,7 @@ pub(crate) async fn record_pending_input(
                 namespace,
                 output,
                 ..
-            } = std::sync::Arc::unwrap_or_clone(item.item)
+            } = Arc::unwrap_or_clone(original.unwrap_or(item.item))
             {
                 let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
                     id: id.to_string(),
