@@ -567,17 +567,29 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.pending_results = false;
             // Do not space out or skip the next decision after an automatic opening Max.
-            let reassess = !unchanged && {
-                let settings = turn.next_step_settings.load();
-                settings.reasoning_effort() == Some(&ReasoningEffort::Max)
-                    && opening_max_only(&settings.model_info)
-            };
+            let settings = turn.next_step_settings.load();
+            let reassess = !unchanged
+                && settings.reasoning_effort() == Some(&ReasoningEffort::Max)
+                && opening_max_only(&settings.model_info);
             cadence.last_success_step = (!reassess).then_some(cadence.step_index);
             let prior = if unchanged { cadence.stable } else { 0 };
             cadence.stable = if reassess {
                 0
             } else {
-                (prior + 1).min(/*other*/ 3)
+                let cap = if matches!(
+                    settings.effective_reasoning_effort(),
+                    Some(
+                        ReasoningEffort::Medium
+                            | ReasoningEffort::High
+                            | ReasoningEffort::XHigh
+                            | ReasoningEffort::Max
+                    )
+                ) {
+                    4
+                } else {
+                    3
+                };
+                (prior + 1).min(cap)
             };
         }
         let mut recovery = session
@@ -658,7 +670,11 @@ impl Session {
             }
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
-                System1StepCadence::Adaptive(_) => 1 + u64::from(cadence_state.stable == 3),
+                System1StepCadence::Adaptive(_) => match cadence_state.stable {
+                    0..=2 => 1,
+                    3 => 2,
+                    _ => 4,
+                },
             };
             reenabled
                 || (cadence_state.turn_index % config.decision_every_n_turns == 0
