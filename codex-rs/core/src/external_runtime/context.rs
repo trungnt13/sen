@@ -62,8 +62,26 @@ pub(super) fn submitted_additional_context(
 
 pub(super) struct PreparedContext {
     pub(super) step: Arc<StepContext>,
-    injections: Vec<ResponseItem>,
+    pub(super) injections: Vec<ResponseItem>,
     connectors: HashSet<String>,
+}
+
+impl PreparedContext {
+    /// Record the loaded skills and plugins, without a World State update.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(super) async fn record_injections(self, session: &Session) {
+        let Self {
+            step,
+            injections,
+            connectors,
+        } = self;
+        session.merge_connector_selection(connectors).await;
+        if !injections.is_empty() {
+            session
+                .record_conversation_items(&step.turn, &step.settings.model_info, &injections)
+                .await;
+        }
+    }
 }
 
 #[tracing::instrument(level = "trace", skip_all, err)]
@@ -125,25 +143,15 @@ pub(super) async fn record<F>(
 where
     F: std::future::Future<Output = anyhow::Result<()>> + Send,
 {
-    let PreparedContext {
-        step,
-        injections,
-        connectors,
-    } = prepared;
     session
         .record_context_updates_after(
-            &step,
+            &prepared.step,
             refresh_project_instructions,
             /*with_input*/ false,
-            |items| admit(items, &injections),
+            |items| admit(items, &prepared.injections),
         )
         .await?;
-    session.merge_connector_selection(connectors).await;
-    if !injections.is_empty() {
-        session
-            .record_conversation_items(&step.turn, &step.settings.model_info, &injections)
-            .await;
-    }
+    prepared.record_injections(session).await;
     Ok(())
 }
 

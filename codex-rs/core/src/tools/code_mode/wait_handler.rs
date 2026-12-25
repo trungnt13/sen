@@ -265,7 +265,7 @@ impl CodeModeWaitHandler {
                             CellWaits::reminder(
                                 &cell.waits,
                                 response,
-                                super::nested_preempt(&step_context),
+                                super::thread_wait_preempt(&step_context),
                                 Some(&reason),
                             )
                         }),
