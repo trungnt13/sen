@@ -394,7 +394,9 @@ fn thread_title_instructions() -> String {
     format!(
         "Generate a concise, single-line task title of at most \
   {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
-  Start with an imperative verb. Capitalize only the first word unless the \
+  Lead with the most distinctive subject or problem so the first three words identify \
+  the task on their own. Avoid generic opening verbs such as Fix, Update, or Investigate. \
+  Capitalize only the first word unless the \
   user's language, proper nouns, acronyms, or code terms require otherwise. \
   Preserve ticket references exactly. Write in the user's language. \
   Do not use quotes, markdown, or trailing punctuation. \
