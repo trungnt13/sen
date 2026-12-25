@@ -185,7 +185,11 @@ In native GNU/Linux builds, keep the system allocator. Before threads start, the
 
 ### Tokio worker cap
 
-In the [Linux multi-thread runtime](../codex-rs/arg0/src/lib.rs), unless `TOKIO_WORKER_THREADS` is set, cap Tokio workers at `min(CPUs, 8)` or `min(CPUs, 2)` for x86-64-v3 musl PGO. The [Code Mode host](../codex-rs/code-mode-host/src/main.rs) uses a current-thread runtime. Keep macOS and Windows defaults.
+**Do not change the Linux x86-64-v3 musl PGO default of `min(available CPUs, 4)` without explicit owner approval.** Preserve it during upstream syncs and memory tuning. Four gives concurrent sessions more scheduling capacity than two while limiting the memory and idle CPU cost of extra workers. This is a policy choice, not a measured optimum.
+
+Worker count does not prevent child termination when a Tokio worker retires. Keep [Linux child creation](../codex-rs/utils/pty/src/linux_spawn.rs) on process-lifetime threads because Linux delivers the parent-death signal when the creating thread exits.
+
+For other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs), keep the cap at `min(available CPUs, 8)`. Honor `TOKIO_WORKER_THREADS` on all Linux builds. The [Code Mode host](../codex-rs/code-mode-host/src/main.rs) uses a current-thread runtime. Keep macOS and Windows defaults.
 
 ### SEN branding
 

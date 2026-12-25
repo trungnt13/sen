@@ -93,7 +93,7 @@ impl ExternalProcess {
                 });
             }
         }
-        let mut child = command.spawn()?;
+        let mut child = process_group::spawn_on_stable_thread(command)?;
         let birth = child.id().and_then(|pid| {
             cleanup::process_birth(pid).inspect_err(|error| {
                 tracing::warn!(%error, "native process identity is unavailable; cleanup remains conservative");
