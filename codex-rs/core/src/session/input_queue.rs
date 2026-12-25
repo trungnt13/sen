@@ -617,27 +617,36 @@ impl Session {
         Ok(self.input_queue.take_eligible(task))
     }
 
-    /// Native selections need a full prompt. Leave the entire batch in order
-    /// instead of draining and reattaching it across a possible handoff.
-    pub(crate) async fn take_for_native_steering(
+    /// Skill and capability selections must be loaded before delivery. Unless
+    /// `loaded` matches the queued user input, leave the entire batch in order
+    /// and return that input for the caller to load. Call `reserve` only when
+    /// the batch is ready: an unused reservation blocks delivery.
+    pub(crate) async fn take_for_native_steering<T>(
         &self,
         context: &TurnContext,
-    ) -> Vec<InputQueueEntry> {
+        loaded: Option<&[TurnInput]>,
+        reserve: impl FnOnce() -> Option<T> + Send,
+    ) -> Result<Option<(T, Vec<InputQueueEntry>)>, Vec<TurnInput>> {
         let mut active = self.active_turn.lock().await;
         let Some(task) = active.as_mut().and_then(|turn| turn.task_for_mut(context)) else {
             // Stop can detach the task after the steering branch wakes. Keep
             // polling Claude for interrupt acknowledgement and confirmed idle.
-            return Vec::new();
+            return Ok(None);
         };
         task.pending_input.mail_deferred = false;
-        if task.pending_input.items.iter().any(|entry| {
-            matches!(&entry.input, TurnInput::UserInput { content, .. }
+        let user_input = || {
+            let items = task.pending_input.items.iter().map(|entry| &entry.input);
+            items.filter(|input| matches!(input, TurnInput::UserInput { .. }))
+        };
+        if user_input().any(|input| {
+            matches!(input, TurnInput::UserInput { content, .. }
                 if content.iter().any(|part| matches!(part,
                     ResolvedUserInput::Skill { .. } | ResolvedUserInput::Mention { .. })))
-        }) {
-            return Vec::new();
+        }) && !loaded.is_some_and(|loaded| user_input().eq(loaded))
+        {
+            return Err(user_input().cloned().collect());
         }
-        self.input_queue.take_eligible(task)
+        Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
     }
 
     pub(crate) async fn take_current_turn_mail(
