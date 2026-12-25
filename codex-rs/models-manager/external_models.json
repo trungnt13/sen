@@ -105,7 +105,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 420000,
+      "context_window": 484000,
       "max_context_window": 1000000
     },
     {
@@ -113,7 +113,7 @@
       "tool_mode": "direct",
       "display_name": "Opus 5.6",
       "description": "Best for everyday, complex tasks",
-      "default_reasoning_level": "medium",
+      "default_reasoning_level": "low",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -159,7 +159,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 420000,
+      "context_window": 484000,
       "max_context_window": 1000000
     },
     {
@@ -221,7 +221,7 @@
       "tool_mode": "code_mode_only",
       "display_name": "Opus 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "medium",
+      "default_reasoning_level": "low",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -267,7 +267,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 420000
+      "context_window": 484000
     },
     {
       "slug": "cursor-agent/claude-sonnet-5-6",
@@ -320,14 +320,14 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 420000
+      "context_window": 484000
     },
     {
       "slug": "cursor-agent/claude-haiku-5-5",
       "tool_mode": "code_mode_only",
       "display_name": "Haiku 5.5 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "low",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -373,7 +373,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 300000
+      "context_window": 200000
     },
     {
       "slug": "cursor-agent/auto-smart",
@@ -453,7 +453,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 372000
+      "context_window": 420000
     },
     {
       "slug": "cursor-agent/gemini-4-carbon",
@@ -498,7 +498,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 372000
+      "context_window": 420000
     },
     {
       "slug": "cursor-agent/gpt-6.2-sol",
@@ -550,6 +550,7 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
+      "context_window": 484000,
       "node_repl_disabled": true
     },
     {
@@ -557,7 +558,7 @@
       "tool_mode": "code_mode_only",
       "display_name": "GPT-6.3 Astra · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "medium",
+      "default_reasoning_level": "low",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -602,6 +603,7 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
+      "context_window": 420000,
       "node_repl_disabled": true
     },
     {
@@ -609,7 +611,7 @@
       "tool_mode": "code_mode_only",
       "display_name": "GPT-6.1 Terra · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "xhigh",
       "supported_reasoning_levels": [
         {
           "effort": "none",
@@ -658,6 +660,7 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
+      "context_window": 420000,
       "node_repl_disabled": true
     },
     {
@@ -712,14 +715,32 @@
       "model_provider": "fireworks",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode_only",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
       "slug": "accounts/fireworks/models/glm-5p3",
       "display_name": "GLM 5.3 · Fireworks",
       "description": "Uses the configured Fireworks provider with SEN tools.",
-      "supported_reasoning_levels": [],
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum reasoning effort"
+        }
+      ],
       "shell_type": "default",
       "visibility": "list",
       "supported_in_api": true,
@@ -736,7 +757,7 @@
       "model_provider": "fireworks",
       "input_modalities": ["text"],
       "tool_mode": "code_mode_only",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -762,7 +783,7 @@
       "model_provider": "fireworks",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode_only",
-      "context_window": 300000,
+      "context_window": 420000,
       "max_context_window": 1000000
     },
     {
@@ -791,7 +812,7 @@
       "model_provider": "together",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -819,7 +840,7 @@
       "model_provider": "together",
       "input_modalities": ["text"],
       "tool_mode": "code_mode",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -847,7 +868,7 @@
       "model_provider": "together",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -928,7 +949,7 @@
       "node_repl_disabled": true,
       "model_provider": "gemini",
       "input_modalities": ["text"],
-      "context_window": 272000,
+      "context_window": 420000,
       "max_context_window": 983040
     },
     {
@@ -954,7 +975,8 @@
       "input_modalities": ["text"],
       "multi_agent_version": "v2",
       "multi_agent_tools_in_code_mode": true,
-      "max_context_window": 372000
+      "max_context_window": 420000,
+      "context_window": 420000
     }
   ]
 }

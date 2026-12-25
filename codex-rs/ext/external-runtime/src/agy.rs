@@ -65,7 +65,7 @@ impl AgyRuntime {
     pub async fn spawn(options: &AgyOptions) -> Result<Self> {
         let model = options.model.as_str();
         ensure!(
-            matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),
+            matches!(model, "gemini-4-neon" | "gemini-helium"),
             "Unknown AGY model"
         );
         let effort = options.effort.as_deref().unwrap_or("medium");
