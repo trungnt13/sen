@@ -665,7 +665,7 @@ pub(crate) async fn run_turn(
                         &pending_user_input,
                     ));
                 }
-                let (pending_required_servers, _) = required_mcp_servers_for_input(
+                let (pending_required_servers, mentioned_plugins) = required_mcp_servers_for_input(
                     &sess,
                     turn_context.as_ref(),
                     &pending_user_input,
@@ -675,13 +675,43 @@ pub(crate) async fn run_turn(
                 required_servers.extend(pending_required_servers);
                 required_servers.sort_unstable();
                 required_servers.dedup();
-                sess.capture_step_context_with_required_mcp_servers(
-                    Arc::clone(&turn_context),
-                    &cancellation_token,
-                    required_servers,
-                    required_plugins,
-                )
-                .await?
+                let step = sess
+                    .capture_step_context_with_required_mcp_servers(
+                        Arc::clone(&turn_context),
+                        &cancellation_token,
+                        required_servers,
+                        required_plugins,
+                    )
+                    .await?;
+                // Other models can miss a selected skill unless its instructions are loaded.
+                if !turn_context.provider.info().is_openai()
+                    && pending_input
+                        .iter()
+                        .any(|entry| entry.input.has_selections())
+                {
+                    // The turn already listed the skill catalog.
+                    step.extension_data
+                        .insert(codex_skills_extension::HostSkillsCatalogInWorldState);
+                    let (injections, connectors) = Box::pin(build_skills_and_plugins(
+                        &sess,
+                        step.as_ref(),
+                        &pending_user_input,
+                        &mentioned_plugins,
+                        &cancellation_token,
+                    ))
+                    .await
+                    .ok_or(CodexErr::TurnAborted)?;
+                    sess.merge_connector_selection(connectors).await;
+                    if !injections.is_empty() {
+                        sess.record_conversation_items(
+                            &turn_context,
+                            &step.settings.model_info,
+                            &injections,
+                        )
+                        .await;
+                    }
+                }
+                step
             }
         };
         let input_watch = if let Some(preempt) = &step_context.preempt {
