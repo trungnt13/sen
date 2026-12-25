@@ -683,11 +683,10 @@ pub(crate) async fn run_turn(
                         required_plugins,
                     )
                     .await?;
-                // Other models can miss a selected skill unless its instructions are loaded.
-                if !turn_context.provider.info().is_openai()
-                    && pending_input
-                        .iter()
-                        .any(|entry| entry.input.has_selections())
+                // A model can miss a selected skill unless its instructions are loaded.
+                if pending_input
+                    .iter()
+                    .any(|entry| entry.input.has_selections())
                 {
                     // The turn already listed the skill catalog.
                     step.extension_data

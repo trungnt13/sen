@@ -166,8 +166,10 @@ impl CodeModeService {
             &step_context.settings.model_info,
             yield_time_ms,
         ));
+        // Steering yields the outer observation, never the nested work. A cancelled
+        // nested poll returns at once, so a script polling in a loop would spin.
         let preempt = step_context.preempt.clone();
-        if preempt.is_some() && nested_preempt(&step_context).is_none() {
+        if preempt.is_some() {
             Arc::make_mut(&mut step_context).preempt = None;
         }
         let delegate = Arc::new(CodeModeCellDelegate {
@@ -356,12 +358,10 @@ fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, reques
     }
 }
 
-// Outside OpenAI, steering yields the outer observation, never the nested work. A
-// cancelled nested poll returns at once, so a script polling in a loop would spin.
-fn nested_preempt(step: &StepContext) -> Option<&CancellationToken> {
+/// The signal that interrupts nested Desktop thread waits, once per observation.
+fn thread_wait_preempt(step: &StepContext) -> Option<&CancellationToken> {
     step.preempt
         .as_ref()
-        .filter(|_| step.turn.provider.info().is_openai())
         .filter(|_| !crate::external_runtime::is_native_model(&step.settings.model_info.slug))
 }
 

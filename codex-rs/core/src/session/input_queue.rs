@@ -651,11 +651,15 @@ impl Session {
         Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
     }
 
-    /// User input still queued for this turn, if any of it selects skills or capabilities.
-    pub(crate) async fn queued_selections(&self, context: &TurnContext) -> Option<Vec<TurnInput>> {
+    /// Queued messages for this turn that select skills or capabilities, in order.
+    pub(crate) async fn queued_selections(&self, context: &TurnContext) -> Vec<InputQueueEntry> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task_for(context)?;
-        task.pending_input.selections()
+        let task = active.as_ref().and_then(|turn| turn.task_for(context));
+        task.into_iter()
+            .flat_map(|task| &task.pending_input.items)
+            .filter(|entry| entry.input.has_selections())
+            .cloned()
+            .collect()
     }
 
     pub(crate) async fn take_current_turn_mail(
