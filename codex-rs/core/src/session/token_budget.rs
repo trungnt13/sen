@@ -1,12 +1,17 @@
+use super::context_window::ContextWindowTokenStatus;
 use super::session::Session;
 use super::step_context::StepContext;
 use crate::config::Config;
 use crate::config::TokenBudgetConfig;
 use crate::context::ContextualUserFragment;
+use crate::context::TokenBudgetReminder;
 use codex_features::Feature;
 use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolName;
 use std::borrow::Cow;
+
+const CONTEXT_COST_THRESHOLD_TOKENS: i64 = 250_000;
+const CONTEXT_COST_REMINDER: &str = "This context has passed 250,000 tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When a good opportunity comes between parts of the work, save a checkpoint and call `new_context`, but only if it will not degrade the quality of the current work.";
 
 /// Marks a thread with the native notes tools installed.
 pub struct HistoryNotesAvailable;
@@ -151,15 +156,39 @@ pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
 
 pub(crate) async fn claim_reminder(
     sess: &Session,
-    config: &TokenBudgetConfig,
+    step: &StepContext,
+    active_context_tokens: i64,
     remaining: i64,
-) -> Option<crate::context::TokenBudgetReminder> {
-    if remaining <= config.reminder_threshold_tokens?
-        && sess.state.lock().await.claim_token_budget_reminder()
+    fallback_due: bool,
+) -> Option<TokenBudgetReminder> {
+    let config = step.token_budget.as_ref()?;
+    if config
+        .reminder_threshold_tokens
+        .is_some_and(|threshold| remaining <= threshold)
     {
-        return Some(crate::context::TokenBudgetReminder::new(
-            &config.reminder_message_template,
-            remaining,
+        return sess
+            .state
+            .lock()
+            .await
+            .claim_token_budget_reminder()
+            .then(|| TokenBudgetReminder::new(&config.reminder_message_template, remaining));
+    }
+    let action = step.turn.context_window_action(&step.settings.model_info);
+    if active_context_tokens > CONTEXT_COST_THRESHOLD_TOKENS
+        && !fallback_due
+        && action == ContextWindowAction::ResetWithNotes
+        && sess
+            .services
+            .thread_extension_data
+            .get::<HistoryNotesAvailable>()
+            .is_some()
+        && step
+            .tool_router
+            .exposes_tool(&ToolName::plain(action.tool_name()))
+        && sess.state.lock().await.claim_context_cost_reminder()
+    {
+        return Some(TokenBudgetReminder::from_message(
+            CONTEXT_COST_REMINDER.to_string(),
         ));
     }
     None
@@ -168,22 +197,32 @@ pub(crate) async fn claim_reminder(
 pub(super) async fn maybe_record(
     sess: &Session,
     step_context: &StepContext,
-    base_window_tokens_remaining: Option<i64>,
-    allow_auto_compact_fallback: bool,
+    token_status: &ContextWindowTokenStatus,
 ) {
     let turn_context = &step_context.turn;
     if !turn_context.config.features.enabled(Feature::TokenBudget) {
         return;
     }
-    let Some(base_window_tokens_remaining) = base_window_tokens_remaining else {
+    let Some(remaining) = token_status.base_window_tokens_remaining else {
         return;
     };
-
     let Some(config) = step_context.token_budget.as_ref() else {
         return;
     };
+    let fallback_prompt = config
+        .auto_compact_fallback_prompt
+        .as_deref()
+        .filter(|_| !token_status.token_limit_reached && remaining == 0);
 
-    if let Some(reminder) = claim_reminder(sess, config, base_window_tokens_remaining).await {
+    if let Some(reminder) = claim_reminder(
+        sess,
+        step_context,
+        token_status.active_context_tokens,
+        remaining,
+        fallback_prompt.is_some(),
+    )
+    .await
+    {
         sess.record_conversation_items(
             turn_context,
             &step_context.settings.model_info,
@@ -192,13 +231,9 @@ pub(super) async fn maybe_record(
         .await;
     }
 
-    if !allow_auto_compact_fallback || base_window_tokens_remaining != 0 {
-        return;
-    }
-    let Some(prompt) = config.auto_compact_fallback_prompt.as_deref() else {
+    let Some(prompt) = fallback_prompt else {
         return;
     };
-
     let fallback_due = {
         let mut state = sess.state.lock().await;
         state.claim_auto_compact_fallback()

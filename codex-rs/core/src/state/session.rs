@@ -359,6 +359,10 @@ impl SessionState {
         self.auto_compact_window.claim_token_budget_reminder()
     }
 
+    pub(crate) fn claim_context_cost_reminder(&mut self) -> bool {
+        self.auto_compact_window.claim_context_cost_reminder()
+    }
+
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {
         self.auto_compact_window.claim_auto_compact_fallback()
     }

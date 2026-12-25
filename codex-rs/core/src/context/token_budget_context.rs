@@ -273,9 +273,11 @@ pub(crate) struct TokenBudgetReminder {
 
 impl TokenBudgetReminder {
     pub(crate) fn new(message_template: &str, n_remaining: i64) -> Self {
-        Self {
-            message: message_template.replace("{n_remaining}", &n_remaining.to_string()),
-        }
+        Self::from_message(message_template.replace("{n_remaining}", &n_remaining.to_string()))
+    }
+
+    pub(crate) fn from_message(message: String) -> Self {
+        Self { message }
     }
 }
 

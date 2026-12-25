@@ -960,14 +960,7 @@ pub(crate) async fn run_turn(
                     && !should_roll_over
                     && (needs_follow_up || !token_status.turn_end_compaction_threshold_reached)
                 {
-                    let allow_auto_compact_fallback = !token_limit_reached;
-                    super::token_budget::maybe_record(
-                        sess.as_ref(),
-                        &step_context,
-                        token_status.base_window_tokens_remaining,
-                        allow_auto_compact_fallback,
-                    )
-                    .await;
+                    super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
                 // as long as compaction works well in getting us way below the token limit, we shouldn't worry about being in an infinite loop.
