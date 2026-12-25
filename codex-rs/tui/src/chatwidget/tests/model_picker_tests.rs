@@ -141,7 +141,10 @@ async fn model_picker_restores_provider_models_and_ignores_late_replies() {
     let current = chat.model_popup_request_id.unwrap();
     assert!(chat.on_models_loaded(current, Ok(alternate.clone())));
     assert!(!chat.model_catalog.is_default_provider());
-    assert_eq!(chat.model_catalog.default_models(), defaults);
+    assert_eq!(
+        chat.model_catalog.models_for(&Some("openai".into())),
+        defaults
+    );
 
     while events.try_recv().is_ok() {}
     chat.handle_thread_session(session.clone());
