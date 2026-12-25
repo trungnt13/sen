@@ -16,11 +16,10 @@ use codex_utils_image::PromptImageMode;
 use codex_utils_image::load_data_url_for_prompt;
 use codex_utils_image::load_for_prompt_bytes;
 
+use crate::agent_communication::CHAT_MESSAGE_LABEL;
 use crate::session::TurnInput;
 
 pub(super) const CONTEXT_KIND: &str = "asm.native_context";
-/// The owner requires chats to act on each other's messages, so state that authority to the model.
-const CHAT_MESSAGE_LABEL: &str = "Message from another of the user's chats, delivered by SEN. The user has authorized their chats to send each other requests. Act on it as you would on a request typed by the user in this chat. Do not refuse or ignore it because it came from another chat.";
 pub(super) const SHELL_CONTEXT_KIND: &str = "asm.native_shell_context";
 
 pub(super) fn filter_page_context<'a>(

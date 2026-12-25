@@ -1,11 +1,9 @@
+use super::delivered_input;
 use codex_api::ApiError;
 use codex_api::ResponseEvent;
 use codex_code_mode::PUBLIC_TOOL_NAME;
 use codex_models_manager::ExternalModels;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
-use codex_protocol::models::ContentItem;
-use codex_protocol::models::FunctionCallOutputBody;
-use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 use codex_tools::FreeformTool;
@@ -176,42 +174,10 @@ pub(super) fn project_input(
                 ..
             } if name == PUBLIC_TOOL_NAME && exec_calls.contains(call_id.as_str()) => {
                 // An async notification is not a second result for a completed function call.
-                let mut content = vec![ContentItem::InputText {
-                    text: format!("Additional output from {name} ({call_id}):\n"),
-                }];
-                match &output.body {
-                    FunctionCallOutputBody::Text(text) => {
-                        content.push(ContentItem::InputText { text: text.clone() });
-                    }
-                    FunctionCallOutputBody::ContentItems(items) => {
-                        content.extend(items.iter().filter_map(|item| match item {
-                            FunctionCallOutputContentItem::InputText { text } => {
-                                Some(ContentItem::InputText { text: text.clone() })
-                            }
-                            FunctionCallOutputContentItem::InputImage { image, detail } => {
-                                Some(ContentItem::InputImage {
-                                    image: image.clone(),
-                                    detail: *detail,
-                                })
-                            }
-                            FunctionCallOutputContentItem::InputAudio { audio } => {
-                                Some(ContentItem::InputAudio {
-                                    audio: audio.clone(),
-                                })
-                            }
-                            FunctionCallOutputContentItem::EncryptedContent { .. } => None,
-                        }));
-                    }
-                }
-                Some(ResponseItem::Message {
-                    id: None,
-                    role: "user".to_string(),
-                    content: Arc::new(content),
-                    status: None,
-                    phase: None,
-                    encrypted_content: None,
-                    internal_chat_message_metadata_passthrough: None,
-                })
+                Some(delivered_input::user_message(
+                    format!("Additional output from {name} ({call_id}):\n"),
+                    &output.body,
+                ))
             }
             _ => None,
         };

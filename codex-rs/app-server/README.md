@@ -94,9 +94,10 @@ To send a user prompt with images, use `turn/start.input`.
 Both prompt kinds can open a turn summary when their text is nonblank and
 only context compaction precedes them. When a delivery steers an active turn,
 the server sets `isSteer: true` on the history item. A steer keeps its kind
-and cannot open the summary. For HTTP providers, neither field changes the
-model's input or the authority of the output. Native runtimes tell the model to
-act on delegations as requests from the user.
+and cannot open the summary. For OpenAI, neither field changes the model's input
+or the authority of the output. Native runtimes tell the model to act on
+delegations as requests from the user. Other HTTP providers do the same for
+`send_message_to_thread` and `create_thread` deliveries.
 
 Thread previews and the TUI show delegated prompts and the instructions from
 Desktop cron and heartbeat runs. The TUI labels these runs “Sent by scheduled

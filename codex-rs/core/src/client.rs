@@ -31,6 +31,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
 mod billing;
+mod delivered_input;
 mod fireworks;
 mod http_transport;
 mod response_delivery;
@@ -1630,6 +1631,10 @@ impl ModelClient {
         let captures_result_bodies = self.captures_result_bodies();
         let replay_private = is_openai && !self.api_billing;
         for item in &mut input {
+            if !is_openai && let Some(message) = delivered_input::project(item) {
+                *item = Arc::new(message);
+                continue;
+            }
             if !request_copy_needs_edit(
                 item,
                 replay_private,

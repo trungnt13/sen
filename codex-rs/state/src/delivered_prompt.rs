@@ -17,7 +17,12 @@ pub fn delivered_prompt_preview(output: &FunctionCallOutputItem) -> Option<Strin
     if !is_delegation(output.kind, output.namespace.as_deref(), &output.name) {
         return None;
     }
-    let text = output.output.to_text()?;
+    let text = match (&output.output, output.kind) {
+        (FunctionCallOutputBody::Text(text), _) => text.clone(),
+        // Only older senders could wrap a delegation in content items.
+        (body, None) => body.to_text()?,
+        (FunctionCallOutputBody::ContentItems(_), Some(_)) => return None,
+    };
     let preview = delegation_input(&text).unwrap_or(text);
     (!preview.trim().is_empty()).then_some(preview)
 }
