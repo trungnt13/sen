@@ -48,7 +48,6 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 
 - Build history incrementally; do not rewrite it.
 - Avoid frequent context changes that break caching.
-- Flag new individual items that can exceed 1K tokens as P0 for additional manual review.
 
 ## Test conventions
 

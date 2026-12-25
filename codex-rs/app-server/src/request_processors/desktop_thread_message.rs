@@ -24,7 +24,6 @@ use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::delegated_prompt;
-use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_thread_store::ReadThreadParams;
 use serde::Deserialize;
 use serde_json::Value;
@@ -162,9 +161,6 @@ async fn deliver(
         return ineligible(&error.message);
     }
     let prompt = delegated_prompt(&source_id.to_string(), &args.prompt);
-    if args.prompt.trim().is_empty() || prompt.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
-        return ineligible("the delegated prompt is empty or exceeds the turn input limit");
-    }
     if args
         .model
         .as_deref()

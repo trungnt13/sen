@@ -29,7 +29,6 @@ use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::delegated_prompt;
-use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_thread_store::ReadThreadParams;
 use serde::Deserialize;
 use serde_json::Value;
@@ -163,9 +162,6 @@ pub(super) async fn create(
         }
     };
     let prompt = delegated_prompt(&source_id.to_string(), &args.prompt);
-    if args.prompt.trim().is_empty() || prompt.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
-        return desktop_required(phase, "`prompt` is empty or exceeds the turn input limit");
-    }
     let same_cwd = snapshot.cwd().as_path() == cwd;
     if !same_cwd
         && matches!(
