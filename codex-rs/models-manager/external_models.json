@@ -715,7 +715,7 @@
       "model_provider": "fireworks",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode_only",
-      "context_window": 420000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -757,7 +757,7 @@
       "model_provider": "fireworks",
       "input_modalities": ["text"],
       "tool_mode": "code_mode_only",
-      "context_window": 420000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -812,7 +812,7 @@
       "model_provider": "together",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode",
-      "context_window": 420000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -840,7 +840,7 @@
       "model_provider": "together",
       "input_modalities": ["text"],
       "tool_mode": "code_mode",
-      "context_window": 420000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
@@ -868,7 +868,7 @@
       "model_provider": "together",
       "input_modalities": ["text", "image"],
       "tool_mode": "code_mode",
-      "context_window": 300000,
+      "context_window": 272000,
       "max_context_window": 1000000
     },
     {
