@@ -299,18 +299,12 @@ pub(crate) async fn record_pending_input(
             item,
             kind,
             is_steer,
+            original,
         } => {
-            let mut model_item = item.clone();
-            // Native prompts read labeled context and skip raw tool outputs in history.
-            if crate::external_runtime::is_native_model(&model_info.slug)
-                && let Ok(context) = crate::external_runtime::context_item(&item.item)
-            {
-                model_item.item = context.into();
-            }
             sess.record_input_item(
                 turn_context,
                 model_info,
-                model_item,
+                item.clone(),
                 super::InputOrigin::UNKNOWN,
             )
             .await?;
@@ -320,7 +314,7 @@ pub(crate) async fn record_pending_input(
                 namespace,
                 output,
                 ..
-            } = std::sync::Arc::unwrap_or_clone(item.item)
+            } = Arc::unwrap_or_clone(original.unwrap_or(item.item))
             {
                 let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
                     id: id.to_string(),

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::bail;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
@@ -148,8 +150,9 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
     let mut skipped = 0;
     let mut prepared = Vec::with_capacity(input.len());
     for mut item in input.drain(..) {
-        // Recording converts tool outputs so clients can still display the original.
-        let is_tool_output = matches!(item, TurnInput::FunctionCallOutput { .. });
+        if let TurnInput::FunctionCallOutput { item, original, .. } = &mut item {
+            *original = Some(Arc::clone(&item.item));
+        }
         match &mut item {
             TurnInput::InterAgentCommunication(message) if message.encrypted_content.is_some() => {
                 skipped += 1;
@@ -165,10 +168,7 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
                     continue;
                 }
                 if !matches!(original, ResponseItem::AgentMessage { .. }) {
-                    let context = context_item(original)?;
-                    if !is_tool_output {
-                        envelope.item = context.into();
-                    }
+                    envelope.item = context_item(original)?.into();
                 }
             }
             TurnInput::UserInput { content, .. } => {
