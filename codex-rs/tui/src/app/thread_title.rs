@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const THREAD_TITLE_MAX_CHARS: usize = 36;
-const THREAD_TITLE_MODEL: &str = "gpt-5.6-luna";
+const THREAD_TITLE_MODEL: &str = "gpt-6.1-terra";
 const TITLE_INPUT_MAX_CHARS: usize = 2_000;
 
 #[derive(Deserialize)]
@@ -99,7 +99,7 @@ impl App {
             return;
         };
         let cancellation = entry.insert(CancellationToken::new()).clone();
-        let model = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
+        let (model, effort) = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
             || self.chat_widget.config_ref().model_provider_id == "openai")
             && self.chat_widget.has_chatgpt_account()
             && self
@@ -108,11 +108,13 @@ impl App {
                 .try_list_models()
                 .is_ok_and(|models| models.iter().any(|model| model.model == THREAD_TITLE_MODEL))
         {
-            THREAD_TITLE_MODEL.to_string()
+            (
+                THREAD_TITLE_MODEL.to_string(),
+                Some(ReasoningEffort::Medium),
+            )
         } else {
-            self.chat_widget.current_model().to_string()
+            (self.chat_widget.current_model().to_string(), None)
         };
-        let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
         let backend_id = app_server.backend_id();
         let event_sender = self.backend_completion_sender(backend_id);
         let (prompt, fallback_title) = match destination {
@@ -390,10 +392,11 @@ fn title_excerpt(text: &str) -> String {
 
 fn thread_title_instructions() -> String {
     format!(
-        "Generate a concise, single-line task title of at most \
-  {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
-  Start with an imperative verb. Capitalize only the first word unless the \
-  user's language, proper nouns, acronyms, or code terms require otherwise. \
+        "Generate a single-line task title of at most \
+  {THREAD_TITLE_MAX_CHARS} characters. Prefer three words and put the most informative words first. \
+  Keep distinguishing actions and subjects. Drop filler; grammar is optional. \
+  Use title case where natural in the user's language, preserving proper nouns, acronyms, and code terms. \
+  For example, turn \"Create and fork ping chat\" into \"Create Fork Ping\". \
   Preserve ticket references exactly. Write in the user's language. \
   Do not use quotes, markdown, or trailing punctuation. \
   Do not answer the request."
