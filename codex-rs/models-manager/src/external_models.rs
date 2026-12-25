@@ -37,8 +37,8 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         catalog.models.push(Entry {
             model_provider: None,
             model: ModelInfo {
-                slug: "agy/gemini-4-hydrogen".into(),
-                display_name: "Gemini 4 Hydrogen · Agy".into(),
+                slug: "agy/gemini-helium".into(),
+                display_name: "Gemini Helium · Agy".into(),
                 priority: 114,
                 ..neon.model.clone()
             },

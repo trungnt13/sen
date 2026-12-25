@@ -12,7 +12,7 @@ fn role_segment_filters_base_and_appends_bundled_guidance() {
     let wait = DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT;
     let model_override = DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT;
     let expected_body = format!(
-        "Role.\n## Work\nContinue.\n{V2_COORDINATION_USAGE_HINT}{DIRECT_ONLY_USAGE_HINT}{shared}\n{wait}\n\n{model_override}"
+        "Role.\n## Work\nContinue.\n{V2_COORDINATION_USAGE_HINT}{DIRECT_ONLY_USAGE_HINT}{shared}\n{wait} {MULTI_AGENT_WAIT_POLICY}\n\n{model_override}"
     );
     let instructions = MultiAgentRoleInstructions::Composed {
         version: codex_protocol::protocol::MultiAgentVersion::V2,

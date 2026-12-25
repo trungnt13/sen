@@ -986,7 +986,7 @@ enabled = true
             tool_namespace: Some("agents".to_string()),
             hide_spawn_agent_metadata: false,
             require_spawn_agent_model: true,
-            wait_agent_enabled: false,
+            wait_agent_enabled: true,
             disable_direct_message: true,
             ..resolve_multi_agent_v2_config(&ConfigToml::default())
         }
@@ -1014,7 +1014,7 @@ max_concurrent_threads_per_session = 17
 
     let config = resolve_multi_agent_v2_config(&config_toml);
     let messages = ResolvedModelMessages::bundled().multi_agent();
-    assert!(!config.wait_agent_enabled);
+    assert!(config.wait_agent_enabled);
     for wait_agent_enabled in [true, false] {
         let mut config = config.clone();
         config.wait_agent_enabled = wait_agent_enabled;

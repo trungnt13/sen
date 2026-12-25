@@ -56,7 +56,8 @@ pub(super) fn apply(
             }
             (
                 _,
-                "spawn_agent" | "followup_task" | "list_agents" | "interrupt_agent" | "stop_agent",
+                "spawn_agent" | "followup_task" | "list_agents" | "wait_agent" | "interrupt_agent"
+                | "stop_agent",
             ) if agent_namespace && tool.is_trusted => {
                 "Search agent management for details, model options and lifecycle controls."
             }
@@ -158,6 +159,7 @@ pub(super) fn prompt_hint(
         "spawn_agent" => "task_name: [a-z0-9_]+. fork_turns: all inherits; none requires all context and references (mandatory across providers/native; roles may force none).",
         "list_agents" => "No trailing slash.",
         "followup_task" => "Non-root ID or canonical name; wakes idle workers.",
+        "wait_agent" => "Returns early on agent updates or user input; wait minutes, don't poll.",
         _ => return None,
     }.to_owned();
     if let Some(fields) = &function.parameters.properties {
@@ -176,7 +178,7 @@ pub(super) fn prompt_hint(
                 hint.push_str(" Omit model unless explicitly asked to override.");
             }
         }
-        for name in ["environment_ids", "service_tier"] {
+        for name in ["environment_ids", "service_tier", "timeout_ms"] {
             if let Some(text) = fields
                 .get(name)
                 .and_then(|field| field.description.as_ref())

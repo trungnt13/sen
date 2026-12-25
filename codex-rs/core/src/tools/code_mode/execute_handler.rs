@@ -172,7 +172,7 @@ impl CodeModeExecuteHandler {
         let reminder = CellWaits::reminder(
             &starting.waits,
             &response,
-            super::nested_preempt(&step_context),
+            super::thread_wait_preempt(&step_context),
             /*outer*/ None,
         );
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {

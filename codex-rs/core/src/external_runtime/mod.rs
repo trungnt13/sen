@@ -1324,7 +1324,7 @@ async fn run_conversation(
                                 }
                             } else {
                                 continuation::submit_steering(session, turn, &mut runtime.checkpoint,
-                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, &steering, &mut stream).await?;
+                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, &steering, &mut stream, cancellation).await?;
                             }
                         }
                         changed = mid_turn_delivery.changed(), if native_runtime == NativeRuntime::ClaudeCode => {
