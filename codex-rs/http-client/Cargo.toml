@@ -28,6 +28,9 @@ tracing-opentelemetry = { workspace = true }
 url = { workspace = true }
 zstd = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl-probe = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 system-configuration = { workspace = true }
 

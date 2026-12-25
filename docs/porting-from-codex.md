@@ -244,6 +244,10 @@ Do not introduce optional diagnostics or depend on them. Change existing collect
 - Allow explicit reads of historical logs and local feedback ZIP export with consent. Thread deletion can remove old diagnostics on demand; never create missing files. Preserve direct warnings, daemon startup and fatal stderr, exit status, protocol events, usage, security checks, history and operational state.
 - SEN rejects `feedback/upload` before collection. No Sentry uploads, Statsig, product analytics delivery/dashboard, OTLP exporters, TUI session recorder, unsolicited storage scans or rollout-trace replay. Keep compatibility keys, trace propagation, `otel.metrics_exporter = "none"` and optional manual `runtime_metrics` without a timer or network exporter. Reject unsupported collectors. `doctor` and `debug trace-reduce` report unsupported.
 
+### System certificates on Linux
+
+Every turn builds an HTTP client. Linux clients [reuse the decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while each certificate file and its directory keep the same identity, size and timestamps. Check them for every client and load again after any change, including a removal. If they cannot be checked or changed within the last two seconds, do not keep the result. Clients with a configured CA bundle read everything themselves. Do not extend this cache to macOS or Windows, whose trust settings are not plain files.
+
 ### WebSocket startup and warmup
 
 For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
