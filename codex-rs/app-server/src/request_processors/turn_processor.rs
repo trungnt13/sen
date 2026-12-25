@@ -1381,6 +1381,16 @@ impl TurnRequestProcessor {
             _ => false,
         };
         for item in items.iter_mut().filter(|_| bootstrap) {
+            // Without the boundary, compaction would mix parent and Side messages. A larger one
+            // carries a parent reference that must not be sent again in every window.
+            if matches!(item.retention, ItemRetention::Unspecified)
+                && matches!(&item.item, ResponseItem::Message { role, content, .. }
+                    if role == "user" && matches!(content.as_slice(),
+                        [ContentItem::InputText { text }] if text.starts_with(codex_core::SIDE_BOUNDARY_TITLE)
+                            && text.len() <= codex_core::NATIVE_SIDE_REFERENCE_MAX_KIB * 1024))
+            {
+                item.retention = ItemRetention::AlwaysInThread;
+            }
             if let ResponseItem::Message {
                 internal_chat_message_metadata_passthrough: metadata,
                 content,

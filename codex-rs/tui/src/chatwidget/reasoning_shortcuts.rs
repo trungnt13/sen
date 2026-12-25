@@ -87,7 +87,7 @@ impl ChatWidget {
         }
 
         let current_model = self.current_model().to_string();
-        let Some(preset) = self.current_model_preset() else {
+        let Some(preset) = self.current_model_preset().cloned() else {
             self.add_info_message(
                 format!("Reasoning shortcuts are unavailable for {current_model}."),
                 /*hint*/ None,
@@ -148,12 +148,10 @@ impl ChatWidget {
         true
     }
 
-    fn current_model_preset(&self) -> Option<ModelPreset> {
+    /// A native model can run on a bound provider whose own catalog does not list it.
+    pub(super) fn current_model_preset(&self) -> Option<&ModelPreset> {
         let current_model = self.current_model();
-        self.model_catalog
-            .try_list_models()
-            .ok()?
-            .into_iter()
+        self.model_picker_presets()
             .find(|preset| preset.model == current_model)
     }
 }

@@ -187,6 +187,6 @@ pub fn bundled_model(model: &str) -> Option<&'static ModelInfo> {
     models().find(|info| info.slug == model)
 }
 
-pub(crate) fn models() -> impl Iterator<Item = &'static ModelInfo> {
+pub fn models() -> impl Iterator<Item = &'static ModelInfo> {
     CATALOG.models.iter().map(|entry| &entry.model)
 }
