@@ -368,8 +368,6 @@ fn shell_snapshot_mode_tag(session: &Session) -> (&'static str, &'static str) {
     // This does not indicate whether the command actually used a snapshot.
     let mode = if session.enabled(Feature::ShellSnapshotV2) {
         "v2"
-    } else if session.enabled(Feature::ShellSnapshot) {
-        "v1"
     } else {
         "disabled"
     };
