@@ -232,6 +232,8 @@ SEN’s runtime default for new sessions, including local folders without a proj
 
 Keep native inference separate from SEN tool execution. Use [provider routing](model-providers.md#catalog-bound-model-providers) and [native runtime rules](model-providers.md#native-model-runtimes) for model selection, credentials, process ownership and transport limits.
 
+Continue interrupted native turns like HTTP turns: automatically after a managed daemon restart, and when Desktop sends an empty turn with trigger `resume_interrupted_task`. Send a short continuation prompt because the runtime owns its transcript. Never resend the original prompt.
+
 ### Minimal diagnostics
 
 Do not introduce optional diagnostics or depend on them. Change existing collectors only when necessary. Preserve app config and protocol shapes; report any required collector before removal. Verify affected Desktop flows with the candidate backend.
