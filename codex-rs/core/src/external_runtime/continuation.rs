@@ -14,7 +14,10 @@ use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::turn_input::TurnInputSubmission;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
+use tracing::Instrument;
 
 pub(super) fn listen(session: &Arc<Session>, mut receiver: mpsc::Receiver<ClaudeContinuation>) {
     let weak = Arc::downgrade(session);
@@ -177,7 +180,7 @@ pub(super) async fn run(
                 pending_activity = None;
                 if let Some(steering) = continuation.steering.as_ref() {
                     submit_steering(session, turn, &mut runtime.checkpoint, (&runtime.linkage,
-                        &runtime.checkpoint_path), runtime.page_context, steering, &mut stream).await?;
+                        &runtime.checkpoint_path), runtime.page_context, steering, &mut stream, cancellation).await?;
                 }
             },
             changed = capabilities.changed(), if continuation.steering.is_some() => {
@@ -249,6 +252,58 @@ pub(super) async fn run(
     Ok(last_message)
 }
 
+/// Skills and capabilities loading for queued user input. The input stays queued
+/// until they are ready, so ending the turn first delivers it with the next prompt.
+pub(super) struct SelectionLoad {
+    input: Vec<TurnInput>,
+    context: oneshot::Receiver<super::context::PreparedContext>,
+    _cancel: DropGuard,
+}
+
+impl SelectionLoad {
+    /// Loading can wait for an MCP server or the user. Run it outside the turn's
+    /// event loop, which must keep reading Claude.
+    fn start(
+        session: &Arc<Session>,
+        turn: &Arc<TurnContext>,
+        input: Vec<TurnInput>,
+        cancellation: &CancellationToken,
+    ) -> Self {
+        let (loaded, context) = oneshot::channel();
+        let cancellation = cancellation.child_token();
+        let load = Self {
+            input: input.clone(),
+            context,
+            _cancel: cancellation.clone().drop_guard(),
+        };
+        let (session, turn) = (Arc::clone(session), Arc::clone(turn));
+        tokio::spawn(
+            async move {
+                match super::context::capture(
+                    &session,
+                    turn,
+                    &input,
+                    /*restored_role*/ None,
+                    &cancellation,
+                )
+                .await
+                {
+                    Ok(context) => {
+                        if loaded.send(context).is_ok() {
+                            session.input_queue.notify_mailbox();
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Claude queued input waits for the turn to end");
+                    }
+                }
+            }
+            .in_current_span(),
+        );
+        load
+    }
+}
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn submit_steering(
     session: &Arc<Session>,
@@ -258,12 +313,30 @@ pub(super) async fn submit_steering(
     page_context: codex_config::PageContextPolicy,
     steering: &SteeringSender,
     stream: &mut events::MessageStream,
+    cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
     let settings = &turn.initial_settings;
-    let Some(reservation) = steering.reserve() else {
-        return Ok(());
+    let load = &mut stream.steer_selections;
+    let selections = load.as_mut().and_then(|load| load.context.try_recv().ok());
+    let loaded = load.as_ref().filter(|_| selections.is_some());
+    let (reservation, pending) = match session
+        .take_for_native_steering(turn, loaded.map(|load| load.input.as_slice()), || {
+            steering.reserve()
+        })
+        .await
+    {
+        Ok(Some(taken)) => taken,
+        // The runtime stopped accepting input. The next prompt loads it again.
+        Ok(None) => return Ok(()),
+        Err(input) => {
+            // A failed load is not retried. Its input keeps waiting for the turn to end.
+            if load.as_ref().is_none_or(|load| load.input != input) {
+                *load = Some(SelectionLoad::start(session, turn, input, cancellation));
+            }
+            return Ok(());
+        }
     };
-    let pending = session.take_for_native_steering(turn).await;
+    *load = None;
     if pending.is_empty() {
         return Ok(());
     }
@@ -282,6 +355,7 @@ pub(super) async fn submit_steering(
             )
             .await;
     };
+    super::input::normalize_selections(&mut pending);
     match super::input::prepare_input(&mut pending) {
         Ok(0) => {}
         Ok(_) => {
@@ -296,7 +370,8 @@ pub(super) async fn submit_steering(
         return Ok(());
     }
     let history = session.clone_history().await;
-    let messages = super::input_messages(history.raw_items())?;
+    let injections = selections.iter().flat_map(|loaded| &loaded.injections);
+    let messages = super::input_messages(history.raw_items().chain(injections))?;
     drop(history);
     // Stop can leave several unread steers for the next prompt. Validate both
     // this frame and the combined suffix before either enters durable history.
@@ -320,6 +395,9 @@ pub(super) async fn submit_steering(
     }
     drop(messages);
     super::context::record_system1_inputs(session, turn, &pending);
+    if let Some(selections) = selections {
+        selections.record_injections(session).await;
+    }
     for item in pending {
         super::record_pending_input(
             session,
