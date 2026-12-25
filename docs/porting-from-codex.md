@@ -424,7 +424,7 @@ Store virtual note files in `asm_notes/asm_notes_1.sqlite` under the host SQLite
 
 When local reset and native Board tools are available together, include routing guidance in each fresh window. Keep Board posts actionable without access to notes. Do not copy note paths or contents to the Board. Cite full Board message IDs in checkpoints and supporting notes so peers in the same session can find evidence by ID. Keep thread IDs for follow-up discussion. Do not replay Board traffic or wake peers on reset.
 
-Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
+Treat Memento as the primary way to continue long work and summary compaction as the fallback. Keep upstream async and post-turn compaction off by default. Do not add separate thresholds for subagents.
 
 ### Automatic memory
 
