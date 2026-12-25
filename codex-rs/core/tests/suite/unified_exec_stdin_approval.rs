@@ -65,6 +65,7 @@ async fn harness(builder: TestCodexBuilder) -> Result<TestCodexHarness> {
             .permissions
             .set_permission_profile(PermissionProfile::read_only())
             .expect("set read-only permissions");
+        config.background_terminal_min_timeout = 1_000;
         config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
     }))
     .await

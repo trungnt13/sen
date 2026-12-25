@@ -1150,6 +1150,7 @@ timeout = 900
     }
     let mut builder = builder.with_config(move |config| {
         config.project_doc_max_bytes = 0;
+        config.background_terminal_min_timeout = 5_000;
         if saved_rule.is_some() {
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             let dir = config.codex_home.join("rules");
