@@ -1,8 +1,10 @@
 use super::*;
 use crate::model_catalog::ModelCatalog;
 use codex_app_server_protocol::ExperimentalFeatureState;
+use codex_app_server_protocol::Model;
 use codex_config::ConfigPathContext;
 use codex_core::config::permission_profile_catalog;
+use codex_models_manager::manager::RefreshStrategy;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
@@ -145,8 +147,10 @@ impl CatalogRequestProcessor {
 
     pub(crate) async fn model_list(
         &self,
+        request_id: ConnectionRequestId,
         params: ModelListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let mut uses_default_catalog = true;
         let (config, models_manager) = match params.model_provider.as_deref() {
             None => self
                 .model_catalog
@@ -157,6 +161,9 @@ impl CatalogRequestProcessor {
                 if let Some(active) = self.model_catalog.current_for_provider(provider_id).await {
                     active
                 } else {
+                    // A temporary read must stay separate even if this provider
+                    // becomes the default while the request is in flight.
+                    uses_default_catalog = false;
                     let config =
                         config_for_provider(&self.config_manager, Some(provider_id)).await?;
                     // A named catalog must not replace the default provider's disk cache.
@@ -201,9 +208,39 @@ impl CatalogRequestProcessor {
                 return Err(invalid_request(error.to_string()));
             }
         }
-        self.list_models(params, config, models_manager)
+        let presets = self
+            .model_catalog
+            .list_models_from_snapshot(
+                Arc::clone(&config),
+                Arc::clone(&models_manager),
+                RefreshStrategy::OnlineIfUncached,
+                params.model_provider.as_deref(),
+            )
             .await
-            .map(|response| Some(response.into()))
+            .map_err(|err| config_load_error(&err))?;
+        // Clients can request different pages or include hidden models.
+        // Watch the complete list, even when returning just one page.
+        let models = supported_models(presets);
+        let response = Self::model_page(&params, &models)?;
+        // Queue the first reply before the watcher checks for a refresh that raced with it.
+        self.outgoing.send_response(request_id, response).await;
+        if uses_default_catalog {
+            // An explicitly bound catalog omits other routes in the default picker.
+            let scoped = params
+                .model_provider
+                .as_deref()
+                .is_some_and(|id| config.has_bound_model_catalog(id));
+            self.model_catalog
+                .watch_model_list(
+                    &config.model_provider_id,
+                    &models_manager,
+                    models,
+                    scoped,
+                    &self.outgoing,
+                )
+                .await;
+        }
+        Ok(None)
     }
 
     pub(crate) async fn experimental_feature_list(
@@ -267,30 +304,20 @@ impl CatalogRequestProcessor {
             .map_err(|err| internal_error(format!("failed to reload config: {err}")))
     }
 
-    async fn list_models(
-        &self,
-        params: ModelListParams,
-        config: Arc<Config>,
-        models_manager: codex_models_manager::manager::SharedModelsManager,
+    fn model_page(
+        params: &ModelListParams,
+        models: &[Model],
     ) -> Result<ModelListResponse, JSONRPCErrorError> {
         let ModelListParams {
             limit,
             cursor,
             include_hidden,
-            model_provider,
+            model_provider: _,
         } = params;
-        let presets = self
-            .model_catalog
-            .list_models_from_snapshot(
-                config,
-                models_manager,
-                codex_models_manager::manager::RefreshStrategy::OnlineIfUncached,
-                model_provider.as_deref(),
-            )
-            .await
-            .map_err(|err| config_load_error(&err))?;
-        let models = supported_models(presets, include_hidden.unwrap_or(false));
-        let total = models.len();
+        let filtered = models
+            .iter()
+            .filter(|model| include_hidden.unwrap_or(false) || !model.hidden);
+        let total = filtered.clone().count();
 
         if total == 0 {
             return Ok(ModelListResponse {
@@ -315,7 +342,7 @@ impl CatalogRequestProcessor {
         }
 
         let end = start.saturating_add(effective_limit).min(total);
-        let items = models[start..end].to_vec();
+        let items = filtered.skip(start).take(end - start).cloned().collect();
         let next_cursor = if end < total {
             Some(end.to_string())
         } else {
