@@ -13,7 +13,7 @@ Keep changes small and preserve published history. Resolve mechanical conflicts 
 ### Start or resume
 
 - Inspect status, branches and worktrees before edits and after resume; check remotes and fork history before syncing or pushing. Investigate overlapping work in Git and relevant sessions.
-- Use one named `codex/` branch and one staging owner per checkout. Prefer `python3 scripts/dev-worktree.py acquire codex/<task>`; supply `--owner <id>` if `CODEX_THREAD_ID` is unset. Use separate `--slot <name>` worktrees for concurrent tasks. Coordinate shared files.
+- Use one named `codex/` branch and one staging owner per checkout. Prefer `python3 scripts/dev-worktree.py acquire codex/<task>`; supply `--owner <id>` if `CODEX_THREAD_ID` is unset. It resumes the task’s worktree or leases a free one from a pool of four, which keeps build caches warm. When all four are in use, wait, or pass `--slot <name>` for an extra worktree. Release the worktree promptly after merge. Coordinate shared files.
 - Keep the checkout and lease through validation and PR review. Never clear another owner’s lease or discard work. Use another slot if blocked. Get permission before committing or stashing unrelated edits and verify restoration before dropping an authorized stash.
 
 ### Build the binary first
@@ -91,7 +91,7 @@ Use PRs against `main` for code, documentation and syncs. Refresh the base befor
 2. Keep private evidence of commands, checks, source and binary identity, required logs and rollouts. Retain failures through triage and binaries for rollback, deployment, release, handoff or active use. Never commit credentials or personal history.
 3. Stop only verified task processes. Remove disposable outputs, test homes, scratch files and temporary services. Preserve user state, installed packages, shared or warm caches, reusable SSH setup and uncertain resources. No broad globs or blanket `cargo clean`. Account removal, deployment and shared-server restarts need separate approval.
 4. After **each sync or release**, remove its disposable artifacts and volumes on `/media/data`. First retain evidence and verified binaries elsewhere; confirm completed checks, ownership, exact backing file, locks and no consumers before unmounting and deleting. Never touch another task’s storage.
-5. Once clean local `main` contains the branch tip, run `python3 scripts/dev-worktree.py release codex/<task>` with the original slot and owner. Keep detached reusable checkouts. Archive idle app-managed trees with the app tool. Remove other task trees only if no uncommitted, untracked, ignored or retained files remain.
+5. Once clean local `main` contains the branch tip, run `python3 scripts/dev-worktree.py release codex/<task>` with the original owner. It finds the slot. Keep detached reusable checkouts. Archive idle app-managed trees with the app tool. Remove other task trees only if no uncommitted, untracked, ignored or retained files remain.
 6. Delete PR-only branches only after proving integration and no owner, consumer or unique work remains. Never bypass release checks or force deletion. Verify and report removals, leases, retained artifacts and blockers.
 
 ## Upstream sync
