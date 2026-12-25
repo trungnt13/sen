@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
+use crate::context::TokenBudgetReminder;
 use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
@@ -278,7 +279,7 @@ pub(super) async fn reset_if_requested(
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<String> {
+    pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<TokenBudgetReminder> {
         let model = &step.settings.model_info;
         if !step.turn.supports_context_action(model)
             || !self.allows_auto_compaction()
@@ -298,8 +299,6 @@ impl Session {
             window.saturating_sub(input).max(0),
             /*fallback_due*/ false,
         )
-        .await?
-        .body()
-        .into_text()
+        .await
     }
 }
