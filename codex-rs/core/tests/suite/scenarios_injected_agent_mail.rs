@@ -323,7 +323,7 @@ async fn injected_agent_message_interrupting_sampling_survives_mid_turn_compacti
     )
     .await;
     test.codex
-        .inject_response_items(vec![message.clone()])
+        .inject_response_items(vec![message])
         .await?;
     release_boundary
         .send(())
@@ -342,14 +342,21 @@ async fn injected_agent_message_interrupting_sampling_survives_mid_turn_compacti
         .collect::<serde_json::Result<Vec<_>>>()?;
     assert_eq!(requests.len(), 3);
     let after_compact_input = requests[2]["input"].as_array().expect("request input");
+    // Providers other than OpenAI receive agent messages as user messages.
     let actual = after_compact_input
         .iter()
-        .filter(|item| item["type"] == "agent_message")
+        .filter(|item| item["content"][0]["text"] == "Message from /root/worker to /root:\n")
         .cloned()
         .collect::<Vec<_>>();
     assert_eq!(
-        responses::strip_metadata_from_json(json!(actual)),
-        responses::strip_metadata_from_json(serde_json::to_value([message])?)
+        json!(actual),
+        json!([{
+            "type": "message", "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Message from /root/worker to /root:\n"},
+                {"type": "input_text", "text": "Use the completed worker result."},
+            ],
+        }])
     );
     let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
     insta::assert_snapshot!(context_snapshot::format_context_snapshot(
