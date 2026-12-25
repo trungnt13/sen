@@ -2,7 +2,6 @@ mod common;
 #[cfg(unix)]
 #[path = "exec_process/shell_snapshot.rs"]
 mod shell_snapshot;
-#[cfg(unix)]
 #[path = "exec_process/windows_sandbox.rs"]
 mod windows_sandbox;
 

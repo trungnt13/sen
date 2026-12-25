@@ -2,7 +2,6 @@
 
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(unix)]
 use codex_config::types::ApprovalsReviewer;
 use codex_core::CodexThread;
 use codex_core::TurnInputRequest;

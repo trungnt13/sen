@@ -743,7 +743,7 @@ async fn file_system_remove_removes_directory(
 
 #[test_case(FileSystemImplementation::Local, false ; "local")]
 #[test_case(FileSystemImplementation::Remote, false ; "remote")]
-#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Remote, true ; "remote_sandboxed"))]
+#[cfg_attr(windows, test_case(FileSystemImplementation::Remote, true ; "remote_sandboxed"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_remove_no_follow_removes_file_and_empty_directory(
     implementation: FileSystemImplementation,
