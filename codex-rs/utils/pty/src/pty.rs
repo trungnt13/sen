@@ -100,6 +100,11 @@ impl ChildTerminator for RawPidTerminator {
         crate::process_group::terminate_process_group(self.process_group_id).unwrap_or(false)
     }
 
+    #[cfg(unix)]
+    fn exited_child_id_reused(&self) -> bool {
+        crate::process_group::process_exists(self.process_group_id)
+    }
+
     fn signal(&mut self, signal: ProcessSignal) -> std::io::Result<()> {
         match signal {
             ProcessSignal::Interrupt => {

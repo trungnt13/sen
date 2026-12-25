@@ -72,6 +72,9 @@ async fn exec_server_accepts_initialize(version: Option<&str>) -> anyhow::Result
     let initialize_response: InitializeResponse = serde_json::from_value(result)?;
     Uuid::parse_str(&initialize_response.session_id)?;
     let mut expected_environment = EnvironmentInfo::local();
+    expected_environment
+        .capabilities
+        .disable_local_network_proxy();
     expected_environment.executor_version = version.unwrap_or("0.0.0").to_string();
     let build_info = BuildInfo::get();
     let target = build_info
