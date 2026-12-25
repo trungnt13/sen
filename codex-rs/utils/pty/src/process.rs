@@ -63,6 +63,11 @@ pub(crate) trait ChildTerminator: Send + Sync {
         false
     }
 
+    /// Return true if another process now has the exited child's ID, so its group is gone.
+    fn exited_child_id_reused(&self) -> bool {
+        false
+    }
+
     fn kill(&mut self) -> io::Result<()>;
 }
 
@@ -228,6 +233,7 @@ impl ProcessHandle {
     pub fn request_terminate(&self) {
         if let Ok(mut killer_opt) = self.killer.lock()
             && let Some(mut killer) = killer_opt.take()
+            && !(self.has_exited() && killer.exited_child_id_reused())
         {
             let _ = killer.kill();
         }
