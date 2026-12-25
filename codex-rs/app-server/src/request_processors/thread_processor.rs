@@ -1204,7 +1204,7 @@ impl ThreadRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         mut params: ThreadItemsListParams,
-        transcript_support: crate::transcript_compat::TranscriptSupport,
+        presentation: crate::transcript_compat::Presentation,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let cursor_kind = match &params.cursor {
             None => "none",
@@ -1221,11 +1221,13 @@ impl ThreadRequestProcessor {
                 let mut page = self
                     .thread_items_list_response_inner(params.clone())
                     .await?;
-                if transcript_support == crate::transcript_compat::TranscriptSupport::Standard {
-                    page.data
-                        .retain(|entry| crate::transcript_compat::supported(&entry.item));
+                page.data
+                    .retain(|entry| crate::transcript_compat::supported(&entry.item, presentation));
+                if !page.data.is_empty() {
+                    return Ok(page);
                 }
-                if !page.data.is_empty() || page.next_cursor.is_none() {
+                if page.next_cursor.is_none() {
+                    page.backwards_cursor = None;
                     return Ok(page);
                 }
                 params.cursor = page.next_cursor.map(ThreadItemsListCursor::Opaque);
@@ -1318,7 +1320,7 @@ impl ThreadRequestProcessor {
     pub(crate) async fn thread_timeline_list(
         &self,
         mut params: ThreadTimelineListParams,
-        transcript_support: crate::transcript_compat::TranscriptSupport,
+        presentation: crate::transcript_compat::Presentation,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let thread_id = ThreadId::from_string(&params.thread_id)
             .map_err(|error| invalid_request(format!("invalid thread id: {error}")))?;
@@ -1336,10 +1338,8 @@ impl ThreadRequestProcessor {
                 })
                 .await
                 .map_err(paginated_history_list_error)?;
-            if transcript_support == crate::transcript_compat::TranscriptSupport::Standard {
-                page.items
-                    .retain(crate::transcript_compat::supported_timeline);
-            }
+            page.items
+                .retain(|entry| crate::transcript_compat::supported_timeline(entry, presentation));
             if page.items.is_empty() && page.next_cursor.is_some() {
                 params.cursor = page.next_cursor;
                 continue;

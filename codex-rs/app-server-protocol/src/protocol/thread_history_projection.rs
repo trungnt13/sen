@@ -11,6 +11,7 @@ use crate::protocol::thread_history::ThreadHistoryChangeSet;
 use crate::protocol::thread_history::ThreadHistoryItemChange;
 use crate::protocol::thread_history::ThreadHistoryTurnMetadata;
 use crate::protocol::v2::ThreadItem;
+use crate::protocol::v2::ThreadItemPayload;
 use crate::protocol::v2::TurnError;
 use crate::protocol::v2::TurnStatus;
 
@@ -90,6 +91,22 @@ pub fn project_rollout_line(line: &RolloutLine) -> ThreadHistoryChangeSet {
             }],
             ..Default::default()
         },
+        RolloutItem::ResponseItem(response)
+            if let Some(memo) = response.metadata.as_ref().and_then(|m| m.memo.as_ref()) =>
+        {
+            let changed_items = response
+                .item
+                .turn_id()
+                .zip(ThreadItemPayload::from_memo(&response.item, memo.activity))
+                .map(|(turn_id, note)| ThreadHistoryItemChange {
+                    turn_id: turn_id.to_string(),
+                    item: ThreadItem::untimed(note),
+                });
+            ThreadHistoryChangeSet {
+                changed_items: changed_items.into_iter().collect(),
+                ..Default::default()
+            }
+        }
         RolloutItem::ResponseItem(response) => project_inter_agent_message(
             line,
             &response.item,

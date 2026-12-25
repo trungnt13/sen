@@ -636,8 +636,15 @@ async fn start_listener(
                             conversation_id.to_string(), event.id.clone(), item, /*started_at_ms*/ None,
                             chrono::Utc::now().timestamp_millis(),
                         );
-                        sender_for_current_subscribers().await
-                            .send_server_notification(ServerNotification::ItemCompleted(notice)).await;
+                        let sender = sender_for_current_subscribers().await;
+                        let is_note = matches!(notice.item.payload.as_context_activity(), Some((_, _, Some(_))));
+                        let notice = ServerNotification::ItemCompleted(notice);
+                        if is_note {
+                            // Saved history has this row, so a resume during the turn must keep it.
+                            track_and_send_thread_notification(&thread_state, &sender, notice).await;
+                        } else {
+                            sender.send_server_notification(notice).await;
+                        }
                     }
                     if let EventMsg::RawResponseItem(raw) = &event.msg
                         && matches!(&raw.item, codex_protocol::models::ResponseItem::AgentMessage { .. })

@@ -1,3 +1,4 @@
+use codex_app_server_protocol::AgentMessageDelivery;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::Thread;
@@ -9,30 +10,50 @@ use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::Turn;
 use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::models::MessagePhase;
 
 use crate::transport::OutgoingMessage;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TranscriptSupport {
-    Standard,
-    AsmV1,
-}
 
 /// Select display rows only. Desktop does not opt in to transcript APIs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Presentation {
     Standard,
     Desktop,
-    AsmV1,
+    AsmV1 { note_history: bool },
 }
 
-pub(crate) fn supported(item: &ThreadItem) -> bool {
-    !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
+pub(crate) fn supported(item: &ThreadItem, presentation: Presentation) -> bool {
+    match presentation {
+        Presentation::AsmV1 { note_history } => {
+            // Only note operations carry a read-only hint.
+            note_history || !matches!(item.payload.as_context_activity(), Some((_, _, Some(_))))
+        }
+        Presentation::Desktop => {
+            !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
+        }
+        Presentation::Standard => {
+            !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
+                && item.payload.as_context_activity().is_none()
+        }
+    }
 }
 
-pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry) -> bool {
+/// Quote text as Markdown inline code, including text that contains backticks.
+fn inline_code(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    // Markdown removes one space from each side, so padding keeps edge backticks and spaces.
+    let pad = if text.starts_with(['`', ' ']) || text.ends_with(['`', ' ']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry, presentation: Presentation) -> bool {
     match entry {
-        ThreadTimelineEntry::Item { item, .. } => supported(item),
+        ThreadTimelineEntry::Item { item, .. } => supported(item, presentation),
         ThreadTimelineEntry::Realtime { .. }
         | ThreadTimelineEntry::TurnStarted { .. }
         | ThreadTimelineEntry::TurnCompleted { .. } => true,
@@ -43,7 +64,19 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry) -> bool {
 // Paging cursors continue to describe the consumed storage rows, including hidden rows.
 // An empty page with a next cursor is not the end of history.
 pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
+    // Clients without note history still get live note rows, as before.
+    let presentation = match (&*message, presentation) {
+        (OutgoingMessage::AppServerNotification(event), Presentation::AsmV1 { .. })
+            if matches!(event.notification, ServerNotification::ItemCompleted(_)) =>
+        {
+            Presentation::AsmV1 { note_history: true }
+        }
+        _ => presentation,
+    };
     let project = |item: &mut ThreadItem| {
+        if !supported(item, presentation) {
+            return false;
+        }
         if presentation != Presentation::Standard
             && let ThreadItemPayload::ContextCompaction { id } = &mut item.payload
             && id.starts_with(ContextCompactionItem::RESET_PREFIX)
@@ -55,11 +88,36 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
             }
             item.payload = ThreadItemPayload::context_activity(
                 std::mem::take(id),
-                "↻ New context started · Memento",
+                "↻ New context started · Memento".to_string(),
                 /*read_only_hint*/ None,
             );
         }
-        presentation == Presentation::AsmV1 || supported(item)
+        // Desktop folds tool rows into collapsed activity but keeps async messages in the chat.
+        // Leave summaries alone: Desktop already shows their native row.
+        if presentation == Presentation::Desktop
+            && let Some((source, label, read_only_hint)) = item.payload.as_context_activity()
+            && (read_only_hint.is_some() || source.starts_with("reset:"))
+        {
+            let text = match label.split_once(" · ") {
+                // Message text is Markdown; keep a title like plan.md from becoming a web link.
+                Some((status, title)) if read_only_hint.is_some() => {
+                    format!("{status} · {}", inline_code(title))
+                }
+                _ => label.to_string(),
+            };
+            item.payload = ThreadItemPayload::AgentMessage {
+                moderation: None,
+                id: item.id().to_string(),
+                text,
+                phase: Some(MessagePhase::FinalAnswer),
+                memory_citation: None,
+                delivery: Some(AgentMessageDelivery::Async),
+                questions: None,
+                file_environment: None,
+                intelligent_ui: None,
+            };
+        }
+        true
     };
     let filter_turn = |turn: &mut Turn| turn.items.retain_mut(project);
     let filter_thread = |thread: &mut Thread| thread.turns.iter_mut().for_each(filter_turn);
