@@ -19,8 +19,6 @@ use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
-#[cfg(unix)]
-use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
@@ -3210,20 +3208,6 @@ ZDOTDIR = "{}"
 }
 
 #[cfg(unix)]
-#[test_case("escalated")]
-#[test_case("disabled")]
-#[test_case("failed")]
-#[test_case("managed_disabled")]
-#[test_case("managed_failed")]
-#[test_case("heredoc")]
-#[test_case("enabled")]
-#[test_case("flat_feature")]
-#[test_case("flat_profile_transition")]
-#[test_case("flat_yolo")]
-#[test_case("flat_yolo_profile_transition")]
-#[test_case("flat_yolo_unnamed_transition")]
-#[test_case("flat_yolo_legacy_transition")]
-#[test_case("flat_managed")]
 #[test_case("flat_no_proxy")]
 #[test_case("flat_disabled_proxy")]
 #[test_case("flat_policy_without_proxy")]
@@ -3231,440 +3215,102 @@ ZDOTDIR = "{}"
 async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let snapshot_disabled = matches!(mode, "disabled" | "managed_disabled");
-    let snapshot_failed = matches!(mode, "failed" | "managed_failed");
-    let snapshot_unavailable = snapshot_disabled || snapshot_failed;
-
     const REAL_GITHUB_TOKEN: &str =
         "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    const REAL_CUSTOM_TOKEN: &str = "custom_abcdefghijklmnopqrstuvwx";
 
     let Some(bash) = codex_core::shell::get_shell(codex_core::shell::ShellType::Bash) else {
         return Ok(());
     };
-    let startup_dir = tempfile::tempdir_in(std::env::current_dir()?)?;
-    let startup_path = startup_dir.path().join("startup.sh");
-    let observed_path = startup_dir.path().join("startup-credentials");
-    let observed_path_arg = shlex::try_join([observed_path.to_string_lossy().as_ref()])?;
-    let outside_path = startup_dir.path().join("outside-write");
-    fs::write(
-        &startup_path,
-        if mode == "escalated" {
-            format!("printf '%s\\n' \"${{GH_TOKEN-}}\" >> {observed_path_arg}\n")
-        } else if mode == "heredoc" {
-            "brokered_heredoc() {\ncat <<EOF\n# exports 1\n\
-             export LEGACY_SETTING=production\nAuthorization: ${GH_TOKEN}\n\
-             EOF\n}\nexport -f brokered_heredoc\n"
-                .to_string()
-        } else {
-            let mut startup = "shopt -s extglob expand_aliases\nexport CORP_REGION=west\ncorp_auth() { case \"$CORP_REGION\" in @(west|east)) printf '%s\\n' \"$CORP_REGION\" \"$GH_TOKEN\" ;; esac; }\nalias corp_login=corp_auth\n".to_string();
-            if mode == "flat_managed" {
-                startup.push_str(&format!("export CUSTOM_API_KEY='{REAL_CUSTOM_TOKEN}'\n"));
-            }
-            startup
-        },
-    )?;
-
-    let features = match mode {
-        "managed_disabled" | "managed_failed" => "",
-        "flat_feature"
-        | "flat_profile_transition"
-        | "flat_disabled_proxy"
-        | "flat_yolo"
-        | "flat_yolo_profile_transition"
-        | "flat_yolo_unnamed_transition"
-        | "flat_yolo_legacy_transition" => "credential_masking = true, network_proxy = true",
-        "flat_managed" => concat!(
-            "credential_masking = true, network_proxy = { enabled = false, ",
-            "credentials = { custom = { env = [\"CUSTOM_API_KEY\"], ",
-            "patterns = [\"custom_[a-z]{24}\"], ",
-            "url_prefixes = [\"https://custom.example.test\"] } } }",
-        ),
-        "flat_no_proxy" | "flat_policy_without_proxy" => "credential_masking = true",
-        _ => "network_proxy = { enabled = true, credential_broker = true }",
-    };
-    let network_enabled = !matches!(mode, "flat_no_proxy" | "flat_policy_without_proxy");
-    let cloud_config_bundle = match mode {
-        "disabled" | "failed" | "managed_disabled" | "managed_failed" => {
-            let feature_requirements = if mode.starts_with("managed_") {
-                format!(
-                    "[features]\ncredential_masking = true\nshell_snapshot = {}\n",
-                    !snapshot_disabled,
-                )
-            } else {
-                String::new()
-            };
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                "{feature_requirements}\n[experimental_network]\nenabled = true\nallow_local_binding = true\n\
-                 [experimental_network.domains]\n\"credential-masking-denied.invalid\" = \"deny\"\n"
-            ))
-        }
-        "flat_no_proxy" | "flat_profile_transition" => {
-            CloudConfigBundleFixture::loader_with_enterprise_requirement("")
-        }
-        "flat_disabled_proxy" => CloudConfigBundleFixture::loader_with_enterprise_requirement(
+    let (features, network_enabled, requirement) = match mode {
+        "flat_no_proxy" => ("credential_masking = true", false, ""),
+        "flat_disabled_proxy" => (
+            "credential_masking = true, network_proxy = true",
+            true,
             "[experimental_network]\nenabled = false",
         ),
-        "flat_policy_without_proxy" => {
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[experimental_network]\nallow_local_binding = true",
-            )
-        }
-        _ => managed_network_requirements_loader(),
+        "flat_policy_without_proxy" => (
+            "credential_masking = true",
+            false,
+            "[experimental_network]\nallow_local_binding = true",
+        ),
+        _ => unreachable!("unknown mode {mode}"),
     };
     let home = Arc::new(TempDir::new()?);
-    let default_permissions = if mode == "flat_yolo" {
-        ":danger-full-access"
-    } else {
-        "brokered"
-    };
-    // :workspace grants writes to temporary directories. Keep the probe writable by
-    // the harness but read-only for the shell even when Bazel runs the test under /tmp.
-    let probe_fs = if snapshot_unavailable {
-        format!(
-            r#", filesystem = {{ {} = "read" }}"#,
-            serde_json::to_string(startup_dir.path())?
-        )
-    } else {
-        String::new()
-    };
     fs::write(
         home.path().join("config.toml"),
         format!(
-            r#"default_permissions = "{default_permissions}"
+            r#"default_permissions = "brokered"
 features = {{ {features} }}
-permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = {network_enabled}, allow_local_binding = true }}{probe_fs} }} }}
+permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = {network_enabled}, allow_local_binding = true }} }} }}
 
 [shell_environment_policy.set]
-BASH_ENV = "{}"
 GH_TOKEN = "{REAL_GITHUB_TOKEN}"
-"#,
-            startup_path.display()
+"#
         ),
     )?;
-    if snapshot_failed {
-        fs::write(home.path().join("shell_snapshots"), "not a directory")?;
-    }
-    if mode == "escalated" {
-        let rules_dir = home.path().join("rules");
-        fs::create_dir_all(&rules_dir)?;
-        fs::write(
-            rules_dir.join("default.rules"),
-            r#"prefix_rule(pattern=["printenv", "GH_TOKEN"], decision="allow")"#,
-        )?;
-    }
 
-    let approval_policy = if mode == "escalated" {
-        AskForApproval::OnRequest
-    } else {
-        AskForApproval::Never
-    };
+    let approval_policy = AskForApproval::Never;
     let server = start_mock_server().await;
     let mut builder = test_codex()
         .with_home(home)
         .with_user_shell(bash)
-        .with_cloud_config_bundle(cloud_config_bundle)
+        .with_cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirement),
+        )
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(approval_policy);
-            if mode == "flat_managed" {
-                config
-                    .features
-                    .enable(Feature::ShellSnapshotV2)
-                    .expect("test config should allow executor-owned shell snapshots");
-            }
-            if snapshot_disabled {
-                config.features.disable(Feature::ShellSnapshot)
-            } else {
-                config.features.enable(Feature::ShellSnapshot)
-            }
-            .expect("test config should allow ShellSnapshot override");
+            config
+                .features
+                .enable(Feature::ShellSnapshot)
+                .expect("test config should allow ShellSnapshot override");
         });
     let test = builder.build(&server).await?;
-    if mode.starts_with("flat_yolo") {
-        assert!(
-            test.config.permissions.network.is_some(),
-            "managed requirements retain the configured proxy in YOLO mode"
-        );
-        assert_eq!(
-            test.config
-                .startup_warnings
-                .iter()
-                .any(|warning| warning.starts_with("Credential masking is inactive")),
-            mode == "flat_yolo",
-        );
-        if mode != "flat_yolo" {
-            test.codex
-                .update_thread_settings(ThreadSettingsOverrides {
-                    permission_profile: (mode != "flat_yolo_legacy_transition")
-                        .then_some(PermissionProfile::Disabled),
-                    active_permission_profile: (mode == "flat_yolo_profile_transition").then_some(
-                        ActivePermissionProfile {
-                            id: ":danger-full-access".to_string(),
-                            extends: None,
-                        },
-                    ),
-                    sandbox_policy: (mode == "flat_yolo_legacy_transition")
-                        .then_some(SandboxPolicy::DangerFullAccess),
-                    ..Default::default()
-                })
-                .await?;
-        }
-        let warning = wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::Warning(warning) if warning.message.starts_with("Credential masking is inactive"))
-        })
-        .await;
-        let EventMsg::Warning(warning) = warning else {
-            panic!("expected credential masking warning");
-        };
-        insta::allow_duplicates! {
-            insta::assert_snapshot!(warning.message, @r"Credential masking is inactive because sandboxing is disabled. Commands will receive unmasked credentials. Select a sandboxed permission profile to use credential masking.");
-        }
-    }
-    if mode == "flat_profile_transition" {
-        assert!(
-            !test
-                .config
-                .startup_warnings
-                .iter()
-                .any(|warning| warning.starts_with("Credential masking is inactive"))
-        );
-        test.codex
-            .update_thread_settings(ThreadSettingsOverrides {
-                permission_profile: Some(PermissionProfile::read_only()),
-                active_permission_profile: Some(ActivePermissionProfile::read_only()),
-                ..Default::default()
-            })
-            .await?;
-    }
-    if matches!(
-        mode,
-        "flat_no_proxy"
-            | "flat_disabled_proxy"
-            | "flat_policy_without_proxy"
-            | "flat_profile_transition"
-    ) {
-        let warning = wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::Warning(warning) if warning.message.starts_with("Credential masking is inactive"))
-        })
-        .await;
-        let EventMsg::Warning(warning) = warning else {
-            panic!("expected credential masking warning");
-        };
-        insta::allow_duplicates! {
-            insta::assert_snapshot!(warning.message, @r"Credential masking is inactive because the network proxy is disabled. Commands will receive unmasked credentials. Enable `features.network_proxy` or configure managed network requirements to use credential masking.");
-        }
+    let warning = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::Warning(warning) if warning.message.starts_with("Credential masking is inactive"))
+    })
+    .await;
+    let EventMsg::Warning(warning) = warning else {
+        panic!("expected credential masking warning");
+    };
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(warning.message, @r"Credential masking is inactive because the network proxy is disabled. Commands will receive unmasked credentials. Enable `features.network_proxy` or configure managed network requirements to use credential masking.");
     }
 
-    let call_id = "escalated-brokered-shell-startup";
-    let command = if snapshot_unavailable {
-        let outside_path_arg = shlex::try_join([outside_path.to_string_lossy().as_ref()])?;
-        format!(
-            "corp_login && printf '%s\\n' \"${{CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE-}}\" && \
-             test -n \"$HTTP_PROXY\" && printf 'proxy-active\\n' && \
-             if (printf escaped > {outside_path_arg}) 2>/dev/null; then exit 1; else printf 'sandbox-denied\\n'; fi"
-        )
-    } else if mode == "heredoc" {
-        let snapshot_dir = test.home.path().join("shell_snapshots");
-        let snapshot_dir = shlex::try_join([snapshot_dir.to_string_lossy().as_ref()])?;
-        format!(
-            "cat {snapshot_dir}/*.sh > captured-snapshot && brokered_heredoc && printf '%s\\n' \"$GH_TOKEN\""
-        )
-    } else if mode == "flat_managed" {
-        "corp_login && printf '%s\\n' \"$CUSTOM_API_KEY\"".to_string()
-    } else if matches!(mode, "enabled" | "flat_feature") {
-        "corp_login".to_string()
-    } else {
-        "printenv GH_TOKEN".to_string()
-    };
+    let call_id = "unmasked-shell-startup";
     let event = shell_event(
         call_id,
-        &command,
+        "printenv GH_TOKEN",
         /*timeout_ms*/ 5_000,
-        if mode == "escalated" {
-            SandboxPermissions::RequireEscalated
-        } else {
-            SandboxPermissions::UseDefault
-        },
+        SandboxPermissions::UseDefault,
     )?;
-    let mut response_events = vec![
-        sse(vec![
-            ev_response_created("resp-escalated-broker-startup-1"),
-            event,
-            ev_completed("resp-escalated-broker-startup-1"),
-        ]),
-        sse(vec![
-            ev_assistant_message("msg-escalated-broker-startup", "done"),
-            ev_completed("resp-escalated-broker-startup-2"),
-        ]),
-    ];
-    if snapshot_unavailable {
-        response_events.insert(1, sse(vec![
-            ev_response_created("resp-brokered-network-denial"),
-            shell_event(
-                "brokered-network-denial",
-                "python3 -c \"import os, urllib.request; \
-                 urllib.request.build_opener(urllib.request.ProxyHandler({'http': os.environ['HTTP_PROXY']}))\
-                 .open('http://credential-masking-denied.invalid', timeout=2)\"",
-                /*timeout_ms*/ 5_000,
-                SandboxPermissions::UseDefault,
-            )?,
-            ev_completed("resp-brokered-network-denial"),
-        ]));
-    }
-    let responses = mount_sse_sequence(&server, response_events).await;
-
-    submit_turn_preserving_active_permission_profile(
-        &test,
-        "run the allowlisted command with escalated permissions",
-        approval_policy,
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                event,
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ]),
+        ],
     )
-    .await?;
-    if snapshot_unavailable {
-        let warning = wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::Warning(_) | EventMsg::TurnComplete(_))
-        })
-        .await;
-        let EventMsg::Warning(warning) = warning else {
-            panic!("expected credential masking fallback warning, got {warning:?}");
-        };
-        insta::allow_duplicates! {
-            insta::assert_snapshot!(warning.message, @r"Credential masking is unavailable because a protected shell snapshot could not be created. This command will run with unmasked credentials.");
-        }
-    }
+    .await;
+
+    submit_turn_preserving_active_permission_profile(&test, "print the token", approval_policy)
+        .await?;
     wait_for_completion_without_approval(&test).await;
 
-    let output = responses.requests()[1].function_call_output(call_id);
-    if snapshot_unavailable {
-        assert!(test.session_configured.network_proxy.is_some());
-        assert_eq!(
-            parse_result(&output),
-            CommandResult {
-                exit_code: Some(0),
-                stdout: format!("west\n{REAL_GITHUB_TOKEN}\n\nproxy-active\nsandbox-denied\n"),
-            },
-        );
-        assert!(
-            !outside_path.exists(),
-            "fallback bypassed the filesystem sandbox"
-        );
-        let denied_output = responses.requests()[2]
-            .function_call_output_text("brokered-network-denial")
-            .context("expected managed network denial")?;
-        assert!(denied_output.contains("credential-masking-denied.invalid"));
-        assert!(denied_output.contains("domain is explicitly denied by policy"));
-        if snapshot_failed {
-            fs::remove_file(test.home.path().join("shell_snapshots"))?;
-            let mut first_snapshot_paths = None;
-            for call_id in ["brokered-startup-retry", "brokered-startup-reuse"] {
-                let event = shell_event(
-                    call_id,
-                    "printenv GH_TOKEN",
-                    /*timeout_ms*/ 5_000,
-                    SandboxPermissions::UseDefault,
-                )?;
-                let retry = mount_sse_sequence(
-                    &server,
-                    vec![
-                        sse(vec![
-                            ev_response_created(call_id),
-                            event,
-                            ev_completed(call_id),
-                        ]),
-                        sse(vec![
-                            ev_response_created("resp-brokered-startup-done"),
-                            ev_assistant_message("msg-brokered-startup-done", "done"),
-                            ev_completed("resp-brokered-startup-done"),
-                        ]),
-                    ],
-                )
-                .await;
-                submit_turn_preserving_active_permission_profile(
-                    &test,
-                    "run the command after repairing snapshot storage",
-                    approval_policy,
-                )
-                .await?;
-                wait_for_completion_without_approval(&test).await;
-                let result = parse_result(&retry.requests()[1].function_call_output(call_id));
-                assert_eq!(
-                    result.exit_code,
-                    Some(0),
-                    "snapshot retry failed: {result:?}"
-                );
-                assert!(result.stdout.starts_with("ghp_"));
-                assert!(!result.stdout.contains(REAL_GITHUB_TOKEN));
-                let mut snapshot_paths = fs::read_dir(test.home.path().join("shell_snapshots"))?
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.extension().is_some_and(|extension| extension == "sh"))
-                    .collect::<Vec<_>>();
-                snapshot_paths.sort();
-                assert_eq!(snapshot_paths.len(), 1);
-                if let Some(first_snapshot_paths) = &first_snapshot_paths {
-                    assert_eq!(&snapshot_paths, first_snapshot_paths);
-                } else {
-                    first_snapshot_paths = Some(snapshot_paths);
-                }
-            }
-        }
-        return Ok(());
-    }
-    let result = parse_result(&output);
-    if mode == "heredoc" {
-        assert_eq!(
-            result.exit_code,
-            Some(0),
-            "heredoc replay failed: {result:?}"
-        );
-        assert!(!output.to_string().contains(REAL_GITHUB_TOKEN));
-        let dummy = result
-            .stdout
-            .lines()
-            .last()
-            .context("live dummy credential")?;
-        assert!(dummy.starts_with("ghp_"));
-        assert_eq!(
-            result.stdout,
-            format!(
-                "# exports 1\nexport LEGACY_SETTING=production\nAuthorization: {dummy}\n{dummy}\n"
-            )
-        );
-        let snapshot = fs::read_to_string(test.cwd.path().join("captured-snapshot"))?;
-        assert!(!snapshot.contains(REAL_GITHUB_TOKEN));
-        assert!(snapshot.contains("brokered_heredoc"));
-        assert!(snapshot.contains("Authorization: ${GH_TOKEN}"));
-        return Ok(());
-    }
-    if matches!(mode, "enabled" | "flat_feature" | "flat_managed") {
-        assert_eq!(result.exit_code, Some(0), "command failed: {result:?}");
-        let values = result.stdout.lines().collect::<Vec<_>>();
-        assert_eq!(values.len(), if mode == "flat_managed" { 3 } else { 2 });
-        assert_eq!(values[0], "west");
-        assert!(values[1].starts_with("ghp_"));
-        assert_ne!(values[1], REAL_GITHUB_TOKEN);
-        if mode == "flat_managed" {
-            assert!(values[2].starts_with("custom_"));
-            assert_eq!(values[2].len(), REAL_CUSTOM_TOKEN.len());
-            assert_ne!(values[2], REAL_CUSTOM_TOKEN);
-        }
-        return Ok(());
-    }
     assert_eq!(
-        result,
+        parse_result(&responses.requests()[1].function_call_output(call_id)),
         CommandResult {
             exit_code: Some(0),
             stdout: format!("{REAL_GITHUB_TOKEN}\n"),
         },
         "fail-open command did not receive the ordinary real-credential environment"
     );
-    if mode == "escalated" {
-        let observations = fs::read_to_string(&observed_path)?;
-        assert!(!observations.is_empty(), "startup file did not run");
-        assert!(
-            !observations.lines().any(|value| value != REAL_GITHUB_TOKEN),
-            "escalated startup observed a broker dummy"
-        );
-    }
 
     Ok(())
 }

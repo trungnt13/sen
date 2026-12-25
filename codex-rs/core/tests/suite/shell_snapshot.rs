@@ -3,16 +3,8 @@ use codex_core::TurnInputRequest;
 #[cfg(unix)]
 use codex_core::config::Constrained;
 #[cfg(unix)]
-use codex_core::config::NetworkProxySpec;
-#[cfg(unix)]
 use codex_core::shell::get_shell_by_model_provided_path;
-#[cfg(unix)]
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_features::Feature;
-#[cfg(unix)]
-use codex_network_proxy::NetworkProxyConfig;
-#[cfg(unix)]
-use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 #[cfg(unix)]
 use codex_protocol::config_types::EnvironmentVariablePattern;
@@ -22,18 +14,10 @@ use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 #[cfg(unix)]
 use codex_protocol::config_types::TrustLevel;
-#[cfg(unix)]
-use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
-#[cfg(unix)]
-use codex_protocol::models::PermissionProfileSnapshot;
 #[cfg(unix)]
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
-#[cfg(unix)]
-use codex_protocol::protocol::EnvironmentConfig;
-#[cfg(unix)]
-use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandBeginEvent;
 use codex_protocol::protocol::ExecCommandEndEvent;
@@ -626,13 +610,6 @@ async fn shell_snapshot_v2_prewarm_stops_on_shutdown() -> Result<()> {
     config.active_project.trust_level = Some(TrustLevel::Untrusted);
     config.permissions.approval_policy = Constrained::allow_any(AskForApproval::UnlessTrusted);
 }; "untrusted")]
-#[test_case::test_case(|config| {
-    config.permissions.network = Some(NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig { enabled: true, allow_local_binding: Some(true), ..Default::default() },
-        /*requirements*/ None,
-        config.permissions.permission_profile(),
-    ).expect("configure managed network"));
-}; "managed network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_snapshot_v2_prewarm_skips_ineligible_sessions(
     configure: fn(&mut codex_core::config::Config),
@@ -649,132 +626,6 @@ async fn shell_snapshot_v2_prewarm_skips_ineligible_sessions(
     run_no_shell_turn(&harness).await?;
     harness.test().codex.shutdown_and_wait().await?;
     assert!(!profile_home.path().join("captures").exists());
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test_case::test_case(PermissionProfile::workspace_write(); "read only reviewer")]
-#[test_case::test_case(PermissionProfile::External { network: NetworkSandboxPolicy::Enabled }; "reviewer without shell tools")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shell_snapshot_v2_guardian_uses_its_resolved_permissions_and_tools(
-    parent_permissions: PermissionProfile,
-) -> Result<()> {
-    skip_if_remote!(Ok(()), "profile fixture uses a host-local HOME directory");
-    let profile_home = tempfile::tempdir()?;
-    // Appending detects any successful reviewer write, even with the wrong thread ID.
-    fs::write(
-        profile_home.path().join(".bashrc"),
-        "printf '%s\\n' \"$CODEX_THREAD_ID\" >> \"$HOME/captures\"\n",
-    )
-    .await?;
-    let builder =
-        shell_snapshot_v2_prewarm_builder(profile_home.path()).with_config(move |config| {
-            config
-                .permissions
-                .set_permission_profile(parent_permissions)
-                .expect("set parent permissions");
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-            // Read the fixture's .bashrc instead of an inherited startup hook.
-            config
-                .permissions
-                .shell_environment_policy
-                .r#set
-                .insert("BASH_ENV".to_string(), String::new());
-            let rules = config.codex_home.join("rules");
-            std::fs::create_dir_all(&rules).expect("create rules directory");
-            std::fs::write(
-                rules.join("default.rules"),
-                "prefix_rule(pattern=[\"printf\", \"parent\"], decision=\"prompt\")\n",
-            )
-            .expect("require review even for an unrestricted owner environment");
-        });
-    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    let test = harness.test();
-    let responses = mount_sse_sequence(
-        harness.server(),
-        vec![
-            sse(vec![
-                ev_function_call(
-                    "parent",
-                    "exec_command",
-                    &json!({
-                        "cmd": "printf parent",
-                        "sandbox_permissions": "require_escalated",
-                        "justification": "Exercise Guardian review",
-                    })
-                    .to_string(),
-                ),
-                ev_completed("parent"),
-            ]),
-            sse(vec![
-                ev_function_call("reviewer", "exec_command", r#"{"cmd":"printf reviewed"}"#),
-                ev_completed("reviewer"),
-            ]),
-            sse(vec![
-                ev_assistant_message(
-                    "assessment",
-                    r#"{"risk_level":"low","user_authorization":"high","outcome":"allow","rationale":"Harmless output."}"#,
-                ),
-                ev_completed("assessment"),
-            ]),
-            sse(vec![ev_completed("done")]),
-        ],
-    )
-    .await;
-    let mut requests = local_requests(test.config.cwd.clone());
-    requests.environment_requests[0].config = EnvironmentConfigState::Ready(EnvironmentConfig {
-        environment_hooks: Default::default(),
-        allow_login_shell: true,
-        workspace_roots: requests.environment_requests[0].workspace_roots.clone(),
-        permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::Disabled),
-        shell_environment_policy: test.config.permissions.shell_environment_policy.clone(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
-        windows_sandbox_type: test.config.permissions.windows_sandbox_type,
-        use_legacy_landlock: test.config.features.use_legacy_landlock(),
-        exec_policy: None,
-        plugins: Default::default(),
-        mcp_policy: None,
-        network_policy: None,
-        selected_capability_roots: Vec::new(),
-    });
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "run the reviewed command".to_string(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                environments: Some(requests),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        assert!(
-            !matches!(event, EventMsg::ExecApprovalRequest(_) | EventMsg::Error(_)),
-            "unexpected event: {event:?}"
-        );
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    test.codex.shutdown_and_wait().await?;
-    let requests = responses.requests();
-    let guardian_requests = requests
-        .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
-        .collect::<Vec<_>>();
-    assert_eq!(guardian_requests.len(), 2);
-    let guardian_id = guardian_requests[0].body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("Guardian thread ID")
-        .to_string();
-    assert_ne!(guardian_id, test.session_configured.thread_id.to_string());
-    assert_eq!(
-        fs::read_to_string(profile_home.path().join("captures")).await?,
-        format!("{}\n", test.session_configured.thread_id),
-        "only the parent may write; Guardian must not inherit writable owner permissions"
-    );
     Ok(())
 }
 

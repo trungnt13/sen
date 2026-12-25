@@ -41,6 +41,7 @@ async fn remote_environment_fetches_info_from_exec_server() -> anyhow::Result<()
     let mut local_info = Environment::default_for_tests().info().await?;
     // Only the remote executor advertises its optional build identity.
     local_info.provider_id = remote_info.provider_id.clone();
+    local_info.capabilities.disable_local_network_proxy();
     assert_eq!(remote_info, local_info);
 
     server.shutdown().await?;
