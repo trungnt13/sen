@@ -4,11 +4,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use codex_app_server_protocol::Model;
+use codex_app_server_protocol::ModelListChangedNotification;
+use codex_app_server_protocol::ServerNotification;
+use codex_config::ConfigRequirementsToml;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
+use codex_models_manager::CatalogLookupPurpose;
 use codex_models_manager::CatalogModel;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
@@ -18,9 +23,13 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::NativeRuntime;
 use tokio::sync::Mutex;
+use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::config_manager::ConfigManager;
 use crate::config_manager::StartupConfig;
+use crate::models::supported_models;
+use crate::outgoing_message::OutgoingMessageSender;
 
 /// Refreshes catalog routing without changing the routes retained by existing threads.
 pub(crate) struct ModelCatalog {
@@ -40,6 +49,27 @@ struct CatalogState {
     reload: Option<CatalogReload>,
     config: Arc<Config>,
     models_manager: SharedModelsManager,
+    list_watcher: Option<ModelListWatch>,
+}
+
+#[derive(PartialEq)]
+struct ModelListSnapshot {
+    provider_id: String,
+    models: Vec<Model>,
+    scoped: bool,
+}
+
+struct ModelListWatch {
+    source: watch::Sender<ModelListSource>,
+    _task: AbortOnDropHandle<()>,
+}
+
+#[derive(Clone)]
+struct ModelListSource {
+    config: Arc<Config>,
+    manager: SharedModelsManager,
+    updates: Option<watch::Receiver<bool>>,
+    replacement: bool,
 }
 
 impl ModelCatalog {
@@ -58,6 +88,7 @@ impl ModelCatalog {
                 reload: None,
                 config,
                 models_manager,
+                list_watcher: None,
             }),
         }
     }
@@ -127,6 +158,10 @@ impl ModelCatalog {
                 }
                 CatalogReload::All => fresh,
             };
+            self.thread_manager.set_api_key_model_discovery_enabled(
+                config.features.enabled(Feature::ApiKeyModelDiscovery),
+            );
+            let config = Arc::new(config);
             if config.model_provider_id != state.config.model_provider_id
                 || config.model_provider != state.config.model_provider
                 || config.model_catalog != state.config.model_catalog
@@ -140,10 +175,17 @@ impl ModelCatalog {
             {
                 state.models_manager = self.thread_manager.models_manager_for_config(&config);
             }
-            self.thread_manager.set_api_key_model_discovery_enabled(
-                config.features.enabled(Feature::ApiKeyModelDiscovery),
-            );
-            state.config = Arc::new(config);
+            if let Some(watch) = &state.list_watcher {
+                watch.source.send_modify(|source| {
+                    source.config = Arc::clone(&config);
+                    if !Arc::ptr_eq(&source.manager, &state.models_manager) {
+                        source.manager = Arc::clone(&state.models_manager);
+                        source.updates = state.models_manager.model_list_updates();
+                        source.replacement = true;
+                    }
+                });
+            }
+            state.config = config;
             // Try again on the next access so a temporary fallback cannot pin the provider.
             state.reload = used_defaults.then_some(reload);
         }
@@ -238,6 +280,25 @@ impl ModelCatalog {
         } else {
             (config, models_manager)
         };
+        Ok(Self::presets(
+            &config,
+            &route_config,
+            &requirements,
+            &models_manager,
+            refresh_strategy,
+            provider_scope,
+        )
+        .await)
+    }
+
+    async fn presets(
+        config: &Config,
+        route_config: &Config,
+        requirements: &ConfigRequirementsToml,
+        models_manager: &SharedModelsManager,
+        refresh_strategy: RefreshStrategy,
+        provider_scope: Option<&str>,
+    ) -> Vec<ModelPreset> {
         let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
@@ -338,6 +399,134 @@ impl ModelCatalog {
             presets
                 .sort_by_key(|preset| positions.get(&preset.model).copied().unwrap_or(usize::MAX));
         }
-        Ok(presets)
+        presets
+    }
+
+    /// Start watching the default list after the first successful reply.
+    pub(crate) async fn watch_model_list(
+        &self,
+        provider_id: &str,
+        manager: &SharedModelsManager,
+        models: Vec<Model>,
+        scoped: bool,
+        outgoing: &Arc<OutgoingMessageSender>,
+    ) {
+        let mut state = self.state.lock().await;
+        if let Some(watch) = &state.list_watcher {
+            // Once served, even a fallback list must be compared on recovery.
+            watch.source.send_if_modified(|source| {
+                if source.replacement && Arc::ptr_eq(manager, &source.manager) {
+                    source.replacement = false;
+                    return true;
+                }
+                false
+            });
+            return;
+        }
+        let reply = ModelListSnapshot {
+            provider_id: provider_id.to_owned(),
+            models,
+            scoped,
+        };
+        state.list_watcher = Some(ModelListWatch::start(
+            ModelListSource::new(&state.config, &state.models_manager),
+            reply,
+            Arc::clone(outgoing),
+        ));
+    }
+}
+
+impl ModelListWatch {
+    fn start(
+        mut active: ModelListSource,
+        mut previous: ModelListSnapshot,
+        outgoing: Arc<OutgoingMessageSender>,
+    ) -> Self {
+        let (source, mut source_changes) = watch::channel(active.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                // Check once before waiting in case the catalog changed during the first reply.
+                active.notify_if_changed(&mut previous, &outgoing).await;
+                tokio::select! {
+                    biased;
+                    changed = source_changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        active = source_changes.borrow_and_update().clone();
+                    }
+                    // Static catalogs have no refresh stream. Keep watching for provider changes.
+                    Some(()) = async { active.updates.as_mut()?.changed().await.ok() } => {}
+                }
+            }
+        });
+        Self {
+            source,
+            _task: AbortOnDropHandle::new(task),
+        }
+    }
+}
+
+impl ModelListSource {
+    fn new(config: &Arc<Config>, manager: &SharedModelsManager) -> Self {
+        Self {
+            config: Arc::clone(config),
+            manager: Arc::clone(manager),
+            updates: manager.model_list_updates(),
+            replacement: false,
+        }
+    }
+
+    async fn notify_if_changed(
+        &self,
+        previous: &mut ModelListSnapshot,
+        outgoing: &OutgoingMessageSender,
+    ) {
+        // A replacement manager can start with temporary bundled models. Wait
+        // for its first result unless clients need to switch providers now.
+        if self.replacement
+            && self.config.model_provider_id == previous.provider_id
+            && self.updates.as_ref().is_some_and(|ready| !*ready.borrow())
+            && self.manager.needs_initialization()
+        {
+            return;
+        }
+        // A named bound reply excludes other routes. Compare it in the same
+        // scope once, then track the complete default list for all clients.
+        let current = self.snapshot(/*provider_scope*/ None).await;
+        let changed = if previous.scoped && previous.provider_id == current.provider_id {
+            self.snapshot(Some(&previous.provider_id)).await != *previous
+        } else {
+            current != *previous
+        };
+        *previous = current;
+        if !changed {
+            return;
+        }
+        outgoing
+            .send_server_notification(ServerNotification::ModelListChanged(
+                ModelListChangedNotification {
+                    model_provider: self.config.model_provider_id.clone(),
+                },
+            ))
+            .await;
+    }
+
+    async fn snapshot(&self, provider_scope: Option<&str>) -> ModelListSnapshot {
+        let presets = CatalogLookupPurpose::Maintenance
+            .scope(ModelCatalog::presets(
+                &self.config,
+                &self.config,
+                self.config.config_layer_stack.requirements_toml(),
+                &self.manager,
+                RefreshStrategy::InMemory,
+                provider_scope,
+            ))
+            .await;
+        ModelListSnapshot {
+            provider_id: self.config.model_provider_id.clone(),
+            models: supported_models(presets),
+            scoped: provider_scope.is_some(),
+        }
     }
 }

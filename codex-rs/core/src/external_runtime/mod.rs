@@ -72,6 +72,7 @@ use tokio_util::sync::CancellationToken;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::AppliedEffort;
 use crate::session::turn_context::TurnContext;
@@ -1230,6 +1231,8 @@ async fn run_conversation(
         runtime
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+        // The input is recorded, so a daemon restart can continue this turn.
+        turn.extension_data.get_or_init(|| RecordedTurnInput);
         if warn_agy || agy_restricted {
             session
                 .send_event(

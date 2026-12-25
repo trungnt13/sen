@@ -36,6 +36,7 @@ fn remote_installed_plugins_cache_refresh_coalesces_materializations() {
     };
     let change = |name: &str| EffectivePluginsChange {
         metadata_change_id: None,
+        manual_refresh_pending: false,
         materialized_remote_plugins: vec![materialization(name)],
     };
     let callback = |count: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
@@ -79,6 +80,7 @@ fn remote_installed_plugins_cache_refresh_coalesces_materializations() {
         request.change,
         EffectivePluginsChange {
             metadata_change_id: None,
+            manual_refresh_pending: false,
             materialized_remote_plugins: vec![materialization("alpha"), materialization("beta"),],
         }
     );

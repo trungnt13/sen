@@ -36,7 +36,6 @@ use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListParams;
 use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadListParams;
@@ -1773,45 +1772,29 @@ fn thread_summary(thread: &Thread) -> Value {
     })
 }
 
-/// Load a turn's newest items for model output, newest first. Context activity is for
-/// display only, so leave it out and read further when it leaves a page short.
+/// Load a turn's newest items for model output, newest first, without display-only rows.
 async fn newest_items(
     handle: &AppServerRequestHandle,
     thread_id: &str,
     turn_id: &str,
 ) -> Result<Vec<ThreadItemEntry>, String> {
-    let limit = READ_ITEMS_PER_TURN as usize;
-    let mut items = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page: ThreadItemsListResponse =
-            request(handle, |request_id| ClientRequest::ThreadItemsList {
-                request_id,
-                params: ThreadItemsListParams {
-                    thread_id: thread_id.to_owned(),
-                    defer_images: false,
-                    turn_id: Some(turn_id.to_owned()),
-                    cursor,
-                    limit: Some(READ_ITEMS_PER_TURN),
-                    sort_direction: Some(SortDirection::Desc),
-                    defer_output: None,
-                },
-            })
-            .await?;
-        let loaded = page.data.len();
-        let before = items.len();
-        items.extend(
-            page.data
-                .into_iter()
-                .filter(|entry| entry.item.payload.as_context_activity().is_none()),
-        );
-        let omitted = items.len() - before < loaded;
-        if !omitted || items.len() >= limit || page.next_cursor.is_none() {
-            items.truncate(limit);
-            return Ok(items);
-        }
-        cursor = page.next_cursor.map(ThreadItemsListCursor::Opaque);
-    }
+    let mut page: ThreadItemsListResponse =
+        request(handle, |request_id| ClientRequest::ThreadItemsList {
+            request_id,
+            params: ThreadItemsListParams {
+                thread_id: thread_id.to_owned(),
+                defer_images: false,
+                turn_id: Some(turn_id.to_owned()),
+                cursor: None,
+                limit: Some(READ_ITEMS_PER_TURN),
+                sort_direction: Some(SortDirection::Desc),
+                defer_output: None,
+            },
+        })
+        .await?;
+    page.data
+        .retain(|entry| entry.item.payload.as_context_activity().is_none());
+    Ok(page.data)
 }
 
 fn summarize_turn(

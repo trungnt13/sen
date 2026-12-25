@@ -1,6 +1,7 @@
 use super::*;
 use crate::model_catalog::ModelCatalog;
 use codex_app_server_protocol::ExperimentalFeatureState;
+use codex_app_server_protocol::Model;
 use codex_config::ConfigPathContext;
 use codex_core::config::permission_profile_catalog;
 use codex_models_manager::manager::RefreshStrategy;
@@ -146,9 +147,11 @@ impl CatalogRequestProcessor {
 
     pub(crate) async fn model_list(
         &self,
+        request_id: ConnectionRequestId,
         params: ModelListParams,
         include_default_catalog: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let mut uses_default_catalog = true;
         let (config, models_manager) = match params.model_provider.as_deref() {
             None => self
                 .model_catalog
@@ -159,6 +162,9 @@ impl CatalogRequestProcessor {
                 if let Some(active) = self.model_catalog.current_for_provider(provider_id).await {
                     active
                 } else {
+                    // A temporary read must stay separate even if this provider
+                    // becomes the default while the request is in flight.
+                    uses_default_catalog = false;
                     let config =
                         config_for_provider(&self.config_manager, Some(provider_id)).await?;
                     // A named catalog must not replace the default provider's disk cache.
@@ -203,9 +209,60 @@ impl CatalogRequestProcessor {
                 return Err(invalid_request(error.to_string()));
             }
         }
-        self.list_models(params, config, models_manager, include_default_catalog)
+        let presets = self
+            .model_catalog
+            .list_models_from_snapshot(
+                Arc::clone(&config),
+                Arc::clone(&models_manager),
+                RefreshStrategy::OnlineIfUncached,
+                params.model_provider.as_deref(),
+            )
             .await
-            .map(|response| Some(response.into()))
+            .map_err(|err| config_load_error(&err))?;
+        // Clients can request different pages or include hidden models.
+        // Watch the complete list, even when returning just one page.
+        let mut models = supported_models(presets);
+        let own_models = models.len();
+        // An explicitly bound catalog omits other routes in the default picker.
+        let scoped = params
+            .model_provider
+            .as_deref()
+            .is_some_and(|id| config.has_bound_model_catalog(id));
+        // Add the models that a chat on the bound provider can switch to.
+        if include_default_catalog && scoped {
+            let defaults = self
+                .model_catalog
+                .list_models(RefreshStrategy::OnlineIfUncached)
+                .await
+                .unwrap_or_else(|error| {
+                    // The provider's own models remain usable.
+                    tracing::warn!(%error, "failed to load the default model catalog");
+                    Vec::new()
+                });
+            for mut model in supported_models(defaults) {
+                if models.iter().all(|entry| entry.model != model.model) {
+                    model.is_default = false;
+                    models.push(model);
+                }
+            }
+        }
+        let response = Self::model_page(&params, &models)?;
+        // The watcher compares only the bound provider's own list.
+        models.truncate(own_models);
+        // Queue the first reply before the watcher checks for a refresh that raced with it.
+        self.outgoing.send_response(request_id, response).await;
+        if uses_default_catalog {
+            self.model_catalog
+                .watch_model_list(
+                    &config.model_provider_id,
+                    &models_manager,
+                    models,
+                    scoped,
+                    &self.outgoing,
+                )
+                .await;
+        }
+        Ok(None)
     }
 
     pub(crate) async fn experimental_feature_list(
@@ -269,53 +326,20 @@ impl CatalogRequestProcessor {
             .map_err(|err| internal_error(format!("failed to reload config: {err}")))
     }
 
-    async fn list_models(
-        &self,
-        params: ModelListParams,
-        config: Arc<Config>,
-        models_manager: codex_models_manager::manager::SharedModelsManager,
-        include_default_catalog: bool,
+    fn model_page(
+        params: &ModelListParams,
+        models: &[Model],
     ) -> Result<ModelListResponse, JSONRPCErrorError> {
         let ModelListParams {
             limit,
             cursor,
             include_hidden,
-            model_provider,
+            model_provider: _,
         } = params;
-        // A bound provider lists only its own models. Add the models that a chat on that
-        // provider can switch to.
-        let append_defaults = include_default_catalog
-            && model_provider
-                .as_deref()
-                .is_some_and(|provider| config.has_bound_model_catalog(provider));
-        let mut presets = self
-            .model_catalog
-            .list_models_from_snapshot(
-                config,
-                models_manager,
-                RefreshStrategy::OnlineIfUncached,
-                model_provider.as_deref(),
-            )
-            .await
-            .map_err(|err| config_load_error(&err))?;
-        if append_defaults {
-            let defaults = self
-                .model_catalog
-                .list_models(RefreshStrategy::OnlineIfUncached);
-            let defaults = defaults.await.unwrap_or_else(|error| {
-                // The provider's own models remain usable.
-                tracing::warn!(%error, "failed to load the default model catalog");
-                Vec::new()
-            });
-            for mut preset in defaults {
-                if presets.iter().all(|entry| entry.model != preset.model) {
-                    preset.is_default = false;
-                    presets.push(preset);
-                }
-            }
-        }
-        let models = supported_models(presets, include_hidden.unwrap_or(false));
-        let total = models.len();
+        let filtered = models
+            .iter()
+            .filter(|model| include_hidden.unwrap_or(false) || !model.hidden);
+        let total = filtered.clone().count();
 
         if total == 0 {
             return Ok(ModelListResponse {
@@ -340,7 +364,7 @@ impl CatalogRequestProcessor {
         }
 
         let end = start.saturating_add(effective_limit).min(total);
-        let items = models[start..end].to_vec();
+        let items = filtered.skip(start).take(end - start).cloned().collect();
         let next_cursor = if end < total {
             Some(end.to_string())
         } else {

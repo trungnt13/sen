@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 
-# Local recipes share a small profile while explicit selections and CI stay unchanged.
+# Local recipes use a small profile while explicit selections and CI stay unchanged.
+# Each checkout has its own cache, so builds in different checkouts never wait on each other.
 import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -13,7 +13,10 @@ from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 
-STALE_ARTIFACT_DAYS = 2
+CHECKOUT = Path(__file__).resolve().parents[1]
+STALE_AFTER = 2 * 86400
+# Below this free space, evict caches idle for an hour, oldest first.
+MIN_FREE_BYTES = 200 * 2**30
 
 
 def common_root() -> Path:
@@ -21,7 +24,7 @@ def common_root() -> Path:
         [
             "git",
             "-C",
-            str(Path(__file__).resolve().parents[1]),
+            str(CHECKOUT),
             "rev-parse",
             "--path-format=absolute",
             "--git-common-dir",
@@ -31,123 +34,76 @@ def common_root() -> Path:
     return Path(common).parent
 
 
+def checkout_cache() -> Path:
+    slot = CHECKOUT.parent.name if CHECKOUT.name == "worktree" else CHECKOUT.name
+    digest = hashlib.sha256(str(CHECKOUT).encode()).hexdigest()[:8]
+    return common_root() / "codex-rs/target/checkouts" / f"{slot}-{digest}"
+
+
 def target_dir() -> str:
-    return os.environ.get("CARGO_TARGET_DIR") or str(common_root() / "codex-rs/target")
+    return os.environ.get("CARGO_TARGET_DIR") or str(checkout_cache())
 
 
-def cache_use_blocker(cache: Path) -> str | None:
-    # Process visibility is required, not inferred from artifact timestamps.
-    if sys.platform != "linux":
-        return "complete process inspection is unavailable on this host"
-    try:
-        for process in Path("/proc").iterdir():
-            if not process.name.isdigit() or int(process.name) == os.getpid():
-                continue
-            try:
-                name = (process / "comm").read_text().strip()
-                if name in {"cargo", "rustc", "rust-analyzer"}:
-                    return f"Rust build or editor process {process.name} is active"
-                paths = [os.readlink(process / "cwd")]
-                for descriptor in (process / "fd").iterdir():
-                    try:
-                        paths.append(os.readlink(descriptor))
-                    except FileNotFoundError:
-                        continue  # Descriptors can close during inspection.
-                for mapping in (process / "maps").read_text().splitlines():
-                    fields = mapping.split(maxsplit=5)
-                    if len(fields) == 6:
-                        paths.append(fields[5])
-            except FileNotFoundError:
-                if not process.exists():
-                    continue  # The process exited during inspection.
-                return f"cannot inspect process {process.name} completely"
-            if any(
-                path.startswith("/")
-                and Path(path.removesuffix(" (deleted)")).is_relative_to(cache)
-                for path in paths
-            ):
-                return f"process {process.name} uses the cache"
-    except OSError:
-        return "process inspection failed or access was denied"
-    return None
-
-
-def remove_stale_artifacts(cache: Path) -> tuple[int, str]:
+def lock_cargo(held: ExitStack, cache: Path) -> None:
+    """Hold Cargo's own locks, or raise BlockingIOError if a direct command uses them."""
     import fcntl
 
-    blocker = cache_use_blocker(cache)
-    if blocker:
-        return 0, blocker
-    if sys.version_info < (3, 11) or not shutil.rmtree.avoids_symlink_attacks:
-        return 0, "descriptor-relative, symlink-safe removal is unavailable"
-    stale_before = time.time() - STALE_ARTIFACT_DAYS * 86400
-    removed = 0
-    skipped = []
-    # Directory descriptors keep traversal anchored when paths change.
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    try:
-        with ExitStack() as root:
-            cache_fd = os.open(cache, flags)
-            root.callback(os.close, cache_fd)
-            for profile in os.listdir(cache_fd):
-                try:
-                    with ExitStack() as handles:
-                        profile_fd = os.open(profile, flags, dir_fd=cache_fd)
-                        handles.callback(os.close, profile_fd)
-                        lock_fd = os.open(
-                            ".cargo-lock", os.O_RDWR | os.O_NOFOLLOW, dir_fd=profile_fd
-                        )
-                        handles.callback(os.close, lock_fd)
-                        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
-                            skipped.append("non-regular Cargo lock")
-                            continue
-                        # Cargo uses this lock too, including direct builds and runs.
-                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        blocker = cache_use_blocker(cache)
-                        if blocker:
-                            skipped.append(blocker)
-                            break
-                        for directory in ("incremental", "deps"):
-                            try:
-                                directory_fd = os.open(
-                                    directory, flags, dir_fd=profile_fd
-                                )
-                            except FileNotFoundError:
-                                continue
-                            handles.callback(os.close, directory_fd)
-                            physical = Path(f"/proc/self/fd/{directory_fd}").resolve(
-                                strict=True
-                            )
-                            if not physical.is_relative_to(cache):
-                                skipped.append(
-                                    "artifact directory is outside the cache"
-                                )
-                                continue
-                            for artifact in os.listdir(directory_fd):
-                                status = os.stat(
-                                    artifact, dir_fd=directory_fd, follow_symlinks=False
-                                )
-                                is_dir = stat.S_ISDIR(status.st_mode)
-                                if not is_dir and not stat.S_ISREG(status.st_mode):
-                                    continue
-                                last_use = (
-                                    status.st_mtime
-                                    if is_dir
-                                    else max(status.st_atime, status.st_mtime)
-                                )
-                                if last_use >= stale_before:
-                                    continue
-                                if is_dir:
-                                    shutil.rmtree(artifact, dir_fd=directory_fd)
-                                else:
-                                    os.unlink(artifact, dir_fd=directory_fd)
-                                removed += 1
-                except OSError:
-                    # Busy Cargo locks, symlinks, missing locks and I/O errors fail closed.
-                    skipped.append("unsafe, busy, or unreadable cache profile")
-    except OSError:
-        skipped.append("cache inspection or deletion failed")
-    return removed, "; ".join(dict.fromkeys(skipped)) or "none"
+    for path in (*cache.glob("*/.cargo*lock"), *cache.glob("*/*/.cargo*lock")):
+        fcntl.flock(held.enter_context(path.open("a")), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def runs_executable(cache: Path) -> bool:
+    # Other users' processes are unreadable, and they do not run local builds.
+    for process in Path("/proc").iterdir():
+        try:
+            if (process / "exe").readlink().is_relative_to(cache):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def prune_caches(cache: Path, own_lock: Path) -> list[str]:
+    """Remove this cache's stale incremental state and other checkouts' idle caches."""
+    import fcntl
+
+    if sys.platform != "linux":
+        return []
+    removed = []
+    with ExitStack() as held:
+        try:
+            lock_cargo(held, cache)
+            for state in cache.glob("*/incremental/*"):
+                if time.time() - state.stat().st_mtime > STALE_AFTER:
+                    shutil.rmtree(state)
+                    removed.append(f"{state.parent.parent.name}/{state.name}")
+        except BlockingIOError:
+            pass  # A direct Cargo command is using this cache.
+    for lock_path in sorted(
+        cache.parent.glob("*.lock"), key=lambda path: path.stat().st_mtime
+    ):
+        low_space = shutil.disk_usage(cache.parent).free < MIN_FREE_BYTES
+        idle_limit = 3600 if low_space else STALE_AFTER
+        if time.time() - lock_path.stat().st_mtime < idle_limit:
+            break
+        other = lock_path.with_name(lock_path.name.removesuffix(".lock"))
+        if lock_path == own_lock:
+            continue
+        with ExitStack() as held:
+            try:
+                fcntl.flock(
+                    held.enter_context(lock_path.open("a")),
+                    fcntl.LOCK_EX | fcntl.LOCK_NB,
+                )
+                lock_cargo(held, other)
+            except BlockingIOError:
+                continue
+            if time.time() - lock_path.stat().st_mtime < idle_limit:
+                continue  # Used while this process was checking it.
+            if other.is_dir() and not runs_executable(other):
+                shutil.rmtree(other)
+                removed.append(other.name)
+    return removed
 
 
 def main() -> int:
@@ -203,18 +159,11 @@ def main() -> int:
             Path(source_checkout.stdout.strip()) / "scripts/local-rustc-workspace.sh"
         )
     command = args[offset] if len(args) > offset else ""
-    if (
-        command == "clippy"
-        and "CARGO_TARGET_DIR" not in os.environ
-        and not any(
-            arg == "--target-dir" or arg.startswith("--target-dir=")
-            for arg in cargo_args
-        )
-    ):
-        # Clippy replaces the workspace wrapper, so it needs a private cache.
-        checkout_path = source_checkout.stdout.strip() or str(source)
-        namespace = hashlib.sha256(checkout_path.encode()).hexdigest()
-        env["CARGO_TARGET_DIR"] = str(root / "codex-rs/target/clippy" / namespace)
+    managed = not os.environ.get("CARGO_TARGET_DIR")
+    lock_path = Path(f"{checkout_cache()}.lock")
+    if managed:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.touch()
     if command not in {"build", "check", "clippy", "nextest"}:
         with ownership:
             return subprocess.call(["cargo", *args], env=env)
@@ -222,11 +171,13 @@ def main() -> int:
     effective_target = env["CARGO_TARGET_DIR"]
     for index, arg in enumerate(cargo_args):
         if arg == "--target-dir" and index + 1 < len(cargo_args):
-            effective_target = cargo_args[index + 1]
+            effective_target, managed = cargo_args[index + 1], False
         elif arg.startswith("--target-dir="):
-            effective_target = arg.split("=", 1)[1]
+            effective_target, managed = arg.split("=", 1)[1], False
     cache = Path(effective_target).resolve()
     cache.mkdir(parents=True, exist_ok=True)
+    if not managed:
+        lock_path = cache / ".asm-local-cargo.lock"
     logs = root / ".agents/dev-build-cache" / date.today().isoformat()
     logs.mkdir(parents=True, exist_ok=True)
     log_path = logs / f"cargo-{time.time_ns()}-{os.getpid()}.log"
@@ -275,7 +226,7 @@ def main() -> int:
     print(f"Cargo diagnostics: {log_path}", file=sys.stderr)
     with (
         ownership,
-        (cache / ".asm-local-cargo.lock").open("a") as lock,
+        lock_path.open("a") as lock,
         log_path.open("wb") as log,
     ):
         log.write((json.dumps(inputs, indent=2) + "\n").encode())
@@ -284,10 +235,13 @@ def main() -> int:
         except BlockingIOError:
             print(f"Waiting for local Cargo cache: {cache}", file=sys.stderr)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        removed, skipped = remove_stale_artifacts(cache)
-        log.write(
-            f"stale_artifacts_removed={removed}\nstale_artifacts_skip_reason={skipped}\n".encode()
-        )
+        if managed:
+            try:
+                pruned = prune_caches(cache, lock_path)
+            except OSError as error:  # Cleanup must never fail a build.
+                pruned = f"stopped: {error}"
+            log.write(f"pruned={pruned}\n".encode())
+            log.flush()
         with subprocess.Popen(
             ["cargo", *args], env=env, stderr=subprocess.PIPE
         ) as child:
@@ -296,6 +250,8 @@ def main() -> int:
                 sys.stderr.buffer.write(chunk)
                 sys.stderr.buffer.flush()
             result = child.wait()
+        if managed:
+            lock_path.touch()  # Idle time starts when the build ends.
         log.write(f"\nexit_code={result}\n".encode())
         return result
 

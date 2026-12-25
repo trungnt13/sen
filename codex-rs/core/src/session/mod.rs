@@ -276,7 +276,7 @@ mod code_mode_warning;
 mod compaction_replacement;
 mod config_refresh;
 pub(crate) mod context_window;
-mod daemon_recovery;
+pub(crate) mod daemon_recovery;
 mod environment;
 mod environment_attach;
 mod executor_discovery;

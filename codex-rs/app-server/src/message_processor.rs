@@ -1300,10 +1300,6 @@ impl MessageProcessor {
                 } else {
                     session
                         .routing
-                        .asm_note_history
-                        .store(params.note_history, Ordering::Release);
-                    session
-                        .routing
                         .asm_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
@@ -1827,10 +1823,7 @@ impl MessageProcessor {
                 self.thread_processor.thread_loaded_list(params).await
             }
             ClientRequest::ThreadContextAudit { params, .. } => {
-                if matches!(
-                    presentation,
-                    crate::transcript_compat::Presentation::AsmV1 { .. }
-                ) {
+                if presentation == crate::transcript_compat::Presentation::AsmV1 {
                     self.thread_processor.thread_context_audit(params).await
                 } else {
                     Err(crate::error_code::method_not_found(
@@ -1960,7 +1953,7 @@ impl MessageProcessor {
                 let include_default_catalog =
                     app_server_client_name.as_deref() == Some("Codex Desktop");
                 self.catalog_processor
-                    .model_list(params, include_default_catalog)
+                    .model_list(request_id.clone(), params, include_default_catalog)
                     .await
             }
             ClientRequest::ExperimentalFeatureList { params, .. } => {

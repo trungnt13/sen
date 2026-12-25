@@ -17,6 +17,10 @@ help:
 build-dev *args:
     {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" build -p codex-cli -p codex-code-mode-host --bin codex --bin codex-code-mode-host {args}
 
+# Type-check while editing, without code generation or linking: just check -p codex-tui
+check *args:
+    {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" check {args}
+
 # Build the Linux x86-64-v3 package from a release tag.
 [unix]
 build-release-v3 tag output v8_dir:
