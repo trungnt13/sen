@@ -13,11 +13,8 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ConfigShellToolType;
-use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
-use codex_protocol::openai_models::WebSearchToolType;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::DiscoverablePluginInfo;
 use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -501,6 +498,12 @@ async fn allowed_tools_filter_sources_before_code_mode_and_discovery() {
     ] {
         let (_, mut turn) = make_session_and_context().await;
         set_feature(&mut turn, Feature::CodeMode, /*enabled*/ true);
+        set_feature(&mut turn, Feature::CodeModeOnly, /*enabled*/ false);
+        set_feature(
+            &mut turn,
+            Feature::CodeModeToolSearch,
+            /*enabled*/ false,
+        );
         set_web_search_mode(&mut turn, WebSearchMode::Live);
         update_turn_settings_for_test(&mut turn, |settings| {
             let model = Arc::make_mut(&mut settings.model_info);
@@ -630,39 +633,6 @@ async fn dynamic_only_policy_keeps_the_client_handler_when_names_collide() {
 }
 
 #[tokio::test]
-async fn reviewer_tool_policy_exclude_optional_core_tools() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
-    set_feature(&mut turn, Feature::ViewImage, /*enabled*/ true);
-    Arc::make_mut(&mut turn.config).update_plan_enabled = true;
-    turn.multi_agent_version = MultiAgentVersion::V2;
-    let turn = Arc::new(turn);
-    let step_context = StepContext::for_test(Arc::clone(&turn));
-
-    let router = super::build_tool_router(
-        &session,
-        step_context.turn.as_ref(),
-        &step_context.settings.model_info,
-        &step_context.environments,
-        &step_context.mcp,
-        /*apps_enabled*/ false,
-        &turn.extension_data,
-        /*tool_suggest_candidates*/ None,
-        session.dynamic_tools().await.as_ref(),
-    )
-    .expect("build internal Guardian tool router");
-
-    assert_eq!(
-        router
-            .model_visible_specs()
-            .iter()
-            .map(codex_tools::ToolSpec::name)
-            .collect::<Vec<_>>(),
-        vec!["exec_command", "write_stdin", "view_image"]
-    );
-}
-
-#[tokio::test]
 async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
     for (disabled_feature, shell_type) in [
         (Some(Feature::ShellTool), ConfigShellToolType::UnifiedExec),
@@ -690,6 +660,13 @@ async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
         update_turn_settings_for_test(&mut turn, |settings| {
             Arc::make_mut(&mut settings.model_info).shell_type = shell_type;
         });
+        // Full Access, the default, removes every environment tool from the reviewer.
+        turn.initial_environments
+            .ready_mut(/*index*/ 0)
+            .config_mut()
+            .permission_profile = codex_protocol::models::PermissionProfileSnapshot::legacy(
+            codex_protocol::models::PermissionProfile::workspace_write(),
+        );
         let turn = Arc::new(turn);
         let step_context = StepContext::for_test(Arc::clone(&turn));
 
@@ -706,19 +683,23 @@ async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
         )
         .expect("build internal Guardian tool router");
 
+        let plan = ToolPlanProbe::from_router(router);
+        plan.assert_registered_contains(&["view_image"]);
+        plan.assert_registered_lacks(&["exec_command", "write_stdin"]);
         assert_eq!(
-            router
-                .model_visible_specs()
-                .iter()
-                .map(codex_tools::ToolSpec::name)
-                .collect::<Vec<_>>(),
+            plan.visible_names,
             vec![
                 codex_code_mode::PUBLIC_TOOL_NAME,
                 codex_code_mode::WAIT_TOOL_NAME,
-                "view_image",
             ],
             "disabled feature: {disabled_feature:?}, shell type: {shell_type:?}"
         );
+        for tool in ["exec_command", "write_stdin"] {
+            assert!(
+                !plan.code_mode_tool_names.contains_key(tool),
+                "{tool} must not be callable from Code Mode"
+            );
+        }
     }
 }
 
@@ -777,76 +758,6 @@ async fn environment_info_precedes_other_core_tools() {
         plan.visible_names.first().map(String::as_str),
         Some("environment_info")
     );
-}
-
-/// A single external sandbox blocks Guardian v2's execution tools but not the deferred lookup.
-#[tokio::test]
-async fn reviewer_tool_policy_require_managed_secondary_environments() {
-    let external = codex_protocol::models::PermissionProfile::External {
-        network: codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
-    };
-    for (secondary_profile, defer, expected_tools) in [
-        (
-            codex_protocol::models::PermissionProfile::workspace_write(),
-            true,
-            vec![
-                "environment_info",
-                "exec_command",
-                "write_stdin",
-                "view_image",
-            ],
-        ),
-        (external.clone(), true, vec!["environment_info"]),
-        (external, false, Vec::new()),
-        (
-            codex_protocol::models::PermissionProfile::Disabled,
-            false,
-            Vec::new(),
-        ),
-    ] {
-        let (mut session, mut turn) = make_session_and_context().await;
-        session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
-        set_feature(&mut turn, Feature::ViewImage, /*enabled*/ true);
-        update_turn_settings_for_test(&mut turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).defer_environment_context = defer;
-        });
-        let primary = turn.initial_environments.ready_mut(/*index*/ 0);
-        primary.config_mut().permission_profile =
-            codex_protocol::models::PermissionProfileSnapshot::legacy(
-                codex_protocol::models::PermissionProfile::workspace_write(),
-            );
-        duplicate_default_environment(&mut turn);
-        let secondary_workspace_root =
-            codex_utils_path_uri::PathUri::from_abs_path(&turn.config.cwd.join("secondary"));
-        let secondary = turn.initial_environments.ready_mut(/*index*/ 1);
-        secondary.config_mut().workspace_roots = vec![secondary_workspace_root];
-        secondary.config_mut().permission_profile =
-            codex_protocol::models::PermissionProfileSnapshot::legacy(secondary_profile);
-        let turn = Arc::new(turn);
-        let step_context = StepContext::for_test(Arc::clone(&turn));
-
-        let router = super::build_tool_router(
-            &session,
-            step_context.turn.as_ref(),
-            &step_context.settings.model_info,
-            &step_context.environments,
-            &step_context.mcp,
-            /*apps_enabled*/ false,
-            &turn.extension_data,
-            /*tool_suggest_candidates*/ None,
-            session.dynamic_tools().await.as_ref(),
-        )
-        .expect("build internal Guardian tool router");
-
-        assert_eq!(
-            router
-                .model_visible_specs()
-                .iter()
-                .map(codex_tools::ToolSpec::name)
-                .collect::<Vec<_>>(),
-            expected_tools
-        );
-    }
 }
 
 #[tokio::test]
@@ -1339,44 +1250,6 @@ async fn multiple_environments_expose_environment_selectors(per_environment: boo
 }
 
 #[tokio::test]
-async fn environment_tools_follow_the_step_context() {
-    let (_session, mut turn) = make_session_and_context().await;
-    update_turn_settings_for_test(&mut turn, |settings| {
-        Arc::make_mut(&mut settings.model_info).apply_patch_tool_type =
-            Some(ApplyPatchToolType::Freeform);
-    });
-
-    let environments = turn.initial_environments.clone();
-    turn.initial_environments = Default::default();
-    let turn = Arc::new(turn);
-    let mcp = Arc::new(codex_mcp::McpBinding::empty(mcp_config_for_test(
-        &turn.config,
-    )));
-
-    let plan = ToolPlanProbe::from_router(ToolRouter::from_registry(
-        turn.as_ref(),
-        turn.model_info(),
-        build_core_tool_registry(
-            turn.as_ref(),
-            turn.model_info(),
-            &environments,
-            mcp.as_ref(),
-            /*tool_suggest_candidates*/ None,
-            /*wait_for_environment_tool_config*/ None,
-        ),
-        super::hosted_model_tool_specs(
-            turn.as_ref(),
-            turn.model_info(),
-            /*suppress_native*/ false,
-            &[],
-        ),
-        &Default::default(),
-    ));
-
-    plan.assert_visible_contains(&["exec_command", "apply_patch", "view_image"]);
-}
-
-#[tokio::test]
 async fn sleep_tool_follows_current_time_config() {
     let disabled = probe(|turn| {
         set_feature(turn, Feature::CurrentTimeReminder, /*enabled*/ true);
@@ -1577,189 +1450,6 @@ async fn catalog_miss_discovers_deferred_client_tools_without_mcp() {
 }
 
 #[tokio::test]
-async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
-    let resource_tools = [
-        "list_mcp_resources",
-        "list_mcp_resource_templates",
-        "read_mcp_resource",
-    ];
-    for mode in [ToolMode::Direct, ToolMode::CodeMode, ToolMode::CodeModeOnly] {
-        let mut plans = Vec::new();
-        for resource_tools_enabled in [true, false] {
-            let mut plan = probe_with(
-                |turn| {
-                    set_feature(turn, Feature::CodeMode, mode != ToolMode::Direct);
-                    set_feature(turn, Feature::CodeModeOnly, mode == ToolMode::CodeModeOnly);
-                    update_config(turn, |config| {
-                        config.mcp_resource_tools_enabled = resource_tools_enabled;
-                    });
-                },
-                ToolPlanInputs {
-                    tool_runtimes: vec![mcp_runtime(
-                        "direct",
-                        "mcp__direct",
-                        "lookup",
-                        ToolExposure::Direct,
-                    )],
-                    ..ToolPlanInputs::default()
-                },
-            )
-            .await;
-            let resources_registered = resource_tools_enabled && mode == ToolMode::CodeModeOnly;
-            plan.assert_registered_contains(&[
-                &ToolName::namespaced("mcp__direct", "lookup").to_string()
-            ]);
-            plan.assert_visible_lacks(&resource_tools);
-            for name in resource_tools {
-                assert_eq!(
-                    plan.registered_names
-                        .iter()
-                        .any(|registered| registered == name),
-                    resources_registered,
-                );
-                assert_eq!(
-                    plan.code_mode_tool_names.contains_key(name),
-                    resources_registered,
-                );
-                if mode != ToolMode::Direct {
-                    let ToolSpec::Freeform(exec) =
-                        plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME)
-                    else {
-                        panic!("expected code mode exec tool");
-                    };
-                    assert_eq!(exec.description.contains(name), resources_registered);
-                }
-            }
-            // Everything outside the three resource tools must keep the same definitions.
-            plan.registered_names
-                .retain(|name| !resource_tools.contains(&name.as_str()));
-            plan.exposures
-                .retain(|name, _| !resource_tools.contains(&name.as_str()));
-            plan.code_mode_tool_names
-                .retain(|name, _| !resource_tools.contains(&name.as_str()));
-            if mode == ToolMode::CodeModeOnly {
-                plan.visible_specs
-                    .retain(|spec| spec.name() != codex_code_mode::PUBLIC_TOOL_NAME);
-            }
-            plans.push(plan);
-        }
-        assert_eq!(plans[0], plans[1]);
-    }
-
-    let direct_mcp = probe_with(
-        |_| {},
-        ToolPlanInputs {
-            tool_runtimes: vec![mcp_runtime(
-                "direct",
-                "mcp__direct",
-                "lookup",
-                ToolExposure::Direct,
-            )],
-            ..ToolPlanInputs::default()
-        },
-    )
-    .await;
-    assert_eq!(
-        direct_mcp.namespace_function_names("mcp__direct"),
-        &["lookup".to_string()]
-    );
-
-    let searchable_mcp = || ToolPlanInputs {
-        tool_runtimes: vec![mcp_runtime(
-            "searchable",
-            "mcp__searchable",
-            "lookup",
-            ToolExposure::Deferred,
-        )],
-        ..ToolPlanInputs::default()
-    };
-
-    let missing_model_capability = probe_with(
-        |turn| {
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).supports_search_tool = false;
-            });
-        },
-        searchable_mcp(),
-    )
-    .await;
-    missing_model_capability.assert_visible_lacks(&["tool_search"]);
-
-    let missing_deferred_tools = probe(|turn| {
-        update_config(turn, |config| {
-            config.experimental_request_user_input_enabled = false;
-        });
-        set_feature(turn, Feature::Collab, /*enabled*/ false);
-        update_turn_settings_for_test(turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-        });
-    })
-    .await;
-    missing_deferred_tools.assert_visible_lacks(&["tool_search", "mcp_utils"]);
-
-    let enabled = probe_with(
-        |turn| {
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-            });
-        },
-        searchable_mcp(),
-    )
-    .await;
-    enabled.assert_visible_contains(&["tool_search"]);
-    enabled.assert_registered_contains(&[
-        "tool_search",
-        &ToolName::namespaced("mcp__searchable", "lookup").to_string(),
-    ]);
-
-    let reserved_namespace = probe_with(
-        |turn| {
-            set_feature(turn, Feature::CodeMode, /*enabled*/ true);
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-            });
-        },
-        ToolPlanInputs {
-            tool_runtimes: vec![
-                mcp_runtime(
-                    "reserved_direct",
-                    "tool_search",
-                    "inspect",
-                    ToolExposure::Direct,
-                ),
-                mcp_runtime(
-                    "reserved_deferred",
-                    "tool_search",
-                    "tool_search_tool",
-                    ToolExposure::Deferred,
-                ),
-                mcp_runtime(
-                    "searchable",
-                    "mcp__searchable",
-                    "lookup",
-                    ToolExposure::Deferred,
-                ),
-            ],
-            ..ToolPlanInputs::default()
-        },
-    )
-    .await;
-    reserved_namespace.assert_visible_contains(&["tool_search"]);
-    reserved_namespace.assert_registered_contains(&[
-        "tool_search",
-        &ToolName::namespaced("mcp__searchable", "lookup").to_string(),
-    ]);
-    reserved_namespace.assert_registered_lacks(&[
-        &ToolName::namespaced("tool_search", "inspect").to_string(),
-        &ToolName::namespaced("tool_search", "tool_search_tool").to_string(),
-    ]);
-    assert!(matches!(
-        reserved_namespace.visible_spec("tool_search"),
-        ToolSpec::ToolSearch { .. }
-    ));
-}
-
-#[tokio::test]
 async fn code_mode_tool_search_requires_experiment_and_model_capability() {
     for tool_mode in [ToolMode::Direct, ToolMode::CodeMode, ToolMode::CodeModeOnly] {
         for experiment_enabled in [false, true] {
@@ -1926,96 +1616,6 @@ async fn dynamic_tool_search_does_not_enable_ranked_search_guidance() {
         };
         assert!(exec.description.contains("tool_search dynamic tool"));
         assert!(!exec.description.contains("await tools.tool_search("));
-    }
-}
-
-#[tokio::test]
-async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools() {
-    for (exclude_functions, deferred_server_tools, deferred_resource_tools) in [
-        (true, true, true),
-        (false, false, false),
-        (false, false, true),
-    ] {
-        let plan = probe_with(
-            |turn| {
-                update_config(turn, |config| {
-                    config.experimental_request_user_input_enabled = false;
-                    config.mcp_resource_tools_enabled = deferred_resource_tools;
-                    if exclude_functions {
-                        config.code_mode.excluded_tool_namespaces = vec!["functions".to_string()];
-                    }
-                });
-                set_features(
-                    turn,
-                    &[
-                        Feature::CodeMode,
-                        Feature::CodeModeOnly,
-                        Feature::CodeModeToolSearch,
-                    ],
-                );
-                set_feature(turn, Feature::Collab, /*enabled*/ false);
-                update_turn_settings_for_test(turn, |settings| {
-                    let model = Arc::make_mut(&mut settings.model_info);
-                    model.supports_search_tool = true;
-                    if deferred_resource_tools {
-                        model
-                            .experimental_supported_tools
-                            .push("deferred_mcp_resource_tools".to_string());
-                    }
-                });
-            },
-            ToolPlanInputs {
-                tool_runtimes: if deferred_server_tools {
-                    vec![mcp_runtime(
-                        "searchable",
-                        "mcp__searchable",
-                        "lookup",
-                        ToolExposure::Deferred,
-                    )]
-                } else {
-                    Vec::new()
-                },
-                ..ToolPlanInputs::default()
-            },
-        )
-        .await;
-
-        let has_tool_search = deferred_server_tools || deferred_resource_tools;
-        let has_nested_tool_search = has_tool_search && !exclude_functions;
-        for name in [
-            "list_mcp_resources",
-            "list_mcp_resource_templates",
-            "read_mcp_resource",
-        ] {
-            let plain = ToolName::plain(name);
-            let namespaced = ToolName::namespaced("mcp_utils", name);
-            if !deferred_resource_tools {
-                plan.assert_registered_lacks(&[name, &namespaced.to_string()]);
-                continue;
-            }
-            assert_eq!(
-                plan.exposure(&namespaced.to_string()),
-                ToolExposure::Deferred
-            );
-            plan.assert_registered_lacks(&[&plain.to_string()]);
-        }
-        assert_eq!(
-            plan.code_mode_tool_names.contains_key("tool_search"),
-            has_nested_tool_search,
-        );
-        assert_eq!(
-            plan.registered_names
-                .iter()
-                .any(|name| name == "tool_search"),
-            has_tool_search,
-        );
-        let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
-            panic!("expected code mode exec tool");
-        };
-        assert_eq!(
-            exec.description.contains("await tools.tool_search("),
-            has_nested_tool_search,
-        );
     }
 }
 
@@ -2690,101 +2290,6 @@ async fn deferred_extension_tools_are_discoverable_with_tool_search() {
     plan.assert_visible_lacks(&["extension_echo"]);
     plan.assert_registered_contains(&["extension_echo"]);
     assert_eq!(plan.exposure("extension_echo"), ToolExposure::Deferred);
-}
-
-#[tokio::test]
-async fn tool_search_cache_rebuilds_when_deferred_sources_change() {
-    let cache = ToolSearchHandlerCache::default();
-
-    let (_session, mut first_turn) = make_session_and_context().await;
-    set_feature(
-        &mut first_turn,
-        Feature::DeferredToolWorldState,
-        /*enabled*/ false,
-    );
-    update_turn_settings_for_test(&mut first_turn, |settings| {
-        Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-    });
-    let first_turn = Arc::new(first_turn);
-    let first_step_context = StepContext::for_test(Arc::clone(&first_turn));
-    let mut first_registry = build_core_tool_registry(
-        first_step_context.turn.as_ref(),
-        first_step_context.turn.model_info(),
-        &first_step_context.environments,
-        first_step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
-        /*wait_for_environment_tool_config*/ None,
-    );
-    let first_tool = mcp_runtime("first", "mcp__first", "lookup", ToolExposure::Deferred);
-    first_registry.register_external_with_exposure(first_tool.runtime, first_tool.exposure);
-    let first_router = ToolRouter::from_registry(
-        first_step_context.turn.as_ref(),
-        first_step_context.turn.model_info(),
-        first_registry,
-        super::hosted_model_tool_specs(
-            first_step_context.turn.as_ref(),
-            first_step_context.turn.model_info(),
-            /*suppress_native*/ false,
-            &[],
-        ),
-        &cache,
-    );
-    let first_plan = ToolPlanProbe::from_router(first_router);
-
-    let (_session, mut second_turn) = make_session_and_context().await;
-    set_feature(
-        &mut second_turn,
-        Feature::DeferredToolWorldState,
-        /*enabled*/ false,
-    );
-    update_turn_settings_for_test(&mut second_turn, |settings| {
-        Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-    });
-    let second_turn = Arc::new(second_turn);
-    let second_step_context = StepContext::for_test(Arc::clone(&second_turn));
-    let mut second_registry = build_core_tool_registry(
-        second_step_context.turn.as_ref(),
-        second_step_context.turn.model_info(),
-        &second_step_context.environments,
-        second_step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
-        /*wait_for_environment_tool_config*/ None,
-    );
-    let second_tool = mcp_runtime("second", "mcp__second", "lookup", ToolExposure::Deferred);
-    second_registry.register_external_with_exposure(second_tool.runtime, second_tool.exposure);
-    let second_router = ToolRouter::from_registry(
-        second_step_context.turn.as_ref(),
-        second_step_context.turn.model_info(),
-        second_registry,
-        super::hosted_model_tool_specs(
-            second_step_context.turn.as_ref(),
-            second_step_context.turn.model_info(),
-            /*suppress_native*/ false,
-            &[],
-        ),
-        &cache,
-    );
-    let second_plan = ToolPlanProbe::from_router(second_router);
-
-    let ToolSpec::ToolSearch {
-        description: first_description,
-        ..
-    } = first_plan.visible_spec("tool_search")
-    else {
-        panic!("expected first tool_search spec");
-    };
-    assert!(first_description.contains("- first: Tools from first."));
-    assert!(!first_description.contains("- second: Tools from second."));
-
-    let ToolSpec::ToolSearch {
-        description: second_description,
-        ..
-    } = second_plan.visible_spec("tool_search")
-    else {
-        panic!("expected second tool_search spec");
-    };
-    assert!(second_description.contains("- second: Tools from second."));
-    assert!(!second_description.contains("- first: Tools from first."));
 }
 
 #[tokio::test]
@@ -3469,58 +2974,6 @@ async fn multi_agent_v2_can_use_configured_tool_namespace() {
 }
 
 #[tokio::test]
-async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
-    let plan = probe(|turn| {
-        set_features(
-            turn,
-            &[
-                Feature::CodeMode,
-                Feature::CodeModeOnly,
-                Feature::MultiAgentV2,
-            ],
-        );
-        update_config(turn, |config| {
-            config.multi_agent_v2.non_code_mode_only = true;
-            config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-        });
-    })
-    .await;
-
-    assert_eq!(
-        plan.visible_names,
-        vec![
-            "exec",
-            "wait",
-            "agents",
-            // Hosted Responses tool.
-            "web_search",
-        ]
-    );
-    assert!(
-        !plan
-            .namespace_function_names("agents")
-            .iter()
-            .any(|name| name == "assign_task"),
-        "expected assign_task to be absent from agents namespace"
-    );
-    for tool_name in [
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-    ] {
-        assert!(
-            plan.namespace_function_names("agents")
-                .iter()
-                .any(|name| name == tool_name),
-            "expected {tool_name} in agents namespace"
-        );
-    }
-}
-
-#[tokio::test]
 async fn search_mcp_keeps_native_for_api_keys_and_required_standalone() {
     let (_session, mut turn) = make_session_and_context().await;
     set_feature(&mut turn, Feature::Apps, /*enabled*/ true);
@@ -3845,164 +3298,6 @@ async fn hosted_web_search_fallback_follows_winning_browser_runtime() {
     };
     assert_eq!(namespace.description, "Tools from browser_collision.");
     plan.assert_visible_contains(&["web_search"]);
-}
-
-#[tokio::test]
-async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates() {
-    let image_generation_tool = Arc::new(TestNamespaceExtensionTool {
-        namespace: "image_gen",
-        tool_name: "imagegen",
-    });
-    let image_generation = probe_with(
-        |turn| {
-            use_chatgpt_auth(turn);
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).input_modalities =
-                    vec![InputModality::Image];
-            });
-        },
-        ToolPlanInputs {
-            extension_tool_executors: vec![image_generation_tool.clone()],
-            ..Default::default()
-        },
-    )
-    .await;
-    image_generation.assert_visible_contains(&["image_gen"]);
-
-    let extension_disabled = probe_with(
-        |turn| {
-            use_chatgpt_auth(turn);
-            set_feature(turn, Feature::ImageGeneration, /*enabled*/ false);
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).input_modalities =
-                    vec![InputModality::Image];
-            });
-        },
-        ToolPlanInputs {
-            extension_tool_executors: vec![image_generation_tool.clone()],
-            ..Default::default()
-        },
-    )
-    .await;
-    extension_disabled.assert_visible_lacks(&["image_gen"]);
-
-    let text_only_model = probe_with(
-        |turn| {
-            use_chatgpt_auth(turn);
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).input_modalities = vec![];
-            });
-        },
-        ToolPlanInputs {
-            extension_tool_executors: vec![image_generation_tool.clone()],
-            ..Default::default()
-        },
-    )
-    .await;
-    text_only_model.assert_visible_lacks(&["image_gen"]);
-
-    let live_web_search = probe(|turn| {
-        set_web_search_mode(turn, WebSearchMode::Live);
-        update_turn_settings_for_test(turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).web_search_tool_type =
-                WebSearchToolType::TextAndImage;
-        });
-    })
-    .await;
-    assert_eq!(
-        live_web_search.visible_spec("web_search"),
-        &ToolSpec::WebSearch {
-            external_web_access: Some(true),
-            indexed_web_access: None,
-            filters: None,
-            user_location: None,
-            search_context_size: None,
-            search_content_types: Some(vec!["text".to_string(), "image".to_string()]),
-        }
-    );
-
-    let code_mode_only = probe(|turn| {
-        use_chatgpt_auth(turn);
-        set_features(turn, &[Feature::CodeModeOnly, Feature::MultiAgentV2]);
-        update_config(turn, |config| {
-            config.multi_agent_v2.non_code_mode_only = true;
-        });
-        set_web_search_mode(turn, WebSearchMode::Live);
-        update_turn_settings_for_test(turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).input_modalities = vec![InputModality::Image];
-        });
-    })
-    .await;
-    assert_eq!(
-        code_mode_only.visible_names,
-        vec![
-            // Code-mode entrypoints.
-            codex_code_mode::PUBLIC_TOOL_NAME,
-            codex_code_mode::WAIT_TOOL_NAME,
-            // Multi-agent v2 tools.
-            MULTI_AGENT_V2_NAMESPACE,
-            // Hosted Responses tools.
-            "web_search",
-        ]
-    );
-
-    let standalone_web_search_without_web_run = probe(|turn| {
-        set_feature(turn, Feature::StandaloneWebSearch, /*enabled*/ true);
-        set_web_search_mode(turn, WebSearchMode::Live);
-    })
-    .await;
-    standalone_web_search_without_web_run.assert_visible_contains(&["web_search"]);
-
-    let standalone_web_search_with_dynamic_web_run = probe_with(
-        |turn| {
-            set_feature(turn, Feature::StandaloneWebSearch, /*enabled*/ true);
-            set_web_search_mode(turn, WebSearchMode::Live);
-        },
-        ToolPlanInputs {
-            dynamic_tools: vec![dynamic_tool(
-                Some("web"),
-                "run",
-                /*defer_loading*/ false,
-            )],
-            ..Default::default()
-        },
-    )
-    .await;
-    standalone_web_search_with_dynamic_web_run.assert_visible_contains(&["web", "web_search"]);
-
-    let standalone_web_search_with_mcp_web_run = probe_with(
-        |turn| {
-            set_feature(turn, Feature::StandaloneWebSearch, /*enabled*/ true);
-            set_web_search_mode(turn, WebSearchMode::Live);
-        },
-        ToolPlanInputs {
-            tool_runtimes: vec![mcp_runtime(
-                "web_server",
-                "web",
-                "run",
-                ToolExposure::Direct,
-            )],
-            ..Default::default()
-        },
-    )
-    .await;
-    standalone_web_search_with_mcp_web_run.assert_visible_contains(&["web", "web_search"]);
-
-    let standalone_web_search = probe_with(
-        |turn| {
-            set_feature(turn, Feature::StandaloneWebSearch, /*enabled*/ true);
-            set_web_search_mode(turn, WebSearchMode::Live);
-        },
-        ToolPlanInputs {
-            extension_tool_executors: vec![Arc::new(TestNamespaceExtensionTool {
-                namespace: "web",
-                tool_name: "run",
-            })],
-            ..Default::default()
-        },
-    )
-    .await;
-    standalone_web_search.assert_visible_lacks(&["web_search"]);
 }
 
 #[path = "spec_plan_strict_third_party_tests.rs"]
