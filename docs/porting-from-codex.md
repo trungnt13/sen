@@ -485,7 +485,7 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 
 ### Shell snapshots
 
-Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup.
+Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. On the local machine, a chat and its subagents share one capture. Its startup files do not see `CODEX_THREAD_ID` or `CODEX_PERMISSION_PROFILE`; each command still receives its own. Remote executors and credential-protected captures are not shared. Other commands, including `!` commands, use normal login startup.
 
 SEN removed v1 because it wrote the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. Keep `shell_snapshot` as a removed feature: accept the key but ignore it. In syncs, drop upstream changes to `core/src/shell_snapshot*.rs`, v1 snapshot tasks and caches, and command wrapping that sources a snapshot file. Keep `shell-command/src/shell_snapshot*.rs`, which v2 uses.
 
