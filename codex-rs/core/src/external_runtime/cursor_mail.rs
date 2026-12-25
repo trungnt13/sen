@@ -20,7 +20,6 @@ use codex_user_input::ResolvedUserInput;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -44,51 +43,41 @@ struct LoadedSteer {
     context: super::context::PreparedContext,
 }
 
-/// Load messages in queue order. Without a complete load, a message and those after
-/// it stay queued for the next prompt.
+/// Without a complete load, the message stays queued for the next prompt.
 #[tracing::instrument(skip_all)]
-async fn load_selections(
+async fn load_selection(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
+    input: &TurnInput,
     disconnected: &CancellationToken,
-) -> VecDeque<LoadedSteer> {
-    let mut loaded = VecDeque::new();
-    for input in session.queued_selections(turn).await {
-        let Some(message) = selection_steer(&input) else {
-            break;
-        };
-        // Erase the type: this future is already nested deep inside a tool callback.
-        let capture: BoxFuture<'_, _> = Box::pin(super::context::capture(
-            session,
-            Arc::clone(turn),
-            std::slice::from_ref(&input),
-            /*restored_role*/ None,
-            disconnected,
-        ));
-        let result = capture.await.and_then(|context| {
-            let mut text = String::new();
-            for instructions in input_messages(&context.injections)? {
-                let instructions = instructions
-                    .as_str()
-                    .context("Selected instructions are not plain text")?;
-                text.push_str(instructions);
-                text.push_str("\n\n");
-            }
-            Ok((context, text + STEER_LABEL + &message))
-        });
-        match result {
-            Ok((context, text)) => loaded.push_back(LoadedSteer {
-                input,
-                text,
-                context,
-            }),
-            Err(error) => {
-                tracing::warn!(%error, "Queued selections wait for the next prompt");
-                break;
-            }
+) -> Option<LoadedSteer> {
+    let message = selection_steer(input)?;
+    // Erase the type: this future is already nested deep inside a tool callback.
+    let capture: BoxFuture<'_, _> = Box::pin(super::context::capture(
+        session,
+        Arc::clone(turn),
+        std::slice::from_ref(input),
+        /*restored_role*/ None,
+        disconnected,
+    ));
+    let result = capture.await.and_then(|context| {
+        let mut text = String::new();
+        for instructions in input_messages(&context.injections)? {
+            let instructions = instructions
+                .as_str()
+                .context("Selected instructions are not plain text")?;
+            text.push_str(instructions);
+            text.push_str("\n\n");
         }
-    }
-    loaded
+        Ok(LoadedSteer {
+            input: input.clone(),
+            text: text + STEER_LABEL + &message,
+            context,
+        })
+    });
+    result
+        .inspect_err(|error| tracing::warn!(%error, "Queued selection waits for the next prompt"))
+        .ok()
 }
 
 /// Render a selection the same way as a full prompt, if it is otherwise plain text.
@@ -174,7 +163,7 @@ impl NativeMailbox {
             "Native mailbox delivery is uncertain"
         );
         let mut blocks = Vec::new();
-        let mut selections = VecDeque::new();
+        let mut selection = None;
         let pending = match &mut delivery {
             Delivery::Steer { order, confirmed } => {
                 let entry = session
@@ -274,22 +263,33 @@ impl NativeMailbox {
                     self.notify_wait();
                     notice = Some(DEFERRED_MAIL);
                 } else if self.runtime == NativeRuntime::Agy {
-                    selections = load_selections(session, turn, disconnected).await;
+                    // Loading can wait for an MCP server or the user. Never hold back
+                    // input ahead of the selection; it can join the next result.
+                    let front = if inputs.is_empty() {
+                        session.front_selection(turn).await
+                    } else {
+                        None
+                    };
+                    if let Some(input) = &front {
+                        selection = load_selection(session, turn, input, disconnected).await;
+                    }
                     let mut active = session.active_turn.lock().await;
                     if let Some(task) = active.as_mut().and_then(|slot| slot.task_for_mut(turn))
                         && !disconnected.is_cancelled()
                     {
                         let queue = &mut task.pending_input;
-                        let mut loaded = selections.iter();
+                        let mut loaded = selection.as_ref();
                         let steers = queue.take_user_steer_prefix(|entry, text| match text {
                             Some(text) => push(STEER_LABEL, text),
-                            None => loaded.next().is_some_and(|load| {
+                            None => loaded.take().is_some_and(|load| {
                                 load.input == entry.input && push("", &load.text)
                             }),
                         });
+                        let failed = front.is_some() && steers.is_empty();
+                        let next = queue.front_selection().and_then(selection_steer);
                         progress.agy_steer_attempted |= !steers.is_empty();
                         inputs.extend(steers);
-                        if queue.has_user_input() {
+                        if queue.has_user_input() && (failed || next.is_none()) {
                             notice = Some(DEFERRED_INPUT);
                         } else if !inputs.is_empty() {
                             notice = None;
@@ -311,12 +311,12 @@ impl NativeMailbox {
             let mut ignored = 0;
             let mut prepared = Vec::with_capacity(pending.len());
             for entry in pending {
-                let selection = entry.input.has_selections();
-                let selection = selection.then(|| selections.pop_front()).flatten();
+                let selected = entry.input.has_selections();
+                let loaded = selected.then(|| selection.take()).flatten();
                 let mut inputs = materialize_native_inputs(session, turn, vec![entry]);
                 input::normalize_selections(&mut inputs);
                 ignored += input::prepare_input(&mut inputs)?;
-                prepared.push((selection, inputs));
+                prepared.push((loaded, inputs));
             }
             if ignored > 0 {
                 session
@@ -330,9 +330,9 @@ impl NativeMailbox {
                     )
                     .await;
             }
-            for (selection, inputs) in prepared {
-                if let Some(selection) = selection {
-                    selection.context.record_injections(session).await;
+            for (loaded, inputs) in prepared {
+                if let Some(loaded) = loaded {
+                    loaded.context.record_injections(session).await;
                 }
                 for input in inputs {
                     record_pending_input(

@@ -651,17 +651,11 @@ impl Session {
         Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
     }
 
-    /// Queued messages for this turn that select skills or capabilities, in order.
-    /// Stop at one with additional context, which needs a full prompt.
-    pub(crate) async fn queued_selections(&self, context: &TurnContext) -> Vec<TurnInput> {
+    /// The next queued message, if it selects skills or capabilities.
+    pub(crate) async fn front_selection(&self, context: &TurnContext) -> Option<TurnInput> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref().and_then(|turn| turn.task_for(context));
-        task.into_iter()
-            .flat_map(|task| &task.pending_input.items)
-            .filter(|entry| entry.input.has_selections())
-            .take_while(|entry| entry.additional_context.is_none())
-            .map(|entry| entry.input.clone())
-            .collect()
+        let task = active.as_ref()?.task_for(context)?;
+        task.pending_input.front_selection().cloned()
     }
 
     pub(crate) async fn take_current_turn_mail(
@@ -834,6 +828,12 @@ impl TurnInputQueue {
         user_input()
             .any(TurnInput::has_selections)
             .then(|| user_input().cloned().collect())
+    }
+
+    /// Exclude a message with additional context, which needs a full prompt.
+    pub(crate) fn front_selection(&self) -> Option<&TurnInput> {
+        let entry = self.items.first()?;
+        (entry.input.has_selections() && entry.additional_context.is_none()).then_some(&entry.input)
     }
 
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
