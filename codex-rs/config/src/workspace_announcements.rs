@@ -23,7 +23,7 @@ pub struct WorkspaceAnnouncementToml {
 
 impl<'de> Deserialize<'de> for WorkspaceAnnouncementToml {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Require named fields while keeping ignored keys visible to serde_ignored.
+        // Require named fields while keeping ignored keys visible to strict config checks.
         struct AnnouncementVisitor;
 
         impl<'de> Visitor<'de> for AnnouncementVisitor {

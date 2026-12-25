@@ -721,12 +721,13 @@ impl ConfigManager {
                 merge_toml_values(&mut merged, external_models);
             }
         }
-        let routes: BTreeMap<String, ExternalModelRoute> = merged.try_into().map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Error loading external_models: {error}"),
-            )
-        })?;
+        let routes: BTreeMap<String, ExternalModelRoute> = codex_config::decode_toml(merged)
+            .map_err(|error| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Error loading external_models: {error}"),
+                )
+            })?;
         ExternalModels::from_config(&routes)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))
     }

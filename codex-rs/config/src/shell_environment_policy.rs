@@ -1,3 +1,5 @@
+use crate::toml_decode::decode_toml;
+use crate::toml_decode::decode_toml_with_ignored;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::config_types::ShellEnvironmentPolicyFilter;
@@ -62,7 +64,7 @@ pub(crate) struct ShellEnvironmentPolicyFilterConfigToml {
 pub fn validate_shell_environment_policy_filter_config(
     value: &TomlValue,
 ) -> Result<(), toml::de::Error> {
-    let _: ShellEnvironmentPolicyFilterConfigToml = value.clone().try_into()?;
+    let _: ShellEnvironmentPolicyFilterConfigToml = decode_toml(value.clone())?;
     Ok(())
 }
 
@@ -83,9 +85,8 @@ where
                 .map(|value| (field.to_string(), value))
         })
         .collect();
-    let _: ShellEnvironmentPolicyToml = TomlValue::Table(filter_fields)
-        .try_into()
-        .map_err(|error: toml::de::Error| serde::de::Error::custom(error.message()))?;
+    decode_toml_with_ignored::<ShellEnvironmentPolicyToml>(TomlValue::Table(filter_fields))
+        .map_err(|error| serde::de::Error::custom(error.message))?;
     Ok(())
 }
 

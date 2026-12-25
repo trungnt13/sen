@@ -3,6 +3,7 @@ use crate::config_requirements::ConfigRequirements;
 use crate::config_requirements::ConfigRequirementsToml;
 use crate::format_config_layer_source;
 use crate::mcp_header_helper::validate_http_headers_helper_grants;
+use crate::toml_decode::decode_toml;
 use crate::types::MemoriesToml;
 
 use super::fingerprint::record_origins;
@@ -507,8 +508,7 @@ impl ConfigLayerStack {
         for layer in layers {
             merge_toml_values(&mut fallback, &layer.value);
         }
-        fallback
-            .try_into()
+        decode_toml(fallback)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
     }
 
@@ -731,10 +731,9 @@ impl ConfigLayerStack {
         // A positional memory struct needs its siblings when overlaid with a table.
         let effective = self.effective_config();
         let mut memories = match effective.get("memories") {
-            Some(value) if !value.is_table() => value
-                .clone()
-                .try_into::<MemoriesToml>()
-                .map_err(std::io::Error::other)?,
+            Some(value) if !value.is_table() => {
+                decode_toml::<MemoriesToml>(value.clone()).map_err(std::io::Error::other)?
+            }
             _ => MemoriesToml::default(),
         };
         memories.use_memories = Some(use_memories);
@@ -768,9 +767,7 @@ impl ConfigLayerStack {
             self = self.with_session_config(preference)?;
         }
         if !use_memories {
-            let memories = self.effective_config()["memories"]
-                .clone()
-                .try_into::<MemoriesToml>()
+            let memories = decode_toml::<MemoriesToml>(self.effective_config()["memories"].clone())
                 .map_err(std::io::Error::other)?;
             if memories.use_memories != Some(false) {
                 return Err(std::io::Error::new(
@@ -795,8 +792,7 @@ impl ConfigLayerStack {
     /// Replaces the session's connector settings. An empty table restores inheritance.
     pub fn with_session_apps(self, apps: TomlValue) -> std::io::Result<Self> {
         // Validate the override but keep its original TOML so omitted fields inherit.
-        apps.clone()
-            .try_into::<AppsConfigToml>()
+        decode_toml::<AppsConfigToml>(apps.clone())
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
         self.with_session_section("apps", apps)
     }

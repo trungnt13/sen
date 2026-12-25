@@ -5,6 +5,7 @@ use crate::ConfigLayerSource;
 use crate::ConfigLayerStack;
 use crate::config_toml::ConfigToml;
 use crate::config_toml::effective_sandbox_mode;
+use crate::toml_decode::decode_toml;
 use crate::types::SandboxWorkspaceWrite;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -54,14 +55,14 @@ pub fn resolve_permission_config<'a>(
     if layers
         .layers_high_to_low()
         .find(|layer| matches!(layer.name, ConfigLayerSource::SessionFlags))
-        .and_then(|layer| layer.config.clone().try_into::<PermissionSelectors>().ok())
+        .and_then(|layer| decode_toml::<PermissionSelectors>(layer.config.clone()).ok())
         .is_some_and(|selectors| selectors.default_permissions.is_some())
     {
         return named;
     }
     let mut selection = None;
     for layer in layers.layers_low_to_high() {
-        let Ok(selectors) = layer.config.clone().try_into::<PermissionSelectors>() else {
+        let Ok(selectors) = decode_toml::<PermissionSelectors>(layer.config.clone()) else {
             continue;
         };
         if selectors.sandbox_mode.is_some() {

@@ -41,6 +41,7 @@ use codex_app_server_protocol::RemoteControlStatusChangedNotification;
 use codex_http_client::CodexHeaderMap;
 use codex_state::StateRuntime;
 use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
+use codex_utils_string::to_compact_json_string;
 use futures::SinkExt;
 use futures::StreamExt;
 use futures::stream::SplitSink;
@@ -1004,7 +1005,7 @@ impl RemoteControlWebsocket {
             .cloned()
             .collect::<Vec<_>>();
         for server_envelope in server_envelopes {
-            let payload = match serde_json::to_string(&server_envelope) {
+            let payload = match to_compact_json_string(&server_envelope) {
                 Ok(payload) => payload,
                 Err(err) => {
                     error!("failed to serialize remote-control server event: {err}");
@@ -1097,7 +1098,7 @@ impl RemoteControlWebsocket {
                 };
                 let mut payloads = Vec::with_capacity(server_envelopes.len());
                 for server_envelope in server_envelopes {
-                    let payload = match serde_json::to_string(&server_envelope) {
+                    let payload = match to_compact_json_string(&server_envelope) {
                         Ok(payload) => payload,
                         Err(err) => {
                             error!("failed to serialize remote-control server event: {err}");

@@ -77,6 +77,7 @@ use crate::strict_config::unknown_feature_toml_value_field;
 use crate::strict_config::unknown_tui_toml_value_path;
 use crate::thread_config::ThreadConfigContext;
 use crate::thread_config::ThreadConfigLoader;
+use crate::toml_decode::decode_toml;
 use codex_file_system::ExecutorFileSystem;
 use codex_git_utils::discover_git_checkout;
 use codex_network_proxy::is_credential_broker_provider_env_key;
@@ -996,13 +997,12 @@ fn requirements_layers_from_legacy_scheme(
             )
         }))
     {
-        let legacy_config: LegacyManagedConfigToml =
-            config.try_into().map_err(|err: toml::de::Error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("Failed to parse config requirements as TOML: {err}"),
-                )
-            })?;
+        let legacy_config: LegacyManagedConfigToml = decode_toml(config).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to parse config requirements as TOML: {err}"),
+            )
+        })?;
 
         layers.push(
             RequirementsLayerEntry::from_toml_value(
@@ -1237,7 +1237,7 @@ fn self_contained_project_strip_policy(mitm: &TomlValue) -> bool {
         hooks: std::collections::BTreeMap<String, crate::permissions_toml::NetworkMitmHookToml>,
     }
 
-    let Ok(policy) = mitm.clone().try_into::<StripPolicy>() else {
+    let Ok(policy) = decode_toml::<StripPolicy>(mitm.clone()) else {
         return false;
     };
     policy.actions.values().all(|action| {
@@ -1537,9 +1537,7 @@ async fn project_trust_context(
 ) -> io::Result<ProjectTrustContext> {
     let project_trust_config: ProjectTrustConfigToml = {
         let _guard = AbsolutePathBufGuard::new(config_base_dir);
-        merged_config
-            .clone()
-            .try_into()
+        decode_toml(merged_config.clone())
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
     };
 

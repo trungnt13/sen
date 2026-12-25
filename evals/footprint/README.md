@@ -1,0 +1,55 @@
+# SEN footprint
+
+Run on Linux with Python 3.11+ and two **trusted** package directories (each
+with `bin/codex`, `bin/codex-exec-server`, `bin/codex-code-mode-host` and its
+sidecars). For an A/A control, pass the same directory twice:
+
+```sh
+python3 evals/footprint/run.py --baseline /path/to/installed \
+  --candidate /path/to/candidate --output /path/to/comparison.json
+```
+
+Five pairs per scenario by default, alternating AB/BA. The scenarios cover
+app-server idle, 12 Code Mode tool turns, a parent and two child threads,
+four synthetic long histories (loaded, idle, unloaded, resumed), TUI idle and
+reply, one `codex exec` turn, and the standalone executor's read and process
+RPCs. `--runs 1 --history-idle 2` is only a wiring smoke check.
+
+Both arms are copied to private inodes, synced and evicted with
+`POSIX_FADV_DONTNEED` (equivalent to `sync FILE; dd if=FILE iflag=nocache count=0`),
+then run once per scenario unmeasured. This avoids inflating RSS with freshly
+written page-cache folios. Sessions and credentials are not reused: children
+have a fresh `HOME` and `CODEX_HOME`, and Responses uses a synthetic loopback
+provider with no authorization header.
+
+The table and JSON report KiB, p50 and nearest-rank p95 in ms, with raw samples
+and per-run loads in JSON. High RSS is the greater of the main process's
+high-water mark at the last sample and the largest sampled process-tree RSS.
+It misses short children and later peaks: `exec` is sampled only while it waits
+for the model. Compare swap as well as RSS. Judge latency on a quiet
+host with a same-method A/A control, not a single pair.
+
+## Refresh v3 layout and outlining protection
+
+Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
+keeps the symbols. With `llvm-nm`, `qemu-x86_64` and `uv` on `PATH` (and the
+locked `evals/v8` dependencies already cached for offline operation), run:
+
+```sh
+python3 evals/footprint/train.py --package /path/to/unstripped-v3 \
+  --output /path/to/new-orders
+```
+
+The trainer records which functions run under QEMU; its timings mean nothing.
+History comes last in the CLI list, after the shorter cases. The executor gets
+separate idle and request traces, and the Code Mode host runs the
+`evals/v8/run.py --smoke` cases.
+
+To adopt the lists, write each with `gzip -9n` to
+`scripts/pgo/<binary>-v3.order.gz`, rebuild, and compare the new package with
+the previous one here, including workloads the training did not cover. New lists
+change what the compiler inlines, so train once more on the rebuild and append
+the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
+[The release guide](../../.agents/skills/sen-release/references/linux.md#linux-v3-package)
+explains what the lists do and when to refresh them. For existing QEMU traces,
+use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.

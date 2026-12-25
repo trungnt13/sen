@@ -25,7 +25,7 @@ use crate::exec_server_telemetry::ParentLifetime;
 #[derive(Debug, Parser)]
 pub struct ExecServerCommand {
     #[command(subcommand)]
-    command: Option<ExecServerSubcommand>,
+    pub(super) command: Option<ExecServerSubcommand>,
 
     /// Error out when config.toml contains fields that are not recognized by this version of Codex.
     #[arg(
@@ -408,7 +408,7 @@ impl ExecServerCommand {
 }
 
 #[derive(Debug, clap::Subcommand)]
-enum ExecServerSubcommand {
+pub(super) enum ExecServerSubcommand {
     /// Update this SEN package to the latest release.
     Update,
     /// Register an existing WebSocket exec-server as a remote environment.

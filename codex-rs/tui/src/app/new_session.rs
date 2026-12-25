@@ -168,13 +168,13 @@ impl App {
             .and_then(|effort| serde_json::from_value(effort.clone()).ok())
             .or_else(|| defaults?.model_reasoning_effort.clone());
         config.model_reasoning_summary = selected("model_reasoning_summary")
-            .and_then(|value| value.clone().try_into().ok())
+            .and_then(|value| codex_config::decode_toml(value.clone()).ok())
             .or_else(|| defaults?.model_reasoning_summary);
         config.model_verbosity = selected("model_verbosity")
-            .and_then(|value| value.clone().try_into().ok())
+            .and_then(|value| codex_config::decode_toml(value.clone()).ok())
             .or_else(|| defaults?.model_verbosity);
         config.plan_mode_reasoning_effort = selected("plan_mode_reasoning_effort")
-            .and_then(|value| value.clone().try_into().ok())
+            .and_then(|value| codex_config::decode_toml(value.clone()).ok())
             .or_else(|| {
                 serde_json::from_value(
                     defaults?

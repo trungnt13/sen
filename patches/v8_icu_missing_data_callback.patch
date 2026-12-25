@@ -1,0 +1,36 @@
+--- a/source/common/udata.cpp
++++ b/source/common/udata.cpp
+@@ -1030,6 +1030,14 @@
+     return nullptr;
+ }
+ 
++/* Codex: lets the embedder add a common data package when an ICU data item is missing. */
++static UBool (*gMissingDataCallback)(const char *tocEntryName) = nullptr;
++
++U_CAPI void U_EXPORT2
++udata_setMissingDataCallback(UBool (*callback)(const char *tocEntryName)) {
++    gMissingDataCallback = callback;
++}
++
+ /**
+  * @return 0 if not loaded, 1 if loaded or err 
+  */
+@@ -1046,6 +1054,7 @@
+     UDataMemory        *pCommonData;
+     int32_t            commonDataIndex;
+     UBool              checkedExtendedICUData = false;
++    UBool              calledMissingData = false;
+     /* try to get common data.  The loop is for platforms such as the 390 that do
+      *  not initially load the full set of ICU data.  If the lookup of an ICU data item
+      *  fails, the full (but slower to load) set is loaded, the and the loop repeats,
+@@ -1093,6 +1102,10 @@
+             return nullptr;
+         } else if (pCommonData != nullptr) {
+             ++commonDataIndex;  /* try the next data package */
++        } else if (!calledMissingData && gMissingDataCallback != nullptr &&
++                   gMissingDataCallback(tocEntryName)) {
++            calledMissingData = true;
++            /* try this data package slot again: the callback filled it */
+         } else if ((!checkedExtendedICUData) && extendICUData(subErrorCode)) {
+             checkedExtendedICUData = true;
+             /* try this data package slot again: it changed from nullptr to non-nullptr */

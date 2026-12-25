@@ -49,12 +49,12 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
 
 ## V8 dependency release
 
-Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `asm-v8-v<exact resolved v8 crate version>-musl.1` for Linux musl. Keep the matching macOS pair in `asm-v8-v<version>-glibc2.35.2`.
+Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `asm-v8-v<exact resolved v8 crate version>-musl.2` for Linux musl. Keep the matching macOS pair in `asm-v8-v<version>-glibc2.35.3`.
 
 - Manual branch dispatch defaults to build-only. Explicit `publish=true` builds/smokes, then tags/publishes at that commit. Tag pushes also publish. Tag moves or published-asset replacement need approval.
 
 - Reuse unchanged verified inputs. Same-version archive reuse for Cargo rebases/releases has standing approval only when independent review proves Cargo ABI, bindings, and full dependency-closure compatibility. Native consumer build/JavaScript/sandbox checks must pass. Record omitted source-recipe fixes; never claim source equivalence. Ask for incompatible dependencies/bindings, changed baselines, unsafe reuse, or ambiguous intent. Never replace published assets.
-- Do not reuse V8 152.2.0's original `glibc2.35` pair: CppGC sizes and typed-array threshold bindings are stale. Preserve its assets. `glibc2.35.2` rebuilds matching source-generated archives/bindings with Chromium C++ runtime isolation.
+- Do not reuse V8 152.2.0's original `glibc2.35` pair: CppGC sizes and typed-array threshold bindings are stale. Preserve its assets. `glibc2.35.2` rebuilt matching source-generated archives/bindings with Chromium C++ runtime isolation. `musl.2` and `glibc2.35.3` add the [smaller V8 for the Code Mode host](../../../../third_party/v8/README.md).
 - Build only optimized sandbox/pointer-compression pairs for macOS ARM64/Linux x86_64 musl. Use existing Bazel source pair/staging helper locally on GitHub-hosted runners. No BuildBuddy, remote execution, paid infrastructure, or broad suites. Retain required static-library symbols.
 - Require both native `codex-v8-poc` sandbox/JavaScript smokes, including ignored CppGC ABI checks on the selected target. Use the archive for the exact consuming target.
 - Publish each target's archive, Rust binding, and two-file manifest only. Use a normal release, **not Latest**, without installer; keep it separate from CLI discovery.

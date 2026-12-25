@@ -1,5 +1,7 @@
 use codex_config::config_toml::AgentRoleForkTurns;
 use codex_config::config_toml::ConfigToml;
+use codex_config::decode_known_toml;
+use codex_config::decode_toml;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -19,18 +21,25 @@ pub struct AgentRoleConfig {
     pub fork_turns: Option<AgentRoleForkTurns>,
 }
 
-#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct RawAgentRoleFileToml {
+/// The keys that a role file adds to the config keys.
+#[derive(Deserialize)]
+struct AgentRoleFields {
     name: Option<String>,
     description: Option<String>,
     nickname_candidates: Option<Vec<String>>,
     fork_turns: Option<AgentRoleForkTurns>,
     base_instructions: Option<String>,
     collaboration: Option<bool>,
-    #[serde(flatten)]
-    config: ConfigToml,
 }
+
+const AGENT_ROLE_KEYS: [&str; 6] = [
+    "name",
+    "description",
+    "nickname_candidates",
+    "fork_turns",
+    "base_instructions",
+    "collaboration",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAgentRoleFile {
@@ -50,7 +59,7 @@ pub fn parse_agent_role_file_contents(
     config_base_dir: &Path,
     role_name_hint: Option<&str>,
 ) -> std::io::Result<ResolvedAgentRoleFile> {
-    let role_file_toml: TomlValue = toml::from_str(contents).map_err(|err| {
+    let mut config: TomlValue = toml::from_str(contents).map_err(|err| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
@@ -59,8 +68,20 @@ pub fn parse_agent_role_file_contents(
             ),
         )
     })?;
-    let _guard = AbsolutePathBufGuard::new(config_base_dir);
-    let parsed: RawAgentRoleFileToml = role_file_toml.clone().try_into().map_err(|err| {
+    let Some(config_table) = config.as_table_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "agent role file at {} must contain a TOML table",
+                role_file_label.display()
+            ),
+        ));
+    };
+    let role_fields = AGENT_ROLE_KEYS
+        .into_iter()
+        .filter_map(|key| config_table.remove_entry(key))
+        .collect();
+    let invalid_role_file = |err| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
@@ -68,7 +89,12 @@ pub fn parse_agent_role_file_contents(
                 role_file_label.display()
             ),
         )
-    })?;
+    };
+    let _guard = AbsolutePathBufGuard::new(config_base_dir);
+    // Decoding both parts with `serde(flatten)` would compile a second config decoder.
+    let parsed: AgentRoleFields =
+        decode_toml(TomlValue::Table(role_fields)).map_err(invalid_role_file)?;
+    let parsed_config: ConfigToml = decode_known_toml(config.clone()).map_err(invalid_role_file)?;
     let description = normalize_agent_role_description(
         &format!("agent role file {}.description", role_file_label.display()),
         parsed.description.as_deref(),
@@ -88,7 +114,7 @@ pub fn parse_agent_role_file_contents(
     }
     validate_agent_role_file_developer_instructions(
         role_file_label,
-        parsed.config.developer_instructions.as_deref(),
+        parsed_config.developer_instructions.as_deref(),
         role_name_hint.is_none() && parsed.base_instructions.is_none(),
     )?;
 
@@ -116,23 +142,6 @@ pub fn parse_agent_role_file_contents(
         ),
         parsed.nickname_candidates.as_deref(),
     )?;
-
-    let mut config = role_file_toml;
-    let Some(config_table) = config.as_table_mut() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "agent role file at {} must contain a TOML table",
-                role_file_label.display()
-            ),
-        ));
-    };
-    config_table.remove("name");
-    config_table.remove("description");
-    config_table.remove("nickname_candidates");
-    config_table.remove("fork_turns");
-    config_table.remove("base_instructions");
-    config_table.remove("collaboration");
 
     Ok(ResolvedAgentRoleFile {
         role_name,

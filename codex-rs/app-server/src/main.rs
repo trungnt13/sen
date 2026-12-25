@@ -34,8 +34,10 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 // Override jemalloc's weak const char * symbol with a thin pointer, not a byte array.
+// `start_memory_purge_thread` later adds the thread that returns freed pages.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096\0"[0];
+static MALLOC_CONF: &u8 =
+    &b"narenas:2,dirty_decay_ms:250,muzzy_decay_ms:0,tcache_max:4096,max_background_threads:1\0"[0];
 
 // Debug-only test hook: lets integration tests point the server at a temporary
 // managed config file without writing to /etc.
@@ -148,6 +150,7 @@ fn main() -> anyhow::Result<()> {
         if let Err(error) = std::fs::write("/proc/self/comm", "sen-app-server") {
             eprintln!("WARNING: could not set Linux process label: {error}");
         }
+        codex_arg0::start_memory_purge_thread();
         let AppServerArgs {
             command,
             startup_config,

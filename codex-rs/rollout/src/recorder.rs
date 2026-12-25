@@ -23,6 +23,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::BaseInstructions;
+use codex_utils_string::to_compact_json_string;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::FormatItem;
@@ -2187,7 +2188,7 @@ impl JsonlWriter {
 
         let mut json =
             if crate::rollout_image_references(std::slice::from_mut(rollout_item)).is_empty() {
-                serde_json::to_string(&RolloutLineRef {
+                to_compact_json_string(&RolloutLineRef {
                     timestamp,
                     ordinal,
                     item: rollout_item,

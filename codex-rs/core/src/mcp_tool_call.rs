@@ -3086,7 +3086,10 @@ fn project_mcp_tool_approval_config_folder(
                 .and_then(|table| table.get("mcp_servers"))
                 .cloned()
                 .and_then(|value| {
-                    HashMap::<String, codex_config::types::McpServerConfig>::deserialize(value).ok()
+                    codex_config::decode_toml::<
+                            HashMap<String, codex_config::types::McpServerConfig>,
+                        >(value)
+                        .ok()
                 })?;
             if servers.contains_key(server) {
                 layer.config_folder()

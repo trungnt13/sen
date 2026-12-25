@@ -212,7 +212,8 @@ impl CredentialProviderEdits {
                     if current == old {
                         continue;
                     }
-                    let Ok(old): Result<CredentialProviderConfig, _> = old.clone().try_into()
+                    let Ok(old): Result<CredentialProviderConfig, _> =
+                        codex_config::decode_toml(old.clone())
                     else {
                         continue;
                     };
@@ -255,7 +256,7 @@ impl CredentialProviderEdits {
             }
         }
         for (id, definition) in to_validate {
-            let provider: CredentialProviderConfig = definition.try_into()?;
+            let provider: CredentialProviderConfig = codex_config::decode_toml(definition)?;
             validate_credential_provider(&id, &provider)?;
         }
         Ok(())

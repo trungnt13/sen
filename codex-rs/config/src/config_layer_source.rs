@@ -1,3 +1,4 @@
+use crate::toml_decode::decode_toml;
 use crate::types::StatusLineSelection;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
@@ -100,7 +101,7 @@ impl ConfigLayerSource {
 
 pub(crate) fn status_line_provider_is_valid(config: &TomlValue) -> Option<bool> {
     let value = config.get("tui")?.get("status_line_provider")?;
-    Some(value.clone().try_into::<StatusLineSelection>().is_ok())
+    Some(decode_toml::<StatusLineSelection>(value.clone()).is_ok())
 }
 
 /// Compares [`ConfigLayerSource`] by precedence, so `A < B` means settings

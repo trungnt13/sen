@@ -1,0 +1,51 @@
+# What: make Maglev the top tier for JavaScript by turning TurboFan off for good.
+# Scope: Code Mode scripts are short, so they rarely gain from TurboFan. Its
+# JavaScript half is then unreachable, which saves several MB. WebAssembly keeps it.
+
+diff --git a/orig/v8-15.2.124.1/src/compiler/turbofan-enabled.cc b/mod/v8-15.2.124.1/src/compiler/turbofan-enabled.cc
+--- a/orig/v8-15.2.124.1/src/compiler/turbofan-enabled.cc
++++ b/mod/v8-15.2.124.1/src/compiler/turbofan-enabled.cc
+@@ -6,7 +6,6 @@
+ // See also v8_enable_turbofan in BUILD.gn.
+ 
+ #include "src/codegen/compiler.h"
+-#include "src/compiler/pipeline.h"
+ #include "src/compiler/turbofan.h"
+ #include "src/objects/code-kind.h"
+ 
+@@ -17,9 +16,9 @@
+ std::unique_ptr<TurbofanCompilationJob> NewCompilationJob(
+     Isolate* isolate, Handle<JSFunction> function, IsScriptAvailable has_script,
+     BytecodeOffset osr_offset) {
+-  return Pipeline::NewCompilationJob(isolate, function, CodeKind::TURBOFAN_JS,
+-                                     has_script == IsScriptAvailable::kYes,
+-                                     osr_offset);
++  // The turbofan flag is off, so nothing asks for this. Without the call, the
++  // linker drops Turbofan's JavaScript front end; WebAssembly uses the rest.
++  UNREACHABLE();
+ }
+ 
+ }  // namespace compiler
+diff --git a/orig/v8-15.2.124.1/src/flags/flag-definitions.h b/mod/v8-15.2.124.1/src/flags/flag-definitions.h
+--- a/orig/v8-15.2.124.1/src/flags/flag-definitions.h
++++ b/mod/v8-15.2.124.1/src/flags/flag-definitions.h
+@@ -1441,12 +1441,13 @@
+ // Flags for TurboFan.
+ #ifdef V8_ENABLE_TURBOFAN
+ #define V8_ENABLE_TURBOFAN_BOOL true
+-DEFINE_BOOL(turbofan, true,
+-            "use the Turbofan optimizing compiler for JavaScript code "
+-            "(Wasm uses separate flags)")
+-// TODO(leszeks): Temporary alias until we make sure all our infra is passing
+-// --turbofan instead of --opt.
+-DEFINE_ALIAS_BOOL(opt, turbofan)
++// Read-only, because this build has no TurboFan front end for JavaScript.
++DEFINE_BOOL_READONLY(turbofan, false,
++                     "use the Turbofan optimizing compiler for JavaScript code "
++                     "(Wasm uses separate flags)")
++DEFINE_BOOL_READONLY(opt, false,
++                     "use the Turbofan optimizing compiler for JavaScript code "
++                     "(Wasm uses separate flags)")
+ #else
+ #define V8_ENABLE_TURBOFAN_BOOL false
+ DEFINE_BOOL_READONLY(turbofan, false,

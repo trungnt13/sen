@@ -7,6 +7,7 @@ use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::RequestId;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
+use codex_utils_string::to_compact_json_string;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
@@ -259,14 +260,14 @@ async fn enqueue_incoming_message(
 }
 
 fn serialize_outgoing_message(outgoing_message: OutgoingMessage) -> Option<String> {
-    match serde_json::to_string(&outgoing_message) {
+    match to_compact_json_string(&outgoing_message) {
         Ok(json) => Some(json),
         Err(err) => {
             error!("Failed to serialize JSONRPCMessage: {err}");
             let OutgoingMessage::Response(response) = outgoing_message else {
                 return None;
             };
-            serde_json::to_string(&response_serialization_error(response.id, err))
+            to_compact_json_string(&response_serialization_error(response.id, err))
                 .inspect_err(|err| error!("Failed to serialize JSONRPC error: {err}"))
                 .ok()
         }
