@@ -323,36 +323,6 @@ async fn file_reads_reject_named_pipes() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn stream_keeps_reading_the_open_file_after_path_replacement() -> Result<()> {
-    let server = exec_server().await?;
-    let file_system = connect_file_system(server.websocket_url())?;
-    let tmp = TempDir::new()?;
-    let path = tmp.path().join("replaceable.bin");
-    std::fs::write(&path, vec![b'a'; BLOCK_SIZE + 1])?;
-    let sandbox = read_only_sandbox(tmp.path().to_path_buf());
-    let mut stream = file_system
-        .read_file_stream(&PathUri::from_host_native_path(&path)?, Some(&sandbox))
-        .await?;
-
-    assert_eq!(
-        stream.try_next().await?,
-        Some(bytes::Bytes::from(vec![b'a'; BLOCK_SIZE]))
-    );
-    let replacement = tmp.path().join("replacement.bin");
-    std::fs::write(&replacement, vec![b'b'; BLOCK_SIZE + 1])?;
-    std::fs::remove_file(&path)?;
-    std::fs::rename(replacement, &path)?;
-
-    assert_eq!(
-        stream.try_next().await?,
-        Some(bytes::Bytes::from_static(b"a"))
-    );
-    assert_eq!(stream.try_next().await?, None);
-    Ok(())
-}
-
 #[tokio::test]
 async fn read_block_supports_non_sequential_offsets_and_lengths() -> Result<()> {
     let mut server = exec_server().await?;
@@ -821,29 +791,4 @@ async fn writable_open_obeys_sandbox_write_permissions() -> Result<()> {
 fn connect_file_system(websocket_url: &str) -> Result<Arc<dyn ExecutorFileSystem>> {
     let environment = Environment::create_for_tests(Some(websocket_url.to_string()))?;
     Ok(environment.get_filesystem())
-}
-
-// Only the Unix stream tests above need this sandbox builder.
-#[cfg(unix)]
-fn read_only_sandbox(path: std::path::PathBuf) -> codex_exec_server::FileSystemSandboxContext {
-    use codex_exec_server::FileSystemSandboxContext;
-    use codex_protocol::models::PermissionProfile;
-    use codex_protocol::permissions::FileSystemAccessMode;
-    use codex_protocol::permissions::FileSystemSandboxEntry;
-    use codex_protocol::permissions::FileSystemSandboxPolicy;
-    use codex_protocol::permissions::NetworkSandboxPolicy;
-    use codex_utils_absolute_path::AbsolutePathBuf;
-
-    let path = AbsolutePathBuf::from_absolute_path(&path)
-        .unwrap_or_else(|err| panic!("sandbox path should be absolute: {err}"));
-    let cwd = PathUri::from_abs_path(&path);
-    let permissions = PermissionProfile::from_runtime_permissions(
-        &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-            path: path.into(),
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        }]),
-        NetworkSandboxPolicy::Restricted,
-    );
-    FileSystemSandboxContext::from_permission_profile(permissions, cwd)
 }

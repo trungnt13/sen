@@ -483,6 +483,10 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 - Share local snapshots for identical effective visibility. Do not key by task, thread, or raw role. Apply scope in config-aware and cwd caches. Keep stable prompt lists, append-only availability updates, and existing context budgets.
 - Restrict only visibility, not access or filesystem/script/sandbox/network/approval permissions. History can retain old lists or skill content already read. Never scrub history.
 
+### Shell snapshots
+
+Default `shell_snapshot_v2` to true and `shell_snapshot` (v1) to false. V1 writes the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. V2 keeps it in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup. Keep both upstream stages and switches. V2 takes precedence when both are on; returning to v1 requires `shell_snapshot = true` and `shell_snapshot_v2 = false`.
+
 ### Background terminal waits
 
 Include orchestration and patch-literal safety guidance in Code Mode `exec` after the built-in or catalog description. Distinguish results needed together from those that can trigger immediate follow-up or require model judgment.

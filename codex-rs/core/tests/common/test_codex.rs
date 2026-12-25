@@ -1640,6 +1640,10 @@ pub fn test_codex() -> TestCodexBuilder {
                 .features
                 .disable(Feature::ShellSnapshot)
                 .expect("test config should allow ShellSnapshot override");
+            config
+                .features
+                .disable(Feature::ShellSnapshotV2)
+                .expect("test config should allow ShellSnapshotV2 override");
         })],
         auth: TestAuth::Cached(CodexAuth::from_api_key("dummy")),
         analytics_events_client: None,

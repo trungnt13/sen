@@ -217,6 +217,9 @@ async fn exec_server_runs_requests_serially_with_limit_one() -> anyhow::Result<(
     };
     assert_eq!(id, queued_environment_info_id);
     let mut expected_environment_info = EnvironmentInfo::local();
+    expected_environment_info
+        .capabilities
+        .disable_local_network_proxy();
     expected_environment_info.provider_id = initialization
         .environment_info
         .and_then(|info| info.provider_id);
