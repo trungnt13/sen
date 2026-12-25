@@ -69,9 +69,13 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
 use tokio_util::sync::CancellationToken;
 
+use crate::context::ContextualUserFragment;
+use crate::context::InternalContextSource;
+use crate::context::InternalModelContextFragment;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::AppliedEffort;
 use crate::session::turn_context::TurnContext;
@@ -484,6 +488,21 @@ async fn run_conversation(
             }
             let pending = session.take_for_sampling(turn).await?;
             input.extend(materialize_native_inputs(session, turn, pending));
+        }
+        // Desktop resumes interrupted work with an empty turn. Responses samples saved history,
+        // but a native runtime owns its transcript and needs a prompt to continue.
+        if first_prompt
+            && needs_pending_input
+            && turn.turn_metadata_state.current_turn_trigger().as_deref()
+                == Some("resume_interrupted_task")
+        {
+            let resume: ResponseItem = ContextualUserFragment::into(
+                InternalModelContextFragment::new(
+                    InternalContextSource::from_static("resume_interrupted_task"),
+                    "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed.",
+                ),
+            );
+            input.push(TurnInput::ResponseItem(resume.into()));
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
@@ -1220,6 +1239,8 @@ async fn run_conversation(
         runtime
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+        // The input is recorded, so a daemon restart can continue this turn.
+        turn.extension_data.get_or_init(|| RecordedTurnInput);
         if warn_agy || agy_restricted {
             session
                 .send_event(
