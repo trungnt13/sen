@@ -32,6 +32,8 @@ Check disk space before Cargo. For heavy builds on `tn`, verify both target and 
 
 ### Validate narrowly
 
+**Run all development checks locally.** Do not start, retry or wait for GitHub CI during PR iteration. If no local Apple Silicon Mac is available, skip macOS checks and record the gap. Do not block PR readiness on a hosted runner.
+
 Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SKILL.md) except for prose-only changes and [local-only upstream rebases](#local-validation-for-upstream-rebases). Check changed inputs, conflicts, fork interactions and unresolved risks. Do not routinely repeat unchanged upstream tests. A clean merge is not a behavior check. Verify CI before claiming it passed.
 
 **Use end-to-end live checks as the behavior evidence for a PR:**
@@ -154,7 +156,7 @@ Older stock readers may skip `Frame`, `TurnInputAccepted` and `SessionEndInputSa
 
 Fork CI and releases support **Apple Silicon macOS and x86-64 Linux**. Inherited workflow matrices do not extend support. Preserve inherited compatibility where retained, but do not add platforms or require Intel macOS builds. Port relevant action, toolchain, security and build fixes without broadening matrices. Get approval for other inherited workflow changes.
 
-- Inspect triggers: [V8 canary](../.github/workflows/v8-canary.yml) runs on PRs; expensive builds depend on relevant changes. [CLA](../.github/workflows/cla.yml) restricts its job to `openai`.
+- Use GitHub CI for PR validation only if needed immediately before merge, on the final candidate. This includes the [V8 canary](../.github/workflows/v8-canary.yml), which does not run automatically on PRs. Keep release verification separate. [CLA](../.github/workflows/cla.yml) restricts its job to `openai`.
 - Use standard GitHub-hosted runners. Get explicit approval for paid larger runners. For Apple Silicon, V8 canary uses `macos-15` and two Bazel jobs to limit runner memory use.
 - [Blocking CI](../.github/workflows/blocking-ci.yml) and [postmerge CI](../.github/workflows/postmerge-ci.yml) are manual-only `workflow_dispatch`, never automatic or required.
 - Blocking CI keeps workspace formatting, production Clippy, and result collection. Cover `codex-cli`, `codex-tui`, `codex-core`, and `codex-config` on both standard targets. Preserve `--lib --bin codex -- -D warnings`. No test-target matrix, `cargo shear`, or warning suppression. Check other affected packages narrowly.
