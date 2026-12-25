@@ -236,6 +236,8 @@ pub struct StoredModelContext {
 pub enum ForkBoundary {
     /// Inherit the source thread's latest durable state.
     Latest,
+    /// Inherit the durable prefix preceding any unfinished turn.
+    LatestCompleted,
     /// Inherit history through the newest visible occurrence of this turn.
     ThroughTurn(String),
     /// Inherit history preceding the original visible occurrence of this turn.

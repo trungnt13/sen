@@ -8,6 +8,7 @@ use crate::config_manager::ModelSelection;
 use anyhow::Context;
 use anyhow::Result;
 use codex_app_server_protocol::ThreadResumeParams;
+use codex_core::CodexThread;
 use codex_mcp::McpDispatchPhase;
 use codex_mcp::McpToolDispatchAdmission;
 use codex_protocol::ThreadId;
@@ -24,8 +25,8 @@ use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::delegated_prompt;
-use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_thread_store::ReadThreadParams;
+use codex_thread_store::StoredThread;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -42,11 +43,32 @@ struct SendArguments {
 }
 
 pub(crate) fn install(processor: &ThreadRequestProcessor) -> Arc<codex_mcp::McpToolDispatchHook> {
-    let owner = processor.clone();
+    let owner = Arc::new(processor.clone());
     let hook: Arc<codex_mcp::McpToolDispatchHook> =
-        Arc::new(move |source, args, phase, admission| {
-            let owner = owner.clone();
-            Box::pin(async move { deliver(&owner, source, args, phase, admission).await })
+        Arc::new(move |source, tool, args, phase, admission| {
+            let owner = Arc::clone(&owner);
+            Box::pin(async move {
+                match tool {
+                    "send_message_to_thread" => {
+                        deliver(&owner, source, args, phase, admission).await
+                    }
+                    #[cfg(unix)]
+                    "create_thread" => {
+                        super::desktop_thread_lifecycle::create(
+                            &owner, source, args, phase, admission,
+                        )
+                        .await
+                    }
+                    #[cfg(unix)]
+                    "fork_thread" => {
+                        super::desktop_thread_lifecycle::fork(
+                            &owner, source, args, phase, admission,
+                        )
+                        .await
+                    }
+                    _ => Ok(None),
+                }
+            })
         });
     let _ = processor
         .thread_state_manager
@@ -59,12 +81,13 @@ pub(crate) fn install(processor: &ThreadRequestProcessor) -> Arc<codex_mcp::McpT
 async fn deliver(
     processor: &ThreadRequestProcessor,
     source_id: ThreadId,
-    arguments: Value,
+    arguments: &Value,
     phase: McpDispatchPhase,
     admission: McpToolDispatchAdmission<'_>,
 ) -> Result<Option<CallToolResult>> {
-    let Ok(args) = serde_json::from_value::<SendArguments>(arguments) else {
-        return Ok(None);
+    let args: SendArguments = match Deserialize::deserialize(arguments) {
+        Ok(args) => args,
+        Err(error) => return desktop_required(phase, error),
     };
     let Ok(target_id) = ThreadId::from_string(&args.thread_id) else {
         return Ok(None);
@@ -75,24 +98,12 @@ async fn deliver(
     if args.host_id.as_deref() == Some("local") {
         return Ok(None);
     }
-    let is_loaded = processor.thread_manager.get_thread(target_id).await.is_ok();
+    let loaded_target = processor.thread_manager.get_thread(target_id).await.ok();
+    let is_loaded = loaded_target.is_some();
     if !is_loaded && args.host_id.is_some() && phase == McpDispatchPhase::BeforeRemote {
         return Ok(None);
     }
 
-    let target = match processor
-        .thread_store
-        .read_thread(ReadThreadParams {
-            thread_id: target_id,
-            include_archived: true,
-            include_history: false,
-        })
-        .await
-    {
-        Ok(target) => target,
-        Err(error) if error.is_missing_for_read(target_id) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
     let ineligible = |reason: &str| match phase {
         McpDispatchPhase::BeforeRemote => Ok(None),
         McpDispatchPhase::RemoteNotSent => anyhow::bail!(
@@ -102,6 +113,17 @@ async fn deliver(
     if target_id == source_id {
         return ineligible("cannot delegate to the calling thread");
     }
+    let source = processor.thread_manager.get_thread(source_id).await?;
+    if source.configured_snapshot().await.ephemeral
+        || source.session_isolation() != codex_extension_api::SessionIsolation::Inherit
+    {
+        return ineligible("the calling thread is ephemeral or isolated");
+    }
+    let Some(target) = read_local_thread(processor, target_id, loaded_target.as_deref()).await?
+    else {
+        return Ok(None);
+    };
+    drop(loaded_target);
     if target.rollout_path.is_none() || target.archived_at.is_some() {
         return ineligible("the target must be an unarchived saved local thread");
     }
@@ -114,35 +136,10 @@ async fn deliver(
     {
         return ineligible("a cold subagent must be resumed through its parent");
     }
-    let source = processor.thread_manager.get_thread(source_id).await?;
-    if source.configured_snapshot().await.ephemeral
-        || source.session_isolation() != codex_extension_api::SessionIsolation::Inherit
-    {
-        return ineligible("the calling thread is ephemeral or isolated");
-    }
-    if target.creator_account_id.is_some() || target.creator_user_id.is_some() {
-        let source = source
-            .read_thread(
-                /*include_archived*/ false, /*include_history*/ false,
-            )
-            .await?;
-        if target.creator_account_id != source.creator_account_id
-            || target.creator_user_id != source.creator_user_id
-        {
-            return ineligible("the target belongs to another account or workspace");
-        }
-    }
-    if let Err(error) = thread_resume_account::check_owner(
-        &processor.config.features,
-        &processor.auth_manager,
-        &target,
-    ) {
-        return ineligible(&error.message);
+    if let Some(reason) = delegation_owner_mismatch(processor, &source, &target).await? {
+        return ineligible(&reason);
     }
     let prompt = delegated_prompt(&source_id.to_string(), &args.prompt);
-    if args.prompt.trim().is_empty() || prompt.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
-        return ineligible("the delegated prompt is empty or exceeds the turn input limit");
-    }
     if args
         .model
         .as_deref()
@@ -224,23 +221,7 @@ async fn deliver(
             ModelSelection::CurrentWindow(args.model.as_deref()),
         )
         .await?;
-    let input = TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
-        item: ResponseItem::FunctionCallOutput {
-            id: None,
-            call_id: None,
-            name: Some("send_message_to_thread".to_owned()),
-            namespace: Some("codex_app".to_owned()),
-            output: FunctionCallOutputPayload {
-                body: FunctionCallOutputBody::Text(prompt),
-                success: None,
-            },
-            internal_chat_message_metadata_passthrough: None,
-        },
-        annotations: ResponseItemAnnotations {
-            retain: true,
-            kind: Some(FunctionCallOutputKind::Delegation),
-        },
-    });
+    let input = delegation_input("send_message_to_thread", prompt);
     admission.begin_delivery()?;
     let outcome = thread
         .start_or_steer_turn(TurnInputRequest::new(input).with_thread_settings(
@@ -253,14 +234,10 @@ async fn deliver(
         .await?;
     match outcome {
         TurnInputSubmission::Started { turn_id, .. }
-        | TurnInputSubmission::Steered { turn_id, .. } => Ok(Some(CallToolResult {
-            content: vec![
-                json!({"type": "text", "text": json!({"threadId": args.thread_id, "turnId": turn_id}).to_string()}),
-            ],
-            structured_content: None,
-            is_error: Some(false),
-            meta: None,
-        })),
+        | TurnInputSubmission::Steered { turn_id, .. } => Ok(mcp_result(
+            json!({"threadId": args.thread_id, "turnId": turn_id}),
+            /*is_error*/ false,
+        )),
         TurnInputSubmission::NotSubmitted {
             reason: codex_core::NotSubmittedReason::ServerDraining,
         } => anyhow::bail!("The server is draining and did not accept the delegation"),
@@ -270,5 +247,116 @@ async fn deliver(
         TurnInputSubmission::Accepted => {
             anyhow::bail!("The target accepted delegation without a start or steer confirmation")
         }
+    }
+}
+
+/// Read saved metadata, checkpointing an independently writable local target on its first use.
+#[tracing::instrument(skip_all)]
+pub(super) async fn read_local_thread(
+    processor: &ThreadRequestProcessor,
+    thread_id: ThreadId,
+    loaded: Option<&CodexThread>,
+) -> Result<Option<StoredThread>> {
+    match processor
+        .thread_store
+        .read_thread(ReadThreadParams {
+            thread_id,
+            include_archived: true,
+            include_history: false,
+        })
+        .await
+    {
+        Ok(thread) => Ok(Some(thread)),
+        Err(error) if error.is_missing_for_read(thread_id) => {
+            let Some(thread) = loaded else {
+                return Ok(None);
+            };
+            if thread.session_isolation() != codex_extension_api::SessionIsolation::Inherit
+                || thread.configured_snapshot().await.ephemeral
+                || ensure_direct_input_allowed(thread).await.is_err()
+            {
+                return Ok(None);
+            }
+            thread.checkpoint_preparation().await?;
+            Ok(Some(
+                thread
+                    .read_thread(
+                        /*include_archived*/ true, /*include_history*/ false,
+                    )
+                    .await?,
+            ))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn delegation_owner_mismatch(
+    processor: &ThreadRequestProcessor,
+    source: &CodexThread,
+    target: &StoredThread,
+) -> Result<Option<String>> {
+    if let Err(error) = thread_resume_account::check_owner(
+        &processor.config.features,
+        &processor.auth_manager,
+        target,
+    ) {
+        return Ok(Some(error.message));
+    }
+    if target.creator_account_id.is_some() || target.creator_user_id.is_some() {
+        let source = source
+            .read_thread(
+                /*include_archived*/ false, /*include_history*/ false,
+            )
+            .await?;
+        if target.creator_account_id != source.creator_account_id
+            || target.creator_user_id != source.creator_user_id
+        {
+            return Ok(Some(
+                "`threadId` belongs to another account or workspace".to_owned(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn delegation_input(tool_name: &str, prompt: String) -> TurnInput {
+    TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
+        item: ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: None,
+            name: Some(tool_name.to_owned()),
+            namespace: Some("codex_app".to_owned()),
+            output: FunctionCallOutputPayload {
+                body: FunctionCallOutputBody::Text(prompt),
+                success: None,
+            },
+            internal_chat_message_metadata_passthrough: None,
+        },
+        annotations: ResponseItemAnnotations {
+            retain: true,
+            kind: Some(FunctionCallOutputKind::Delegation),
+        },
+    })
+}
+
+pub(super) fn mcp_result(value: Value, is_error: bool) -> Option<CallToolResult> {
+    Some(CallToolResult {
+        content: vec![json!({"type": "text", "text": value.to_string()})],
+        structured_content: None,
+        is_error: Some(is_error),
+        meta: None,
+    })
+}
+
+pub(super) fn desktop_required(
+    phase: McpDispatchPhase,
+    reason: impl std::fmt::Display,
+) -> Result<Option<CallToolResult>> {
+    match phase {
+        McpDispatchPhase::BeforeRemote => Ok(None),
+        McpDispatchPhase::RemoteNotSent => anyhow::bail!(
+            "Desktop connection was lost or replaced; this call requires Desktop: {reason}"
+        ),
     }
 }

@@ -98,6 +98,8 @@ use futures::FutureExt;
 use futures::future::join_all;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+#[cfg(unix)]
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 static LIVE_CONNECTIONS: Gauge = Gauge::new("mcp.connections.live");
@@ -267,10 +269,42 @@ struct McpServerView {
     catalog_item_limit: usize,
     refresh_tool_list: bool,
     refresh_timeout: Duration,
+    #[cfg(unix)]
+    desktop_link: Option<crate::DesktopMcpLink>,
+    #[cfg(unix)]
+    desktop_catalog_generation: Option<CancellationToken>,
 }
 
 impl McpServerView {
+    fn has_desktop_thread_tools(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.desktop_link.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    fn desktop_catalog_is_stale(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.desktop_catalog_generation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     fn retry_due(&self) -> bool {
+        if self.desktop_catalog_is_stale() {
+            return true;
+        }
+
         let client = &self.connection.client;
         let retries = self.connection.startup_retries;
         let Some(Err(StartupOutcomeError::Failed {
@@ -350,12 +384,23 @@ impl McpServerView {
         tool_plugin_context: &ToolPluginContext,
         exposure: crate::McpServerExposure,
     ) -> Result<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>), StartupOutcomeError> {
-        let (tools, meta) = if let Some(client) = self.connection.client.ready_client() {
+        let catalog = if let Some(client) = self.connection.client.ready_client() {
             self.refresh_notified_catalog(server_name, &client).await;
-            client.listed_catalog().await
+            Ok(client.listed_catalog().await)
         } else {
-            self.connection.client.listed_catalog().await?
+            self.connection.client.listed_catalog().await
         };
+        let (mut tools, meta) = match catalog {
+            Ok(catalog) => catalog,
+            Err(error) if self.has_desktop_thread_tools() => {
+                tracing::trace!(%error, "using local Desktop tools without the peer catalog");
+                (Vec::new(), None)
+            }
+            Err(error) => return Err(error),
+        };
+        if self.has_desktop_thread_tools() {
+            crate::desktop_thread_tools::overlay(&mut tools, /*tool_name*/ None);
+        }
         Ok((
             self.prepare_tools_for_model(tools, tool_plugin_context, exposure),
             meta,
@@ -608,6 +653,18 @@ impl McpConnectionSet {
             };
             let metadata = McpServerMetadata::new(server_key.clone(), &server);
             let configured_config = server.config().clone();
+            #[cfg(unix)]
+            let desktop_link = runtime_context.desktop_link.clone().filter(|_| {
+                server_name == "codex_app"
+                    && configured_config.is_local_environment()
+                    && !server.requires_read_only_mcp_tools()
+                    && matches!(&configured_config.transport,
+                        McpServerTransportConfig::StreamableHttp { url, .. }
+                            if url == crate::OFFLINE_DESKTOP_URL
+                                || crate::desktop_link::DesktopEndpoint::from_config(&configured_config).is_some())
+            });
+            #[cfg(unix)]
+            let desktop_catalog_generation = desktop_link.as_ref().map(|link| link.snapshot().1);
             // Capture the session policy before server overrides or local stdio discovery.
             let session_tags = discovery_tags(default_protocol_mode, &configured_config);
             let protocol_mode = if matches!(
@@ -814,6 +871,9 @@ impl McpConnectionSet {
                 if server.request_hook().is_some()
                     || server.request_auth_provider().is_some()
                     || server_name == CODEX_APPS_MCP_SERVER_NAME
+                    || matches!(&configured_config.transport,
+                        McpServerTransportConfig::StreamableHttp { url, .. }
+                            if url.starts_with("codex-desktop://"))
                     || server.requires_read_only_mcp_tools()
                     || matches!(configured_config.auth, McpServerAuth::EmaAuth)
                     // A retry can pick up new credentials after the catalog identity was read.
@@ -921,6 +981,10 @@ impl McpConnectionSet {
                                 protocol_mode,
                                 startup_readiness: configured_config.startup_readiness,
                                 refresh_tool_list: config.client.mcp_tool_list_changed,
+                                #[cfg(unix)]
+                                desktop_link,
+                                #[cfg(unix)]
+                                desktop_catalog_generation,
                                 refresh_timeout: startup_timeout,
                                 metadata,
                                 tool_filter: configured_tool_filter,
@@ -947,6 +1011,7 @@ impl McpConnectionSet {
             if !uses_ema_auth
                 && let Some(previous_view) =
                     reusable_previous.and_then(|previous| previous.servers.get(&server_key))
+                && !previous_view.desktop_catalog_is_stale()
                 && previous_view.refresh_tool_list == config.client.mcp_tool_list_changed
                 && (same_owner || !previous_view.connection.may_use_legacy_fallback())
             {
@@ -1002,6 +1067,10 @@ impl McpConnectionSet {
                             protocol_mode,
                             startup_readiness: configured_config.startup_readiness,
                             refresh_tool_list: config.client.mcp_tool_list_changed,
+                            #[cfg(unix)]
+                            desktop_link,
+                            #[cfg(unix)]
+                            desktop_catalog_generation,
                             refresh_timeout: startup_timeout,
                             metadata,
                             tool_filter: configured_tool_filter,
@@ -1191,6 +1260,10 @@ impl McpConnectionSet {
                     protocol_mode,
                     startup_readiness: configured_config.startup_readiness,
                     refresh_tool_list: config.client.mcp_tool_list_changed,
+                    #[cfg(unix)]
+                    desktop_link,
+                    #[cfg(unix)]
+                    desktop_catalog_generation,
                     refresh_timeout: startup_timeout,
                     metadata,
                     tool_filter: configured_tool_filter,

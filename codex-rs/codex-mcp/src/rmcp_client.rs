@@ -1182,7 +1182,7 @@ fn codex_apps_tool_info_from_listed_tool(
 
 /// Converts a regular MCP tool by removing reserved connector metadata, keeping its raw tool name,
 /// and using the MCP server name and instructions for the model-visible namespace.
-fn regular_mcp_tool_info_from_listed_tool(
+pub(crate) fn regular_mcp_tool_info_from_listed_tool(
     server_name: &str,
     server_instructions: Option<&str>,
     mut tool: RmcpTool,
@@ -1773,12 +1773,22 @@ pub(crate) async fn make_rmcp_client(
                     )
                     .into());
                 }
-                let fallback = crate::DesktopMcpRegistry::default()
-                    .link(server.config())
-                    .ok_or_else(|| {
-                        anyhow!("Desktop MCP requires a local, authenticated codex_app server")
-                    })?;
-                let link = runtime_context.desktop_link.clone().unwrap_or(fallback);
+                let link = match &runtime_context.desktop_link {
+                    Some(link)
+                        if url == crate::OFFLINE_DESKTOP_URL
+                            || crate::desktop_link::DesktopEndpoint::from_config(
+                                server.config(),
+                            )
+                            .is_some() =>
+                    {
+                        Some(link.clone())
+                    }
+                    Some(_) => None,
+                    None => crate::DesktopMcpRegistry::default().link(server.config()),
+                }
+                .ok_or_else(|| {
+                    anyhow!("Desktop MCP requires a local, authenticated codex_app server")
+                })?;
                 let deadline = started_at.checked_add(
                     server
                         .config()
@@ -1792,6 +1802,8 @@ pub(crate) async fn make_rmcp_client(
                 const WIRE_URL: &str = "http://127.0.0.1:0/mcp";
                 let make_peer = Arc::new(move || {
                     let (endpoint, superseded) = link.snapshot();
+                    let endpoint =
+                        endpoint.ok_or_else(|| anyhow!(crate::desktop_link::DESKTOP_LINK_LOST))?;
                     let path = crate::DesktopMcpLink::socket_path(endpoint.id)?;
                     let client =
                         Arc::new(codex_exec_server::RouteAwareHttpClient::for_unix_socket(

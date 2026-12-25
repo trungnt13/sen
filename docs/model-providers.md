@@ -298,7 +298,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 - Only for SEN-launched Claude, disable native tools, MCP servers, skills, instruction discovery, and unrelated plugins. Admit only the SEN bridge extension. Warn and continue if Claude reports tools other than SEN’s. Fail on unsupported launches. Never fall back to native execution. Keep personal settings, native installation, and standalone behavior unchanged.
 - Disable built-in agents. Send settings, the ToolSearch deny list and the local bridge plugin in the first initialize request. Require all three receipts and the bridge’s readiness signal before submitting input. Do not compare plugin, skill, command or agent inventories. Do not retry an unconfirmed launch with weaker isolation.
 - Keep subscription auth and managed policy. Do not use minimal launch mode that requires API-key billing. Separate native context-window and child cache settings from tool ownership.
-- Manually review new instruction items over 1K tokens. Matching schemas do not prove instruction or execution parity. Claude receives the base as its system prompt and incremental developer/user context as labeled user-frame content. Labels do not grant native developer-role precedence. Validate relevant behavior without claiming identical instruction hierarchies.
+- Matching schemas do not prove instruction or execution parity. Claude receives the base as its system prompt and incremental developer/user context as labeled user-frame content. Labels do not grant native developer-role precedence. Validate relevant behavior without claiming identical instruction hierarchies.
 
 **Communication and display**
 
