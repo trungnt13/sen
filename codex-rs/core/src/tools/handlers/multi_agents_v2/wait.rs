@@ -2,6 +2,7 @@ use super::*;
 use crate::thread_input::InputWaitOutcome as WaitOutcome;
 use crate::thread_input::subscribe_input_activity;
 use crate::thread_input::wait_for_activity;
+use crate::tools::context::ToolCallSource;
 use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_spec::create_wait_agent_tool_v2;
 use codex_tools::ToolSpec;
@@ -87,6 +88,20 @@ impl Handler {
             )
             .await;
 
+        // Keep the Code Mode call open on implicit yields, as terminal waits do.
+        let collector = match &invocation.source {
+            ToolCallSource::CodeMode { cell_id, .. } => session
+                .services
+                .code_mode_service
+                .cell_waits(cell_id.clone())
+                .map(|waits| {
+                    waits
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .track_collector(/*process_id*/ None)
+                }),
+            _ => None,
+        };
         let wait_started = Instant::now();
         let outcome = tokio::time::timeout(
             Duration::from_millis(timeout_ms as u64),
@@ -94,6 +109,7 @@ impl Handler {
         )
         .await
         .unwrap_or(WaitOutcome::TimedOut);
+        drop(collector);
         // A completed wait may wake for a message, user input, or its timeout.
         // Dropped waits do not have an observed outcome and are not included.
         turn.session_telemetry.record_duration(

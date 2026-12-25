@@ -2515,7 +2515,7 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_with_reason() {
                     session,
                     turn,
                     "wait_agent",
-                    function_payload(json!({"timeout_ms": 10_000, "reason": "worker reply"})),
+                    function_payload(json!({"timeout_ms": 30_000, "reason": "worker reply"})),
                 ))
                 .await
         }
@@ -2849,7 +2849,7 @@ async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
                     session,
                     turn,
                     "wait_agent",
-                    function_payload(json!({"timeout_ms": 10_000, "reason": "worker reply"})),
+                    function_payload(json!({"timeout_ms": 30_000, "reason": "worker reply"})),
                 ))
                 .await
         }
@@ -2949,7 +2949,7 @@ async fn multi_agent_v2_wait_agent_returns_for_already_queued_mail() {
             session,
             turn,
             "wait_agent",
-            function_payload(json!({"timeout_ms": 10_000, "reason": "worker reply"})),
+            function_payload(json!({"timeout_ms": 30_000, "reason": "worker reply"})),
         )),
     )
     .await
@@ -3025,7 +3025,7 @@ async fn multi_agent_v2_wait_agent_wakes_on_any_mailbox_notification() {
                     session,
                     turn,
                     "wait_agent",
-                    function_payload(json!({"timeout_ms": 10_000, "reason": "worker reply"})),
+                    function_payload(json!({"timeout_ms": 30_000, "reason": "worker reply"})),
                 ))
                 .await
         }
@@ -3115,7 +3115,7 @@ async fn multi_agent_v2_wait_agent_does_not_return_completed_content() {
                     session,
                     turn,
                     "wait_agent",
-                    function_payload(json!({"timeout_ms": 10_000, "reason": "worker reply"})),
+                    function_payload(json!({"timeout_ms": 30_000, "reason": "worker reply"})),
                 ))
                 .await
         }

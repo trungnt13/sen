@@ -144,9 +144,9 @@ impl CodeModeWaitHandler {
                             .waits
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        waits.terminals.clone()
+                        waits.collectors.clone()
                     })
-                    .filter_map(|(done, process_id)| (!done.is_cancelled()).then_some(process_id))
+                    .filter_map(|(done, process_id)| process_id.filter(|_| !done.is_cancelled()))
                     .collect::<Vec<_>>();
                 let wait_response = if args.terminate {
                     code_mode

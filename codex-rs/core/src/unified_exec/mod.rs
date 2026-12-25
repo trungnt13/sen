@@ -126,7 +126,7 @@ impl UnifiedExecContext {
             waits
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .track_terminal(process_id),
+                .track_collector(Some(process_id)),
         )
     }
 
