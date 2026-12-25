@@ -145,8 +145,6 @@ of strings; comma-separated strings are not supported. Use \
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct OrchestratorToml {
-    /// Legacy no-op setting retained for compatibility. Use `cloud.skills` to configure cloud skills.
-    pub skills: Option<FeatureToggleToml>,
     pub mcp: Option<FeatureToggleToml>,
 }
 
@@ -535,14 +533,6 @@ pub struct ConfigToml {
     /// Defaults to 60 seconds. Zero unloads immediately. Resolved per thread at load time.
     pub thread_unload_delay_secs: Option<u64>,
 
-    /// Deprecated: ignored.
-    #[schemars(skip)]
-    pub js_repl_node_path: Option<AbsolutePathBuf>,
-
-    /// Deprecated: ignored.
-    #[schemars(skip)]
-    pub js_repl_node_module_dirs: Option<Vec<AbsolutePathBuf>>,
-
     /// Profile to use from the `profiles` map.
     pub profile: Option<String>,
 
@@ -688,11 +678,6 @@ pub struct ConfigToml {
     /// active.
     pub experimental_realtime_start_instructions: Option<String>,
 
-    /// Removed. Former remote thread-store endpoint setting kept only so we can
-    /// fail fast instead of silently falling back to local persistence.
-    #[schemars(skip)]
-    pub experimental_thread_store_endpoint: Option<String>,
-
     /// Experimental / do not use. Selects the thread store implementation.
     pub experimental_thread_store: Option<ThreadStoreToml>,
     pub projects: Option<HashMap<String, ProjectConfig>>,
@@ -740,11 +725,6 @@ pub struct ConfigToml {
 
     /// Suppress warnings about unstable (under development) features.
     pub suppress_unstable_features_warning: Option<bool>,
-
-    /// Compatibility-only settings retained so legacy `ghost_snapshot`
-    /// config still loads.
-    #[serde(default)]
-    pub ghost_snapshot: Option<GhostSnapshotToml>,
 
     /// Markers used to detect the project root when searching parent
     /// directories for `.codex` folders. Defaults to [".git"] when unset.
@@ -1070,7 +1050,8 @@ pub struct AgentsToml {
     pub default_subagent_model: Option<String>,
     /// Default reasoning effort for spawned subagents when the spawn call does not select one.
     pub default_subagent_reasoning_effort: Option<ReasoningEffort>,
-    /// Removed agent-job setting retained as a no-op for compatibility.
+    /// Removed agent-job setting retained as a no-op. Unknown `[agents]` keys parse as roles,
+    /// so configs that set it would fail to load without this field.
     #[schemars(skip)]
     pub job_max_runtime_seconds: Option<u64>,
     /// Whether to record a model-visible message when an agent turn is interrupted.
@@ -1112,19 +1093,6 @@ pub struct AgentRoleToml {
 #[serde(rename_all = "snake_case")]
 pub enum AgentRoleForkTurns {
     None,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
-#[schemars(deny_unknown_fields)]
-pub struct GhostSnapshotToml {
-    /// Legacy no-op setting retained for compatibility.
-    #[serde(alias = "ignore_untracked_files_over_bytes")]
-    pub ignore_large_untracked_files: Option<i64>,
-    /// Legacy no-op setting retained for compatibility.
-    #[serde(alias = "large_untracked_dir_warning_threshold")]
-    pub ignore_large_untracked_dirs: Option<i64>,
-    /// Legacy no-op setting retained for compatibility.
-    pub disable_warnings: Option<bool>,
 }
 
 /// Apply the executor's sandbox availability to an already selected sandbox mode.

@@ -891,11 +891,6 @@ fn remote_session_commands_validate_config() -> Result<()> {
             "[tui.presets.work]\ninput = 'hello'\n",
         ),
         (&["--profile", "queue"], "queue.config.toml", "model = 42\n"),
-        (
-            &[],
-            "config.toml",
-            "experimental_thread_store_endpoint = \"https://example.com\"\n",
-        ),
     ];
     let commands: &[&[&str]] = &[
         &["queue", "--thread", THREAD_ID, "--message", "do the thing"],
