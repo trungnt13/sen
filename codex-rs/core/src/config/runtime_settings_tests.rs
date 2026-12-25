@@ -1029,22 +1029,6 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
 }
 
 #[tokio::test]
-async fn legacy_remote_thread_store_endpoint_is_rejected() {
-    let err = load_base_toml(
-        tempdir().expect("tempdir").abs(),
-        r#"experimental_thread_store_endpoint = "https://example.com""#,
-    )
-    .await
-    .expect_err("legacy remote thread-store endpoint should be rejected at load time");
-
-    assert!(
-        err.to_string()
-            .contains("experimental_thread_store_endpoint")
-    );
-    assert!(err.to_string().contains("no longer supported"));
-}
-
-#[tokio::test]
 async fn runtime_config_resolves_session_picker_view_default_and_override() {
     let cfg = load_base_config(tempdir().expect("tempdir").abs(), ConfigToml::default())
         .await

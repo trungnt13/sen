@@ -273,33 +273,12 @@ pub use windows_sandbox_config::prepare_windows_sandbox_config;
 use windows_sandbox_config::resolve_windows_sandbox_type;
 pub use windows_sandbox_config::windows_mxc_allowed_by_config;
 
-const DEFAULT_IGNORE_LARGE_UNTRACKED_DIRS: i64 = 200;
-const DEFAULT_IGNORE_LARGE_UNTRACKED_FILES: i64 = 10 * 1024 * 1024;
 pub(crate) const DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT: u8 = 65;
 
 /// Signals that a public config selected the retired `untrusted` approval policy.
 #[derive(Debug, thiserror::Error)]
 #[error("approval_policy = \"untrusted\" is no longer supported; remove this setting")]
 pub struct UnsupportedUntrustedApprovalPolicyError;
-
-/// Compatibility-only config retained so legacy `ghost_snapshot` settings
-/// continue to load even though snapshots are no longer produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GhostSnapshotConfig {
-    pub ignore_large_untracked_files: Option<i64>,
-    pub ignore_large_untracked_dirs: Option<i64>,
-    pub disable_warnings: bool,
-}
-
-impl Default for GhostSnapshotConfig {
-    fn default() -> Self {
-        Self {
-            ignore_large_untracked_files: Some(DEFAULT_IGNORE_LARGE_UNTRACKED_FILES),
-            ignore_large_untracked_dirs: Some(DEFAULT_IGNORE_LARGE_UNTRACKED_DIRS),
-            disable_warnings: false,
-        }
-    }
-}
 
 /// Maximum number of bytes of the documentation that will be embedded. Larger
 /// files are *silently truncated* to this size so we do not take up too much of
@@ -1368,10 +1347,6 @@ pub struct Config {
 
     /// Idle timeout for unsubscribed app-server threads.
     pub thread_unload_delay: Duration,
-
-    /// Compatibility-only settings retained for legacy `ghost_snapshot`
-    /// config loading.
-    pub ghost_snapshot: GhostSnapshotConfig,
 
     /// Settings specific to the task-path-based multi-agent tool surface.
     pub multi_agent_v2: MultiAgentV2Config,
@@ -2563,13 +2538,6 @@ pub use codex_config::startup::deserialize_config_toml_with_base;
 
 /// Validates settings that apply before choosing an embedded or remote server.
 pub fn validate_client_config(cfg: &ConfigToml) -> std::io::Result<()> {
-    if cfg.experimental_thread_store_endpoint.is_some() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "`experimental_thread_store_endpoint` is no longer supported; remove it from config.toml",
-        ));
-    }
-
     codex_config::startup::reject_legacy_profile(cfg)?;
 
     if cfg.approval_policy == Some(AskForApproval::UnlessTrusted) {
@@ -4761,31 +4729,6 @@ impl Config {
             ));
         }
 
-        let ghost_snapshot = {
-            let mut config = GhostSnapshotConfig::default();
-            if let Some(ghost_snapshot) = cfg.ghost_snapshot.as_ref()
-                && let Some(ignore_over_bytes) = ghost_snapshot.ignore_large_untracked_files
-            {
-                config.ignore_large_untracked_files = if ignore_over_bytes > 0 {
-                    Some(ignore_over_bytes)
-                } else {
-                    None
-                };
-            }
-            if let Some(ghost_snapshot) = cfg.ghost_snapshot.as_ref()
-                && let Some(threshold) = ghost_snapshot.ignore_large_untracked_dirs
-            {
-                config.ignore_large_untracked_dirs =
-                    if threshold > 0 { Some(threshold) } else { None };
-            }
-            if let Some(ghost_snapshot) = cfg.ghost_snapshot.as_ref()
-                && let Some(disable_warnings) = ghost_snapshot.disable_warnings
-            {
-                config.disable_warnings = disable_warnings;
-            }
-            config
-        };
-
         let forced_chatgpt_workspace_id = cfg
             .forced_chatgpt_workspace_id
             .clone()
@@ -5450,7 +5393,6 @@ impl Config {
             background_terminal_min_timeout,
             background_terminal_max_timeout,
             thread_unload_delay,
-            ghost_snapshot,
             multi_agent_v2,
             spawn_environment_ids: None,
             token_budget,
