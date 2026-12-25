@@ -21,8 +21,8 @@ use crate::tools::context::ToolPayload;
 
 #[derive(Default)]
 pub(crate) struct CellWaits {
-    /// Active collectors and the processes they are waiting on.
-    pub(super) terminals: Vec<(CancellationToken, i32)>,
+    /// Active terminal and agent waits. Terminal waits carry their process ID.
+    pub(super) collectors: Vec<(CancellationToken, Option<i32>)>,
     // Each live call holds its reason until it returns. None groups overflow.
     reasons: Vec<Arc<Option<WaitReason>>>,
     interrupt: Option<CancellationToken>,
@@ -31,10 +31,13 @@ pub(crate) struct CellWaits {
 
 impl CellWaits {
     // The collector owns its guard through completion, interruption or cancellation.
-    pub(crate) fn track_terminal(&mut self, process_id: i32) -> tokio_util::sync::DropGuard {
-        self.terminals.retain(|(done, _)| !done.is_cancelled());
+    pub(crate) fn track_collector(
+        &mut self,
+        process_id: Option<i32>,
+    ) -> tokio_util::sync::DropGuard {
+        self.collectors.retain(|(done, _)| !done.is_cancelled());
         let done = CancellationToken::new();
-        self.terminals.push((done.clone(), process_id));
+        self.collectors.push((done.clone(), process_id));
         done.drop_guard()
     }
 

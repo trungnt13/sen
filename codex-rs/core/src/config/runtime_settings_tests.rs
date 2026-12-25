@@ -103,7 +103,6 @@ async fn load_config_rejects_invalid_background_terminal_timeout_bounds() -> any
     for toml in [
         "background_terminal_min_timeout = 0",
         "background_terminal_min_timeout = 6000\nbackground_terminal_max_timeout = 5000",
-        "background_terminal_max_timeout = 4000",
     ] {
         let error = Config::load_from_base_config_with_overrides(
             toml::from_str(toml)?,

@@ -3878,7 +3878,7 @@
           "type": "string"
         },
         "wait_agent_enabled": {
-          "description": "Expose the multi-agent v2 `wait_agent` tool.",
+          "description": "Expose the multi-agent v2 `wait_agent` tool. Defaults to true.",
           "type": "boolean"
         }
       },
@@ -8886,7 +8886,7 @@
       "type": "integer"
     },
     "background_terminal_min_timeout": {
-      "description": "Minimum poll window for background terminal output (`write_stdin`), in milliseconds. Default: `5000` (5 seconds).",
+      "description": "Minimum poll window for background terminal output (`write_stdin`), in milliseconds. Default: `30000` (30 seconds), or the configured maximum if shorter.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
