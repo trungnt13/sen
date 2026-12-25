@@ -14,20 +14,32 @@ pub fn delivered_prompt_preview(output: &FunctionCallOutputItem) -> Option<Strin
     ) {
         return Some(instructions.to_owned());
     }
-    let legacy_delegation = matches!(output.namespace.as_deref(), Some("codex_app" | "codex_tui"))
-        && matches!(
-            output.name.as_str(),
-            "create_thread" | "send_message_to_thread"
-        );
-    let text = match (&output.output, &output.kind) {
-        (FunctionCallOutputBody::Text(text), Some(FunctionCallOutputKind::Delegation)) => {
-            text.clone()
-        }
-        (body, None) if legacy_delegation => body.to_text()?,
-        _ => return None,
-    };
+    if !is_delegation(output.kind, output.namespace.as_deref(), &output.name) {
+        return None;
+    }
+    let text = output.output.to_text()?;
     let preview = delegation_input(&text).unwrap_or(text);
     (!preview.trim().is_empty()).then_some(preview)
+}
+
+/// Whether a client delivered this output as a prompt from another chat.
+pub fn is_delegation(
+    kind: Option<FunctionCallOutputKind>,
+    namespace: Option<&str>,
+    name: &str,
+) -> bool {
+    match kind {
+        Some(FunctionCallOutputKind::Delegation) => true,
+        Some(FunctionCallOutputKind::Automation | FunctionCallOutputKind::ToolResult) => false,
+        // Older senders did not label the output.
+        None => matches!(
+            (namespace, name),
+            (
+                Some("codex_app" | "codex_tui"),
+                "create_thread" | "send_message_to_thread"
+            )
+        ),
+    }
 }
 
 /// Return the displayable part of a scheduled prompt. Unknown formats stay
