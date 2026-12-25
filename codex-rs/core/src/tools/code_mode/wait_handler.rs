@@ -129,6 +129,25 @@ impl CodeModeWaitHandler {
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
                 let yielded = code_mode.dispatch_broker.yielded_cell(&cell_id);
+                // The script may not have received these session IDs, so a native model
+                // could not stop the commands itself. Leave its other commands running.
+                let awaited_processes = yielded
+                    .iter()
+                    .filter(|_| {
+                        args.terminate
+                            && crate::external_runtime::is_native_model(
+                                &step_context.settings.model_info.slug,
+                            )
+                    })
+                    .flat_map(|cell| {
+                        let waits = cell
+                            .waits
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        waits.terminals.clone()
+                    })
+                    .filter_map(|(done, process_id)| (!done.is_cancelled()).then_some(process_id))
+                    .collect::<Vec<_>>();
                 let wait_response = if args.terminate {
                     code_mode
                         .terminate(codex_code_mode::TerminateRequest {
@@ -156,6 +175,13 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
+                for process_id in awaited_processes {
+                    exec.session
+                        .services
+                        .unified_exec_manager
+                        .terminate_process(process_id)
+                        .await;
+                }
                 let wait_response = if let Some(cell) = &yielded
                     && !args.terminate
                 {

@@ -329,7 +329,7 @@ impl InputQueue {
         }
     }
 
-    pub(super) fn subscribe_activity(&self) -> watch::Receiver<InputQueueActivity> {
+    pub(crate) fn subscribe_activity(&self) -> watch::Receiver<InputQueueActivity> {
         self.activity_tx.subscribe()
     }
 

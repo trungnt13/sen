@@ -1414,12 +1414,13 @@ fn register_code_mode_executors(
     // live declarations in ALL_TOOLS rather than freezing a second copy at launch.
     let compact = compact_native.then(|| {
         let mut description = String::from(
-            "Run raw JavaScript in a fresh async V8 cell (no Node, console, filesystem or network). Await tools[name](args); emit via text(value), image(item) or audio(item). Inspect exact signatures: text(ALL_TOOLS.filter(t=>t.name.includes('...'))). ALL_TOOLS is an array, not a map; don't guess arguments. store/load persist JSON. yield_control() yields; wait only on running cell IDs. Default yield {{ default_exec_yield_time_ms }} ms.",
+            "Run raw JavaScript in a fresh async V8 cell (no Node, console, filesystem or network). Await tools[name](args); emit via text(value), image(item) or audio(item). Inspect exact signatures: text(ALL_TOOLS.filter(t=>t.name.includes('...'))). ALL_TOOLS is an array, not a map; don't guess arguments. store/load persist JSON. yield_control() yields. wait needs a cell ID from an earlier exec result: never send it with that exec or guess the ID.",
         );
         for (name, tool) in &code_mode_tool_names {
             let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
             let args = match tool.name.as_str() {
-                "exec_command" if tool.is_default_namespace() => "{cmd}",
+                "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}",
+                "write_stdin" if tool.is_default_namespace() => "{session_id, reason, yield_time_ms?} to poll or {session_id, chars} to type; in the same script, poll while exec_command or a poll returns session_id",
                 "get_context_remaining" if tool.is_default_namespace() => "{}",
                 "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
                 "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
@@ -1469,7 +1470,7 @@ fn register_code_mode_executors(
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
         turn_context.config.code_mode.default_exec_yield_time_ms,
         model_messages.code_mode_wait_description_override().or(native.then_some(
-            "Collect new output from a yielded exec cell. Repeat with the same ID only while running.",
+            "Collect new output from a yielded exec cell. Use the cell ID an earlier exec result returned; never guess it or send wait with that exec. Repeat with the same ID only while running. terminate also stops commands the script is waiting on.",
         )),
         model_messages.code_mode_wait_parameters_override(),
     )));
@@ -1669,6 +1670,15 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 .shell
                 .as_ref()
                 .is_some_and(|shell| shell.shell_type == crate::shell::ShellType::PowerShell)
+        }),
+        native_max_yield_time_ms: crate::external_runtime::is_native_model(
+            &context.model_info.slug,
+        )
+        .then(|| {
+            turn_context
+                .config
+                .background_terminal_timeout_bounds()
+                .native_exec_max_ms()
         }),
     };
     if features.enabled(Feature::UnifiedExec) {
