@@ -572,6 +572,7 @@ async fn refresh_retry_rechecks_deadline_and_redirects() {
             temp.path().to_path_buf(),
         )
         .expect("provider"),
+        replay_post: true,
     };
     let requests = Mutex::new(Vec::new());
     let error = client

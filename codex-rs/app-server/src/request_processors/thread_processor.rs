@@ -14,7 +14,7 @@ mod workspace_switching;
 use resume_permit::ResumePermit;
 
 #[path = "thread_resume_account.rs"]
-mod thread_resume_account;
+pub(super) mod thread_resume_account;
 
 use super::persisted_resume_settings::PersistedResumeSettings;
 use super::persisted_resume_settings::latest_persisted_model_settings;
@@ -1780,6 +1780,11 @@ impl ThreadRequestProcessor {
         let thread_start_started_at = std::time::Instant::now();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
+        #[cfg(unix)]
+        let requested_desktop = config_overrides
+            .as_ref()
+            .and_then(crate::thread_state::desktop_mcp_override)
+            .and_then(Result::ok);
         let mut config = config_manager
             .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
             .await
@@ -1925,6 +1930,10 @@ impl ThreadRequestProcessor {
         super::app_context_filter::apply(&mut config);
         let plugin_scan = Arc::default();
         config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&plugin_scan);
+        #[cfg(unix)]
+        listener_task_context
+            .thread_state_manager
+            .publish_desktop_registration(requested_desktop.as_ref(), &config);
         let mut start_options = StartThreadOptions::new(config);
         if let Some(instructions) = explicit_instructions {
             start_options.set_explicit_isolation(instructions);
@@ -4892,6 +4901,18 @@ impl ThreadRequestProcessor {
             config.developer_instructions = Some(translated);
         }
         super::app_context_filter::apply(&mut config);
+        #[cfg(unix)]
+        if matches!(target, ThreadResumeTarget::Client(_)) {
+            self.thread_state_manager.publish_desktop_registration(
+                params
+                    .config
+                    .as_ref()
+                    .and_then(crate::thread_state::desktop_mcp_override)
+                    .and_then(Result::ok)
+                    .as_ref(),
+                &config,
+            );
+        }
         let response_history = thread_history.clone();
         let mut dynamic_tools = thread_history.get_dynamic_tools().unwrap_or_default();
         crate::desktop_worktrees::amend_tools(&mut dynamic_tools);
@@ -5277,6 +5298,20 @@ impl ThreadRequestProcessor {
                     ))
             {
                 return Ok(RunningThreadResumeResult::NeedsExclusive);
+            }
+            // The negotiated Desktop transport is not a thread setting. A
+            // reattach may replace it without unloading a subscribed or busy thread.
+            #[cfg(unix)]
+            if let Some(link) = existing_thread
+                .thread_extension_data()
+                .get::<codex_mcp::DesktopMcpLink>()
+                && let Some(requested) = params
+                    .config
+                    .as_ref()
+                    .and_then(crate::thread_state::desktop_mcp_override)
+                && !requested.is_ok_and(|config| link.rebind(&config))
+            {
+                tracing::warn!(thread_id = %existing_thread_id, "Ignoring invalid codex_app Desktop MCP transport override");
             }
             let mut mismatch_details = collect_resume_override_mismatches(
                 params,
@@ -5899,6 +5934,11 @@ impl ThreadRequestProcessor {
             exclude_turns,
             defer_goal_continuation,
         } = params;
+        #[cfg(unix)]
+        let requested_desktop = cli_overrides
+            .as_ref()
+            .and_then(crate::thread_state::desktop_mcp_override)
+            .and_then(Result::ok);
         let side_instructions = (!experimental_prediction_mode && (ephemeral || attach_to_source))
             .then(|| developer_instructions.clone())
             .flatten();
@@ -6354,6 +6394,9 @@ impl ThreadRequestProcessor {
         };
         drop(fork_source_history);
         super::app_context_filter::apply(&mut options.config);
+        #[cfg(unix)]
+        self.thread_state_manager
+            .publish_desktop_registration(requested_desktop.as_ref(), &options.config);
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();

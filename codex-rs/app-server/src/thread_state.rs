@@ -695,9 +695,31 @@ pub(crate) struct ConnectionCapabilities {
     pub(crate) request_attestation: bool,
 }
 
+#[cfg(unix)]
+pub(crate) fn desktop_mcp_override(
+    config: &HashMap<String, serde_json::Value>,
+) -> Option<Result<codex_config::McpServerConfig, toml::de::Error>> {
+    let overrides = config
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                codex_utils_json_to_toml::json_to_toml(value.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let layer = codex_config::build_cli_overrides_layer(&overrides);
+    let desktop = layer.get("mcp_servers")?.get("codex_app")?;
+    Some(desktop.clone().try_into())
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ThreadStateManager {
     state: Arc<Mutex<ThreadStateManagerInner>>,
+    #[cfg(unix)]
+    desktop_mcp_registry: codex_mcp::DesktopMcpRegistry,
+    pub(crate) mcp_tool_dispatch:
+        Arc<std::sync::OnceLock<std::sync::Weak<codex_mcp::McpToolDispatchHook>>>,
     // Extension event sinks are synchronous, so they need an await-free way to
     // enqueue work on the active per-thread listener.
     listener_commands:
@@ -725,6 +747,19 @@ impl ThreadLifecycleContributor<Config> for ThreadStateManager {
         input: ThreadStartInput<'a, Config>,
     ) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
+            #[cfg(unix)]
+            if input
+                .thread_store
+                .get::<codex_mcp::DesktopMcpLink>()
+                .is_none()
+                && let Some(config) = input.config.mcp_servers.get().get("codex_app")
+                && let Some(link) = self.desktop_mcp_registry.link(config)
+            {
+                input.thread_store.insert(link);
+            }
+            if let Some(hook) = self.mcp_tool_dispatch.get() {
+                input.thread_store.insert(hook.clone());
+            }
             let thread_id = ThreadId::from_string(input.thread_store.level_id()).ok();
             let parent_id = input.session_source.parent_thread_id();
             for id in [thread_id, parent_id].into_iter().flatten() {
@@ -738,6 +773,20 @@ impl ThreadLifecycleContributor<Config> for ThreadStateManager {
 }
 
 impl ThreadStateManager {
+    #[cfg(unix)]
+    pub(crate) fn publish_desktop_registration(
+        &self,
+        requested: Option<&codex_config::McpServerConfig>,
+        config: &Config,
+    ) {
+        if let Some(requested) = requested
+            && let Some(effective) = config.mcp_servers.get().get("codex_app")
+        {
+            self.desktop_mcp_registry
+                .publish_if_effective(requested, effective);
+        }
+    }
+
     /// Coordinates goal edits with cold/path-based resume for just this thread.
     pub(crate) async fn lock_goal_resume(
         &self,

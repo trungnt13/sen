@@ -535,6 +535,7 @@ pub(crate) mod config_processor;
 mod config_reload_tests;
 mod context_activity;
 mod desktop_side;
+pub(crate) mod desktop_thread_message;
 mod diagnostics;
 mod environment_processor;
 mod feedback_doctor_report;

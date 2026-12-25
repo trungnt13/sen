@@ -51,6 +51,7 @@ struct RequestHeaders {
 struct HttpHeadersClient {
     inner: Arc<dyn HttpClient>,
     provider: HttpHeadersProvider,
+    replay_post: bool,
 }
 
 impl HttpHeadersProvider {
@@ -155,11 +156,35 @@ pub fn with_http_headers_helper(
     helper: &McpHttpHeadersHelper,
     cwd: PathBuf,
 ) -> Result<Arc<dyn HttpClient>> {
-    let provider = HttpHeadersProvider::new(server_url, helper, cwd)?;
-    Ok(Arc::new(HttpHeadersClient { inner, provider }))
+    HttpHeadersClient::create(inner, server_url, helper, cwd, /*replay_post*/ true)
+}
+
+/// Applies prepared helper headers without replaying a rejected POST.
+pub fn with_http_headers_helper_no_replay(
+    inner: Arc<dyn HttpClient>,
+    server_url: &str,
+    helper: &McpHttpHeadersHelper,
+    cwd: PathBuf,
+) -> Result<Arc<dyn HttpClient>> {
+    HttpHeadersClient::create(inner, server_url, helper, cwd, /*replay_post*/ false)
 }
 
 impl HttpHeadersClient {
+    fn create(
+        inner: Arc<dyn HttpClient>,
+        server_url: &str,
+        helper: &McpHttpHeadersHelper,
+        cwd: PathBuf,
+        replay_post: bool,
+    ) -> Result<Arc<dyn HttpClient>> {
+        let provider = HttpHeadersProvider::new(server_url, helper, cwd)?;
+        Ok(Arc::new(Self {
+            inner,
+            provider,
+            replay_post,
+        }))
+    }
+
     async fn prepare_request(
         &self,
         params: HttpRequestParams,
@@ -292,9 +317,7 @@ impl HttpHeadersClient {
         // OAuth validates redirect responses itself; only intercept MCP replay.
         let mcp_redirect_was_stopped = params.redirect_policy == HttpRedirectPolicy::Stop
             && !params.request_id.starts_with("oauth-request-");
-        let original_headers = params
-            .method
-            .eq_ignore_ascii_case("POST")
+        let original_headers = (self.replay_post && params.method.eq_ignore_ascii_case("POST"))
             .then(|| params.headers.clone());
         let (params, headers, deadline) = self.prepare_request(params).await?;
         let original = original_headers

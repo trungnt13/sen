@@ -102,6 +102,10 @@ impl RmcpClient {
                 state.final_attempt = retry.is_none();
                 state.last_error_status = None;
             }
+            let generation = match &transport {
+                PendingTransport::StreamableHttp { superseded, .. } => superseded.clone(),
+                _ => None,
+            };
             let error = match self
                 .connect_pending_transport(transport, initialize_context, attempt_timeout)
                 .await
@@ -109,10 +113,16 @@ impl RmcpClient {
                 Ok(result) => return Ok(result),
                 Err(error) => error,
             };
-            let Some((attempt, delay_ms)) = retry else {
+            let Some((attempt, mut delay_ms)) = retry else {
                 return Err(error);
             };
-            if handshake.is_none() || !Self::is_retryable_initialize_error(&error) {
+            let replaced = generation.is_some_and(|generation| generation.is_cancelled())
+                && crate::service_error::is_initialize_request_not_sent(&error);
+            if replaced {
+                // Initialization never reached the old peer. Negotiate with the
+                // newly registered peer without waiting for its predecessor's backoff.
+                delay_ms = 0;
+            } else if handshake.is_none() || !Self::is_retryable_initialize_error(&error) {
                 return Err(error);
             }
 
@@ -236,7 +246,7 @@ impl RmcpClient {
 }
 
 // After fallback the initialize failure determines whether to retry.
-fn handshake_http_error(
+pub(crate) fn handshake_http_error(
     mut error: &ClientInitializeError,
 ) -> Option<(&str, &StreamableHttpError<StreamableHttpClientAdapterError>)> {
     while let ClientInitializeError::LegacyFallbackFailed { fallback, .. } = error {
