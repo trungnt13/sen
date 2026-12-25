@@ -392,12 +392,11 @@ fn title_excerpt(text: &str) -> String {
 
 fn thread_title_instructions() -> String {
     format!(
-        "Generate a concise, single-line task title of at most \
-  {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
-  Lead with the most distinctive subject or problem so the first three words identify \
-  the task on their own. Avoid generic opening verbs such as Fix, Update, or Investigate. \
-  Capitalize only the first word unless the \
-  user's language, proper nouns, acronyms, or code terms require otherwise. \
+        "Generate a single-line task title of at most \
+  {THREAD_TITLE_MAX_CHARS} characters. Prefer three words and put the most informative words first. \
+  Keep distinguishing actions and subjects. Drop filler; grammar is optional. \
+  Use title case where natural in the user's language, preserving proper nouns, acronyms, and code terms. \
+  For example, turn \"Create and fork ping chat\" into \"Create Fork Ping\". \
   Preserve ticket references exactly. Write in the user's language. \
   Do not use quotes, markdown, or trailing punctuation. \
   Do not answer the request."
