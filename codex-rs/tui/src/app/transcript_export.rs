@@ -189,6 +189,9 @@ pub(super) async fn load_export_transcript(
 }
 
 fn export_activity_cell(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
+    if item.as_context_activity().is_some() {
+        return None; // Not an MCP call. The transcript renderer shows its single line.
+    }
     let lines = match item {
         ThreadItemPayload::FileChange {
             changes, status, ..

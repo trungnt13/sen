@@ -3,15 +3,11 @@
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::items::ContextTransitionActor;
 use codex_protocol::items::ContextTransitionKind;
-use codex_protocol::items::MemoActivity;
 use codex_protocol::items::TurnItem;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 
-pub(super) const NOTE_UPDATED_LABEL: &str = "✓ Notes updated";
-
 pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
-    let (id, label, read_only) = match event {
+    let (id, label) = match event {
         EventMsg::ItemCompleted(event) => {
             let TurnItem::ContextCompaction(item) = &event.item else {
                 return None;
@@ -28,26 +24,16 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
                 },
                 ContextTransitionKind::Audio | ContextTransitionKind::Unknown => return None,
             };
-            (&item.id, label, None)
+            (&item.id, label)
         }
         EventMsg::RawResponseItem(raw) => {
-            let ResponseItem::FunctionCallOutput {
-                call_id: Some(id), ..
-            } = &raw.item
-            else {
-                return None;
-            };
-            match raw.memo_activity? {
-                MemoActivity::NoteUpdated => (id, NOTE_UPDATED_LABEL, Some(false)),
-                MemoActivity::NoteRead => (id, "✓ Note read", Some(true)),
-                MemoActivity::Requested => return None,
-            }
+            return ThreadItemPayload::from_memo(&raw.item, raw.memo_activity?);
         }
         _ => return None,
     };
     Some(ThreadItemPayload::context_activity(
         format!("sen:context:{id}"),
-        label,
-        read_only,
+        label.to_string(),
+        /*read_only_hint*/ None,
     ))
 }

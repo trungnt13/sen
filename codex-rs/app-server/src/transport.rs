@@ -46,12 +46,25 @@ pub(crate) const MCP_INPUT_SLOTS: usize = 2;
 pub(crate) struct ConnectionRouting {
     policy: OnceLock<Arc<DeliveryPolicy>>,
     pub(crate) asm_transcript_enabled: AtomicBool,
+    pub(crate) asm_note_history: AtomicBool,
 }
 
 impl ConnectionRouting {
     pub(crate) fn publish(&self, policy: Arc<DeliveryPolicy>) -> Option<OpenBroadcasts> {
         self.policy.set(Arc::clone(&policy)).ok()?;
         Some(OpenBroadcasts(policy))
+    }
+
+    pub(crate) fn presentation(&self) -> Presentation {
+        if self.asm_transcript_enabled.load(Ordering::Acquire) {
+            Presentation::AsmV1 {
+                note_history: self.asm_note_history.load(Ordering::Acquire),
+            }
+        } else if self.policy.get().is_some_and(|policy| policy.desktop) {
+            Presentation::Desktop
+        } else {
+            Presentation::Standard
+        }
     }
 }
 
@@ -134,21 +147,9 @@ impl OutboundConnectionState {
             return None;
         }
         let experimental_api = policy.is_some_and(|policy| policy.experimental_api);
-        let presentation = if self.routing.asm_transcript_enabled.load(Ordering::Acquire) {
-            Presentation::AsmV1
-        } else if policy.is_some_and(|policy| policy.desktop) {
-            Presentation::Desktop
-        } else {
-            Presentation::Standard
-        };
+        let presentation = self.routing.presentation();
         if let OutgoingMessage::AppServerNotification(event) = message {
             let notification = &event.notification;
-            if presentation == Presentation::Standard
-                && let ServerNotification::ItemCompleted(item) = notification
-                && item.item.payload.as_context_activity().is_some()
-            {
-                return None;
-            }
             if !experimental_api && notification.experimental_reason().is_some() {
                 return None;
             }

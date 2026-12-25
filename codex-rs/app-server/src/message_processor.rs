@@ -1242,15 +1242,7 @@ impl MessageProcessor {
         let app_server_client_name = session.app_server_client_name().map(str::to_string);
         let client_version = session.client_version().map(str::to_string);
         let client_mcp_extensions = session.client_mcp_extensions();
-        let transcript_support = if session
-            .routing
-            .asm_transcript_enabled
-            .load(Ordering::Acquire)
-        {
-            crate::transcript_compat::TranscriptSupport::AsmV1
-        } else {
-            crate::transcript_compat::TranscriptSupport::Standard
-        };
+        let presentation = session.routing.presentation();
         let request_id = ConnectionRequestId {
             connection_id,
             request_id: codex_request.id().clone(),
@@ -1306,6 +1298,10 @@ impl MessageProcessor {
                         "unsupported asmTranscript version; expected 1",
                     ))
                 } else {
+                    session
+                        .routing
+                        .asm_note_history
+                        .store(params.note_history, Ordering::Release);
                     session
                         .routing
                         .asm_transcript_enabled
@@ -1831,7 +1827,10 @@ impl MessageProcessor {
                 self.thread_processor.thread_loaded_list(params).await
             }
             ClientRequest::ThreadContextAudit { params, .. } => {
-                if transcript_support == crate::transcript_compat::TranscriptSupport::AsmV1 {
+                if matches!(
+                    presentation,
+                    crate::transcript_compat::Presentation::AsmV1 { .. }
+                ) {
                     self.thread_processor.thread_context_audit(params).await
                 } else {
                     Err(crate::error_code::method_not_found(
@@ -1860,7 +1859,7 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadItemsList { params, .. } => {
                 self.thread_processor
-                    .thread_items_list(&request_id, params, transcript_support)
+                    .thread_items_list(&request_id, params, presentation)
                     .await
             }
             ClientRequest::ThreadItemsRead { params, .. } => {
@@ -2051,7 +2050,7 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadTimelineList { params, .. } => {
                 self.thread_processor
-                    .thread_timeline_list(params, transcript_support)
+                    .thread_timeline_list(params, presentation)
                     .await
             }
             ClientRequest::ThreadRealtimeList { params, .. } => {

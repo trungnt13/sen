@@ -1,7 +1,6 @@
 //! Owner inspection of a loaded thread. Read applied state and original records,
 //! never reconstruct prompts from today's files or feed inspection back to the model.
 
-use super::context_activity::NOTE_UPDATED_LABEL;
 use super::*;
 use codex_app_server_protocol::ContextAuditSection as Section;
 use codex_app_server_protocol::ThreadContextAuditParams;
@@ -365,7 +364,7 @@ impl History {
                         .push(&format!("Updated before a matching read · {path}"));
                 }
                 self.saved.insert(path.clone());
-                NOTE_UPDATED_LABEL
+                "✓ Notes updated"
             }
         };
         self.page.push(&format!("{time} · {label} · {path}"));
