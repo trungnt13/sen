@@ -8,6 +8,8 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::plaintext_agent_message_content;
 use std::sync::Arc;
 
+const UNAVAILABLE: &str = "[This content is empty or encrypted and unavailable to this provider.]";
+
 /// Returns a user message for input without a matching tool call. Other items stay unchanged.
 pub(super) fn project(item: &ResponseItem) -> Option<ResponseItem> {
     match item {
@@ -18,7 +20,9 @@ pub(super) fn project(item: &ResponseItem) -> Option<ResponseItem> {
             ..
         } => Some(user_message(
             format!("Message from {author} to {recipient}:\n"),
-            &FunctionCallOutputBody::Text(plaintext_agent_message_content(content)?),
+            &FunctionCallOutputBody::Text(
+                plaintext_agent_message_content(content).unwrap_or_else(|| UNAVAILABLE.to_string()),
+            ),
         )),
         ResponseItem::FunctionCallOutput {
             call_id: None,
@@ -49,22 +53,22 @@ pub(super) fn user_message(label: String, body: &FunctionCallOutputBody) -> Resp
             content.push(ContentItem::InputText { text: text.clone() });
         }
         FunctionCallOutputBody::ContentItems(items) => {
-            content.extend(items.iter().filter_map(|item| match item {
+            content.extend(items.iter().map(|item| match item {
                 FunctionCallOutputContentItem::InputText { text } => {
-                    Some(ContentItem::InputText { text: text.clone() })
+                    ContentItem::InputText { text: text.clone() }
                 }
                 FunctionCallOutputContentItem::InputImage { image, detail } => {
-                    Some(ContentItem::InputImage {
+                    ContentItem::InputImage {
                         image: image.clone(),
                         detail: *detail,
-                    })
+                    }
                 }
-                FunctionCallOutputContentItem::InputAudio { audio } => {
-                    Some(ContentItem::InputAudio {
-                        audio: audio.clone(),
-                    })
-                }
-                FunctionCallOutputContentItem::EncryptedContent { .. } => None,
+                FunctionCallOutputContentItem::InputAudio { audio } => ContentItem::InputAudio {
+                    audio: audio.clone(),
+                },
+                FunctionCallOutputContentItem::EncryptedContent { .. } => ContentItem::InputText {
+                    text: UNAVAILABLE.to_string(),
+                },
             }));
         }
     }
