@@ -443,9 +443,6 @@ impl ThreadHistoryBuilder {
             EventMsg::ItemCompleted(payload) => self.handle_item_completed(payload),
             EventMsg::HookStarted(_) | EventMsg::HookCompleted(_) => {}
             EventMsg::Error(payload) => self.handle_error(payload),
-            EventMsg::RawResponseItem(payload) if payload.memo_activity.is_some() => {
-                self.handle_memo(&payload.item, payload.memo_activity);
-            }
             EventMsg::RawResponseItem(payload)
                 if matches!(
                     payload.item,

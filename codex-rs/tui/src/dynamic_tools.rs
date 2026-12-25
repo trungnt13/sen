@@ -1126,6 +1126,8 @@ async fn execute_inner(
                                 .zip(latest_items.as_ref())
                                 .and_then(|(turn, items)| {
                                     items.iter().find_map(|entry| match &entry.item.payload {
+                                    // This output goes to a model. Context activity is for display only.
+                                    item if item.as_context_activity().is_some() => None,
                                     ThreadItemPayload::CommandExecution { id, status, .. } => {
                                         Some(json!({
                                             "id": id, "turnId": turn.id, "type": "commandExecution",
@@ -1814,6 +1816,8 @@ fn summarize_turn(
     let mut items: Vec<Value> = turn
         .item_payloads()
         .rev()
+        // This output goes to a model. Context activity is for display only.
+        .filter(|item| item.as_context_activity().is_none())
         .map(|item| match item {
             ThreadItemPayload::UserMessage { id, content, .. } => json!({
                 "type": "userMessage",

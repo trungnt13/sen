@@ -53,6 +53,16 @@ impl ConnectionRouting {
         self.policy.set(Arc::clone(&policy)).ok()?;
         Some(OpenBroadcasts(policy))
     }
+
+    pub(crate) fn presentation(&self) -> Presentation {
+        if self.asm_transcript_enabled.load(Ordering::Acquire) {
+            Presentation::AsmV1
+        } else if self.policy.get().is_some_and(|policy| policy.desktop) {
+            Presentation::Desktop
+        } else {
+            Presentation::Standard
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -134,13 +144,7 @@ impl OutboundConnectionState {
             return None;
         }
         let experimental_api = policy.is_some_and(|policy| policy.experimental_api);
-        let presentation = if self.routing.asm_transcript_enabled.load(Ordering::Acquire) {
-            Presentation::AsmV1
-        } else if policy.is_some_and(|policy| policy.desktop) {
-            Presentation::Desktop
-        } else {
-            Presentation::Standard
-        };
+        let presentation = self.routing.presentation();
         if let OutgoingMessage::AppServerNotification(event) = message {
             let notification = &event.notification;
             if !experimental_api && notification.experimental_reason().is_some() {

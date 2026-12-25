@@ -75,10 +75,9 @@ impl ThreadItemPayload {
             .text_content()
             .and_then(|text| serde_json::from_str(text).ok())
         {
-            // Saved paths look like /root/notes/plan.md; the title is the part the agent chose.
-            let title = path
-                .split_once("/notes/")
-                .map_or(&*path, |(_, title)| title);
+            // Use the file name: "notes" can also be an agent name, so the path does not
+            // show where the note directory starts.
+            let title = path.rsplit('/').next().unwrap_or(&path);
             label.push_str(&format!(" · {title}"));
         }
         Some(Self::context_activity(
