@@ -1422,6 +1422,29 @@ fn register_code_mode_executors(
         let mut description = String::from(
             "Run raw JavaScript in a fresh async V8 cell (no Node, console, filesystem or network). Await tools[name](args); emit via text(value), image(item) or audio(item). Inspect exact signatures: text(ALL_TOOLS.filter(t=>t.name.includes('...'))). ALL_TOOLS is an array, not a map; don't guess arguments. store/load persist JSON. yield_control() yields. wait needs a cell ID from an earlier exec result: never send it with that exec or guess the ID.",
         );
+        let config = &turn_context.config;
+        let agents = &config.multi_agent_v2;
+        let mut spawn_args = String::from("{task_name, message, fork_turns:\"none\"");
+        if agents.expose_spawn_agent_model_overrides {
+            spawn_args.push_str(if agents.requires_spawn_agent_model() {
+                ", model, reasoning_effort?"
+            } else {
+                ", model?, reasoning_effort?"
+            });
+        }
+        let has_roles = !config.agent_roles.is_empty();
+        spawn_args.push_str(if has_roles { ", agent_type?}" } else { "}" });
+        if has_roles {
+            spawn_args.push_str("; set agent_type only if the user, AGENTS.md or a skill asks");
+        }
+        if !config.spawned_agents_can_spawn(&turn_context.session_source) {
+            spawn_args.push_str("; children can't spawn agents");
+        }
+        // A custom contract can carry constraints that a signature omits.
+        let standard = |name: &str| {
+            model_messages.multi_agent_tool_description_override(name).is_none()
+                && model_messages.multi_agent_tool_parameters_override(name).is_none()
+        };
         for (name, tool) in &code_mode_tool_names {
             let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
             let args = match tool.name.as_str() {
@@ -1430,6 +1453,8 @@ fn register_code_mode_executors(
                 "get_context_remaining" if tool.is_default_namespace() => "{}",
                 "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
                 "wait_agent" if agent && model_messages.multi_agent_tool_parameters_override("wait_agent").is_none() => "{reason, timeout_ms?}: returns early on agent updates, so wait minutes rather than polling",
+                "spawn_agent" if agent && agents.usage_hint_text.is_none() && standard("spawn_agent") => &spawn_args,
+                "followup_task" if agent && standard("followup_task") => "{target, message}",
                 "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
                 "read_post" if agent => "{message_id}",
                 _ => continue,
@@ -2127,6 +2152,9 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .config
                                 .multi_agent_v2
                                 .expose_spawn_agent_environment_ids,
+                            spawned_agents_can_spawn: turn_context
+                                .config
+                                .spawned_agents_can_spawn(&turn_context.session_source),
                             usage_hint_text: turn_context
                                 .config
                                 .multi_agent_v2
