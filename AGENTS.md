@@ -37,7 +37,6 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 - Target modules under 500 lines excluding tests. Above roughly 800 lines, put new functionality in another module unless there is a strong documented reason not to.
 - Keep central TUI files focused on orchestration, especially `app.rs`, `chatwidget.rs`, and `bottom_pane` composer, footer, and module files. Avoid new standalone `chatwidget.rs` methods unless trivial.
 - Move related tests and type/module documentation with extracted implementation.
-- Keep nonmechanical changes under 800 changed lines and complex logic changes under 500. For larger changes, identify the smallest coherent stage using actual dependencies and call sites.
 
 ### Generated files and build inputs
 

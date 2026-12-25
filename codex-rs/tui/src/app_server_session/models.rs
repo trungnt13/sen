@@ -298,6 +298,36 @@ impl AppServerSession {
             app_event_tx.send(AppEvent::ModelsLoaded { request_id, result });
         });
     }
+
+    pub(crate) fn fetch_switch_models(
+        &self,
+        id: Uuid,
+        provider: Option<String>,
+        app_event_tx: AppEventSender,
+    ) {
+        let handle = self.request_handle();
+        tokio::spawn(async move {
+            match list_models(
+                &handle,
+                RequestId::String(format!("model-list-{id}")),
+                provider.clone(),
+                ModelQuery::Refresh,
+                Some(Duration::from_secs(/*secs*/ 10)),
+            )
+            .await
+            {
+                Ok(models) => {
+                    app_event_tx.send(AppEvent::SwitchModelsLoaded {
+                        request_id: id,
+                        provider,
+                        models,
+                    });
+                }
+                // The next /model tries again. The bound provider's models remain usable.
+                Err(error) => tracing::warn!(%error, "failed to load models from other providers"),
+            }
+        });
+    }
 }
 
 async fn list(

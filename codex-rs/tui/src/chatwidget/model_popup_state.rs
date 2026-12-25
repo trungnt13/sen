@@ -121,6 +121,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn clear_account_models(&mut self, except_provider: Option<&str>) {
+        self.switch_models_request_id = None;
         Arc::make_mut(&mut self.model_catalog).clear_models(except_provider);
         self.sync_model_commands();
     }

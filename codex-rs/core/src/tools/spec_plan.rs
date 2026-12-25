@@ -74,6 +74,7 @@ use codex_features::Feature;
 use codex_features::SleepToolMode;
 use codex_login::AuthManager;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
+use codex_message_board::MessageBoardTool;
 use codex_model_provider_info::WireApi;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
@@ -245,11 +246,27 @@ pub(crate) fn build_tool_router(
         &mut registry,
     );
     let suppress_native = suppress_native_search(turn_context, apps_enabled);
+    // A Side opened on Claude has no board. One that switched keeps its binding for the return.
+    let claude_side = matches!(
+        NativeRuntime::for_model(&model_info.slug),
+        Some((NativeRuntime::ClaudeCode, _))
+    ) && session
+        .services
+        .thread_extension_data
+        .get::<crate::external_runtime::SideAgentToolsDisabled>()
+        .is_some();
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
         suppress_native,
-        extension_tool_executors(session, step_store),
+        extension_tool_executors(session, step_store).filter(|tool| {
+            let tool = tool.tool_name();
+            !(claude_side
+                && tool.namespace == turn_context.config.multi_agent_v2.tool_namespace
+                && MessageBoardTool::DISCUSSION
+                    .iter()
+                    .any(|board| board.name() == tool.name))
+        }),
         &mut registry,
     );
     append_dynamic_tool_runtimes(turn_context, model_info, dynamic_tools, &mut registry);

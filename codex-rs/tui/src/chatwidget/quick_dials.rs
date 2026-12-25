@@ -110,11 +110,8 @@ impl ChatWidget {
 
     pub(super) fn current_model_quick_dial(&self) -> Result<QuickDial, &'static str> {
         let Some(model) = self
-            .model_catalog
-            .models()
-            .iter()
-            .find(|model| model.model == self.current_model() && model.show_in_picker)
-            .filter(|_| !self.restrict_model_picker_to_luna_reserve())
+            .current_model_preset()
+            .filter(|model| model.show_in_picker && !self.restrict_model_picker_to_luna_reserve())
         else {
             return Err("The current model cannot be recalled with /model.");
         };
