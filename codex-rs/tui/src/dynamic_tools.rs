@@ -36,6 +36,7 @@ use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListParams;
 use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadListParams;
@@ -458,22 +459,8 @@ async fn execute_inner(
                             let handle = &handle;
                             let thread_id = &arguments.thread_id;
                             async move {
-                                let items: ThreadItemsListResponse =
-                                    request(handle, |request_id| ClientRequest::ThreadItemsList {
-                                        request_id,
-                                        params: ThreadItemsListParams {
-                                            thread_id: thread_id.clone(),
-                                            defer_images: false,
-                                            turn_id: Some(turn.id.clone()),
-                                            cursor: None,
-                                            limit: Some(READ_ITEMS_PER_TURN),
-                                            sort_direction: Some(SortDirection::Desc),
-                                            defer_output: None,
-                                        },
-                                    })
-                                    .await?;
-                                turn.items = items
-                                    .data
+                                turn.items = newest_items(handle, thread_id, &turn.id)
+                                    .await?
                                     .into_iter()
                                     .rev()
                                     .map(|entry| entry.item)
@@ -1025,31 +1012,20 @@ async fn execute_inner(
                             let latest_items = if let Some(turn) = &latest_turn {
                                 tokio::time::timeout_at(
                                     target_deadline,
-                                    request::<ThreadItemsListResponse>(&handle, |request_id| {
-                                        ClientRequest::ThreadItemsList {
-                                            request_id,
-                                            params: ThreadItemsListParams {
-                                                thread_id: thread.id.clone(),
-                                                defer_images: false,
-                                                turn_id: Some(turn.id.clone()),
-                                                cursor: None,
-                                                limit: Some(20),
-                                                sort_direction: Some(SortDirection::Desc),
-                                                defer_output: None,
-                                            },
-                                        }
-                                    }),
+                                    newest_items(&handle, &thread.id, &turn.id),
                                 )
                                 .await
                                 .ok()
                                 .and_then(Result::ok)
-                                .map(|page| page.data)
                                 .or_else(|| {
                                     Some(
                                         turn.items
                                             .iter()
                                             .rev()
-                                            .take(20)
+                                            .filter(|item| {
+                                                item.payload.as_context_activity().is_none()
+                                            })
+                                            .take(READ_ITEMS_PER_TURN as usize)
                                             .cloned()
                                             .map(|item| ThreadItemEntry {
                                                 turn_id: turn.id.clone(),
@@ -1126,8 +1102,6 @@ async fn execute_inner(
                                 .zip(latest_items.as_ref())
                                 .and_then(|(turn, items)| {
                                     items.iter().find_map(|entry| match &entry.item.payload {
-                                    // This output goes to a model. Context activity is for display only.
-                                    item if item.as_context_activity().is_some() => None,
                                     ThreadItemPayload::CommandExecution { id, status, .. } => {
                                         Some(json!({
                                             "id": id, "turnId": turn.id, "type": "commandExecution",
@@ -1797,6 +1771,47 @@ fn thread_summary(thread: &Thread) -> Value {
         "cwd": thread.cwd,
         "updatedAt": thread.updated_at
     })
+}
+
+/// Load a turn's newest items for model output, newest first. Context activity is for
+/// display only, so leave it out and read further when it leaves a page short.
+async fn newest_items(
+    handle: &AppServerRequestHandle,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<Vec<ThreadItemEntry>, String> {
+    let limit = READ_ITEMS_PER_TURN as usize;
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page: ThreadItemsListResponse =
+            request(handle, |request_id| ClientRequest::ThreadItemsList {
+                request_id,
+                params: ThreadItemsListParams {
+                    thread_id: thread_id.to_owned(),
+                    defer_images: false,
+                    turn_id: Some(turn_id.to_owned()),
+                    cursor,
+                    limit: Some(READ_ITEMS_PER_TURN),
+                    sort_direction: Some(SortDirection::Desc),
+                    defer_output: None,
+                },
+            })
+            .await?;
+        let loaded = page.data.len();
+        let before = items.len();
+        items.extend(
+            page.data
+                .into_iter()
+                .filter(|entry| entry.item.payload.as_context_activity().is_none()),
+        );
+        let omitted = items.len() - before < loaded;
+        if !omitted || items.len() >= limit || page.next_cursor.is_none() {
+            items.truncate(limit);
+            return Ok(items);
+        }
+        cursor = page.next_cursor.map(ThreadItemsListCursor::Opaque);
+    }
 }
 
 fn summarize_turn(

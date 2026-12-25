@@ -190,7 +190,7 @@ def extend(home, messages):
                 print(json.dumps(row, separators=(",", ":")), file=out)
         if not root:
             subprocess.run(["zstd", "-q", "--rm", path], check=True)
-    for path in home.glob("asm_thread_history_3.sqlite*"):
+    for path in home.glob("asm_thread_history_[23].sqlite*"):
         path.unlink()
 
 

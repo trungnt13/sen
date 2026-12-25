@@ -14,6 +14,9 @@ use serde::Serialize;
 #[ts(export_to = "v2/")]
 pub struct AsmTranscriptEnableParams {
     pub version: u32,
+    /// Earlier v1 clients can pass saved note rows to a model, so they get live rows only.
+    #[serde(default)]
+    pub note_history: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

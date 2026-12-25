@@ -19,12 +19,15 @@ use crate::transport::OutgoingMessage;
 pub(crate) enum Presentation {
     Standard,
     Desktop,
-    AsmV1,
+    AsmV1 { note_history: bool },
 }
 
 pub(crate) fn supported(item: &ThreadItem, presentation: Presentation) -> bool {
     match presentation {
-        Presentation::AsmV1 => true,
+        Presentation::AsmV1 { note_history } => {
+            // Only note operations carry a read-only hint.
+            note_history || !matches!(item.payload.as_context_activity(), Some((_, _, Some(_))))
+        }
         Presentation::Desktop => {
             !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
         }
@@ -61,6 +64,15 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry, presentation: Pres
 // Paging cursors continue to describe the consumed storage rows, including hidden rows.
 // An empty page with a next cursor is not the end of history.
 pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
+    // Clients without note history still get live note rows, as before.
+    let presentation = match (&*message, presentation) {
+        (OutgoingMessage::AppServerNotification(event), Presentation::AsmV1 { .. })
+            if matches!(event.notification, ServerNotification::ItemCompleted(_)) =>
+        {
+            Presentation::AsmV1 { note_history: true }
+        }
+        _ => presentation,
+    };
     let project = |item: &mut ThreadItem| {
         if !supported(item, presentation) {
             return false;

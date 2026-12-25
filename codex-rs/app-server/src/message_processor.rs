@@ -1300,6 +1300,10 @@ impl MessageProcessor {
                 } else {
                     session
                         .routing
+                        .asm_note_history
+                        .store(params.note_history, Ordering::Release);
+                    session
+                        .routing
                         .asm_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
@@ -1823,7 +1827,10 @@ impl MessageProcessor {
                 self.thread_processor.thread_loaded_list(params).await
             }
             ClientRequest::ThreadContextAudit { params, .. } => {
-                if presentation == crate::transcript_compat::Presentation::AsmV1 {
+                if matches!(
+                    presentation,
+                    crate::transcript_compat::Presentation::AsmV1 { .. }
+                ) {
                     self.thread_processor.thread_context_audit(params).await
                 } else {
                     Err(crate::error_code::method_not_found(
