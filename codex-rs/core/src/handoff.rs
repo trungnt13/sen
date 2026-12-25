@@ -2,7 +2,6 @@ use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
 use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
-use codex_context_fragments::SIDE_BOUNDARY_TITLE;
 use codex_context_fragments::side_conversation_boundary;
 use codex_context_fragments::side_conversation_boundary_text;
 use codex_history::CodexHarnessMetadata;
@@ -100,7 +99,7 @@ pub(crate) fn project_side_switch(
     }
     let index = history
         .iter()
-        .rposition(|item| side_boundary_text(&item.item).is_some());
+        .rposition(|item| side_boundary_reference(&item.item).is_some());
     // Older Sides could lose their boundary in compaction. Treat all of their messages as
     // reference, because parent requests must not become active.
     let (parent, own) = match index {
@@ -116,6 +115,7 @@ pub(crate) fn project_side_switch(
         remaining = remaining.min(NATIVE_SIDE_REFERENCE_MAX_KIB * 1024);
     }
     let mut boundary = ResponseItemEnvelope::new(side_conversation_boundary());
+    let mut pin = true;
     if let ResponseItem::Message {
         content,
         internal_chat_message_metadata_passthrough: metadata,
@@ -123,16 +123,15 @@ pub(crate) fn project_side_switch(
     } = Arc::make_mut(&mut boundary.item)
     {
         // Desktop puts its own parent reference after the fixed text.
-        if let Some(text) = index.and_then(|index| side_boundary_text(&history[index].item))
-            && let Some(reference) = text.strip_prefix(&side_conversation_boundary_text())
+        if let Some(reference) =
+            index.and_then(|index| side_boundary_reference(&history[index].item))
             && let cost = serialized_json_bytes(reference)?
             && cost <= remaining
         {
             remaining -= cost;
-            *content = vec![ContentItem::InputText {
-                text: text.to_owned(),
-            }]
-            .into();
+            let text = side_conversation_boundary_text() + reference;
+            pin = text.len() <= NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
+            *content = vec![ContentItem::InputText { text }].into();
         }
         metadata.get_or_insert_default().content_item_metadata =
             Some(vec![ContentItemMetadata::harness()]);
@@ -140,7 +139,7 @@ pub(crate) fn project_side_switch(
     boundary.metadata = Some(CodexHarnessMetadata {
         inherited_user_message: true,
         portable_handoff: true,
-        retain_across_windows: Some(true),
+        retain_across_windows: pin.then_some(true),
         retain_in_children: Some(false),
         ..Default::default()
     });
@@ -150,21 +149,23 @@ pub(crate) fn project_side_switch(
     Ok(items)
 }
 
-fn side_boundary_text(item: &ResponseItem) -> Option<&str> {
-    match item {
-        ResponseItem::Message {
-            role,
-            content,
-            encrypted_content: None,
-            internal_chat_message_metadata_passthrough: metadata,
-            ..
-        } if role == "user" && !is_authored(metadata.as_ref(), /*index*/ 0) => {
-            match content.as_slice() {
-                [ContentItem::InputText { text }] if text.starts_with(SIDE_BOUNDARY_TITLE) => {
-                    Some(text)
-                }
-                _ => None,
-            }
+/// Returns what follows the fixed text of a Side boundary.
+fn side_boundary_reference(item: &ResponseItem) -> Option<&str> {
+    let ResponseItem::Message {
+        role,
+        content,
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: metadata,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    match content.as_slice() {
+        [ContentItem::InputText { text }]
+            if role == "user" && !is_authored(metadata.as_ref(), /*index*/ 0) =>
+        {
+            text.strip_prefix(&side_conversation_boundary_text())
         }
         _ => None,
     }
