@@ -595,17 +595,10 @@ async fn handle_approved_mcp_tool_call(
     };
     let result = async {
         let result = async {
-            let dispatch_hook = (server == "codex_app" && tool_name == "send_message_to_thread")
-                .then(|| prepared_call.config().mcp_server_catalog.server(prepared_call.server_key()))
-                .flatten()
-                .filter(|server| {
-                    server.config().is_local_environment()
-                        && matches!(&server.config().transport,
-                            codex_config::McpServerTransportConfig::StreamableHttp { url, .. }
-                                if url.starts_with("codex-desktop://"))
-                })
-                .and_then(|_| sess.services.thread_extension_data
+            let dispatch_hook = prepared_call.is_desktop_thread_tool()
+                .then(|| sess.services.thread_extension_data
                     .get::<std::sync::Weak<codex_mcp::McpToolDispatchHook>>())
+                .flatten()
                 .and_then(|hook| hook.upgrade());
             let call = prepared_call
                 .call_with_dispatch(

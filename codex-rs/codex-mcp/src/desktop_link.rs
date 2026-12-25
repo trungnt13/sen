@@ -64,8 +64,13 @@ impl DesktopMcpRegistry {
     pub fn link(&self, config: &McpServerConfig) -> Option<DesktopMcpLink> {
         Some(DesktopMcpLink::new(
             self.clone(),
-            DesktopEndpoint::from_config(config)?,
+            Some(DesktopEndpoint::from_config(config)?),
         ))
+    }
+
+    /// Reserves a thread-owned link before Desktop has registered any peer.
+    pub fn unregistered_link(&self) -> DesktopMcpLink {
+        DesktopMcpLink::new(self.clone(), /*endpoint*/ None)
     }
 
     /// Publish an explicit registration only if it survived config resolution.
@@ -99,7 +104,7 @@ impl DesktopMcpRegistry {
 #[derive(Clone)]
 pub struct DesktopMcpLink {
     registry: DesktopMcpRegistry,
-    current: Arc<Mutex<(DesktopEndpoint, CancellationToken)>>,
+    current: Arc<Mutex<(Option<DesktopEndpoint>, CancellationToken)>>,
 }
 
 impl std::fmt::Debug for DesktopMcpLink {
@@ -109,7 +114,7 @@ impl std::fmt::Debug for DesktopMcpLink {
 }
 
 impl DesktopMcpLink {
-    fn new(registry: DesktopMcpRegistry, endpoint: DesktopEndpoint) -> Self {
+    fn new(registry: DesktopMcpRegistry, endpoint: Option<DesktopEndpoint>) -> Self {
         Self {
             registry,
             current: Arc::new(Mutex::new((endpoint, CancellationToken::new()))),
@@ -129,12 +134,43 @@ impl DesktopMcpLink {
     /// on every retry, and prefer a newer registration if one is available.
     pub(crate) fn socket_exists(&self) -> std::io::Result<bool> {
         let (endpoint, generation) = self.snapshot();
+        let Some(endpoint) = endpoint else {
+            return Ok(false);
+        };
         if Self::socket_path(endpoint.id)?.try_exists()? {
             return Ok(true);
         }
         self.connect_failed(&endpoint, &generation);
         let (current, _) = self.snapshot();
-        Ok(current.id != endpoint.id && Self::socket_path(current.id)?.try_exists()?)
+        if let Some(current) = current.filter(|current| current.id != endpoint.id) {
+            return Self::socket_path(current.id)?.try_exists();
+        }
+        Ok(false)
+    }
+
+    pub(crate) async fn definitely_unavailable(&self) -> bool {
+        let (endpoint, generation) = self.snapshot();
+        let Some(endpoint) = endpoint else {
+            return true;
+        };
+        let Ok(path) = Self::socket_path(endpoint.id) else {
+            return false;
+        };
+        if let Ok(Err(error)) = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            tokio::net::UnixStream::connect(path),
+        )
+        .await
+            && matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            )
+        {
+            self.connect_failed(&endpoint, &generation);
+            // A replacement may be reachable. Do not opt into an offline mutation yet.
+            return !generation.is_cancelled();
+        }
+        false
     }
 
     pub fn rebind(&self, config: &McpServerConfig) -> bool {
@@ -146,18 +182,22 @@ impl DesktopMcpLink {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.registry.publish(&endpoint);
-        if current.0 != endpoint {
+        if current.0.as_ref() != Some(&endpoint) {
             current.1.cancel();
-            *current = (endpoint, CancellationToken::new());
+            *current = (Some(endpoint), CancellationToken::new());
         }
         true
     }
 
-    pub(crate) fn snapshot(&self) -> (DesktopEndpoint, CancellationToken) {
-        self.current
+    pub(crate) fn snapshot(&self) -> (Option<DesktopEndpoint>, CancellationToken) {
+        let mut current = self
+            .current
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.0.is_none() {
+            self.adopt_latest(&mut current);
+        }
+        current.clone()
     }
 
     fn connect_failed(&self, endpoint: &DesktopEndpoint, superseded: &CancellationToken) {
@@ -165,17 +205,24 @@ impl DesktopMcpLink {
             .current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if superseded.is_cancelled() || current.0 != *endpoint {
+        if superseded.is_cancelled() || current.0.as_ref() != Some(endpoint) {
             return;
         }
+        self.adopt_latest(&mut current);
+    }
+
+    fn adopt_latest(&self, current: &mut (Option<DesktopEndpoint>, CancellationToken)) {
         let latest = self
             .registry
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(latest) = latest.as_ref().filter(|latest| *latest != endpoint) {
+        if let Some(latest) = latest
+            .as_ref()
+            .filter(|latest| current.0.as_ref() != Some(latest))
+        {
             current.1.cancel();
-            *current = (latest.clone(), CancellationToken::new());
+            *current = (Some(latest.clone()), CancellationToken::new());
         }
     }
 }

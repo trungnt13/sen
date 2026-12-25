@@ -143,6 +143,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -225,11 +226,17 @@ pub enum ThreadRegistration {
 
 /// A manager-started runtime's receipt stays committed across unload. A runtime
 /// started without a manager has no receipt in its thread extension store.
-pub struct ThreadRegistrationReceipt(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct ThreadRegistrationReceipt(Arc<OnceLock<ThreadId>>);
 
 impl ThreadRegistrationReceipt {
+    /// Share the registration result with the host even if it stops awaiting startup.
+    pub fn new(thread_id: Arc<OnceLock<ThreadId>>) -> Self {
+        Self(thread_id)
+    }
+
     pub fn was_registered(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.get().is_some()
     }
 }
 
@@ -3585,8 +3592,10 @@ impl ThreadManagerState {
                 return Err(error);
             }
         };
-        let registered = Arc::new(AtomicBool::new(false));
-        thread_extension_init.insert(ThreadRegistrationReceipt(Arc::clone(&registered)));
+        let registered = thread_extension_init
+            .get::<ThreadRegistrationReceipt>()
+            .unwrap_or_default();
+        thread_extension_init.insert(registered.as_ref().clone());
         let spawn_result = Session::spawn(SessionSpawnArgs {
             child_service_tier,
             attached_thread,
@@ -3731,7 +3740,7 @@ impl ThreadManagerState {
         session: Arc<Session>,
         io: SessionIo,
         session_source: SessionSource,
-        registered: &AtomicBool,
+        registered: &ThreadRegistrationReceipt,
     ) -> CodexResult<(NewThread, Option<ServiceTierAcceptance>)> {
         let thread_id = session.thread_id();
         let event = io.next_event().await?;
@@ -3840,8 +3849,8 @@ impl ThreadManagerState {
                     session_source,
                 ));
                 // All registration checks passed; publish the receipt with this insertion.
-                registered.store(true, Ordering::Release);
                 entry.insert(Arc::clone(&thread));
+                let _ = registered.0.set(thread_id);
                 let tier_acceptance = pending_service_tier.and_then(|(mut state, update)| {
                     state.service_tier_acceptance =
                         crate::agent::host::propagate_config_update(&session, update);

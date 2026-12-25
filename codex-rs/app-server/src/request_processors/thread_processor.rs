@@ -95,16 +95,61 @@ pub(crate) enum ThreadSearchDelivery {
     Streaming,
 }
 
+pub(super) enum ThreadCreationRequest {
+    Client(ConnectionRequestId),
+    Local(LocalThreadCreation),
+}
+
+pub(super) struct LocalThreadCreation {
+    pub(super) source_id: ThreadId,
+    pub(super) child_id: ThreadId,
+    pub(super) receipt: codex_mcp::McpThreadCreationReceipt,
+    pub(super) dynamic_tools: Arc<[DynamicToolSpec]>,
+}
+
+impl ThreadCreationRequest {
+    fn into_parts(self) -> (Option<ConnectionRequestId>, Option<LocalThreadCreation>) {
+        match self {
+            Self::Client(request_id) => (Some(request_id), None),
+            Self::Local(local) => (None, Some(local)),
+        }
+    }
+}
+
+async fn attach_local_thread_listener(
+    context: ListenerTaskContext,
+    thread_id: ThreadId,
+    thread: Arc<CodexThread>,
+    source_id: ThreadId,
+) -> Result<(), JSONRPCErrorError> {
+    let source_connections = context
+        .thread_state_manager
+        .subscribed_connection_ids(source_id)
+        .await;
+    for connection_id in source_connections {
+        super::thread_lifecycle::ensure_conversation_listener(
+            context.clone(),
+            thread_id,
+            connection_id,
+            /*raw_events_enabled*/ false,
+        )
+        .await?;
+    }
+    let state = context.thread_state_manager.thread_state(thread_id).await;
+    super::thread_lifecycle::ensure_listener_task_running(context, thread_id, thread, state).await
+}
+
 async fn stage_pending_thread_metadata(
     thread_manager: &ThreadManager,
     thread_store: &dyn ThreadStore,
+    reserved_thread_id: Option<ThreadId>,
     patch: StoreThreadMetadataPatch,
     operation: &'static str,
 ) -> Result<Option<ThreadId>, JSONRPCErrorError> {
     if patch.is_empty() {
         return Ok(None);
     }
-    let thread_id = thread_manager.reserve_thread_id();
+    let thread_id = reserved_thread_id.unwrap_or_else(|| thread_manager.reserve_thread_id());
     thread_store
         .stage_pending_thread_metadata(thread_id, patch)
         .await
@@ -822,14 +867,14 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         // Keep the large fork future out of the shared request dispatcher's stack frame.
         Box::pin(self.thread_fork_inner(
-            request_id,
+            ThreadCreationRequest::Client(request_id),
             params,
             app_server_client_name,
             app_server_client_version,
             client_mcp_extensions,
         ))
         .await
-        .map(|()| None)
+        .map(|_| None)
     }
 
     pub(crate) async fn thread_sample(
@@ -1498,7 +1543,7 @@ impl ThreadRequestProcessor {
         Ok(())
     }
 
-    fn listener_task_context(&self) -> ListenerTaskContext {
+    pub(super) fn listener_task_context(&self) -> ListenerTaskContext {
         ListenerTaskContext {
             thread_manager: Arc::clone(&self.thread_manager),
             thread_store: Arc::clone(&self.thread_store),
@@ -1661,7 +1706,7 @@ impl ThreadRequestProcessor {
                 listener_task_context,
                 thread_store,
                 config_manager,
-                request_id,
+                ThreadCreationRequest::Client(request_id),
                 app_server_client_name,
                 app_server_client_version,
                 client_mcp_extensions,
@@ -1675,6 +1720,7 @@ impl ThreadRequestProcessor {
                 session_start_source,
                 thread_source.map(Into::into),
                 project_id,
+                /*name*/ None,
                 daybreak_enabled,
                 daybreak_program_propagation_enrolled,
                 environment_requests,
@@ -1750,11 +1796,11 @@ impl ThreadRequestProcessor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn thread_start_task(
+    pub(super) async fn thread_start_task(
         listener_task_context: ListenerTaskContext,
         thread_store: Arc<dyn ThreadStore>,
         config_manager: ConfigManager,
-        request_id: ConnectionRequestId,
+        request: ThreadCreationRequest,
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
@@ -1768,6 +1814,7 @@ impl ThreadRequestProcessor {
         session_start_source: Option<codex_app_server_protocol::ThreadStartSource>,
         mut thread_source: Option<codex_protocol::protocol::ThreadSource>,
         project_id: Option<String>,
+        name: Option<String>,
         daybreak_enabled: Option<bool>,
         daybreak_program_propagation_enrolled: Option<bool>,
         environment_requests: Option<Vec<TurnEnvironmentRequest>>,
@@ -1776,7 +1823,8 @@ impl ThreadRequestProcessor {
         experimental_raw_events: bool,
         request_trace: Option<W3cTraceContext>,
         initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
-    ) -> Result<(), JSONRPCErrorError> {
+    ) -> Result<ThreadId, JSONRPCErrorError> {
+        let (request_id, local_creation) = request.into_parts();
         let thread_start_started_at = std::time::Instant::now();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
@@ -1888,7 +1936,9 @@ impl ThreadRequestProcessor {
             config_warnings.push(crate::exec_policy_config_warning(&err));
         }
         for notification in config_warnings {
-            if !initial_config_warnings.contains(&notification) {
+            if let Some(request_id) = &request_id
+                && !initial_config_warnings.contains(&notification)
+            {
                 listener_task_context
                     .outgoing
                     .send_server_notification_to_connections(
@@ -1904,7 +1954,11 @@ impl ThreadRequestProcessor {
                 .thread_manager
                 .default_environment_requests(&config.cwd, &config.workspace_roots)
         });
-        let mut dynamic_tools = dynamic_tools.unwrap_or_default();
+        let mut dynamic_tools = local_creation
+            .as_ref()
+            .map(|local| local.dynamic_tools.to_vec())
+            .or(dynamic_tools)
+            .unwrap_or_default();
         crate::desktop_worktrees::amend_tools(&mut dynamic_tools);
         if !dynamic_tools.is_empty() {
             validate_dynamic_tools(&dynamic_tools).map_err(invalid_request)?;
@@ -1935,6 +1989,18 @@ impl ThreadRequestProcessor {
             .thread_state_manager
             .publish_desktop_registration(requested_desktop.as_ref(), &config);
         let mut start_options = StartThreadOptions::new(config);
+        if let Some(local) = &local_creation {
+            start_options
+                .thread_extension_init
+                .insert(codex_core::ThreadRegistrationReceipt::new(
+                    local.receipt.registration(),
+                ));
+        }
+        #[cfg(unix)]
+        crate::thread_state::DesktopThreadTools::record_origin(
+            &mut start_options.thread_extension_init,
+            app_server_client_name.as_deref(),
+        );
         if let Some(instructions) = explicit_instructions {
             start_options.set_explicit_isolation(instructions);
             start_options.thread_extension_init.insert(ToolPolicy {
@@ -1952,14 +2018,19 @@ impl ThreadRequestProcessor {
                 .thread_extension_init
                 .insert(selected_capability_roots);
         }
+        if let Some(local) = &local_creation {
+            local.receipt.begin_persistence();
+        }
         let reserved_thread_id = if start_options.config.ephemeral {
             None
         } else {
             stage_pending_thread_metadata(
                 listener_task_context.thread_manager.as_ref(),
                 thread_store.as_ref(),
+                local_creation.as_ref().map(|local| local.child_id),
                 StoreThreadMetadataPatch {
                     project_id: project_id.clone().map(Some),
+                    name: name.clone().map(Some),
                     daybreak_enabled,
                     ..Default::default()
                 },
@@ -1968,14 +2039,17 @@ impl ThreadRequestProcessor {
             .await?
         };
         let thread_id = reserved_thread_id
+            .or_else(|| local_creation.as_ref().map(|local| local.child_id))
             .unwrap_or_else(|| listener_task_context.thread_manager.reserve_thread_id());
         start_options.reserved_thread_id = Some(thread_id);
         // Startup can prewarm the Responses socket before start_thread returns.
         // Register the creating client first so that handshake can request attestation.
-        listener_task_context
-            .thread_state_manager
-            .try_add_connection_to_thread(thread_id, request_id.connection_id)
-            .await;
+        if let Some(request_id) = &request_id {
+            listener_task_context
+                .thread_state_manager
+                .try_add_connection_to_thread(thread_id, request_id.connection_id)
+                .await;
+        }
         let create_thread_started_at = std::time::Instant::now();
         let new_thread = listener_task_context
             .thread_manager
@@ -2047,28 +2121,42 @@ impl ThreadRequestProcessor {
                 otel.name = "app_server.thread_start.config_snapshot",
             ))
             .await;
-        let mut thread = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
-        thread.project_id = project_id.clone();
-        thread.daybreak_enabled = daybreak_enabled;
+        let mut thread_info = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
+        if let Some(name) = name {
+            thread_info.name = Some(name);
+        }
+        thread_info.project_id = project_id.clone();
+        thread_info.daybreak_enabled = daybreak_enabled;
 
         // Auto-attach a thread listener when starting a thread.
-        log_listener_attach_result(
-            super::thread_lifecycle::ensure_conversation_listener(
-                listener_task_context.clone(),
+        if let Some(request_id) = &request_id {
+            log_listener_attach_result(
+                super::thread_lifecycle::ensure_conversation_listener(
+                    listener_task_context.clone(),
+                    thread_id,
+                    request_id.connection_id,
+                    experimental_raw_events,
+                )
+                .instrument(tracing::info_span!(
+                    "app_server.thread_start.attach_listener",
+                    otel.name = "app_server.thread_start.attach_listener",
+                    thread_start.experimental_raw_events = experimental_raw_events,
+                ))
+                .await,
                 thread_id,
                 request_id.connection_id,
-                experimental_raw_events,
+                "thread",
+            );
+        } else if let Some(local) = local_creation {
+            attach_local_thread_listener(
+                listener_task_context.clone(),
+                thread_id,
+                thread,
+                local.source_id,
             )
-            .instrument(tracing::info_span!(
-                "app_server.thread_start.attach_listener",
-                otel.name = "app_server.thread_start.attach_listener",
-                thread_start.experimental_raw_events = experimental_raw_events,
-            ))
-            .await,
-            thread_id,
-            request_id.connection_id,
-            "thread",
-        );
+            .await?;
+        }
+        let mut thread = thread_info;
 
         listener_task_context
             .thread_watch_manager
@@ -2122,15 +2210,16 @@ impl ThreadRequestProcessor {
             multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
         };
         let notif = thread_started_notification(thread);
-        listener_task_context
-            .outgoing
-            .send_response_with_thread_originator(request_id, response, thread_originator)
-            .instrument(tracing::info_span!(
-                "app_server.thread_start.send_response",
-                otel.name = "app_server.thread_start.send_response",
-            ))
-            .await;
-
+        if let Some(request_id) = request_id {
+            listener_task_context
+                .outgoing
+                .send_response_with_thread_originator(request_id, response, thread_originator)
+                .instrument(tracing::info_span!(
+                    "app_server.thread_start.send_response",
+                    otel.name = "app_server.thread_start.send_response",
+                ))
+                .await;
+        }
         listener_task_context
             .outgoing
             .send_server_notification(ServerNotification::ThreadStarted(notif))
@@ -2144,7 +2233,7 @@ impl ThreadRequestProcessor {
             thread_start_started_at.elapsed(),
             Some("ready"),
         );
-        Ok(())
+        Ok(thread_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5869,14 +5958,16 @@ impl ThreadRequestProcessor {
         }
     }
 
-    async fn thread_fork_inner(
+    pub(super) async fn thread_fork_inner(
         &self,
-        request_id: ConnectionRequestId,
+        request: ThreadCreationRequest,
         params: ThreadForkParams,
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
-    ) -> Result<(), JSONRPCErrorError> {
+    ) -> Result<ThreadId, JSONRPCErrorError> {
+        let (request_id, local_creation) = request.into_parts();
+        let completed_history_only = local_creation.is_some();
         if params.experimental_disable_prediction_mcp && !params.experimental_prediction_mode {
             return Err(invalid_request(
                 "`experimentalDisablePredictionMcp` requires `experimentalPredictionMode: true`",
@@ -6122,7 +6213,10 @@ impl ThreadRequestProcessor {
                 "ephemeral paginated thread/fork requires `excludeTurns: true`",
             ));
         }
-        if paginated_source && include_turns {
+        if let Some(request_id) = &request_id
+            && paginated_source
+            && include_turns
+        {
             self.send_deprecation_notice(
                 request_id.connection_id,
                 PAGINATED_FULL_HISTORY_DEPRECATION_SUMMARY,
@@ -6141,6 +6235,9 @@ impl ThreadRequestProcessor {
                 }
                 (None, Some(turn_id)) => {
                     codex_thread_store::ForkBoundary::BeforeTurn(turn_id.to_string())
+                }
+                (None, None) if completed_history_only => {
+                    codex_thread_store::ForkBoundary::LatestCompleted
                 }
                 (None, None) => codex_thread_store::ForkBoundary::Latest,
                 (Some(_), Some(_)) => unreachable!("fork boundaries are mutually exclusive"),
@@ -6254,20 +6351,20 @@ impl ThreadRequestProcessor {
             || restore_approvals_reviewer
             || restore_permission_profile
             || restore_roots;
-        let loaded_parent_settings = if paginated_source && needs_latest_settings {
-            if let Some(parent) = loaded_parent.as_ref() {
-                let snapshot = parent.thread_settings_snapshot().await;
-                Some(PersistedResumeSettings::from(&snapshot))
+        let loaded_parent_settings =
+            if completed_history_only || (paginated_source && needs_latest_settings) {
+                if let Some(parent) = loaded_parent.as_ref() {
+                    Some(parent.thread_settings_snapshot().await)
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
         let latest_settings_history = if paginated_source
-            && needs_latest_settings
             && loaded_parent.is_none()
-            && (last_turn_id.is_some() || before_turn_id.is_some())
+            && (completed_history_only
+                || (needs_latest_settings && (last_turn_id.is_some() || before_turn_id.is_some())))
         {
             Some(Arc::new(
                 self.thread_store
@@ -6302,18 +6399,31 @@ impl ThreadRequestProcessor {
                 .as_ref()
                 .and_then(|parent| parent.multi_agent_version())
         });
-        let persisted_settings = loaded_parent_settings.or_else(|| {
-            let history = latest_settings_history
-                .as_deref()
-                .unwrap_or_else(|| source_history_items.as_ref());
-            PersistedResumeSettings::from_history(history, source_thread_id)
-        });
+        let persisted_settings = loaded_parent_settings
+            .as_ref()
+            .map(PersistedResumeSettings::from)
+            .or_else(|| {
+                let history = latest_settings_history
+                    .as_deref()
+                    .unwrap_or_else(|| source_history_items.as_ref());
+                PersistedResumeSettings::from_history(history, source_thread_id)
+            });
         apply_persisted_permissions(
             persisted_settings.as_ref(),
             &source_history,
             request_overrides.as_ref(),
             &mut typesafe_overrides,
         );
+        let latest_local_route = completed_history_only
+            .then(|| {
+                loaded_parent_settings
+                    .as_ref()
+                    .or_else(|| latest_persisted_model_settings(&source_history))
+                    .map(|settings| (settings.model.as_str(), settings.model_provider_id.as_str()))
+                    .or_else(|| source_history.saved_model_route())
+                    .map(|(model, provider)| (model.to_owned(), provider.to_owned()))
+            })
+            .flatten();
         // Release the shared history so the fork can take ownership without a copy.
         drop(source_history);
         let mut history_items = if prepared_fork.is_some() {
@@ -6341,7 +6451,10 @@ impl ThreadRequestProcessor {
             history: Arc::clone(&history_items),
             rollout_path: None,
         });
-        let source_route = fork_source_history.saved_model_route();
+        let source_route = latest_local_route
+            .as_ref()
+            .map(|(model, provider)| (model.as_str(), provider.as_str()))
+            .or_else(|| fork_source_history.saved_model_route());
         let saved_provider = source_route
             .map(|(_, provider)| provider)
             .or_else(|| {
@@ -6392,6 +6505,21 @@ impl ThreadRequestProcessor {
                 ..StartThreadOptions::new(config)
             }
         };
+        #[cfg(unix)]
+        crate::thread_state::DesktopThreadTools::record_origin(
+            &mut options.thread_extension_init,
+            app_server_client_name.as_deref(),
+        );
+        if let Some(local) = &local_creation {
+            options
+                .thread_extension_init
+                .insert(codex_core::ThreadRegistrationReceipt::new(
+                    local.receipt.registration(),
+                ));
+            options
+                .thread_extension_init
+                .insert(Arc::clone(&local.dynamic_tools));
+        }
         drop(fork_source_history);
         super::app_context_filter::apply(&mut options.config);
         #[cfg(unix)]
@@ -6400,7 +6528,10 @@ impl ThreadRequestProcessor {
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();
-        let parent_trace = self.request_trace_context(&request_id).await;
+        let parent_trace = match &request_id {
+            Some(request_id) => self.request_trace_context(request_id).await,
+            None => None,
+        };
         let mut thread_source = thread_source.map(Into::into);
 
         if let Some(multi_agent_version) = source_multi_agent_version
@@ -6420,6 +6551,7 @@ impl ThreadRequestProcessor {
         }
 
         let inherited_preview = if paginated_source
+            && !completed_history_only
             && last_turn_id.is_none()
             && before_turn_id.is_none()
             && !source_thread.preview.is_empty()
@@ -6437,12 +6569,16 @@ impl ThreadRequestProcessor {
         };
         let token_usage_history_items = paginated_source.then(|| Arc::clone(&history_items));
         let inherited_project_id = source_thread.project_id.clone();
+        if let Some(local) = &local_creation {
+            local.receipt.begin_persistence();
+        }
         let reserved_thread_id = if options.config.ephemeral {
             None
         } else {
             stage_pending_thread_metadata(
                 self.thread_manager.as_ref(),
                 self.thread_store.as_ref(),
+                local_creation.as_ref().map(|local| local.child_id),
                 StoreThreadMetadataPatch {
                     preview: (!inherited_preview.is_empty()).then(|| inherited_preview.clone()),
                     project_id: inherited_project_id.clone().map(Some),
@@ -6465,7 +6601,8 @@ impl ThreadRequestProcessor {
             fork_source_provider,
             thread_source,
             parent_trace,
-            reserved_thread_id,
+            reserved_thread_id: reserved_thread_id
+                .or_else(|| local_creation.as_ref().map(|local| local.child_id)),
             ..options
         };
         let new_thread = if let Some(prepared_fork) = prepared_fork {
@@ -6481,6 +6618,8 @@ impl ThreadRequestProcessor {
                 .fork_thread_from_history(
                     if last_turn_id.is_some() || before_turn_id.is_some() {
                         ForkSnapshot::Historical
+                    } else if completed_history_only {
+                        ForkSnapshot::TruncateBeforeNthUserMessage(usize::MAX)
                     } else {
                         ForkSnapshot::Interrupted
                     },
@@ -6599,17 +6738,27 @@ impl ThreadRequestProcessor {
         let instruction_sources = forked_thread.legacy_instruction_sources().await;
 
         // Auto-attach a conversation listener when forking a thread.
-        log_listener_attach_result(
-            self.ensure_conversation_listener(
+        if let Some(request_id) = &request_id {
+            log_listener_attach_result(
+                self.ensure_conversation_listener(
+                    thread_id,
+                    request_id.connection_id,
+                    /*raw_events_enabled*/ false,
+                )
+                .await,
                 thread_id,
                 request_id.connection_id,
-                /*raw_events_enabled*/ false,
+                "thread",
+            );
+        } else if let Some(local) = local_creation {
+            attach_local_thread_listener(
+                self.listener_task_context(),
+                thread_id,
+                Arc::clone(&forked_thread),
+                local.source_id,
             )
-            .await,
-            thread_id,
-            request_id.connection_id,
-            "thread",
-        );
+            .await?;
+        }
 
         let config_snapshot = forked_thread.config_snapshot().await;
 
@@ -6729,25 +6878,26 @@ impl ThreadRequestProcessor {
         };
 
         let notif = thread_started_notification(thread);
-        let connection_id = request_id.connection_id;
-        self.outgoing
-            .send_response_with_thread_originator(request_id, response, thread_originator)
-            .await;
-        // `excludeTurns` is the cheap fork path, so skip restored usage replay
-        // instead of rebuilding history only to attribute a historical update.
-        if let Some(token_usage_turn_id) = token_usage_turn_id {
-            // Mirror the resume contract for forks: the new thread is usable as soon
-            // as the response arrives, so restored usage must follow immediately.
-            send_thread_token_usage_update_to_connection(
-                &self.outgoing,
-                connection_id,
-                thread_id,
-                forked_thread.as_ref(),
-                token_usage_turn_id,
-            )
-            .await;
+        if let Some(request_id) = request_id {
+            let connection_id = request_id.connection_id;
+            self.outgoing
+                .send_response_with_thread_originator(request_id, response, thread_originator)
+                .await;
+            // `excludeTurns` is the cheap fork path, so skip restored usage replay
+            // instead of rebuilding history only to attribute a historical update.
+            if let Some(token_usage_turn_id) = token_usage_turn_id {
+                // Mirror the resume contract for forks: the new thread is usable as soon
+                // as the response arrives, so restored usage must follow immediately.
+                send_thread_token_usage_update_to_connection(
+                    &self.outgoing,
+                    connection_id,
+                    thread_id,
+                    forked_thread.as_ref(),
+                    token_usage_turn_id,
+                )
+                .await;
+            }
         }
-
         if !attach_to_source {
             self.outgoing
                 .send_server_notification(ServerNotification::ThreadStarted(notif))
@@ -6758,7 +6908,7 @@ impl ThreadRequestProcessor {
                 .emit_thread_goal_snapshot(thread_id)
                 .await;
         }
-        Ok(())
+        Ok(thread_id)
     }
 
     async fn get_thread_summary_response_inner(

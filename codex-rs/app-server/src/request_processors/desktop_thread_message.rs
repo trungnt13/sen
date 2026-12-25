@@ -44,9 +44,30 @@ struct SendArguments {
 pub(crate) fn install(processor: &ThreadRequestProcessor) -> Arc<codex_mcp::McpToolDispatchHook> {
     let owner = processor.clone();
     let hook: Arc<codex_mcp::McpToolDispatchHook> =
-        Arc::new(move |source, args, phase, admission| {
+        Arc::new(move |source, tool, args, phase, admission| {
             let owner = owner.clone();
-            Box::pin(async move { deliver(&owner, source, args, phase, admission).await })
+            Box::pin(async move {
+                match tool {
+                    "send_message_to_thread" => {
+                        deliver(&owner, source, args, phase, admission).await
+                    }
+                    #[cfg(unix)]
+                    "create_thread" => {
+                        super::desktop_thread_lifecycle::create(
+                            &owner, source, args, phase, admission,
+                        )
+                        .await
+                    }
+                    #[cfg(unix)]
+                    "fork_thread" => {
+                        super::desktop_thread_lifecycle::fork(
+                            &owner, source, args, phase, admission,
+                        )
+                        .await
+                    }
+                    _ => Ok(None),
+                }
+            })
         });
     let _ = processor
         .thread_state_manager
@@ -63,8 +84,9 @@ async fn deliver(
     phase: McpDispatchPhase,
     admission: McpToolDispatchAdmission<'_>,
 ) -> Result<Option<CallToolResult>> {
-    let Ok(args) = serde_json::from_value::<SendArguments>(arguments) else {
-        return Ok(None);
+    let args: SendArguments = match serde_json::from_value(arguments) {
+        Ok(args) => args,
+        Err(error) => return desktop_required(phase, error),
     };
     let Ok(target_id) = ThreadId::from_string(&args.thread_id) else {
         return Ok(None);
@@ -224,23 +246,7 @@ async fn deliver(
             ModelSelection::CurrentWindow(args.model.as_deref()),
         )
         .await?;
-    let input = TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
-        item: ResponseItem::FunctionCallOutput {
-            id: None,
-            call_id: None,
-            name: Some("send_message_to_thread".to_owned()),
-            namespace: Some("codex_app".to_owned()),
-            output: FunctionCallOutputPayload {
-                body: FunctionCallOutputBody::Text(prompt),
-                success: None,
-            },
-            internal_chat_message_metadata_passthrough: None,
-        },
-        annotations: ResponseItemAnnotations {
-            retain: true,
-            kind: Some(FunctionCallOutputKind::Delegation),
-        },
-    });
+    let input = delegation_input("send_message_to_thread", prompt);
     admission.begin_delivery()?;
     let outcome = thread
         .start_or_steer_turn(TurnInputRequest::new(input).with_thread_settings(
@@ -253,14 +259,10 @@ async fn deliver(
         .await?;
     match outcome {
         TurnInputSubmission::Started { turn_id, .. }
-        | TurnInputSubmission::Steered { turn_id, .. } => Ok(Some(CallToolResult {
-            content: vec![
-                json!({"type": "text", "text": json!({"threadId": args.thread_id, "turnId": turn_id}).to_string()}),
-            ],
-            structured_content: None,
-            is_error: Some(false),
-            meta: None,
-        })),
+        | TurnInputSubmission::Steered { turn_id, .. } => Ok(mcp_result(
+            json!({"threadId": args.thread_id, "turnId": turn_id}),
+            /*is_error*/ false,
+        )),
         TurnInputSubmission::NotSubmitted {
             reason: codex_core::NotSubmittedReason::ServerDraining,
         } => anyhow::bail!("The server is draining and did not accept the delegation"),
@@ -270,5 +272,46 @@ async fn deliver(
         TurnInputSubmission::Accepted => {
             anyhow::bail!("The target accepted delegation without a start or steer confirmation")
         }
+    }
+}
+
+pub(super) fn delegation_input(tool_name: &str, prompt: String) -> TurnInput {
+    TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
+        item: ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: None,
+            name: Some(tool_name.to_owned()),
+            namespace: Some("codex_app".to_owned()),
+            output: FunctionCallOutputPayload {
+                body: FunctionCallOutputBody::Text(prompt),
+                success: None,
+            },
+            internal_chat_message_metadata_passthrough: None,
+        },
+        annotations: ResponseItemAnnotations {
+            retain: true,
+            kind: Some(FunctionCallOutputKind::Delegation),
+        },
+    })
+}
+
+pub(super) fn mcp_result(value: Value, is_error: bool) -> Option<CallToolResult> {
+    Some(CallToolResult {
+        content: vec![json!({"type": "text", "text": value.to_string()})],
+        structured_content: None,
+        is_error: Some(is_error),
+        meta: None,
+    })
+}
+
+pub(super) fn desktop_required(
+    phase: McpDispatchPhase,
+    reason: impl std::fmt::Display,
+) -> Result<Option<CallToolResult>> {
+    match phase {
+        McpDispatchPhase::BeforeRemote => Ok(None),
+        McpDispatchPhase::RemoteNotSent => anyhow::bail!(
+            "Desktop connection was lost or replaced; this call requires Desktop: {reason}"
+        ),
     }
 }

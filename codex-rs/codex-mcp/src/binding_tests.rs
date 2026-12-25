@@ -156,7 +156,7 @@ async fn test_step(
         .insert(format!("{label}-environment"), label == "new");
     let config = Arc::new(config);
     let source = McpCallSource {
-        snapshot: tool_catalog.read(Arc::new).await,
+        snapshot: Some(tool_catalog.read(Arc::new).await),
         metadata: McpServerMetadata {
             environment_id: format!("{label}-environment"),
             server_key: McpServerKey::unscoped(SERVER_NAME),
@@ -256,7 +256,10 @@ async fn prepared_call_keeps_captured_connection_and_authority_after_refresh() -
             AppToolApproval::Approve,
         )
     );
-    assert!(Arc::ptr_eq(&old_call.client.client, &old.client));
+    let Some((client, _)) = &old_call.peer else {
+        anyhow::bail!("expected the old call to keep its peer");
+    };
+    assert!(Arc::ptr_eq(&client.client, &old.client));
     assert!(!Arc::ptr_eq(&old.client, &new.client));
     let McpPermissionSource::Environment { sandbox, .. } = old_call.permission_source() else {
         anyhow::bail!("expected the old call to keep its environment permissions");

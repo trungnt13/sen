@@ -147,6 +147,10 @@ impl McpConnectionSet {
         self.servers.insert(
             McpServerKey::unscoped(name.clone()),
             McpServerView {
+                #[cfg(unix)]
+                desktop_link: None,
+                #[cfg(unix)]
+                desktop_catalog_generation: None,
                 refresh_tool_list: true,
                 refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
                 tool_filter: ToolFilter::default(),
@@ -6182,6 +6186,10 @@ async fn manager_with_reusable_ready_server(
     manager.servers.insert(
         McpServerKey::unscoped("docs"),
         McpServerView {
+            #[cfg(unix)]
+            desktop_link: None,
+            #[cfg(unix)]
+            desktop_catalog_generation: None,
             refresh_tool_list: true,
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,
@@ -6643,6 +6651,10 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
     previous.servers.insert(
         McpServerKey::unscoped("docs"),
         McpServerView {
+            #[cfg(unix)]
+            desktop_link: None,
+            #[cfg(unix)]
+            desktop_catalog_generation: None,
             refresh_tool_list: true,
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,

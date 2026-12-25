@@ -1456,11 +1456,15 @@ impl McpRuntimeContext {
         // handshake retry window without running header helpers against a missing socket.
         let mut delays = [250, 1_000].into_iter().map(Duration::from_millis);
         while !link.socket_exists().map_err(anyhow::Error::from)? {
-            let Some(delay) = delays.next().filter(|delay| {
-                deadline.is_none_or(|end| {
-                    end.saturating_duration_since(tokio::time::Instant::now()) > *delay
+            let Some(delay) = delays
+                .next()
+                .filter(|_| link.snapshot().0.is_some())
+                .filter(|delay| {
+                    deadline.is_none_or(|end| {
+                        end.saturating_duration_since(tokio::time::Instant::now()) > *delay
+                    })
                 })
-            }) else {
+            else {
                 return Err(StartupOutcomeError::Failed {
                     error: crate::desktop_link::DESKTOP_LINK_LOST.to_string(),
                     http_status: None,

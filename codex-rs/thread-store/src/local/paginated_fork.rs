@@ -71,7 +71,10 @@ async fn read_fork_history(
     lineage: RolloutLineage,
 ) -> ThreadStoreResult<(Option<HistoryPosition>, Vec<RolloutItem>, Option<String>)> {
     let source_segment = lineage.fork_source()?;
-    if !matches!(boundary, ForkBoundary::Latest) {
+    if matches!(
+        boundary,
+        ForkBoundary::ThroughTurn(_) | ForkBoundary::BeforeTurn(_)
+    ) {
         for segment in lineage
             .segments()
             .iter()
@@ -138,6 +141,41 @@ pub(super) async fn history_base_at_boundary(
     let pool = store.thread_history_db().await?;
     let position = match boundary {
         ForkBoundary::Latest => latest_position,
+        ForkBoundary::LatestCompleted => {
+            // Search the exact durable snapshot while holding the source writer lock.
+            let unfinished = sqlx::query_as::<_, (i64, Option<i64>)>(
+                r#"SELECT rollout_ordinal, rollout_byte_offset FROM (
+                       SELECT status, rollout_ordinal, rollout_byte_offset FROM thread_turns
+                       WHERE thread_id = ? AND rollout_ordinal >= ? AND rollout_ordinal < ?
+                       ORDER BY rollout_ordinal DESC LIMIT 1
+                   ) WHERE status = 'inProgress'"#,
+            )
+            .bind(source_segment.rollout_id().to_string())
+            .bind(
+                i64::try_from(source_segment.start_ordinal())
+                    .map_err(|_| invalid_turn_position("unfinished turn"))?,
+            )
+            .bind(
+                i64::try_from(latest_projection_state.next_ordinal)
+                    .map_err(|_| invalid_turn_position("unfinished turn"))?,
+            )
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| ThreadStoreError::Internal {
+                message: format!("failed to find the unfinished fork turn: {error}"),
+            })?;
+            match unfinished {
+                Some((ordinal, offset)) => HistoryPosition {
+                    thread_id: source_segment.rollout_id(),
+                    end_ordinal_exclusive: u64::try_from(ordinal)
+                        .map_err(|_| invalid_turn_position("unfinished turn"))?,
+                    end_byte_offset: offset
+                        .and_then(|offset| u64::try_from(offset).ok())
+                        .ok_or_else(|| invalid_turn_position("unfinished turn"))?,
+                },
+                None => latest_position,
+            }
+        }
         ForkBoundary::ThroughTurn(turn_id) => {
             let visible = lineage.for_history_page().await?;
             let row =

@@ -740,6 +740,105 @@ impl ListenerStateCandidate {
     }
 }
 
+/// Marks a Desktop-origin root when the request names Desktop before its MCP
+/// registration exists. On recovery, the saved originator provides the same scope.
+#[cfg(unix)]
+pub(crate) enum DesktopThreadTools {
+    Enabled,
+    Disabled,
+}
+
+#[cfg(unix)]
+impl DesktopThreadTools {
+    pub(crate) fn record_origin(
+        init: &mut codex_extension_api::ExtensionDataInit,
+        client: Option<&str>,
+    ) {
+        let marker = match client {
+            Some("codex-tui") => Self::Disabled,
+            Some("Codex Desktop") => Self::Enabled,
+            _ => return,
+        };
+        init.insert(marker);
+    }
+
+    fn from_dynamic_tools(
+        tools: &[codex_protocol::dynamic_tools::DynamicToolSpec],
+    ) -> Option<Self> {
+        use codex_protocol::dynamic_tools::DynamicToolSpec;
+        let has_namespace = |name| {
+            tools.iter().any(|tool| {
+            matches!(tool, DynamicToolSpec::Namespace(namespace) if namespace.name == name)
+        })
+        };
+        if has_namespace("codex_tui") {
+            Some(Self::Disabled)
+        } else {
+            has_namespace("codex_app").then_some(Self::Enabled)
+        }
+    }
+
+    fn enabled(marker: Option<&Self>, originator: Option<&str>) -> bool {
+        match marker {
+            Some(Self::Enabled) => true,
+            Some(Self::Disabled) => false,
+            None => matches!(
+                originator,
+                Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
+            ),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl codex_extension_api::McpServerContributor<Config> for ThreadStateManager {
+    fn id(&self) -> &'static str {
+        "desktop_thread_tools"
+    }
+
+    fn contribute<'a>(
+        &'a self,
+        context: codex_extension_api::McpServerContributionContext<'a, Config>,
+    ) -> ExtensionFuture<'a, Vec<codex_extension_api::McpServerContribution>> {
+        Box::pin(async move {
+            let config = context.config();
+            let marker = context
+                .thread_init()
+                .and_then(codex_extension_api::ExtensionDataInit::get::<DesktopThreadTools>);
+            let dynamic_tools = context.thread_store().and_then(|store| {
+                store.get::<Arc<[codex_protocol::dynamic_tools::DynamicToolSpec]>>()
+            });
+            let tool_marker = dynamic_tools
+                .as_deref()
+                .and_then(|tools| DesktopThreadTools::from_dynamic_tools(tools));
+            let marker = tool_marker.as_ref().or(marker.as_deref());
+            let has_link = context
+                .thread_store()
+                .is_some_and(|store| store.get::<codex_mcp::DesktopMcpLink>().is_some());
+            if config.mcp_servers.get().contains_key("codex_app")
+                || config.mcp_servers.get().contains_key("codex_tui")
+                || !(DesktopThreadTools::enabled(marker, context.originator())
+                    || (marker.is_none() && has_link))
+            {
+                return Vec::new();
+            }
+            let config = match serde_json::from_value(serde_json::json!({
+                "url": codex_mcp::OFFLINE_DESKTOP_URL
+            })) {
+                Ok(config) => config,
+                Err(error) => {
+                    error!(%error, "invalid built-in Desktop MCP fallback configuration");
+                    return Vec::new();
+                }
+            };
+            vec![codex_extension_api::McpServerContribution::set(
+                "codex_app".to_owned(),
+                Box::new(config),
+            )]
+        })
+    }
+}
+
 impl ThreadLifecycleContributor<Config> for ThreadStateManager {
     /// Restore attribution for raw-event subscriptions that outlive a Core runtime.
     fn on_thread_start<'a>(
@@ -752,10 +851,31 @@ impl ThreadLifecycleContributor<Config> for ThreadStateManager {
                 .thread_store
                 .get::<codex_mcp::DesktopMcpLink>()
                 .is_none()
-                && let Some(config) = input.config.mcp_servers.get().get("codex_app")
-                && let Some(link) = self.desktop_mcp_registry.link(config)
             {
-                input.thread_store.insert(link);
+                let config = input.config.mcp_servers.get();
+                let link = config
+                    .get("codex_app")
+                    .and_then(|config| self.desktop_mcp_registry.link(config));
+                let marker = input.thread_store.get::<DesktopThreadTools>();
+                let tool_marker = input
+                    .thread_store
+                    .get::<Arc<[codex_protocol::dynamic_tools::DynamicToolSpec]>>()
+                    .as_deref()
+                    .and_then(|tools| DesktopThreadTools::from_dynamic_tools(tools));
+                let originator = input
+                    .thread_store
+                    .get::<codex_extension_api::ThreadOriginator>();
+                let offline_desktop = !config.contains_key("codex_app")
+                    && !config.contains_key("codex_tui")
+                    && DesktopThreadTools::enabled(
+                        tool_marker.as_ref().or(marker.as_deref()),
+                        originator.as_ref().map(|originator| originator.0.as_str()),
+                    );
+                if let Some(link) = link.or_else(|| {
+                    offline_desktop.then(|| self.desktop_mcp_registry.unregistered_link())
+                }) {
+                    input.thread_store.insert(link);
+                }
             }
             if let Some(hook) = self.mcp_tool_dispatch.get() {
                 input.thread_store.insert(hook.clone());
