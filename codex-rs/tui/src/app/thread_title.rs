@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const THREAD_TITLE_MAX_CHARS: usize = 36;
-const THREAD_TITLE_MODEL: &str = "gpt-5.6-luna";
+const THREAD_TITLE_MODEL: &str = "gpt-6.1-terra";
 const TITLE_INPUT_MAX_CHARS: usize = 2_000;
 
 #[derive(Deserialize)]
@@ -99,7 +99,7 @@ impl App {
             return;
         };
         let cancellation = entry.insert(CancellationToken::new()).clone();
-        let model = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
+        let (model, effort) = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
             || self.chat_widget.config_ref().model_provider_id == "openai")
             && self.chat_widget.has_chatgpt_account()
             && self
@@ -108,11 +108,13 @@ impl App {
                 .try_list_models()
                 .is_ok_and(|models| models.iter().any(|model| model.model == THREAD_TITLE_MODEL))
         {
-            THREAD_TITLE_MODEL.to_string()
+            (
+                THREAD_TITLE_MODEL.to_string(),
+                Some(ReasoningEffort::Medium),
+            )
         } else {
-            self.chat_widget.current_model().to_string()
+            (self.chat_widget.current_model().to_string(), None)
         };
-        let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
         let backend_id = app_server.backend_id();
         let event_sender = self.backend_completion_sender(backend_id);
         let (prompt, fallback_title) = match destination {
