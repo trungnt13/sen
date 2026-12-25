@@ -11,7 +11,7 @@ def release_tag(target: str, version: str) -> str:
     if target == "x86_64-unknown-linux-musl":
         generation = "musl.2"
     elif target == "aarch64-apple-darwin":
-        generation = "glibc2.35.3"
+        generation = "glibc2.35.2"
     else:
         raise ValueError(f"unsupported fork V8 target {target}")
     return f"asm-v8-v{version}-{generation}"
