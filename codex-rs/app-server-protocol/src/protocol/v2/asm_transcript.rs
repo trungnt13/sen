@@ -15,7 +15,7 @@ use serde::Serialize;
 pub struct AsmTranscriptEnableParams {
     pub version: u32,
     /// Earlier v1 clients can pass saved note rows to a model, so they get live rows only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_history: bool,
 }
 
