@@ -424,7 +424,7 @@ Store virtual note files in `asm_notes/asm_notes_1.sqlite` under the host SQLite
 
 When local reset and native Board tools are available together, include routing guidance in each fresh window. Keep Board posts actionable without access to notes. Do not copy note paths or contents to the Board. Cite full Board message IDs in checkpoints and supporting notes so peers in the same session can find evidence by ID. Keep thread IDs for follow-up discussion. Do not replay Board traffic or wake peers on reset.
 
-Treat Memento as the primary way to continue long work and summary compaction as the fallback. Keep upstream async and post-turn compaction off by default. Do not add separate thresholds for subagents.
+Treat Memento as the primary way to continue long work and summary compaction as the fallback. Keep upstream async and post-turn compaction off by default. Do not add separate thresholds for subagents. Use the captured step’s model and budget for window status, reminders and compaction. Before a mid-turn switch to a smaller window, compact with the outgoing model before draining new input.
 
 ### Automatic memory
 

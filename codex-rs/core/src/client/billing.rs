@@ -199,11 +199,15 @@ impl Session {
     }
 
     // Text summaries remain readable across organizations.
-    pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
+    pub(crate) fn remote_compaction(
+        &self,
+        turn: &TurnContext,
+        model_slug: &str,
+    ) -> RemoteCompactionSupport {
         let client = &self.services.inference().client;
         let mut billing = client.billing();
         if billing.mode != OpenaiBillingMode::Subscription
-            && billing.api_for(client, &turn.model_info().slug).is_some()
+            && billing.api_for(client, model_slug).is_some()
         {
             RemoteCompactionSupport::Unsupported
         } else {
@@ -217,13 +221,14 @@ impl Session {
     pub(crate) async fn route_openai_request(
         &self,
         turn: &TurnContext,
+        model_slug: &str,
         session: &mut ModelClientSession,
         rejection: Option<&UsageLimitReachedError>,
     ) -> Result<bool> {
         let client = &self.services.inference().client;
         let warn = {
             let mut billing = client.billing();
-            let Some(api) = billing.api_for(client, &turn.model_info().slug) else {
+            let Some(api) = billing.api_for(client, model_slug) else {
                 if billing.mode == OpenaiBillingMode::Api || session.using_api_billing() {
                     return Err(CodexErr::InvalidRequest(
                         "API billing is unavailable for this account or model. Select ChatGPT in /model, or run /refresh if you changed your login.".into(),

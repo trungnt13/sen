@@ -271,7 +271,7 @@ async fn run_compact_task_inner_impl(
     let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
     history.record_items(
         &[prompt.into()],
-        turn_context.model_info().truncation_policy.into(),
+        step_context.settings.model_info.truncation_policy.into(),
     );
     let mut fallback_instructions = sess.get_prompt_base_instructions().await;
     if let Some(text) = history
@@ -286,19 +286,26 @@ async fn run_compact_task_inner_impl(
 
     let mut retry_state = ResponsesStreamRetryState::default();
     let mut audio_retries = 0;
-    let budget_audio =
-        crate::compact_audio::applies(&turn_context, &turn_context.model_info().input_modalities);
+    let budget_audio = crate::compact_audio::applies(
+        &turn_context,
+        &step_context.settings.model_info.input_modalities,
+    );
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.inference().client.new_session();
-    sess.route_openai_request(&turn_context, &mut client_session, /*rejection*/ None)
-        .await?;
+    sess.route_openai_request(
+        &turn_context,
+        &step_context.settings.model_info.slug,
+        &mut client_session,
+        /*rejection*/ None,
+    )
+    .await?;
     client_session.retry_websocket_at_request_start();
     let compaction_response = 'rebuild: loop {
         let mut turn_input = history
             .clone()
             .for_prompt_annotated(
-                &turn_context.model_info().input_modalities,
+                &step_context.settings.model_info.input_modalities,
                 sess.services.image_store.as_ref(),
             )
             .await;
@@ -350,7 +357,12 @@ async fn run_compact_task_inner_impl(
                 && let CodexErrorDetails::UsageLimitReached(limit) = error.details()
                 && !step_context.turn_cancellation.is_cancelled()
                 && sess
-                    .route_openai_request(&turn_context, &mut client_session, Some(limit))
+                    .route_openai_request(
+                        &turn_context,
+                        &step_context.settings.model_info.slug,
+                        &mut client_session,
+                        Some(limit),
+                    )
                     .await?
             {
                 continue;
@@ -480,7 +492,7 @@ async fn run_compact_task_inner_impl(
                 window: CompactionWindow::Planned(window_ids),
                 transition,
                 compaction_response_id: Some(compaction_response.response_id),
-                compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+                compaction_model_hash: step_context.settings.model_info.comp_hash.clone(),
                 reviewer_compaction_hash: None,
             },
         )
@@ -490,8 +502,14 @@ async fn run_compact_task_inner_impl(
             "context window changed during compaction".to_string(),
         ));
     }
-    sess.recompute_token_usage(&replacement_step_context.turn)
-        .await;
+    sess.recompute_token_usage(
+        &replacement_step_context.turn,
+        replacement_step_context
+            .settings
+            .model_info
+            .usable_context_window(),
+    )
+    .await;
 
     sess.emit_turn_item_completed(
         &turn_context,
@@ -902,10 +920,17 @@ async fn drain_to_completed(
     phase: CompactionPhase,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
-    let service_tier = if step_context
-        .settings
-        .spawn_service_tier_override()
-        .is_some()
+    let model_changed = step_context.settings.model_info.slug != turn_context.model_info().slug;
+    let settings = if model_changed {
+        &step_context.settings
+    } else {
+        &turn_context.initial_settings
+    };
+    let service_tier = if model_changed
+        || step_context
+            .settings
+            .spawn_service_tier_override()
+            .is_some()
     {
         step_context.settings.service_tier.clone()
     } else if matches!(
@@ -925,23 +950,20 @@ async fn drain_to_completed(
     } else {
         turn_context.config.service_tier.clone()
     };
-    let mut includes_reasoning = turn_context.model_info().use_responses_lite;
+    let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
     let cancellation = &step_context.turn_cancellation;
     let mut stream = Box::pin(async {
         let reasoning_effort = sess
-            .reasoning_effort_for_request(
-                &turn_context.initial_settings,
-                RequestEffortUsage::Compaction,
-            )
+            .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
             .await;
         let opened = client_session
             .open_model_response(
                 prompt,
-                turn_context.model_info(),
+                &step_context.settings.model_info,
                 &turn_context.session_telemetry,
                 SamplingOptions {
                     reasoning_effort,
-                    reasoning_summary: turn_context.reasoning_summary(),
+                    reasoning_summary: settings.reasoning_summary,
                     service_tier,
                 },
                 responses_metadata,
@@ -989,7 +1011,7 @@ async fn drain_to_completed(
                     for item in std::mem::take(&mut output) {
                         sess.record_annotated_conversation_items(
                             turn_context,
-                            turn_context.model_info(),
+                            &step_context.settings.model_info,
                             vec![ResponseItemEnvelope {
                                 item: item.into(),
                                 metadata: Some(CodexHarnessMetadata {

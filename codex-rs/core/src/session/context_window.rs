@@ -1,6 +1,5 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
-use crate::config::Config;
 use crate::config::TokenBudgetConfig;
 use codex_features::Feature;
 use codex_protocol::ContextWindowId;
@@ -94,22 +93,10 @@ fn tokens_remaining(limit: Option<i64>, used: i64) -> Option<i64> {
 pub(crate) async fn context_window_token_status(
     sess: &Session,
     turn_context: &TurnContext,
-) -> ContextWindowTokenStatus {
-    context_window_token_status_with_config(
-        sess,
-        turn_context.config.as_ref(),
-        turn_context.config.token_budget.as_ref(),
-        turn_context.model_info().as_ref(),
-    )
-    .await
-}
-
-async fn context_window_token_status_with_config(
-    sess: &Session,
-    config: &Config,
-    token_budget: Option<&TokenBudgetConfig>,
     model_info: &ModelInfo,
+    token_budget: Option<&TokenBudgetConfig>,
 ) -> ContextWindowTokenStatus {
+    let config = &turn_context.config;
     let state = sess.state.lock().await;
     let active_context_tokens = state.history.total_token_usage_for_compaction(
         config.features.enabled(Feature::FileImageTokenAccounting),
