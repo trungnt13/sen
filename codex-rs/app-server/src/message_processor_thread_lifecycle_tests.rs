@@ -228,6 +228,7 @@ MCP_TEST_PID_FILE = {}
 
 #[test_case(0, false, None; "v2_zero_delay")]
 #[test_case(1, false, None; "v2_one_second_delay")]
+#[test_case(1, false, Some(ConnectionId(2)); "observed_child_unloads_after_owner_disconnects")]
 #[test_case(1, true, None; "ephemeral_v2_followup_after_idle_deadline")]
 #[tokio::test]
 async fn disconnected_v2_child_lifecycle(
@@ -239,6 +240,7 @@ async fn disconnected_v2_child_lifecycle(
     let (release_spawn_completion, spawn_completion_gate) = oneshot::channel();
     let (release_first_completion, first_completion_gate) = oneshot::channel();
     let (release_second_completion, second_completion_gate) = oneshot::channel();
+    let mut release_completions = Some((release_first_completion, release_second_completion));
     let done = responses::sse(vec![
         responses::ev_response_created("done"),
         responses::ev_assistant_message("done", "Done"),
@@ -252,9 +254,9 @@ async fn disconnected_v2_child_lifecycle(
                     responses::ev_response_created("spawn"),
                     responses::ev_function_call_with_namespace(
                         "spawn",
-                        "collaboration",
+                        "agents",
                         "spawn_agent",
-                        &json!({"task_name": "child", "message": "Reply done", "fork_turns": "none"})
+                        &json!({"task_name": "child", "message": "Reply done", "fork_turns": "none", "model": "gpt-5.6-sol"})
                             .to_string(),
                     ),
                 ]),
@@ -265,28 +267,17 @@ async fn disconnected_v2_child_lifecycle(
             },
         ],
         vec![StreamingSseChunk {
-            gate: observer.is_none().then_some(first_completion_gate),
-            body: if observer.is_some() {
-                responses::sse(vec![
-                    responses::ev_response_created("nested"),
-                    responses::ev_function_call_with_namespace(
-                        "nested", "collaboration", "spawn_agent",
-                        r#"{"task_name":"nested","message":"Reply done","fork_turns":"none"}"#,
-                    ),
-                    responses::ev_completed("nested"),
-                ])
-            } else {
-                done.clone()
-            },
+            gate: Some(first_completion_gate),
+            body: done.clone(),
         }],
         vec![StreamingSseChunk {
-            gate: observer.is_none().then_some(second_completion_gate),
+            gate: Some(second_completion_gate),
             body: if ephemeral {
                 responses::sse(vec![
                     responses::ev_response_created("followup"),
                     responses::ev_function_call_with_namespace(
                         "followup",
-                        "collaboration",
+                        "agents",
                         "followup_task",
                         &json!({"target": "child", "message": "Recall your previous reply"})
                             .to_string(),
@@ -394,32 +385,6 @@ async fn disconnected_v2_child_lifecycle(
                 .get_thread(child_id)
                 .await?,
         );
-        if let Some(observer) = observer {
-            let nested_id = timeout(Duration::from_secs(/*secs*/ 10), created.recv())
-                .await
-                .context("waiting for grandchild creation")??;
-            processor
-                .try_attach_thread_listener(nested_id, vec![owner_id, observer])
-                .await;
-            timeout(Duration::from_secs(/*secs*/ 10), async {
-                loop {
-                    if let OutgoingEnvelope::ToConnection {
-                        connection_id,
-                        message: OutgoingMessage::AppServerNotification(notification),
-                        ..
-                    } = outgoing.recv().await.context("outgoing channel closed")?
-                        && connection_id == observer
-                        && let ServerNotification::TurnCompleted(completed) =
-                            notification.notification
-                        && completed.thread_id == nested_id.to_string()
-                    {
-                        return anyhow::Ok(());
-                    }
-                }
-            })
-            .await
-            .context("observer did not receive grandchild completion")??;
-        }
         let connections = observer.map(|id| vec![owner_id, id]).unwrap_or_default();
         let attach = processor.try_attach_thread_listener(child_id, connections);
         tokio::pin!(attach);
@@ -451,7 +416,31 @@ async fn disconnected_v2_child_lifecycle(
         )
         .await?;
 
-        // The child must stay loaded until its turn completes.
+        if let Some(observer) = observer {
+            let (first, second) = release_completions.take().expect("completions are gated");
+            first.send(()).expect("child completion is waiting");
+            timeout(Duration::from_secs(/*secs*/ 10), async {
+                loop {
+                    if let OutgoingEnvelope::ToConnection {
+                        connection_id,
+                        message: OutgoingMessage::AppServerNotification(notification),
+                        ..
+                    } = outgoing.recv().await.context("outgoing channel closed")?
+                        && connection_id == observer
+                        && let ServerNotification::TurnCompleted(completed) =
+                            notification.notification
+                        && completed.thread_id == child_id.to_string()
+                    {
+                        return anyhow::Ok(());
+                    }
+                }
+            })
+            .await
+            .context("observer did not receive child completion")??;
+            second.send(()).expect("parent completion is waiting");
+        }
+
+        // The child must stay loaded while it runs or has an owner.
         let premature_close = timeout(Duration::from_millis(/*millis*/ 1200), async {
             loop {
                 if let OutgoingEnvelope::Broadcast {
@@ -475,6 +464,8 @@ async fn disconnected_v2_child_lifecycle(
             processor.connection_closed(owner_id, &owner).await;
         }
         if ephemeral {
+            let (release_first_completion, release_second_completion) =
+                release_completions.take().expect("completions are gated");
             // Complete the child while the parent's follow-up response remains gated.
             let child = processor
                 .thread_processor
@@ -533,7 +524,9 @@ async fn disconnected_v2_child_lifecycle(
             );
             return Ok(());
         }
-        if observer.is_none() {
+        if let Some((release_first_completion, release_second_completion)) =
+            release_completions.take()
+        {
             release_first_completion
                 .send(())
                 .expect("first completion is waiting");

@@ -330,7 +330,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
         "fork_turns": fork_turns,
         "model": "gpt-5.6-sol",
     });
-    let namespace = "collaboration";
+    let namespace = "agents";
     let parent_wait = responses::ev_completed("parent-wait");
     let child_wait = responses::ev_response_created("child-spawn");
     let server = responses::start_websocket_server(vec![
@@ -465,7 +465,12 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
                 .find(|item| item["type"] == "additional_tools")
         })
         .unwrap_or(&body);
-    assert!(tools.to_string().contains("### `web__run`"));
+    // SEN defers web search and keeps its browsing hint in the exec description.
+    assert!(
+        tools
+            .to_string()
+            .contains("Honor explicit requests to browse")
+    );
     let metadata = [child_first, child_next].map(|request| {
         let body = request.body_json();
         let metadata = parse_json_header(

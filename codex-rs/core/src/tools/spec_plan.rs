@@ -1440,14 +1440,16 @@ fn register_code_mode_executors(
         };
         for (name, tool) in &code_mode_tool_names {
             let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
+            // A client tool with the same name has its own schema.
+            let native = agent && registry.registered_tool(tool).is_some_and(|tool| tool.is_trusted);
             let args = match tool.name.as_str() {
                 "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}; to await a long command, run it directly with a yield_time_ms that covers it; don't detach it and poll its log",
                 "write_stdin" if tool.is_default_namespace() => "{session_id, reason, yield_time_ms?} to poll or {session_id, chars} to type; in the same script, poll while exec_command or a poll returns session_id",
                 "get_context_remaining" if tool.is_default_namespace() => "{}",
                 "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
                 "wait_agent" if agent && model_messages.multi_agent_tool_parameters_override("wait_agent").is_none() => "{reason, timeout_ms?}: returns early on agent updates, so wait minutes rather than polling",
-                "spawn_agent" if agent && agents.usage_hint_text.is_none() && standard("spawn_agent") => &spawn_args,
-                "followup_task" if agent && standard("followup_task") => "{target, message}",
+                "spawn_agent" if native && agents.usage_hint_text.is_none() && standard("spawn_agent") => &spawn_args,
+                "followup_task" if native && standard("followup_task") => "{target, message}",
                 "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
                 "read_post" if agent => "{message_id}",
                 _ => continue,
