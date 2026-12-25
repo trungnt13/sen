@@ -83,10 +83,7 @@ pub(crate) async fn enable_asm_transcript(
     let response = handle
         .request_typed::<AsmTranscriptEnableResponse>(ClientRequest::AsmTranscriptEnable {
             request_id: RequestId::String(uuid::Uuid::new_v4().to_string()),
-            params: AsmTranscriptEnableParams {
-                version: 1,
-                note_history: true,
-            },
+            params: AsmTranscriptEnableParams { version: 1 },
         })
         .await;
     match response {

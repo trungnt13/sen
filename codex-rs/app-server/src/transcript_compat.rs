@@ -19,15 +19,12 @@ use crate::transport::OutgoingMessage;
 pub(crate) enum Presentation {
     Standard,
     Desktop,
-    AsmV1 { note_history: bool },
+    AsmV1,
 }
 
 pub(crate) fn supported(item: &ThreadItem, presentation: Presentation) -> bool {
     match presentation {
-        Presentation::AsmV1 { note_history } => {
-            // Only note operations carry a read-only hint.
-            note_history || !matches!(item.payload.as_context_activity(), Some((_, _, Some(_))))
-        }
+        Presentation::AsmV1 => true,
         Presentation::Desktop => {
             !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
         }
@@ -36,19 +33,6 @@ pub(crate) fn supported(item: &ThreadItem, presentation: Presentation) -> bool {
                 && item.payload.as_context_activity().is_none()
         }
     }
-}
-
-/// Quote text as Markdown inline code, including text that contains backticks.
-fn inline_code(text: &str) -> String {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest + 1);
-    // Markdown removes one space from each side, so padding keeps edge backticks and spaces.
-    let pad = if text.starts_with(['`', ' ']) || text.ends_with(['`', ' ']) {
-        " "
-    } else {
-        ""
-    };
-    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry, presentation: Presentation) -> bool {
@@ -64,15 +48,6 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry, presentation: Pres
 // Paging cursors continue to describe the consumed storage rows, including hidden rows.
 // An empty page with a next cursor is not the end of history.
 pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
-    // Clients without note history still get live note rows, as before.
-    let presentation = match (&*message, presentation) {
-        (OutgoingMessage::AppServerNotification(event), Presentation::AsmV1 { .. })
-            if matches!(event.notification, ServerNotification::ItemCompleted(_)) =>
-        {
-            Presentation::AsmV1 { note_history: true }
-        }
-        _ => presentation,
-    };
     let project = |item: &mut ThreadItem| {
         if !supported(item, presentation) {
             return false;
@@ -101,7 +76,7 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
             let text = match label.split_once(" · ") {
                 // Message text is Markdown; keep a title like plan.md from becoming a web link.
                 Some((status, title)) if read_only_hint.is_some() => {
-                    format!("{status} · {}", inline_code(title))
+                    format!("{status} · `{title}`")
                 }
                 _ => label.to_string(),
             };
