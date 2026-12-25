@@ -765,6 +765,7 @@ impl LocalProcess {
                     if process.exit_code.is_some() {
                         // Background jobs can outlive the shell. Stop its process group as
                         // direct local execution does, but let buffered output drain.
+                        #[cfg(unix)]
                         process.session.request_terminate();
                         return Termination::Complete(TerminateResponse { running: false });
                     }
