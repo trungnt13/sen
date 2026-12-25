@@ -92,7 +92,7 @@
           "type": "integer"
         },
         "max_depth": {
-          "description": "Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).",
+          "description": "Agent nesting depth. Values above 1 (direct children only) act as 1.",
           "format": "int32",
           "type": "integer"
         }
