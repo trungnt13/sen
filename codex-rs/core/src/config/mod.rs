@@ -1680,7 +1680,7 @@ impl MultiAgentV2Config {
             expose_spawn_agent_service_tier: false,
             require_spawn_agent_model: true,
             subagent_model_list: None,
-            wait_agent_enabled: false,
+            wait_agent_enabled: true,
             interrupt_at_item_boundary: false,
             disable_native_tools: false,
             disable_direct_message: true,
@@ -4718,12 +4718,13 @@ impl Config {
             .as_ref()
             .and_then(|agents| agents.interrupt_message)
             .unwrap_or(true);
-        let background_terminal_min_timeout = cfg
-            .background_terminal_min_timeout
-            .unwrap_or(MIN_EMPTY_YIELD_TIME_MS);
         let background_terminal_max_timeout = cfg
             .background_terminal_max_timeout
             .unwrap_or(DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS);
+        // A shorter configured maximum lowers the default minimum instead of failing.
+        let background_terminal_min_timeout = cfg
+            .background_terminal_min_timeout
+            .unwrap_or(MIN_EMPTY_YIELD_TIME_MS.min(background_terminal_max_timeout));
         if background_terminal_min_timeout == 0
             || background_terminal_min_timeout > background_terminal_max_timeout
             || std::time::Instant::now()

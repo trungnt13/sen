@@ -1408,10 +1408,11 @@ fn register_code_mode_executors(
         for (name, tool) in &code_mode_tool_names {
             let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
             let args = match tool.name.as_str() {
-                "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}",
+                "exec_command" if tool.is_default_namespace() => "{cmd, yield_time_ms?}; to await a long command, run it directly with a yield_time_ms that covers it; don't detach it and poll its log",
                 "write_stdin" if tool.is_default_namespace() => "{session_id, reason, yield_time_ms?} to poll or {session_id, chars} to type; in the same script, poll while exec_command or a poll returns session_id",
                 "get_context_remaining" if tool.is_default_namespace() => "{}",
                 "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
+                "wait_agent" if agent && model_messages.multi_agent_tool_parameters_override("wait_agent").is_none() => "{reason, timeout_ms?}: returns early on agent updates, so wait minutes rather than polling",
                 "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
                 "read_post" if agent => "{message_id}",
                 _ => continue,

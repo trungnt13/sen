@@ -10,6 +10,8 @@ use codex_protocol::models::input_text;
 const DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT: &str = "Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.";
 const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
+/// Waiting policy for agents that can delegate. Names no model, so it holds for any catalog.
+pub const MULTI_AGENT_WAIT_POLICY: &str = "Before waiting, do independent work that does not overlap your agents' tasks. Each wake-up rereads your whole context, so when it is large and delegation is allowed, hand long builds, test runs and CI watching to a lower-cost worker that reports only the result.";
 const V2_COORDINATION_USAGE_HINT: &str = r#"Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task. Use `interrupt_agent` to interrupt a running turn.
 
 If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
@@ -98,7 +100,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                     base.clone()
                 };
                 let wait_agent_guidance = if *wait_agent_enabled {
-                    format!("{DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT}\n\n")
+                    format!("{DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT} {MULTI_AGENT_WAIT_POLICY}\n\n")
                 } else {
                     String::new()
                 };

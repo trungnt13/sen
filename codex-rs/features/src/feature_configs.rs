@@ -454,7 +454,7 @@ pub struct MultiAgentV2ConfigToml {
     /// Allow V2 `spawn_agent` to select a `service_tier` for one child. Defaults to false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expose_spawn_agent_service_tier: Option<bool>,
-    /// Expose the multi-agent v2 `wait_agent` tool.
+    /// Expose the multi-agent v2 `wait_agent` tool. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_agent_enabled: Option<bool>,
     /// Let a subagent finish its current output item while cancelling tools immediately.
