@@ -69,9 +69,6 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
 use tokio_util::sync::CancellationToken;
 
-use crate::context::ContextualUserFragment;
-use crate::context::InternalContextSource;
-use crate::context::InternalModelContextFragment;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
@@ -487,24 +484,7 @@ async fn run_conversation(
                 session.accept_mailbox_delivery_for_current_turn(turn).await;
             }
             let pending = session.take_for_sampling(turn).await?;
-            // Desktop resumes interrupted work with an empty turn. Responses samples saved history,
-            // but a native runtime owns its transcript and needs a prompt to continue.
-            // Turns woken by queued input can inherit this trigger and already have a prompt.
-            let resume = first_prompt
-                && needs_pending_input
-                && pending.is_empty()
-                && turn.turn_metadata_state.current_turn_trigger().as_deref()
-                    == Some("resume_interrupted_task");
             input.extend(materialize_native_inputs(session, turn, pending));
-            if resume {
-                let prompt: ResponseItem = ContextualUserFragment::into(
-                    InternalModelContextFragment::new(
-                        InternalContextSource::from_static("resume_interrupted_task"),
-                        "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
-                    ),
-                );
-                input.push(TurnInput::ResponseItem(prompt.into()));
-            }
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
