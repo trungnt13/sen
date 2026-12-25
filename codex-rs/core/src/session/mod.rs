@@ -1544,7 +1544,7 @@ impl Session {
             if let InitialHistory::Forked(items) = &mut conversation_history {
                 for item in items {
                     if let RolloutItem::ResponseItem(envelope) = item {
-                        crate::handoff::omit_media(envelope, /*max_bytes*/ 0);
+                        crate::handoff::omit_media(envelope, /*keep_inline_images*/ false);
                     }
                 }
             }

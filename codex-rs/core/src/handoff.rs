@@ -4,6 +4,7 @@ use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
 use codex_context_fragments::SIDE_BOUNDARY_TITLE;
 use codex_context_fragments::side_conversation_boundary;
+use codex_context_fragments::side_conversation_boundary_text;
 use codex_history::CodexHarnessMetadata;
 use codex_history::HEARTBEAT_CONTENT_KIND;
 use codex_history::InitialHistory;
@@ -56,10 +57,9 @@ pub(crate) fn project_side(
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    project_without_media(
-        reconstruct(history, history_mode),
-        max_history_bytes,
-        max_history_bytes,
+    select(
+        &reconstruct(history, history_mode),
+        Selection::SideCopy(max_history_bytes),
     )
 }
 
@@ -92,19 +92,22 @@ pub(crate) fn project_side_switch(
     native: bool,
     images: bool,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    let project = |items: &[ResponseItemEnvelope], limit| {
-        project_without_media(items.to_vec(), limit, if images { limit } else { 0 })
-    };
+    let mut history = history.to_vec();
+    if !images {
+        for item in &mut history {
+            omit_media(item, /*keep_inline_images*/ false);
+        }
+    }
     let index = history
         .iter()
-        .rposition(|item| is_side_boundary(&item.item));
+        .rposition(|item| side_boundary_text(&item.item).is_some());
     // Older Sides could lose their boundary in compaction. Treat all of their messages as
     // reference, because parent requests must not become active.
     let (parent, own) = match index {
         Some(index) => (&history[..index], &history[index + 1..]),
-        None => (history, &[][..]),
+        None => (&history[..], &[][..]),
     };
-    let own = project(own, max_history_bytes)?;
+    let own = select(own, Selection::SideCopy(max_history_bytes))?;
     let mut remaining = max_history_bytes;
     for envelope in &own {
         remaining = remaining.saturating_sub(serialized_json_bytes(envelope.item.as_ref())?);
@@ -113,20 +116,24 @@ pub(crate) fn project_side_switch(
         remaining = remaining.min(NATIVE_SIDE_REFERENCE_MAX_KIB * 1024);
     }
     let mut boundary = ResponseItemEnvelope::new(side_conversation_boundary());
-    let fixed = serialized_json_bytes(boundary.item.as_ref())?;
-    // Desktop puts its own parent reference after the fixed text.
-    if let Some(index) = index {
-        let cost = serialized_json_bytes(history[index].item.as_ref())?.saturating_sub(fixed);
-        if cost <= remaining {
-            remaining -= cost;
-            boundary = history[index].clone();
-        }
-    }
     if let ResponseItem::Message {
+        content,
         internal_chat_message_metadata_passthrough: metadata,
         ..
     } = Arc::make_mut(&mut boundary.item)
     {
+        // Desktop puts its own parent reference after the fixed text.
+        if let Some(text) = index.and_then(|index| side_boundary_text(&history[index].item))
+            && let Some(reference) = text.strip_prefix(&side_conversation_boundary_text())
+            && let cost = serialized_json_bytes(reference)?
+            && cost <= remaining
+        {
+            remaining -= cost;
+            *content = vec![ContentItem::InputText {
+                text: text.to_owned(),
+            }]
+            .into();
+        }
         metadata.get_or_insert_default().content_item_metadata =
             Some(vec![ContentItemMetadata::harness()]);
     }
@@ -137,72 +144,53 @@ pub(crate) fn project_side_switch(
         retain_in_children: Some(false),
         ..Default::default()
     });
-    let mut items = project(parent, remaining)?;
+    let mut items = select(parent, Selection::SideCopy(remaining))?;
     items.push(boundary);
     items.extend(own);
     Ok(items)
 }
 
-fn is_side_boundary(item: &ResponseItem) -> bool {
-    matches!(item, ResponseItem::Message {
-        role, content, internal_chat_message_metadata_passthrough: metadata, ..
-    } if role == "user"
-        && !is_authored(metadata.as_ref(), /*index*/ 0)
-        && matches!(content.as_slice(),
-            [ContentItem::InputText { text }] if text.starts_with(SIDE_BOUNDARY_TITLE)))
-}
-
-fn project_without_media(
-    mut items: Vec<ResponseItemEnvelope>,
-    max_history_bytes: usize,
-    mut max_media_bytes: usize,
-) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    // The newest media goes first, so that it cannot push out the text of older messages.
-    for item in items.iter_mut().rev() {
-        max_media_bytes = max_media_bytes.saturating_sub(omit_media(item, max_media_bytes));
+fn side_boundary_text(item: &ResponseItem) -> Option<&str> {
+    match item {
+        ResponseItem::Message {
+            role,
+            content,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: metadata,
+            ..
+        } if role == "user" && !is_authored(metadata.as_ref(), /*index*/ 0) => {
+            match content.as_slice() {
+                [ContentItem::InputText { text }] if text.starts_with(SIDE_BOUNDARY_TITLE) => {
+                    Some(text)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
-    select(&items, Selection::Handoff(max_history_bytes))
 }
 
-/// Notes media that cannot be sent, or that makes its message exceed `max_bytes`. Returns the
-/// size of a message that keeps its media.
-pub(crate) fn omit_media(envelope: &mut ResponseItemEnvelope, max_bytes: usize) -> usize {
-    let ResponseItem::Message { content, .. } = envelope.item.as_ref() else {
-        return 0;
-    };
-    let is_media = |part: &ContentItem| {
+const OMITTED_MEDIA: &str = "[Attachment omitted: too large or not supported by this model]";
+
+/// Replaces media with a note, so that the text of its message is kept.
+pub(crate) fn omit_media(envelope: &mut ResponseItemEnvelope, keep_inline_images: bool) {
+    let omit = |part: &ContentItem| {
         matches!(
             part,
             ContentItem::InputImage { .. } | ContentItem::InputAudio { .. }
-        )
+        ) && !(keep_inline_images && is_inline_image(part))
     };
-    if !content.iter().any(is_media) {
-        return 0;
+    if !matches!(envelope.item.as_ref(), ResponseItem::Message { content, .. } if content.iter().any(omit))
+    {
+        return;
     }
-    let used = serialized_json_bytes(envelope.item.as_ref())
-        .ok()
-        .filter(|bytes| *bytes <= max_bytes);
-    let keep = |part: &ContentItem| !is_media(part) || used.is_some() && is_inline_image(part);
-    if content.iter().all(keep) {
-        return used.unwrap_or_default();
-    }
-    let noted = content
-        .iter()
-        .map(|part| {
-            if keep(part) {
-                part.clone()
-            } else {
-                ContentItem::InputText {
-                    text: "[Attachment omitted: too large or not supported by this model]"
-                        .to_owned(),
-                }
-            }
-        })
-        .collect::<Vec<_>>();
     if let ResponseItem::Message { content, .. } = Arc::make_mut(&mut envelope.item) {
-        *content = noted.into();
+        for part in Arc::make_mut(content).iter_mut().filter(|part| omit(part)) {
+            *part = ContentItem::InputText {
+                text: OMITTED_MEDIA.to_owned(),
+            };
+        }
     }
-    used.unwrap_or_default()
 }
 
 fn is_inline_image(part: &ContentItem) -> bool {
@@ -234,6 +222,8 @@ fn reconstruct(
 
 enum Selection<'a> {
     Handoff(usize),
+    /// Like a handoff, but notes media that is unsupported or does not fit.
+    SideCopy(usize),
     /// The latest exchange among these completed turns.
     NativeSide(HashSet<&'a str>),
 }
@@ -242,8 +232,9 @@ fn select(
     items: &[ResponseItemEnvelope],
     selection: Selection<'_>,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    let note_media = matches!(selection, Selection::SideCopy(_));
     let (side, max_history_bytes, completed) = match selection {
-        Selection::Handoff(bytes) => (false, bytes, HashSet::new()),
+        Selection::Handoff(bytes) | Selection::SideCopy(bytes) => (false, bytes, HashSet::new()),
         Selection::NativeSide(completed) => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024, completed),
     };
     let mut candidates = Vec::new();
@@ -310,6 +301,11 @@ fn select(
                     }
                     ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } if side => {
                         continue;
+                    }
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. }
+                        if note_media =>
+                    {
+                        OMITTED_MEDIA.len()
                     }
                     ContentItem::InputImage {
                         image: ImageReference::Inline { image_url },
@@ -425,8 +421,15 @@ fn select(
         if payload_bytes.saturating_add(separator) > remaining {
             continue;
         }
-        let envelope = materialize(index);
-        let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        let mut envelope = materialize(index);
+        if note_media {
+            omit_media(&mut envelope, /*keep_inline_images*/ true);
+        }
+        let mut cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        if note_media && cost > remaining {
+            omit_media(&mut envelope, /*keep_inline_images*/ false);
+            cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+        }
         if cost <= remaining {
             remaining -= cost;
             items.push((index, envelope));
