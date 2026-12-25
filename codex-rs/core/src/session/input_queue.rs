@@ -652,13 +652,15 @@ impl Session {
     }
 
     /// Queued messages for this turn that select skills or capabilities, in order.
-    pub(crate) async fn queued_selections(&self, context: &TurnContext) -> Vec<InputQueueEntry> {
+    /// Stop at one with additional context, which needs a full prompt.
+    pub(crate) async fn queued_selections(&self, context: &TurnContext) -> Vec<TurnInput> {
         let active = self.active_turn.lock().await;
         let task = active.as_ref().and_then(|turn| turn.task_for(context));
         task.into_iter()
             .flat_map(|task| &task.pending_input.items)
             .filter(|entry| entry.input.has_selections())
-            .cloned()
+            .take_while(|entry| entry.additional_context.is_none())
+            .map(|entry| entry.input.clone())
             .collect()
     }
 

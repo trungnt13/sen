@@ -5,7 +5,6 @@ use super::Checkpoint;
 use super::input;
 use super::input_messages;
 use super::materialize_native_inputs;
-use crate::session::InputQueueEntry;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -54,15 +53,15 @@ async fn load_selections(
     disconnected: &CancellationToken,
 ) -> VecDeque<LoadedSteer> {
     let mut loaded = VecDeque::new();
-    for entry in session.queued_selections(turn).await {
-        let Some(message) = selection_steer(&entry) else {
+    for input in session.queued_selections(turn).await {
+        let Some(message) = selection_steer(&input) else {
             break;
         };
         // Erase the type: this future is already nested deep inside a tool callback.
         let capture: BoxFuture<'_, _> = Box::pin(super::context::capture(
             session,
             Arc::clone(turn),
-            std::slice::from_ref(&entry.input),
+            std::slice::from_ref(&input),
             /*restored_role*/ None,
             disconnected,
         ));
@@ -79,7 +78,7 @@ async fn load_selections(
         });
         match result {
             Ok((context, text)) => loaded.push_back(LoadedSteer {
-                input: entry.input,
+                input,
                 text,
                 context,
             }),
@@ -93,8 +92,8 @@ async fn load_selections(
 }
 
 /// Render a selection the same way as a full prompt, if it is otherwise plain text.
-fn selection_steer(entry: &InputQueueEntry) -> Option<String> {
-    let mut input = [entry.input.clone()];
+fn selection_steer(input: &TurnInput) -> Option<String> {
+    let mut input = [input.clone()];
     input::normalize_selections(&mut input);
     let [
         TurnInput::UserInput {
@@ -104,7 +103,7 @@ fn selection_steer(entry: &InputQueueEntry) -> Option<String> {
     else {
         return None;
     };
-    if entry.additional_context.is_some() || metadata.realtime_handoff_id.is_some() {
+    if metadata.realtime_handoff_id.is_some() {
         return None;
     }
     let parts = content.iter().map(ResolvedUserInput::as_text);
