@@ -22,7 +22,11 @@ pub const BASE_INSTRUCTIONS: &str = include_str!("../prompt.md");
 const PERSONALITY_SECTION_HEADER: &str = "# Personality";
 
 pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig) -> ModelInfo {
-    let native = NativeRuntime::for_model(&model.slug).is_some();
+    let runtime = NativeRuntime::for_model(&model.slug).map(|(runtime, _)| runtime);
+    let native = runtime.is_some();
+    if runtime == Some(NativeRuntime::Agy) {
+        model.input_modalities = vec![InputModality::Text];
+    }
     if native {
         model.shell_type = ConfigShellToolType::UnifiedExec;
         model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);

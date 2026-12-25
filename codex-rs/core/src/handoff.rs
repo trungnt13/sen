@@ -153,12 +153,28 @@ fn side_boundary_text(item: &ResponseItem) -> Option<&str> {
     }
 }
 
+/// Clients can pin text that quotes the boundary, so missing provenance is not enough.
+fn is_harness_message(item: &ResponseItem) -> bool {
+    matches!(item, ResponseItem::Message {
+        internal_chat_message_metadata_passthrough: Some(metadata),
+        ..
+    } if metadata.content_item_metadata.as_deref().is_some_and(|parts| {
+        !parts.is_empty()
+            && parts.iter().all(|part| matches!(part.provenance, ContentItemProvenance::Harness { .. }))
+    }))
+}
+
 /// Compaction pins only the fixed boundary, not a parent reference that Desktop appended.
 pub(crate) fn without_side_reference(envelope: &ResponseItemEnvelope) -> ResponseItemEnvelope {
     let mut envelope = envelope.clone();
     let boundary = side_conversation_boundary_text();
-    if side_boundary_text(&envelope.item)
-        .is_some_and(|text| text.len() > boundary.len() && text.starts_with(&boundary))
+    let thread_pin = envelope.metadata.as_ref().is_some_and(|metadata| {
+        metadata.retain_across_windows == Some(true) && metadata.retain_in_children == Some(false)
+    });
+    if thread_pin
+        && is_harness_message(&envelope.item)
+        && side_boundary_text(&envelope.item)
+            .is_some_and(|text| text.len() > boundary.len() && text.starts_with(&boundary))
         && let ResponseItem::Message { content, .. } = Arc::make_mut(&mut envelope.item)
     {
         *content = vec![ContentItem::InputText { text: boundary }].into();

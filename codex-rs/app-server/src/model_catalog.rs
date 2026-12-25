@@ -244,7 +244,11 @@ impl ModelCatalog {
         let external_models = &config.external_models;
         let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
         // Gemini's own list has no other destinations, so the unscoped picker adds them.
-        if provider_scope.is_none() && active_has_bound_catalog && config.model_catalog.is_none() {
+        if provider_scope.is_none()
+            && active_has_bound_catalog
+            && config.model_provider.wire_api == WireApi::GeminiInteractions
+            && config.model_catalog.is_none()
+        {
             for model in codex_models_manager::bundled_models() {
                 if catalog.iter().all(|entry| entry.slug != model.slug) {
                     catalog.push(CatalogModel {
@@ -326,11 +330,19 @@ impl ModelCatalog {
                 preset.is_default = Some(index) == default_index;
             }
         }
-        if config.model_provider.wire_api != WireApi::Responses {
-            for preset in presets
-                .iter_mut()
-                .filter(|preset| NativeRuntime::for_model(&preset.model).is_none())
-            {
+        for preset in &mut presets {
+            let text_only = match NativeRuntime::for_model(&preset.model) {
+                Some((runtime, _)) => runtime == NativeRuntime::Agy,
+                None => {
+                    external_models
+                        .provider_for_model(&preset.model)
+                        .and_then(|id| route_config.resolve_catalog_model_provider(id).ok())
+                        .unwrap_or(&config.model_provider)
+                        .wire_api
+                        != WireApi::Responses
+                }
+            };
+            if text_only {
                 preset.input_modalities = vec![InputModality::Text];
             }
         }
