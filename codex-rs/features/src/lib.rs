@@ -225,7 +225,7 @@ pub enum Feature {
     StandaloneWebSearch,
     /// Request the legacy Landlock mode of the Linux sandbox.
     UseLegacyLandlock,
-    /// Experimental shell snapshotting.
+    /// Removed file-backed shell snapshots. The key is accepted but does nothing.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
     LoginShellPackagePath,
@@ -1399,7 +1399,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::ShellSnapshot,
         key: "shell_snapshot",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {

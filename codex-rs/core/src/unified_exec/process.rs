@@ -35,7 +35,6 @@ use super::UNIFIED_EXEC_OUTPUT_MAX_BYTES;
 use super::UNIFIED_EXEC_OUTPUT_MAX_TOKENS;
 use super::UnifiedExecError;
 use super::process_state::ProcessState;
-use crate::shell_snapshot::ShellSnapshotFile;
 
 const EARLY_EXIT_GRACE_PERIOD: Duration = Duration::from_millis(150);
 const REMOTE_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(5);
@@ -107,8 +106,6 @@ pub(crate) struct UnifiedExecProcess {
     timed_out: AtomicBool,
     /// Explicit termination overrides retention of remote output after exit.
     pub(super) termination_requested: AtomicBool,
-    // The shell may still need to replay this file after process startup returns.
-    pub(crate) _shell_snapshot: Option<Arc<ShellSnapshotFile>>,
 }
 
 impl std::fmt::Debug for UnifiedExecProcess {
@@ -153,7 +150,6 @@ impl UnifiedExecProcess {
             executor_environment_id: None,
             timed_out: AtomicBool::new(false),
             termination_requested: AtomicBool::new(false),
-            _shell_snapshot: None,
         }
     }
 

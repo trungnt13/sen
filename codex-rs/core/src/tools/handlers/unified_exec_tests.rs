@@ -500,7 +500,7 @@ async fn exec_command_reuses_foreign_windows_grant() {
 }
 
 #[test_case::test_case(false, false, "disabled"; "disabled")]
-#[test_case::test_case(true, false, "v1"; "v1")]
+#[test_case::test_case(true, false, "disabled"; "removed v1 setting")]
 #[test_case::test_case(true, true, "v2"; "v2")]
 #[test_case::test_case(false, true, "v2"; "v2 without v1")]
 #[tokio::test]

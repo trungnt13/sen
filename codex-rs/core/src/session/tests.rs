@@ -51,7 +51,6 @@ use crate::plugins::plugins_manager_for_config;
 use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_context::StepContext;
 use crate::shell::default_user_shell;
-use crate::shell_snapshot::ShellSnapshot;
 use crate::test_support::models_manager_with_provider;
 use crate::tools::format_exec_output_str;
 use crate::tools::registry::ToolRegistry;
@@ -4744,7 +4743,6 @@ async fn resolved_environments_for_configuration(
             session_configuration.inferred_environment_config(),
             session_configuration.windows_sandbox_type,
         ),
-        ShellSnapshot::disabled(),
         TurnEnvironmentSnapshot::default(),
         /*non_blocking_snapshots*/ false,
         /*executor_discovery*/ None,
@@ -6285,7 +6283,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
             session_configuration.inferred_environment_config(),
             session_configuration.windows_sandbox_type,
         ),
-        ShellSnapshot::disabled(),
         resolved_environments,
         /*non_blocking_snapshots*/ false,
         /*executor_discovery*/ None,
@@ -8534,7 +8531,6 @@ where
             session_configuration.inferred_environment_config(),
             session_configuration.windows_sandbox_type,
         ),
-        ShellSnapshot::disabled(),
         resolved_turn_environments.clone(),
         /*non_blocking_snapshots*/ false,
         /*executor_discovery*/ None,

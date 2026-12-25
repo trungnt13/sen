@@ -18,7 +18,6 @@ use super::StartingTurnEnvironment;
 use super::TurnEnvironmentResolution;
 use super::TurnEnvironmentResult;
 use crate::session::turn_context::TurnEnvironment;
-use crate::shell_snapshot::ShellSnapshot;
 
 mod snapshot;
 pub use snapshot::TurnEnvironmentSnapshot;
@@ -312,7 +311,6 @@ impl TurnEnvironmentState {
     pub(super) fn inherit_startup(
         self,
         requested: &TurnEnvironmentSelection,
-        shell_snapshot: &ShellSnapshot,
     ) -> (
         Option<TurnEnvironmentResolution>,
         Option<PendingConfiguration>,
@@ -332,19 +330,12 @@ impl TurnEnvironmentState {
             requested.config,
             EnvironmentConfigState::Ready(_) | EnvironmentConfigState::FromThread
         );
-        let rebuild = self
-            .executor_for_child()
-            .is_some_and(|executor| !executor.is_remote())
-            && shell_snapshot.should_rebuild_inherited();
-        let mut ready = match self.lifecycle {
+        let ready = match self.lifecycle {
             Lifecycle::Ready(env) if wants_ready => ResolvedEnvironment {
                 shell: env.shell,
                 user_home_dir: env.user_home_dir,
                 executor_platform_os: env.executor_platform_os,
                 temporary_directories: env.temporary_directories,
-                shell_snapshot: env.shell_snapshot,
-                shell_snapshot_builder: shell_snapshot.clone(),
-                shell_snapshot_cache: Arc::default(),
                 shell_snapshot_v2_supported: env.shell_snapshot_v2_supported,
                 installed_config: None,
             },
@@ -355,17 +346,11 @@ impl TurnEnvironmentState {
                 let Some(Ok(mut ready)) = starting.resolution.now_or_never() else {
                     return (None, None);
                 };
-                ready.shell_snapshot_builder = shell_snapshot.clone();
-                ready.shell_snapshot_cache = Arc::default();
                 ready.installed_config = None;
                 ready
             }
             _ => return (None, None),
         };
-        if rebuild {
-            ready.shell_snapshot = futures::future::ready(None).boxed().shared();
-            ready.shell_snapshot_v2_supported = false;
-        }
         (
             Some(futures::future::ready(Ok(ready)).boxed().shared()),
             None,

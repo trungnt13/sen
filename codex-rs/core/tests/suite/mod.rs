@@ -195,6 +195,7 @@ mod scenarios;
 mod search_tool;
 mod settings_commits;
 mod settings_constraints;
+#[cfg(unix)]
 mod shell_snapshot;
 mod skills;
 mod skills_extension;
