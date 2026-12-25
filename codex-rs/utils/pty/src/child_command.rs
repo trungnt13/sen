@@ -353,7 +353,7 @@ impl Command {
             ChildDropPolicy::KillAndReap => None,
             ChildDropPolicy::ReapOnly => Some(crate::child::reaper::sender()?),
         };
-        let mut child = self.inner.spawn()?;
+        let mut child = crate::process_group::spawn_on_stable_thread(self.inner)?;
         Ok(Child {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),

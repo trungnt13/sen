@@ -145,11 +145,12 @@ pub(crate) async fn spawn(
     };
     // Call the shared native backend directly: the helper needs no child callbacks.
     // Unsupported libc/platform setup falls back at the original target boundary.
-    let child = match crate::child::posix::NativeChild::spawn(&helper) {
-        Ok(Some(child)) => child,
-        Ok(None) | Err(_) => return Ok(None),
-    };
-    drop(helper);
+    // A sandboxed target can arm its own death signal after exec, even on a PTY.
+    let child =
+        match crate::linux_spawn::spawn(move || crate::child::posix::NativeChild::spawn(&helper)) {
+            Ok(Some(child)) => child,
+            Ok(None) | Err(_) => return Ok(None),
+        };
     drop(helper_control);
     // All inherited descriptors were passed to the helper synchronously, before
     // the first suspension. The caller can now close its copies safely.

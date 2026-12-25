@@ -413,7 +413,6 @@ mod tests {
                 environment_config,
                 local_windows_sandbox_type,
             ),
-            crate::shell_snapshot::ShellSnapshot::disabled(),
             Default::default(),
             /*non_blocking_snapshots*/ true,
             /*executor_discovery*/ None,
