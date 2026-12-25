@@ -1,12 +1,8 @@
 name: v8-canary
 
-# Do not use trigger-level path filters here. This workflow is also called by
-# postmerge-ci, and GitHub cannot share a path filter between pull_request and
-# workflow_call. v8_canary_changes.py is the single source of truth instead;
-# unrelated events run only the cheap metadata job below.
+# Run locally during development. Reserve hosted checks for final validation.
 on:
   workflow_call:
-  pull_request: {}
   workflow_dispatch:
 
 concurrency:
