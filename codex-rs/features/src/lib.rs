@@ -913,7 +913,7 @@ impl Features {
                 "personality" | "plugin_discovery_prefetch" | "plugin_hooks" => {
                     continue;
                 }
-                "skill_env_var_dependency_prompt" | "skill_search" => {
+                "skill_env_var_dependency_prompt" | "skill_search" | "shell_snapshot" => {
                     continue;
                 }
                 "analytics_plan_history" | "terminal_resize_reflow" => {
