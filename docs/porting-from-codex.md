@@ -526,7 +526,7 @@ Discover persistent user sessions across clients. Keep the creation client as me
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Full forks keep the parent's guidance and catalog in requests: never filter an inherited prefix, append the child's restrictions after it. Reject deeper creation before child preparation, including requests outside the model tool path. State whether spawned agents can spawn only in the `spawn_agent` description and signatures, computed from the limit. Do not claim it in bundled role text.
+Only roots spawn agents. Use more root threads for a larger swarm. Cap `[agents] max_depth` at 1 when loading config, so shared configs still load. Root is 0. Keep the shared tree code and saved nested sessions. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Full forks keep the parent's guidance and catalog in requests: never filter an inherited prefix, append the child's restrictions after it. Reject deeper creation before child preparation, including requests outside the model tool path. Do not describe nesting in prompts or tool text: the missing tool and the refused call enforce it.
 
 ### Agent identity and instructions
 

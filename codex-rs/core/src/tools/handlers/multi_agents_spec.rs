@@ -32,7 +32,6 @@ pub struct SpawnAgentToolOptions {
     pub require_spawn_agent_model: bool,
     pub expose_service_tier: bool,
     pub expose_environment_ids: bool,
-    pub spawned_agents_can_spawn: bool,
     pub multi_agent_version: MultiAgentVersion,
     pub include_model_catalog_in_spawn_agent_list: bool,
     pub model_catalog_in_context: bool,
@@ -53,7 +52,6 @@ impl Default for SpawnAgentToolOptions {
             require_spawn_agent_model: false,
             expose_service_tier: false,
             expose_environment_ids: false,
-            spawned_agents_can_spawn: false,
             multi_agent_version: MultiAgentVersion::Disabled,
             include_model_catalog_in_spawn_agent_list: true,
             model_catalog_in_context: false,
@@ -166,7 +164,6 @@ pub fn create_spawn_agent_tool_v2(
             model_guidance,
             options.usage_hint_text,
             description_override,
-            options.spawned_agents_can_spawn,
         ),
         strict: false,
         defer_loading: None,
@@ -445,7 +442,7 @@ fn spawn_agent_common_properties_v2(agent_type_description: &str) -> BTreeMap<St
         (
             "agent_type".to_string(),
             JsonSchema::string(Some(format!(
-                "Agent type override for the new agent. Set it only when the user, an applicable `AGENTS.md` or a skill asks for a role. The selected role applies regardless of how much parent history is inherited.\n{agent_type_description}"
+                "Agent type override for the new agent. Set only if instructed. The selected role applies regardless of how much parent history is inherited.\n{agent_type_description}"
             ))),
         ),
         (
@@ -498,13 +495,7 @@ fn spawn_agent_tool_description_v2(
     model_guidance: Option<&str>,
     usage_hint_text: Option<String>,
     description: Option<&str>,
-    spawned_agents_can_spawn: bool,
 ) -> String {
-    let nesting = if spawned_agents_can_spawn {
-        " and can spawn their own agents"
-    } else {
-        ", but cannot spawn agents"
-    };
     let model_catalog_guidance = model_catalog_guidance.unwrap_or_default();
     let model_guidance = model_guidance.unwrap_or_default();
 
@@ -528,7 +519,7 @@ fn spawn_agent_tool_description_v2(
             r#"
 {catalog_prefix}        Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name "task_3" the agent will have canonical task name `/root/task1/task_3`.
 You are then able to refer to this agent as `task_3` or `/root/task1/task_3` interchangeably. However an agent `/root/task2/task_3` would only be able to communicate with this agent via its canonical name `/root/task1/task_3`.
-Codex-runtime agents will have the same tools as you{nesting}.
+Codex-runtime agents will have the same tools as you.
 {model_guidance}{catalog_suffix}
 It will be able to send you and other running agents messages, and its final answer will be provided to you when it finishes.
 The new agent's canonical task name will be provided to it along with the message.

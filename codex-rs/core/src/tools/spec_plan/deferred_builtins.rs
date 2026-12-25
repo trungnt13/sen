@@ -164,7 +164,7 @@ pub(super) fn prompt_hint(
     }.to_owned();
     if let Some(fields) = &function.parameters.properties {
         if fields.contains_key("agent_type") {
-            hint.push_str(" Set agent_type only when the user, AGENTS.md or a skill asks for a role; check role constraints first.");
+            hint.push_str(" Set agent_type only if instructed; check role constraints first.");
         }
         if fields.contains_key("model") {
             if function
@@ -177,10 +177,6 @@ pub(super) fn prompt_hint(
             } else {
                 hint.push_str(" Omit model unless explicitly asked to override.");
             }
-        }
-        if name.name == "spawn_agent" && !turn.config.spawned_agents_can_spawn(&turn.session_source)
-        {
-            hint.push_str(" Spawned agents cannot spawn agents.");
         }
         for name in ["environment_ids", "service_tier", "timeout_ms"] {
             if let Some(text) = fields

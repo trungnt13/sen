@@ -1164,7 +1164,7 @@ pub struct Config {
     /// Whether to record a model-visible message when an agent turn is interrupted.
     pub agent_interrupt_message_enabled: bool,
 
-    /// Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).
+    /// Agent nesting depth, capped at 1 (direct children only). The root is depth 0.
     pub agent_max_depth: i32,
 
     /// User-defined role declarations keyed by role name.
@@ -4715,7 +4715,9 @@ impl Config {
             .agents
             .as_ref()
             .and_then(|agents| agents.max_depth)
-            .unwrap_or(DEFAULT_AGENT_MAX_DEPTH);
+            .unwrap_or(DEFAULT_AGENT_MAX_DEPTH)
+            // Only root threads spawn agents. Use more root threads for a larger swarm.
+            .min(DEFAULT_AGENT_MAX_DEPTH);
         let agent_default_subagent_model = cfg
             .agents
             .as_ref()

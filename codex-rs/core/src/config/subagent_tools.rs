@@ -29,12 +29,6 @@ impl Config {
         Ok(depth)
     }
 
-    /// Whether agents spawned from `source` may spawn agents under the depth limit.
-    pub(crate) fn spawned_agents_can_spawn(&self, source: &SessionSource) -> bool {
-        let depth = crate::agent::next_thread_spawn_depth(source).saturating_add(1);
-        !crate::agent::exceeds_thread_spawn_depth_limit(depth, self.agent_max_depth)
-    }
-
     pub(crate) fn subagent_collaboration_disabled(&self, session_source: &SessionSource) -> bool {
         !self.subagent_tools.collaboration
             && matches!(

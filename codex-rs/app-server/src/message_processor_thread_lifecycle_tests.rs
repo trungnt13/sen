@@ -228,7 +228,6 @@ MCP_TEST_PID_FILE = {}
 
 #[test_case(0, false, None; "v2_zero_delay")]
 #[test_case(1, false, None; "v2_one_second_delay")]
-#[test_case(1, false, Some(ConnectionId(2)); "grandchild_attaches_before_parent_and_unloads_after_root_disconnects")]
 #[test_case(1, true, None; "ephemeral_v2_followup_after_idle_deadline")]
 #[tokio::test]
 async fn disconnected_v2_child_lifecycle(
