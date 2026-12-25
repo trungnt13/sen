@@ -176,7 +176,7 @@ struct WaitTarget {
 pub(crate) fn tool_specs() -> Vec<DynamicToolSpec> {
     let thread_id = json!({"type": "string", "minLength": 1});
     let limit = json!({"type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT});
-    let prompt = json!({"type": "string", "minLength": 1});
+    let prompt = json!({"type": "string"});
     let definitions = [
         (
             "list_threads",

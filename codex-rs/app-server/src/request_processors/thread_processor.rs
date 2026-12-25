@@ -102,13 +102,13 @@ pub(super) enum ThreadCreationRequest {
 
 pub(super) struct LocalThreadCreation {
     pub(super) source_id: ThreadId,
-    pub(super) child_id: ThreadId,
     pub(super) receipt: codex_mcp::McpThreadCreationReceipt,
     pub(super) dynamic_tools: Arc<[DynamicToolSpec]>,
+    pub(super) permissions_override: Option<TomlValue>,
 }
 
 impl ThreadCreationRequest {
-    fn into_parts(self) -> (Option<ConnectionRequestId>, Option<LocalThreadCreation>) {
+    fn parts(&self) -> (Option<&ConnectionRequestId>, Option<&LocalThreadCreation>) {
         match self {
             Self::Client(request_id) => (Some(request_id), None),
             Self::Local(local) => (None, Some(local)),
@@ -119,24 +119,20 @@ impl ThreadCreationRequest {
 async fn attach_local_thread_listener(
     context: ListenerTaskContext,
     thread_id: ThreadId,
-    thread: Arc<CodexThread>,
     source_id: ThreadId,
 ) -> Result<(), JSONRPCErrorError> {
     let source_connections = context
         .thread_state_manager
         .subscribed_connection_ids(source_id)
         .await;
-    for connection_id in source_connections {
-        super::thread_lifecycle::ensure_conversation_listener(
-            context.clone(),
-            thread_id,
-            connection_id,
-            /*raw_events_enabled*/ false,
-        )
-        .await?;
-    }
-    let state = context.thread_state_manager.thread_state(thread_id).await;
-    super::thread_lifecycle::ensure_listener_task_running(context, thread_id, thread, state).await
+    super::thread_lifecycle::ensure_conversation_listener(
+        context,
+        thread_id,
+        &source_connections,
+        /*raw_events_enabled*/ false,
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn stage_pending_thread_metadata(
@@ -1566,7 +1562,7 @@ impl ThreadRequestProcessor {
         super::thread_lifecycle::ensure_conversation_listener(
             self.listener_task_context(),
             conversation_id,
-            connection_id,
+            &[connection_id],
             raw_events_enabled,
         )
         .await
@@ -1824,7 +1820,7 @@ impl ThreadRequestProcessor {
         request_trace: Option<W3cTraceContext>,
         initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
     ) -> Result<ThreadId, JSONRPCErrorError> {
-        let (request_id, local_creation) = request.into_parts();
+        let (request_id, local_creation) = request.parts();
         let thread_start_started_at = std::time::Instant::now();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
@@ -1833,8 +1829,19 @@ impl ThreadRequestProcessor {
             .as_ref()
             .and_then(crate::thread_state::desktop_mcp_override)
             .and_then(Result::ok);
+        let mut cli_overrides = config_manager.current_cli_overrides();
+        if let Some(permissions) =
+            local_creation.and_then(|local| local.permissions_override.as_ref())
+        {
+            cli_overrides.push(("permissions".to_owned(), permissions.clone()));
+        }
         let mut config = config_manager
-            .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
+            .load_with_cli_overrides(
+                &cli_overrides,
+                config_overrides.clone(),
+                typesafe_overrides.clone(),
+                /*fallback_cwd*/ None,
+            )
             .await
             .map_err(|err| config_load_error(&err))?;
         if config.ephemeral && daybreak_enabled.is_some() {
@@ -1936,7 +1943,7 @@ impl ThreadRequestProcessor {
             config_warnings.push(crate::exec_policy_config_warning(&err));
         }
         for notification in config_warnings {
-            if let Some(request_id) = &request_id
+            if let Some(request_id) = request_id
                 && !initial_config_warnings.contains(&notification)
             {
                 listener_task_context
@@ -1989,7 +1996,7 @@ impl ThreadRequestProcessor {
             .thread_state_manager
             .publish_desktop_registration(requested_desktop.as_ref(), &config);
         let mut start_options = StartThreadOptions::new(config);
-        if let Some(local) = &local_creation {
+        if let Some(local) = local_creation {
             start_options
                 .thread_extension_init
                 .insert(codex_core::ThreadRegistrationReceipt::new(
@@ -2018,7 +2025,7 @@ impl ThreadRequestProcessor {
                 .thread_extension_init
                 .insert(selected_capability_roots);
         }
-        if let Some(local) = &local_creation {
+        if let Some(local) = local_creation {
             local.receipt.begin_persistence();
         }
         let reserved_thread_id = if start_options.config.ephemeral {
@@ -2027,7 +2034,7 @@ impl ThreadRequestProcessor {
             stage_pending_thread_metadata(
                 listener_task_context.thread_manager.as_ref(),
                 thread_store.as_ref(),
-                local_creation.as_ref().map(|local| local.child_id),
+                local_creation.map(|local| local.receipt.thread_id()),
                 StoreThreadMetadataPatch {
                     project_id: project_id.clone().map(Some),
                     name: name.clone().map(Some),
@@ -2039,12 +2046,12 @@ impl ThreadRequestProcessor {
             .await?
         };
         let thread_id = reserved_thread_id
-            .or_else(|| local_creation.as_ref().map(|local| local.child_id))
+            .or_else(|| local_creation.map(|local| local.receipt.thread_id()))
             .unwrap_or_else(|| listener_task_context.thread_manager.reserve_thread_id());
         start_options.reserved_thread_id = Some(thread_id);
         // Startup can prewarm the Responses socket before start_thread returns.
         // Register the creating client first so that handshake can request attestation.
-        if let Some(request_id) = &request_id {
+        if let Some(request_id) = request_id {
             listener_task_context
                 .thread_state_manager
                 .try_add_connection_to_thread(thread_id, request_id.connection_id)
@@ -2111,9 +2118,6 @@ impl ThreadRequestProcessor {
         )
         .await?;
 
-        let isolated_dynamic_tools = thread.session_isolation() == SessionIsolation::Explicit
-            && thread.tool_policy().dynamic_tools_only;
-        let instruction_sources = thread.legacy_instruction_sources().await;
         let config_snapshot = thread
             .config_snapshot()
             .instrument(tracing::info_span!(
@@ -2129,12 +2133,12 @@ impl ThreadRequestProcessor {
         thread_info.daybreak_enabled = daybreak_enabled;
 
         // Auto-attach a thread listener when starting a thread.
-        if let Some(request_id) = &request_id {
+        if let Some(request_id) = request_id {
             log_listener_attach_result(
                 super::thread_lifecycle::ensure_conversation_listener(
                     listener_task_context.clone(),
                     thread_id,
-                    request_id.connection_id,
+                    &[request_id.connection_id],
                     experimental_raw_events,
                 )
                 .instrument(tracing::info_span!(
@@ -2148,29 +2152,23 @@ impl ThreadRequestProcessor {
                 "thread",
             );
         } else if let Some(local) = local_creation {
-            attach_local_thread_listener(
-                listener_task_context.clone(),
-                thread_id,
-                thread,
-                local.source_id,
-            )
-            .await?;
+            attach_local_thread_listener(listener_task_context.clone(), thread_id, local.source_id)
+                .await?;
         }
-        let mut thread = thread_info;
 
         listener_task_context
             .thread_watch_manager
-            .upsert_thread_silently(&thread.id)
+            .upsert_thread_silently(&thread_info.id)
             .instrument(tracing::info_span!(
                 "app_server.thread_start.upsert_thread",
                 otel.name = "app_server.thread_start.upsert_thread",
             ))
             .await;
 
-        thread.status = resolve_thread_status(
+        thread_info.status = resolve_thread_status(
             listener_task_context
                 .thread_watch_manager
-                .loaded_status_for_thread(&thread.id)
+                .loaded_status_for_thread(&thread_info.id)
                 .instrument(tracing::info_span!(
                     "app_server.thread_start.resolve_status",
                     otel.name = "app_server.thread_start.resolve_status",
@@ -2179,38 +2177,38 @@ impl ThreadRequestProcessor {
             /*has_in_progress_turn*/ false,
         );
 
-        let sandbox = config_snapshot.sandbox_policy().into();
-        let cwd = thread.cwd.clone();
-        let active_permission_profile =
-            thread_response_active_permission_profile(config_snapshot.active_permission_profile);
-        let thread_originator = config_snapshot.originator.clone();
-
         drop(plugin_scan);
-        let response = ThreadStartResponse {
-            system1_enabled: config_snapshot.system1_enabled,
-            system1_revision: config_snapshot.system1_revision,
-            system1_error: config_snapshot.system1_error,
-            system1_failure_episode: config_snapshot.system1_failure_episode,
-            isolated_dynamic_tools,
-            thread: thread.clone(),
-            disabled_plugin_ids: config_snapshot.disabled_plugin_ids,
-            model: config_snapshot.model,
-            model_provider: config_snapshot.model_provider_id,
-            service_tier: config_snapshot.service_tier,
-            cwd,
-            runtime_workspace_roots: LegacyAppPathString::from_abs_paths(
-                &config_snapshot.workspace_roots,
-            ),
-            instruction_sources,
-            approval_policy: config_snapshot.approval_policy.into(),
-            approvals_reviewer: config_snapshot.approvals_reviewer.into(),
-            sandbox,
-            active_permission_profile,
-            reasoning_effort: config_snapshot.reasoning_effort,
-            multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
-        };
-        let notif = thread_started_notification(thread);
-        if let Some(request_id) = request_id {
+        if let ThreadCreationRequest::Client(request_id) = request {
+            let sandbox = config_snapshot.sandbox_policy().into();
+            let active_permission_profile = thread_response_active_permission_profile(
+                config_snapshot.active_permission_profile,
+            );
+            let thread_originator = config_snapshot.originator;
+
+            let response = ThreadStartResponse {
+                system1_enabled: config_snapshot.system1_enabled,
+                system1_revision: config_snapshot.system1_revision,
+                system1_error: config_snapshot.system1_error,
+                system1_failure_episode: config_snapshot.system1_failure_episode,
+                isolated_dynamic_tools: thread.session_isolation() == SessionIsolation::Explicit
+                    && thread.tool_policy().dynamic_tools_only,
+                thread: thread_info.clone(),
+                disabled_plugin_ids: config_snapshot.disabled_plugin_ids,
+                model: config_snapshot.model,
+                model_provider: config_snapshot.model_provider_id,
+                service_tier: config_snapshot.service_tier,
+                cwd: thread_info.cwd.clone(),
+                runtime_workspace_roots: LegacyAppPathString::from_abs_paths(
+                    &config_snapshot.workspace_roots,
+                ),
+                instruction_sources: thread.legacy_instruction_sources().await,
+                approval_policy: config_snapshot.approval_policy.into(),
+                approvals_reviewer: config_snapshot.approvals_reviewer.into(),
+                sandbox,
+                active_permission_profile,
+                reasoning_effort: config_snapshot.reasoning_effort,
+                multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
+            };
             listener_task_context
                 .outgoing
                 .send_response_with_thread_originator(request_id, response, thread_originator)
@@ -2222,7 +2220,9 @@ impl ThreadRequestProcessor {
         }
         listener_task_context
             .outgoing
-            .send_server_notification(ServerNotification::ThreadStarted(notif))
+            .send_server_notification(ServerNotification::ThreadStarted(
+                thread_started_notification(thread_info),
+            ))
             .instrument(tracing::info_span!(
                 "app_server.thread_start.notify_started",
                 otel.name = "app_server.thread_start.notify_started",
@@ -5006,22 +5006,27 @@ impl ThreadRequestProcessor {
         let mut dynamic_tools = thread_history.get_dynamic_tools().unwrap_or_default();
         crate::desktop_worktrees::amend_tools(&mut dynamic_tools);
 
-        match self
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                initial_history: thread_history,
-                dynamic_tools,
-                parent_trace: match target {
-                    ThreadResumeTarget::Client(request_id) => {
-                        self.request_trace_context(request_id).await
-                    }
-                    ThreadResumeTarget::DaemonRecovery(_) => None,
-                },
-                client_mcp_extensions,
-                ..StartThreadOptions::new(config)
-            })
-            .await
-        {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut options = StartThreadOptions {
+            initial_history: thread_history,
+            dynamic_tools,
+            parent_trace: match target {
+                ThreadResumeTarget::Client(request_id) => {
+                    self.request_trace_context(request_id).await
+                }
+                ThreadResumeTarget::DaemonRecovery(_) => None,
+            },
+            client_mcp_extensions,
+            ..StartThreadOptions::new(config)
+        };
+        #[cfg(unix)]
+        if matches!(target, ThreadResumeTarget::Client(_)) {
+            crate::thread_state::DesktopThreadTools::record_origin(
+                &mut options.thread_extension_init,
+                app_server_client_name.as_deref(),
+            );
+        }
+        match self.thread_manager.start_thread(options).await {
             Ok(NewThread {
                 thread_id,
                 thread: codex_thread,
@@ -5966,7 +5971,7 @@ impl ThreadRequestProcessor {
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> Result<ThreadId, JSONRPCErrorError> {
-        let (request_id, local_creation) = request.into_parts();
+        let (request_id, local_creation) = request.parts();
         let completed_history_only = local_creation.is_some();
         if params.experimental_disable_prediction_mcp && !params.experimental_prediction_mode {
             return Err(invalid_request(
@@ -6213,7 +6218,7 @@ impl ThreadRequestProcessor {
                 "ephemeral paginated thread/fork requires `excludeTurns: true`",
             ));
         }
-        if let Some(request_id) = &request_id
+        if let Some(request_id) = request_id
             && paginated_source
             && include_turns
         {
@@ -6510,7 +6515,7 @@ impl ThreadRequestProcessor {
             &mut options.thread_extension_init,
             app_server_client_name.as_deref(),
         );
-        if let Some(local) = &local_creation {
+        if let Some(local) = local_creation {
             options
                 .thread_extension_init
                 .insert(codex_core::ThreadRegistrationReceipt::new(
@@ -6528,7 +6533,7 @@ impl ThreadRequestProcessor {
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();
-        let parent_trace = match &request_id {
+        let parent_trace = match request_id {
             Some(request_id) => self.request_trace_context(request_id).await,
             None => None,
         };
@@ -6569,7 +6574,7 @@ impl ThreadRequestProcessor {
         };
         let token_usage_history_items = paginated_source.then(|| Arc::clone(&history_items));
         let inherited_project_id = source_thread.project_id.clone();
-        if let Some(local) = &local_creation {
+        if let Some(local) = local_creation {
             local.receipt.begin_persistence();
         }
         let reserved_thread_id = if options.config.ephemeral {
@@ -6578,7 +6583,7 @@ impl ThreadRequestProcessor {
             stage_pending_thread_metadata(
                 self.thread_manager.as_ref(),
                 self.thread_store.as_ref(),
-                local_creation.as_ref().map(|local| local.child_id),
+                local_creation.map(|local| local.receipt.thread_id()),
                 StoreThreadMetadataPatch {
                     preview: (!inherited_preview.is_empty()).then(|| inherited_preview.clone()),
                     project_id: inherited_project_id.clone().map(Some),
@@ -6602,7 +6607,7 @@ impl ThreadRequestProcessor {
             thread_source,
             parent_trace,
             reserved_thread_id: reserved_thread_id
-                .or_else(|| local_creation.as_ref().map(|local| local.child_id)),
+                .or_else(|| local_creation.map(|local| local.receipt.thread_id())),
             ..options
         };
         let new_thread = if let Some(prepared_fork) = prepared_fork {
@@ -6735,10 +6740,8 @@ impl ThreadRequestProcessor {
                 .await;
         }
 
-        let instruction_sources = forked_thread.legacy_instruction_sources().await;
-
         // Auto-attach a conversation listener when forking a thread.
-        if let Some(request_id) = &request_id {
+        if let Some(request_id) = request_id {
             log_listener_attach_result(
                 self.ensure_conversation_listener(
                     thread_id,
@@ -6751,13 +6754,8 @@ impl ThreadRequestProcessor {
                 "thread",
             );
         } else if let Some(local) = local_creation {
-            attach_local_thread_listener(
-                self.listener_task_context(),
-                thread_id,
-                Arc::clone(&forked_thread),
-                local.source_id,
-            )
-            .await?;
+            attach_local_thread_listener(self.listener_task_context(), thread_id, local.source_id)
+                .await?;
         }
 
         let config_snapshot = forked_thread.config_snapshot().await;
@@ -6846,39 +6844,39 @@ impl ThreadRequestProcessor {
                 .await,
             /*has_in_progress_turn*/ false,
         );
-        let sandbox = config_snapshot.sandbox_policy().into();
-        let active_permission_profile =
-            thread_response_active_permission_profile(config_snapshot.active_permission_profile);
-        let thread_originator = config_snapshot.originator.clone();
-        let turns = std::mem::take(&mut thread.turns);
-        let response = ThreadForkResponse {
-            system1_enabled: config_snapshot.system1_enabled,
-            system1_revision: config_snapshot.system1_revision,
-            system1_error: config_snapshot.system1_error,
-            system1_failure_episode: config_snapshot.system1_failure_episode,
-            thread: Thread {
-                turns,
-                ..thread.clone()
-            },
-            disabled_plugin_ids: config_snapshot.disabled_plugin_ids,
-            model: config_snapshot.model.clone(),
-            model_provider: session_configured.model_provider_id,
-            service_tier: config_snapshot.service_tier.clone(),
-            cwd: thread_cwd_for_api(&session_configured.cwd)?,
-            runtime_workspace_roots: LegacyAppPathString::from_abs_paths(
-                &config_snapshot.workspace_roots,
-            ),
-            instruction_sources,
-            approval_policy: session_configured.approval_policy.into(),
-            approvals_reviewer: session_configured.approvals_reviewer.into(),
-            sandbox,
-            active_permission_profile,
-            reasoning_effort: config_snapshot.reasoning_effort.clone(),
-            multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
-        };
+        if let ThreadCreationRequest::Client(request_id) = request {
+            let sandbox = config_snapshot.sandbox_policy().into();
+            let active_permission_profile = thread_response_active_permission_profile(
+                config_snapshot.active_permission_profile,
+            );
+            let thread_originator = config_snapshot.originator;
+            let turns = std::mem::take(&mut thread.turns);
+            let response = ThreadForkResponse {
+                system1_enabled: config_snapshot.system1_enabled,
+                system1_revision: config_snapshot.system1_revision,
+                system1_error: config_snapshot.system1_error,
+                system1_failure_episode: config_snapshot.system1_failure_episode,
+                thread: Thread {
+                    turns,
+                    ..thread.clone()
+                },
+                disabled_plugin_ids: config_snapshot.disabled_plugin_ids,
+                model: config_snapshot.model,
+                model_provider: session_configured.model_provider_id,
+                service_tier: config_snapshot.service_tier,
+                cwd: thread_cwd_for_api(&session_configured.cwd)?,
+                runtime_workspace_roots: LegacyAppPathString::from_abs_paths(
+                    &config_snapshot.workspace_roots,
+                ),
+                instruction_sources: forked_thread.legacy_instruction_sources().await,
+                approval_policy: session_configured.approval_policy.into(),
+                approvals_reviewer: session_configured.approvals_reviewer.into(),
+                sandbox,
+                active_permission_profile,
+                reasoning_effort: config_snapshot.reasoning_effort,
+                multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
+            };
 
-        let notif = thread_started_notification(thread);
-        if let Some(request_id) = request_id {
             let connection_id = request_id.connection_id;
             self.outgoing
                 .send_response_with_thread_originator(request_id, response, thread_originator)
@@ -6900,7 +6898,9 @@ impl ThreadRequestProcessor {
         }
         if !attach_to_source {
             self.outgoing
-                .send_server_notification(ServerNotification::ThreadStarted(notif))
+                .send_server_notification(ServerNotification::ThreadStarted(
+                    thread_started_notification(thread),
+                ))
                 .await;
         }
         if inherited_goal {

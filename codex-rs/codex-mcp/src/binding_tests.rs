@@ -157,6 +157,7 @@ async fn test_step(
     let config = Arc::new(config);
     let source = McpCallSource {
         snapshot: Some(tool_catalog.read(Arc::new).await),
+        tool_timeout: managed_client.tool_timeout,
         metadata: McpServerMetadata {
             environment_id: format!("{label}-environment"),
             server_key: McpServerKey::unscoped(SERVER_NAME),

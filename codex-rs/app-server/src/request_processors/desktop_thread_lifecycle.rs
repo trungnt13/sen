@@ -1,13 +1,15 @@
 //! Locally authorized create and fork calls on the Desktop MCP surface.
 
 use super::desktop_thread_message::delegation_input;
+use super::desktop_thread_message::delegation_owner_mismatch;
 use super::desktop_thread_message::desktop_required;
 use super::desktop_thread_message::mcp_result;
+use super::desktop_thread_message::read_local_thread;
 use super::thread_input::ensure_direct_input_allowed;
 use super::thread_processor::LocalThreadCreation;
 use super::thread_processor::ThreadCreationRequest;
 use super::thread_processor::ThreadRequestProcessor;
-use super::thread_processor::thread_resume_account;
+use crate::config_manager::ConfigManager;
 use crate::config_manager::ModelSelection;
 use anyhow::Context;
 use anyhow::Result;
@@ -29,7 +31,6 @@ use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::delegated_prompt;
-use codex_thread_store::ReadThreadParams;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -92,11 +93,11 @@ enum ForkEnvironment {
 pub(super) async fn create(
     processor: &ThreadRequestProcessor,
     source_id: ThreadId,
-    arguments: Value,
+    arguments: &Value,
     phase: McpDispatchPhase,
     admission: McpToolDispatchAdmission<'_>,
 ) -> Result<Option<CallToolResult>> {
-    let args: CreateArguments = match serde_json::from_value(arguments) {
+    let args: CreateArguments = match Deserialize::deserialize(arguments) {
         Ok(args) => args,
         Err(error) => return desktop_required(phase, error),
     };
@@ -242,6 +243,22 @@ pub(super) async fn create(
         .title
         .as_deref()
         .and_then(codex_core::util::normalize_thread_name);
+    let default_permissions = snapshot
+        .active_permission_profile
+        .filter(|_| same_cwd)
+        .map(|profile| profile.id);
+    // The active ID alone would reopen the same-named disk profile without its
+    // session definitions. Keep those definitions, but no other session settings.
+    let permissions_override = if default_permissions
+        .as_deref()
+        .is_some_and(|id| !id.starts_with(':'))
+    {
+        ConfigManager::merged_session_flags(&destination_config.config_layer_stack)
+            .get("permissions")
+            .cloned()
+    } else {
+        None
+    };
     let overrides = ConfigOverrides {
         cwd: Some(cwd),
         model: Some(model),
@@ -249,13 +266,23 @@ pub(super) async fn create(
         service_tier,
         approval_policy: same_cwd.then_some(snapshot.approval_policy),
         approvals_reviewer: same_cwd.then_some(snapshot.approvals_reviewer),
-        permission_profile: same_cwd.then_some(snapshot.permission_profile),
+        permission_profile: (same_cwd && default_permissions.is_none())
+            .then_some(snapshot.permission_profile),
+        default_permissions,
+        workspace_roots: same_cwd.then_some(snapshot.workspace_roots),
         sandbox_mode,
         ..Default::default()
     };
 
     let owner = processor.clone();
-    let request = local_creation_request(processor, source_id, &source, &admission).await?;
+    let request = local_creation_request(
+        processor,
+        source_id,
+        &source,
+        &admission,
+        permissions_override,
+    )
+    .await?;
     let thread_id = processor
         .background_tasks
         .spawn(async move {
@@ -333,11 +360,11 @@ pub(super) async fn create(
 pub(super) async fn fork(
     processor: &ThreadRequestProcessor,
     source_id: ThreadId,
-    arguments: Value,
+    arguments: &Value,
     phase: McpDispatchPhase,
     admission: McpToolDispatchAdmission<'_>,
 ) -> Result<Option<CallToolResult>> {
-    let args: ForkArguments = match serde_json::from_value(arguments) {
+    let args: ForkArguments = match Deserialize::deserialize(arguments) {
         Ok(args) => args,
         Err(error) => return desktop_required(phase, error),
     };
@@ -373,56 +400,21 @@ pub(super) async fn fork(
             "`threadId` does not identify an independently forkable local thread",
         );
     }
-    let target = match processor
-        .thread_store
-        .read_thread(ReadThreadParams {
-            thread_id: target_id,
-            include_archived: true,
-            include_history: false,
-        })
-        .await
-    {
-        Ok(target) => target,
-        Err(error) if error.is_missing_for_read(target_id) => {
-            let Some(target) = loaded_target else {
-                return desktop_required(
-                    phase,
-                    "`threadId` does not identify a saved local thread",
-                );
-            };
-            target.checkpoint_preparation().await?;
-            target
-                .read_thread(
-                    /*include_archived*/ true, /*include_history*/ false,
-                )
-                .await?
-        }
-        Err(error) => return Err(error.into()),
+    let Some(target) = read_local_thread(processor, target_id, loaded_target.as_deref()).await?
+    else {
+        return desktop_required(phase, "`threadId` does not identify a saved local thread");
     };
     if target.archived_at.is_some() || target.rollout_path.is_none() {
         return desktop_required(phase, "`threadId` is archived or unsaved");
     }
-    if let Err(error) = thread_resume_account::check_owner(
-        &processor.config.features,
-        &processor.auth_manager,
-        &target,
-    ) {
-        return desktop_required(phase, error.message);
-    }
-    if target.creator_account_id.is_some() || target.creator_user_id.is_some() {
-        let source = source
-            .read_thread(
-                /*include_archived*/ false, /*include_history*/ false,
-            )
-            .await?;
-        if target.creator_account_id != source.creator_account_id
-            || target.creator_user_id != source.creator_user_id
-        {
-            return desktop_required(phase, "`threadId` belongs to another account or workspace");
-        }
+    if let Some(reason) = delegation_owner_mismatch(processor, &source, &target).await? {
+        return desktop_required(phase, reason);
     }
     let owner = processor.clone();
-    let request = local_creation_request(processor, source_id, &source, &admission).await?;
+    let request = local_creation_request(
+        processor, source_id, &source, &admission, /*permissions_override*/ None,
+    )
+    .await?;
     let thread_id = processor
         .background_tasks
         .spawn(async move {
@@ -459,6 +451,7 @@ async fn local_creation_request(
     source_id: ThreadId,
     source: &CodexThread,
     admission: &McpToolDispatchAdmission<'_>,
+    permissions_override: Option<toml::Value>,
 ) -> Result<ThreadCreationRequest> {
     let dynamic_tools = source
         .dynamic_tools()
@@ -468,12 +461,11 @@ async fn local_creation_request(
         .cloned()
         .collect();
     admission.begin_delivery()?;
-    let child_id = processor.thread_manager.reserve_thread_id();
     Ok(ThreadCreationRequest::Local(LocalThreadCreation {
         source_id,
-        child_id,
-        receipt: admission.reserve_creation(child_id)?,
+        receipt: admission.reserve_creation(processor.thread_manager.reserve_thread_id())?,
         dynamic_tools,
+        permissions_override,
     }))
 }
 

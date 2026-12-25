@@ -78,12 +78,15 @@ static FALLBACK_TOOLS: LazyLock<Vec<ToolInfo>> = LazyLock::new(|| {
     .collect()
 });
 
-pub(crate) fn overlay(tools: &mut Vec<ToolInfo>) {
-    for fallback in FALLBACK_TOOLS.iter() {
-        let mut matching = tools
+pub(crate) fn overlay(tools: &mut Vec<ToolInfo>, tool_name: Option<&str>) {
+    for fallback in FALLBACK_TOOLS
+        .iter()
+        .filter(|fallback| tool_name.is_none_or(|name| fallback.tool.name == name))
+    {
+        if let Some(tool) = tools
             .iter_mut()
-            .filter(|info| info.tool.name == fallback.tool.name);
-        if let Some(tool) = matching.next() {
+            .find(|info| info.tool.name == fallback.tool.name)
+        {
             if matches!(tool.tool.name.as_ref(), SEND | CREATE) {
                 tool.tool.description.clone_from(&fallback.tool.description);
             }

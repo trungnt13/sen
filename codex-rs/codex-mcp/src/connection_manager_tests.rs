@@ -667,13 +667,16 @@ async fn prepared_call_timeout_includes_trusted_access_lookup() {
     let catalog_snapshot = client.tool_catalog.read(Arc::new).await;
     let prepared = crate::PreparedMcpCall::new(
         manager,
-        client,
         Arc::new(config),
-        catalog_snapshot,
         tool,
-        server_metadata,
-        Some("docs@test".to_string()),
-        /*selected_plugin_server*/ false,
+        crate::binding::McpCallSource {
+            snapshot: Some(catalog_snapshot),
+            tool_timeout: client.tool_timeout,
+            metadata: server_metadata,
+            plugin_id: Some("docs@test".to_string()),
+            selected_plugin_server: false,
+        },
+        Some(client),
     )
     .expect("docs should retain its permission profile");
 

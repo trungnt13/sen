@@ -603,7 +603,7 @@ impl McpConnectionSet {
                     // Without a bound peer only the host-owned definitions are executable.
                     server_tools.clear();
                 }
-                crate::desktop_thread_tools::overlay(&mut server_tools);
+                crate::desktop_thread_tools::overlay(&mut server_tools, /*tool_name*/ None);
             }
             // Keep the original definition and its invocation settings on a transient
             // failure. Don't memoize that fallback as a successful model switch.
@@ -669,9 +669,8 @@ impl McpConnectionSet {
         for tool_info in listed_tools {
             let model_visible = crate::tool_is_model_visible(&tool_info);
             if !clients.contains_key(tool_info.server_key())
-                && self
-                    .desktop_thread_tool_timeout(tool_info.server_key(), &tool_info.tool.name)
-                    .is_none()
+                && !(self.has_desktop_thread_tools(tool_info.server_key())
+                    && crate::desktop_thread_tools::handles(&tool_info.tool.name))
             {
                 if model_visible {
                     tools.push(tool_info);
@@ -729,26 +728,29 @@ impl McpConnectionSet {
         config: Arc<crate::McpConfig>,
         plugins_available: bool,
     ) -> McpBinding {
-        let mut sources = HashMap::with_capacity(catalog.calls.len());
-        let mut ready_clients = HashMap::with_capacity(clients.len());
-        for (key, (client, snapshot)) in clients {
-            if catalog.calls.contains_key(&key)
-                && let Some(source) = self.call_source(&key, Some(snapshot))
-            {
-                sources.insert(key.clone(), source);
-            }
-            ready_clients.insert(key, client);
-        }
-        for (key, tools) in &catalog.calls {
-            if !sources.contains_key(key)
-                && tools
-                    .keys()
-                    .any(|name| self.desktop_thread_tool_timeout(key, name).is_some())
-                && let Some(source) = self.call_source(key, /*snapshot*/ None)
-            {
-                sources.insert(key.clone(), source);
-            }
-        }
+        let sources = catalog
+            .calls
+            .iter()
+            .filter_map(|(key, tools)| {
+                let view = self.servers.get(key)?;
+                let snapshot = match clients.get(key) {
+                    Some((_, snapshot)) => Some(Arc::clone(snapshot)),
+                    None if view.has_desktop_thread_tools()
+                        && tools
+                            .keys()
+                            .any(|name| crate::desktop_thread_tools::handles(name)) =>
+                    {
+                        None
+                    }
+                    None => return None,
+                };
+                Some((key.clone(), self.call_source(key, view, snapshot)))
+            })
+            .collect();
+        let ready_clients = clients
+            .into_iter()
+            .map(|(key, (client, _))| (key, client))
+            .collect();
         McpBinding::new(
             Arc::clone(self),
             Arc::new(McpBindingClients::new(
@@ -795,9 +797,10 @@ impl McpConnectionSet {
         if catalog.calls.iter().any(|(key, tools)| {
             config.permission_source_for_server(key).is_none()
                 || (!clients.contains_key(key)
-                    && tools
-                        .keys()
-                        .any(|name| self.desktop_thread_tool_timeout(key, name).is_none()))
+                    && (!self.has_desktop_thread_tools(key)
+                        || tools
+                            .keys()
+                            .any(|name| !crate::desktop_thread_tools::handles(name))))
         }) {
             return None;
         }
@@ -837,16 +840,16 @@ impl McpConnectionSet {
             return Err(unavailable());
         }
         // A Desktop-owned declaration may be served even while its peer starts.
-        let local = self
-            .desktop_thread_tool_timeout(advertised_tool.server_key(), &advertised_tool.tool.name)
-            .is_some();
-        let mut client = if local {
+        let local = view.has_desktop_thread_tools()
+            && crate::desktop_thread_tools::handles(&advertised_tool.tool.name);
+        let client = if local {
             let Some(client) = view.connection.client.ready_client() else {
-                return PreparedMcpCall::desktop_without_peer(
+                return PreparedMcpCall::new(
                     Arc::clone(self),
                     config,
                     advertised_tool.clone(),
-                    view.metadata.clone(),
+                    self.call_source(advertised_tool.server_key(), view, /*snapshot*/ None),
+                    /*client*/ None,
                 )
                 .ok_or_else(unavailable);
             };
@@ -857,7 +860,6 @@ impl McpConnectionSet {
                 .inspect_err(|_| tracing::error!(server = ?server_name, "MCP tool call failed during startup"))
                 .with_context(|| format!("Could not start MCP server `{server_name}`"))?
         };
-        client.tool_timeout = view.tool_timeout;
         let snapshot = client.tool_catalog.read(Arc::new).await;
         let mut candidates = snapshot
             .tools
@@ -870,7 +872,7 @@ impl McpConnectionSet {
             .cloned()
             .collect::<Vec<_>>();
         if local {
-            crate::desktop_thread_tools::overlay(&mut candidates);
+            crate::desktop_thread_tools::overlay(&mut candidates, Some(&advertised_tool.tool.name));
         }
         let mut tool_info = view
             .prepare_tools_for_model(
@@ -889,8 +891,15 @@ impl McpConnectionSet {
         tool_info
             .callable_name
             .clone_from(&advertised_tool.callable_name);
-        self.prepare_call(tool_info, Arc::new(client), config, snapshot)
-            .ok_or_else(unavailable)
+        let source = self.call_source(tool_info.server_key(), view, Some(snapshot));
+        PreparedMcpCall::new(
+            Arc::clone(self),
+            config,
+            tool_info,
+            source,
+            Some(Arc::new(client)),
+        )
+        .ok_or_else(unavailable)
     }
 
     #[instrument(level = "trace", skip_all)]
@@ -905,14 +914,13 @@ impl McpConnectionSet {
             .servers
             .get(&server)
             .context("Apps runtime is unavailable")?;
-        let mut client = view
+        let client = view
             .connection
             .client()
             .await
             .context("Could not start Apps server")?;
         view.refresh_notified_catalog(CODEX_APPS_MCP_SERVER_NAME, &client)
             .await;
-        client.tool_timeout = view.tool_timeout;
         let snapshot = client.tool_catalog.read(Arc::new).await;
         let mut matches = snapshot.tools.iter().filter(|info| info.tool.name == tool);
         let info = matches.next().context("App hook tool is unavailable")?;
@@ -928,18 +936,21 @@ impl McpConnectionSet {
         )
         .pop()
         .context("App hook tool is unavailable")?;
-        self.prepare_call(info, Arc::new(client), config, snapshot)
-            .context("App hook tool is unavailable")
+        let source = self.call_source(&server, view, Some(snapshot));
+        PreparedMcpCall::new(
+            Arc::clone(self),
+            config,
+            info,
+            source,
+            Some(Arc::new(client)),
+        )
+        .context("App hook tool is unavailable")
     }
 
-    pub(crate) fn desktop_thread_tool_timeout(
-        &self,
-        server: &McpServerKey,
-        tool: &str,
-    ) -> Option<Option<Duration>> {
-        let view = self.servers.get(server)?;
-        (view.has_desktop_thread_tools() && crate::desktop_thread_tools::handles(tool))
-            .then_some(view.tool_timeout)
+    pub(crate) fn has_desktop_thread_tools(&self, server: &McpServerKey) -> bool {
+        self.servers
+            .get(server)
+            .is_some_and(McpServerView::has_desktop_thread_tools)
     }
 
     pub(crate) async fn desktop_peer_unavailable(&self, server: &McpServerKey) -> bool {
@@ -959,38 +970,21 @@ impl McpConnectionSet {
     fn call_source(
         &self,
         server: &McpServerKey,
+        view: &McpServerView,
         snapshot: Option<Arc<ToolCatalogSnapshot>>,
-    ) -> Option<McpCallSource> {
-        Some(McpCallSource {
+    ) -> McpCallSource {
+        let has_peer = snapshot.is_some();
+        McpCallSource {
             snapshot,
-            metadata: self.servers.get(server)?.metadata.clone(),
-            plugin_id: self.plugin_id_for_server(server).map(str::to_owned),
-            selected_plugin_server: self.is_selected_plugin_server(server),
-        })
-    }
-
-    fn prepare_call(
-        self: &Arc<Self>,
-        tool_info: impl Into<PreparedToolInfo>,
-        client: Arc<ManagedClient>,
-        config: Arc<crate::McpConfig>,
-        tool_catalog_snapshot: Arc<ToolCatalogSnapshot>,
-    ) -> Option<PreparedMcpCall> {
-        let tool_info = tool_info.into();
-        let source = self.call_source(
-            tool_info.get().server_key(),
-            Some(Arc::clone(&tool_catalog_snapshot)),
-        )?;
-        PreparedMcpCall::new(
-            Arc::clone(self),
-            client,
-            config,
-            tool_catalog_snapshot,
-            tool_info,
-            source.metadata,
-            source.plugin_id,
-            source.selected_plugin_server,
-        )
+            tool_timeout: view.tool_timeout,
+            metadata: view.metadata.clone(),
+            plugin_id: if has_peer {
+                self.plugin_id_for_server(server).map(str::to_owned)
+            } else {
+                None
+            },
+            selected_plugin_server: has_peer && self.is_selected_plugin_server(server),
+        }
     }
 
     /// Refreshes one exact Apps catalog, preserving the raw inventory for app policy.

@@ -57,8 +57,10 @@ pub(crate) struct McpBindingCatalog {
     pub(crate) calls: HashMap<McpServerKey, HashMap<String, PreparedToolInfo>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct McpCallSource {
     pub(crate) snapshot: Option<Arc<ToolCatalogSnapshot>>,
+    pub(crate) tool_timeout: Option<Duration>,
     pub(crate) metadata: McpServerMetadata,
     pub(crate) plugin_id: Option<String>,
     pub(crate) selected_plugin_server: bool,
@@ -124,25 +126,13 @@ impl McpBinding {
         if !crate::tool_is_model_visible(info.get()) {
             return None;
         }
-        if let Some(snapshot) = &source.snapshot {
-            PreparedMcpCall::new(
-                Arc::clone(&self.connections),
-                self.clients.client(server)?,
-                Arc::clone(&self.config),
-                Arc::clone(snapshot),
-                info.clone(),
-                source.metadata.clone(),
-                source.plugin_id.clone(),
-                source.selected_plugin_server,
-            )
-        } else {
-            PreparedMcpCall::desktop_without_peer(
-                Arc::clone(&self.connections),
-                Arc::clone(&self.config),
-                info.clone(),
-                source.metadata.clone(),
-            )
-        }
+        PreparedMcpCall::new(
+            Arc::clone(&self.connections),
+            Arc::clone(&self.config),
+            info.clone(),
+            source.clone(),
+            self.clients.client(server),
+        )
     }
 
     pub fn has_servers(&self) -> bool {
@@ -238,7 +228,7 @@ pub enum McpDispatchPhase {
 pub type McpToolDispatchHook = dyn for<'a> Fn(
         codex_protocol::ThreadId,
         &'a str,
-        JsonValue,
+        &'a JsonValue,
         McpDispatchPhase,
         McpToolDispatchAdmission<'a>,
     ) -> futures::future::BoxFuture<'a, Result<Option<CallToolResult>>>
@@ -246,15 +236,20 @@ pub type McpToolDispatchHook = dyn for<'a> Fn(
     + Sync;
 
 /// Shared state for reporting a detached local create or fork to its caller.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct McpThreadCreationReceipt {
-    registered: Arc<OnceLock<codex_protocol::ThreadId>>,
+    thread_id: codex_protocol::ThreadId,
+    registered: Arc<AtomicBool>,
     persistence_started: Arc<AtomicBool>,
 }
 
 impl McpThreadCreationReceipt {
-    /// Receives the child ID when the host confirms registration.
-    pub fn registration(&self) -> Arc<OnceLock<codex_protocol::ThreadId>> {
+    pub fn thread_id(&self) -> codex_protocol::ThreadId {
+        self.thread_id
+    }
+
+    /// Set when the host confirms registration.
+    pub fn registration(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.registered)
     }
 
@@ -268,8 +263,7 @@ impl McpThreadCreationReceipt {
 pub struct McpToolDispatchAdmission<'a> {
     admit: &'a (dyn Fn() -> Result<()> + Send + Sync),
     delivery_started: &'a AtomicBool,
-    reserved_thread: &'a OnceLock<codex_protocol::ThreadId>,
-    creation: &'a McpThreadCreationReceipt,
+    creation: &'a OnceLock<McpThreadCreationReceipt>,
     budget: Option<(Instant, Duration)>,
 }
 
@@ -279,10 +273,15 @@ impl McpToolDispatchAdmission<'_> {
         &self,
         id: codex_protocol::ThreadId,
     ) -> Result<McpThreadCreationReceipt> {
-        self.reserved_thread
-            .set(id)
+        let receipt = McpThreadCreationReceipt {
+            thread_id: id,
+            registered: Arc::default(),
+            persistence_started: Arc::default(),
+        };
+        self.creation
+            .set(receipt.clone())
             .map_err(|_| anyhow::anyhow!("thread creation already reserved"))?;
-        Ok(self.creation.clone())
+        Ok(receipt)
     }
 
     pub fn begin_delivery(&self) -> Result<()> {
@@ -364,61 +363,34 @@ impl From<ToolInfo> for PreparedToolInfo {
 }
 
 impl PreparedMcpCall {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the exact call authority stays together"
-    )]
     pub(crate) fn new(
         connections: Arc<McpConnectionSet>,
-        client: Arc<ManagedClient>,
         config: Arc<McpConfig>,
-        catalog_snapshot: Arc<ToolCatalogSnapshot>,
         tool_info: impl Into<PreparedToolInfo>,
-        server_metadata: McpServerMetadata,
-        plugin_id: Option<String>,
-        selected_plugin_server: bool,
+        source: McpCallSource,
+        client: Option<Arc<ManagedClient>>,
     ) -> Option<Self> {
         let tool_info = tool_info.into();
         config.permission_source_for_server(tool_info.get().server_key())?;
+        let peer = match source.snapshot {
+            Some(snapshot) => Some((client?, snapshot)),
+            None => None,
+        };
         Some(Self {
             connections,
-            tool_timeout: client.tool_timeout,
-            peer: Some((client, catalog_snapshot)),
+            tool_timeout: source.tool_timeout,
+            peer,
             config,
             tool_info,
-            server_metadata,
-            plugin_id,
-            selected_plugin_server,
-        })
-    }
-
-    pub(crate) fn desktop_without_peer(
-        connections: Arc<McpConnectionSet>,
-        config: Arc<McpConfig>,
-        tool_info: impl Into<PreparedToolInfo>,
-        server_metadata: McpServerMetadata,
-    ) -> Option<Self> {
-        let tool_info = tool_info.into();
-        let key = tool_info.get().server_key();
-        config.permission_source_for_server(key)?;
-        let tool_timeout =
-            connections.desktop_thread_tool_timeout(key, &tool_info.get().tool.name)?;
-        Some(Self {
-            connections,
-            peer: None,
-            config,
-            tool_timeout,
-            tool_info,
-            server_metadata,
-            plugin_id: None,
-            selected_plugin_server: false,
+            server_metadata: source.metadata,
+            plugin_id: source.plugin_id,
+            selected_plugin_server: source.selected_plugin_server,
         })
     }
 
     pub fn is_desktop_thread_tool(&self) -> bool {
-        self.connections
-            .desktop_thread_tool_timeout(self.server_key(), &self.tool_info().tool.name)
-            .is_some()
+        self.connections.has_desktop_thread_tools(self.server_key())
+            && crate::desktop_thread_tools::handles(&self.tool_info().tool.name)
     }
 
     pub fn tool_info(&self) -> &ToolInfo {
@@ -658,13 +630,12 @@ impl PreparedMcpCall {
         // Local preparation and submission have wall-clock limits. Remote
         // calls keep RMCP's own deadline, which pauses during user elicitation.
         let dispatch_local = async |thread_id,
-                                    arguments,
+                                    arguments: &JsonValue,
                                     phase,
                                     hook: &Arc<McpToolDispatchHook>| {
             admit()?;
             let delivery_started = AtomicBool::new(false);
-            let reserved_thread = OnceLock::new();
-            let creation = McpThreadCreationReceipt::default();
+            let creation = OnceLock::new();
             let budget = effective_timeout.map(|timeout| (Instant::now() + timeout, timeout));
             let operation = hook(
                 thread_id,
@@ -674,7 +645,6 @@ impl PreparedMcpCall {
                 McpToolDispatchAdmission {
                     admit: &admit,
                     delivery_started: &delivery_started,
-                    reserved_thread: &reserved_thread,
                     creation: &creation,
                     budget,
                 },
@@ -708,22 +678,19 @@ impl PreparedMcpCall {
             } else {
                 "create"
             };
-            let (thread_id, reason) = if let Some(thread_id) = creation.registered.get() {
-                (
-                    thread_id,
-                    format!(
-                        "Thread {thread_id} already exists, but the operation did not finish: {error:#}. Do not {verb} again; use this threadId."
-                    ),
+            let Some(creation) = creation.get() else {
+                return Err(error);
+            };
+            let thread_id = creation.thread_id();
+            let reason = if creation.registered.load(Ordering::Acquire) {
+                format!(
+                    "Thread {thread_id} already exists, but the operation did not finish: {error:#}. Do not {verb} again; use this threadId."
                 )
-            } else if let Some(thread_id) = reserved_thread.get()
-                && (creation.persistence_started.load(Ordering::Acquire)
-                    || codex_rmcp_client::request_error_code(&error) == Some("request_timeout"))
+            } else if creation.persistence_started.load(Ordering::Acquire)
+                || codex_rmcp_client::request_error_code(&error) == Some("request_timeout")
             {
-                (
-                    thread_id,
-                    format!(
-                        "Thread {thread_id} may have been created: {error:#}. Check this threadId before retrying."
-                    ),
+                format!(
+                    "Thread {thread_id} may have been created: {error:#}. Check this threadId before retrying."
                 )
             } else {
                 return Err(error);
@@ -737,12 +704,11 @@ impl PreparedMcpCall {
             }))
         };
         let operation = async |client: Option<&ManagedClient>| {
-            let (arguments, meta) = prepare().await?;
-            let dispatch_arguments = dispatch.as_ref().and(arguments.as_ref()).cloned();
-            if let (Some((thread_id, dispatch)), Some(arguments)) = (&dispatch, &dispatch_arguments)
+            let (mut arguments, meta) = prepare().await?;
+            if let (Some((thread_id, dispatch)), Some(arguments)) = (&dispatch, arguments.as_ref())
                 && let Some(result) = dispatch_local(
                     *thread_id,
-                    arguments.clone(),
+                    arguments,
                     McpDispatchPhase::BeforeRemote,
                     dispatch,
                 )
@@ -759,7 +725,7 @@ impl PreparedMcpCall {
                     anyhow::bail!("Desktop connection is not ready; no request was sent");
                 }
                 if let (Some((thread_id, dispatch)), Some(arguments)) =
-                    (&dispatch, dispatch_arguments)
+                    (&dispatch, arguments.as_ref())
                     && let Some(result) = dispatch_local(
                         *thread_id,
                         arguments,
@@ -832,17 +798,22 @@ impl PreparedMcpCall {
                 timeout,
                 on_progress,
             };
+            let remote_arguments = if observes_delivery {
+                arguments.clone()
+            } else {
+                arguments.take()
+            };
             let result = client
                 .call_tool(
                     tool_name.clone(),
-                    arguments,
+                    remote_arguments,
                     policy_meta,
                     options,
                     &admit_remote,
                 )
                 .await;
             if let (Err(error), Some((thread_id, dispatch)), Some(arguments)) =
-                (&result, &dispatch, dispatch_arguments)
+                (&result, &dispatch, arguments.as_ref())
                 && codex_rmcp_client::is_tool_request_not_sent(error)
                 && let Some(result) = dispatch_local(
                     *thread_id,

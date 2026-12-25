@@ -1773,11 +1773,18 @@ pub(crate) async fn make_rmcp_client(
                     )
                     .into());
                 }
-                let initial_link = crate::DesktopMcpRegistry::default().link(server.config());
-                let link = if url == crate::OFFLINE_DESKTOP_URL || initial_link.is_some() {
-                    runtime_context.desktop_link.clone().or(initial_link)
-                } else {
-                    None
+                let link = match &runtime_context.desktop_link {
+                    Some(link)
+                        if url == crate::OFFLINE_DESKTOP_URL
+                            || crate::desktop_link::DesktopEndpoint::from_config(
+                                server.config(),
+                            )
+                            .is_some() =>
+                    {
+                        Some(link.clone())
+                    }
+                    Some(_) => None,
+                    None => crate::DesktopMcpRegistry::default().link(server.config()),
                 }
                 .ok_or_else(|| {
                     anyhow!("Desktop MCP requires a local, authenticated codex_app server")

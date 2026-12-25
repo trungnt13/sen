@@ -399,7 +399,7 @@ impl McpServerView {
             Err(error) => return Err(error),
         };
         if self.has_desktop_thread_tools() {
-            crate::desktop_thread_tools::overlay(&mut tools);
+            crate::desktop_thread_tools::overlay(&mut tools, /*tool_name*/ None);
         }
         Ok((
             self.prepare_tools_for_model(tools, tool_plugin_context, exposure),

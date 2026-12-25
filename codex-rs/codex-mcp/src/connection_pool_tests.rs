@@ -528,21 +528,24 @@ async fn shared_startup_survives_first_chat_cancellation_and_rejects_released_bi
         Arc::new(crate::connection_manager::McpConnectionSet::empty(
             /*prefix_mcp_tool_names*/ true,
         )),
-        Arc::new(client.clone()),
         Arc::new(config),
-        client.tool_catalog.read(Arc::new).await,
         create_test_tool("test_server", "test"),
-        crate::server::McpServerMetadata {
-            environment_id: "local".to_string(),
-            server_key: McpServerKey::unscoped("test_server"),
-            pollutes_memory: false,
-            origin: None,
-            supports_parallel_tool_calls: true,
-            default_tools_approval_mode: None,
-            tool_approval_modes: Default::default(),
+        crate::binding::McpCallSource {
+            snapshot: Some(client.tool_catalog.read(Arc::new).await),
+            tool_timeout: client.tool_timeout,
+            metadata: crate::server::McpServerMetadata {
+                environment_id: "local".to_string(),
+                server_key: McpServerKey::unscoped("test_server"),
+                pollutes_memory: false,
+                origin: None,
+                supports_parallel_tool_calls: true,
+                default_tools_approval_mode: None,
+                tool_approval_modes: Default::default(),
+            },
+            plugin_id: None,
+            selected_plugin_server: false,
         },
-        /*plugin_id*/ None,
-        /*selected_plugin_server*/ false,
+        Some(Arc::new(client.clone())),
     )
     .unwrap();
     let bindings = McpBindingClients::new(

@@ -143,7 +143,6 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -227,16 +226,16 @@ pub enum ThreadRegistration {
 /// A manager-started runtime's receipt stays committed across unload. A runtime
 /// started without a manager has no receipt in its thread extension store.
 #[derive(Clone, Default)]
-pub struct ThreadRegistrationReceipt(Arc<OnceLock<ThreadId>>);
+pub struct ThreadRegistrationReceipt(Arc<AtomicBool>);
 
 impl ThreadRegistrationReceipt {
     /// Share the registration result with the host even if it stops awaiting startup.
-    pub fn new(thread_id: Arc<OnceLock<ThreadId>>) -> Self {
-        Self(thread_id)
+    pub fn new(registered: Arc<AtomicBool>) -> Self {
+        Self(registered)
     }
 
     pub fn was_registered(&self) -> bool {
-        self.0.get().is_some()
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -3850,7 +3849,7 @@ impl ThreadManagerState {
                 ));
                 // All registration checks passed; publish the receipt with this insertion.
                 entry.insert(Arc::clone(&thread));
-                let _ = registered.0.set(thread_id);
+                registered.0.store(true, Ordering::Release);
                 let tier_acceptance = pending_service_tier.and_then(|(mut state, update)| {
                     state.service_tier_acceptance =
                         crate::agent::host::propagate_config_update(&session, update);

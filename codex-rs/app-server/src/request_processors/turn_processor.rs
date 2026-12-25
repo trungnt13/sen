@@ -1985,7 +1985,7 @@ impl TurnRequestProcessor {
         super::thread_lifecycle::ensure_conversation_listener(
             self.listener_task_context(),
             conversation_id,
-            connection_id,
+            &[connection_id],
             raw_events_enabled,
         )
         .await
