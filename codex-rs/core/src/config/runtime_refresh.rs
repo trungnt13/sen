@@ -78,9 +78,7 @@ impl Config {
                 layers = layers.with_session_apps(apps)?;
             }
         }
-        let cfg: McpRefreshToml = layers
-            .effective_config()
-            .try_into()
+        let cfg: McpRefreshToml = codex_config::decode_toml(layers.effective_config())
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
         let mut configured_features = Features::from_sources(
             FeatureConfigSource {
@@ -225,7 +223,7 @@ impl Config {
             config.system1.models = cfg
                 .system1
                 .and_then(|system1| system1.get("models").cloned())
-                .map(toml::Value::try_into)
+                .map(codex_config::decode_toml)
                 .transpose()
                 .map_err(std::io::Error::other)?
                 .unwrap_or_default();

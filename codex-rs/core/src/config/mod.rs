@@ -2800,10 +2800,9 @@ pub async fn load_global_mcp_servers(
 
     ensure_no_inline_bearer_tokens(servers_value)?;
 
-    let mut servers: BTreeMap<String, McpServerConfig> = servers_value
-        .clone()
-        .try_into()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut servers: BTreeMap<String, McpServerConfig> =
+        codex_config::decode_toml(servers_value.clone())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     for (name, server) in &mut servers {
         codex_config::resolve_http_headers_helper_env(&config_layer_stack, name, server);
     }
@@ -2944,7 +2943,7 @@ pub(crate) fn resolve_tool_suggest_config_from_layer_stack(
         .effective_config()
         .get("tool_suggest")
         .cloned()
-        .and_then(|value| value.try_into::<ToolSuggestConfig>().ok());
+        .and_then(|value| codex_config::decode_toml::<ToolSuggestConfig>(value).ok());
     resolve_tool_suggest_config_from_config(tool_suggest.as_ref(), config_layer_stack)
 }
 
@@ -2991,7 +2990,7 @@ fn resolve_tool_suggest_config_from_config(
                 .config
                 .get("tool_suggest")
                 .cloned()
-                .and_then(|value| value.try_into::<ToolSuggestConfig>().ok())
+                .and_then(|value| codex_config::decode_toml::<ToolSuggestConfig>(value).ok())
             else {
                 continue;
             };

@@ -12,7 +12,7 @@ use crate::browser_use::BrowserUseConfigToml;
 use crate::computer_use::ComputerUseConfigToml;
 use crate::permissions_toml::PermissionsToml;
 use crate::profile_toml::ConfigProfile;
-use crate::strict_config::deserialize_toml_value;
+use crate::toml_decode::decode_toml;
 use crate::types::AnalyticsConfigToml;
 use crate::types::ApprovalsReviewer;
 use crate::types::AppsConfigToml;
@@ -1119,8 +1119,7 @@ impl TryFrom<toml::Value> for ConfigToml {
     type Error = toml::de::Error;
 
     fn try_from(value: toml::Value) -> Result<Self, Self::Error> {
-        deserialize_toml_value(value, /*ignored_paths*/ None)
-            .map_err(serde_path_to_error::Error::into_inner)
+        decode_toml(value)
     }
 }
 

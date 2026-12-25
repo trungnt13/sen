@@ -1,4 +1,5 @@
 use crate::ApplicationRequirementsToml;
+use crate::toml_decode::decode_toml;
 use codex_features::FeatureToml;
 use codex_features::RuntimeAgentInstancesConfigToml;
 use codex_features::RuntimeAuthMode;
@@ -854,8 +855,7 @@ where
     {
         return Err(D::Error::custom(rename_error));
     }
-    toml::Value::Table(table)
-        .try_into()
+    decode_toml(toml::Value::Table(table))
         .map(Some)
         .map_err(D::Error::custom)
 }

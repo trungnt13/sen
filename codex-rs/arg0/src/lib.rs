@@ -59,6 +59,35 @@ pub unsafe fn discard_pane_credentials() {
     }
 }
 
+/// Lets jemalloc return freed memory while the process is idle.
+///
+/// Jemalloc otherwise does this only during later allocations, so an idle session would hold on
+/// to the memory of its last burst. Call this after helper dispatch: starting the thread through
+/// the allocator's configuration would break the single-threaded startup that helpers need.
+pub fn start_memory_purge_thread() {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "musl",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let mut enabled = true;
+        // SAFETY: this control reads one C bool.
+        let error = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"background_thread".as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                (&raw mut enabled).cast(),
+                size_of::<bool>(),
+            )
+        };
+        if error != 0 {
+            eprintln!("WARNING: could not start the memory purge thread: error {error}");
+        }
+    }
+}
+
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 const LOCK_FILENAME: &str = ".lock";

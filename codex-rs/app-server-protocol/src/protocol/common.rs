@@ -16,6 +16,8 @@ use crate::protocol::v2;
 use codex_experimental_api_macros::ExperimentalApi;
 use serde::Deserialize;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::any::Any;
 use strum_macros::Display;
 
 /// The message board's `clientInfo.name` during app-server initialization.
@@ -215,6 +217,30 @@ macro_rules! serialization_scope_expr {
 #[cfg(test)]
 #[path = "voice_backend_contract_tests.rs"]
 mod voice_backend_contract_tests;
+/// Decodes the params of a known method.
+///
+/// Serde's tagged enums would buffer each message in a second generic tree and compile every
+/// params type for it.
+fn decode_params<T: DeserializeOwned + 'static>(
+    params: Option<serde_json::Value>,
+) -> Result<T, serde_json::Error> {
+    // Methods without params also accept an empty object.
+    if let Some(serde_json::Value::Object(object)) = &params
+        && object.is_empty()
+        && let Ok(unit) = (Box::new(Some(())) as Box<dyn Any>).downcast::<T>()
+    {
+        return Ok(*unit);
+    }
+    let missing = params.is_none();
+    serde_json::from_value(params.unwrap_or_default()).map_err(|error| {
+        if missing {
+            serde::de::Error::missing_field("params")
+        } else {
+            error
+        }
+    })
+}
+
 /// Generates an `enum ClientRequest` where each variant is a request that the
 /// client can send to the server. Each variant has associated `params` and
 /// `response` types. Also generates a `export_client_responses()` function to
@@ -292,13 +318,12 @@ macro_rules! client_request_definitions {
                     params,
                     trace: _,
                 } = request;
-                let mut request = serde_json::Map::new();
-                request.insert("id".to_string(), serde_json::to_value(request_id)?);
-                request.insert("method".to_string(), serde_json::Value::String(method));
-                if let Some(params) = params {
-                    request.insert("params".to_string(), params);
+                match method.as_str() {
+                    $($wire => {
+                        decode_params(params).map(|params| Self::$variant { request_id, params })
+                    })*
+                    _ => Err(serde::de::Error::unknown_variant(&method, &[$($wire),*])),
                 }
-                serde_json::from_value(serde_json::Value::Object(request))
             }
         }
 
@@ -1926,7 +1951,7 @@ macro_rules! server_notification_definitions {
     (
         $(
             $(#[$variant_meta:meta])*
-            $variant:ident $(=> $wire:literal)? ( $payload:ty )
+            $variant:ident => $wire:literal ( $payload:ty )
         ),* $(,)?
     ) => {
         /// Notification sent from the server to the client.
@@ -1946,7 +1971,9 @@ macro_rules! server_notification_definitions {
         pub enum ServerNotification {
             $(
                 $(#[$variant_meta])*
-                $(#[serde(rename = $wire)] #[ts(rename = $wire)] #[strum(serialize = $wire)])?
+                #[serde(rename = $wire)]
+                #[ts(rename = $wire)]
+                #[strum(serialize = $wire)]
                 $variant($payload),
             )*
         }
@@ -1963,7 +1990,11 @@ macro_rules! server_notification_definitions {
             type Error = serde_json::Error;
 
             fn try_from(value: JSONRPCNotification) -> Result<Self, serde_json::Error> {
-                serde_json::from_value(serde_json::to_value(value)?)
+                let JSONRPCNotification { method, params } = value;
+                match method.as_str() {
+                    $($wire => decode_params(params).map(Self::$variant),)*
+                    _ => Err(serde::de::Error::unknown_variant(&method, &[$($wire),*])),
+                }
             }
         }
 
@@ -2293,10 +2324,7 @@ server_notification_definitions! {
     WindowsWorldWritableWarning => "windows/worldWritableWarning" (v2::WindowsWorldWritableWarningNotification),
     WindowsSandboxSetupCompleted => "windowsSandbox/setupCompleted" (v2::WindowsSandboxSetupCompletedNotification),
 
-    #[serde(rename = "account/login/completed")]
-    #[ts(rename = "account/login/completed")]
-    #[strum(serialize = "account/login/completed")]
-    AccountLoginCompleted(v2::AccountLoginCompletedNotification),
+    AccountLoginCompleted => "account/login/completed" (v2::AccountLoginCompletedNotification),
 
 }
 
@@ -2304,7 +2332,7 @@ server_notification_definitions! {
 ///
 /// `emitted_at_ms` records when app-server emitted the notification, before it
 /// is fanned out to individual connections.
-#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[derive(Serialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerNotificationEnvelope {
     #[serde(flatten)]
@@ -2317,6 +2345,30 @@ pub struct ServerNotificationEnvelope {
     #[ts(optional)]
     #[ts(type = "number")]
     pub emitted_at_ms: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for ServerNotificationEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Envelope {
+            method: String,
+            params: Option<serde_json::Value>,
+            emitted_at_ms: Option<i64>,
+        }
+
+        let Envelope {
+            method,
+            params,
+            emitted_at_ms,
+        } = Envelope::deserialize(deserializer)?;
+        Ok(Self {
+            notification: JSONRPCNotification { method, params }
+                .try_into()
+                .map_err(serde::de::Error::custom)?,
+            emitted_at_ms,
+        })
+    }
 }
 
 client_notification_definitions! {

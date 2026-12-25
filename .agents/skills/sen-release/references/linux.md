@@ -131,28 +131,37 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
-executable before packaging. All release targets use Cargo's size optimization
-level `s` for the four SEN executables. Bubblewrap keeps its default optimization.
-Only the v3 Code Mode host uses a pinned native function order.
-[The linker wrapper](../../../../scripts/pgo/link-code-mode-v3.py) maps
-[the order](../../../../scripts/pgo/code-mode-v3.order.gz) to defined Rust
-names in the single Fat LTO object. It prefers exact names, then accepts
-only unique matches from binutils `c++filt -i -s rust`. It passes the resulting
-list to LLD through the configured musl compiler.
-Check the selected count, unmatched symbols and applied order checksum after
-V8, compiler or feature changes. A new order invalidates the v3 build cache.
+executable before packaging. It builds each SEN executable separately, so that
+one does not pull dependency features into another. The CLI and `codex-exec-server`
+use Cargo's level `z`, with faster levels for the crates listed in
+[the build script](../../../../scripts/build-release-v3.sh); `codex-app-server`
+and the Code Mode host use `s`. Bubblewrap keeps its default optimization. The
+build also compiles the pinned ripgrep, for x86-64-v3 and without unwind tables.
 
-The 8,550-name profile used Rust 1.99.1, V8 152.2.0, LLD 14 and the example
-training workload. Its uncompressed SHA-256 is
-`51dddbf0bf2dc5a75f4be3729d8637f98a982682870cb93a945c4bc6ac75476a`.
-To refresh, capture only the stock host link (omit the v3 linker override).
-Use [the layout trainer](../../../../scripts/pgo/code_mode_layout.py)
-with the smoke workload in its example. It verifies the original link before
-profiling under QEMU. Keep the resulting order, not the trace, as the build
-input: scheduling and JIT compilation can vary. Run
-`gzip -9n < out/order > scripts/pgo/code-mode-v3.order.gz`. Compare the
-linked host natively with the stock host before adopting a new order.
-Do not train or run QEMU during packaging.
+[The linker wrapper](../../../../scripts/pgo/link-v3.py) removes unwind tables
+from every executable. Panics still print their file and line, but crash
+backtraces are gone. For the CLI, the executor and the Code Mode host it also
+applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
+
+- LLD places the listed functions first, which keeps rarely used code out of memory.
+- LLVM shares repeated instruction sequences in all other functions. The list
+  protects frequent code, which this would slow down.
+
+Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
+
+[The compiler wrapper](../../../../scripts/v3-rustc.sh) gives every crate a fixed ID in
+symbol names, so the lists survive a version bump and changed build settings. Dependency
+updates still change names; the linker wrapper then matches them by crate and path. The
+build log reports `<binary> layout: matched n/m Rust names`. Functions that no longer
+match lose their place and protection, and each one can keep 64 KB of rarely used code
+in memory: the CLI used 4 to 6 MB more with 2% unplaced, and 12 MB more with 10%.
+Refresh the lists when fewer than 99% of the Rust names match, and after V8 or compiler
+updates or large code changes. New lists invalidate the v3 build cache.
+
+To refresh them, build once with `SEN_V3_STRIP=none`, then follow
+[the footprint evaluation](../../../../evals/footprint/README.md). It runs its
+scenarios under QEMU and writes the three lists. Compare the new package with
+the previous release before adopting them. Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source

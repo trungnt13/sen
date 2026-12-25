@@ -3,6 +3,7 @@
 //! Only host, user, or managed configuration selects the IdP. Plugin declarations
 //! and project settings may not redirect the enterprise credential source.
 
+use crate::toml_decode::decode_toml;
 use std::io;
 
 use base64::Engine;
@@ -212,7 +213,7 @@ impl McpEnterpriseManagedAuthConfig {
             });
         selected
             .map(|(_, section)| {
-                section.clone().try_into().map_err(|error| {
+                decode_toml(section.clone()).map_err(|error| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
@@ -374,7 +375,7 @@ fn validate_ema_auth_sources(
             config
                 .get("mcp_servers")
                 .and_then(|servers| servers.get(name))
-                .and_then(|server| server.clone().try_into::<McpServerConfig>().ok())
+                .and_then(|server| decode_toml::<McpServerConfig>(server.clone()).ok())
                 .is_some_and(|server| matches_effective_authorization(&server))
         }) {
             return Err(io::Error::new(

@@ -97,7 +97,7 @@ impl LocalSettings {
         let layers = &bootstrap.config_layer_stack;
         let mut tui = match &config.tui {
             Some(tui) => tui.clone(),
-            None => toml::Value::Table(Default::default()).try_into()?,
+            None => codex_config::decode_toml(toml::Value::Table(Default::default()))?,
         };
         tui.disable_paste_burst = Some(
             tui.disable_paste_burst
@@ -168,7 +168,7 @@ impl LocalSettings {
                 config
                     .get("tui")
                     .and_then(|tui| tui.get("default_hosts"))
-                    .and_then(|value| value.clone().try_into().ok())
+                    .and_then(|value| codex_config::decode_toml(value.clone()).ok())
             })
             .unwrap_or_default();
         self.tui.default_cloud_environments = layers
@@ -177,7 +177,7 @@ impl LocalSettings {
                 config
                     .get("tui")
                     .and_then(|tui| tui.get("default_cloud_environments"))
-                    .and_then(|value| value.clone().try_into().ok())
+                    .and_then(|value| codex_config::decode_toml(value.clone()).ok())
             })
             .unwrap_or_default();
         if screen_reader_default == crate::motion::MotionMode::Reduced {

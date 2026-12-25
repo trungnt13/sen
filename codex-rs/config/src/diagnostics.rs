@@ -8,10 +8,10 @@ use crate::ConfigLayerStack;
 use crate::config_toml::ConfigToml;
 use crate::format_config_layer_source;
 use crate::shell_environment_policy::ShellEnvironmentPolicyFilterConfigToml;
-use crate::strict_config::deserialize_toml_value;
+use crate::toml_decode::DecodeError;
+use crate::toml_decode::Segment;
+use crate::toml_decode::decode_toml_with_ignored;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
-use serde_path_to_error::Path as SerdePath;
-use serde_path_to_error::Segment as SerdeSegment;
 use std::fmt;
 use std::fmt::Write;
 use std::io;
@@ -163,12 +163,9 @@ fn config_error_from_typed_toml_for_source(
         Some(std::borrow::Cow::Borrowed(_)) | None => raw,
     };
     let err = match schema {
-        DiagnosticSchema::Config => {
-            deserialize_toml_value::<ConfigToml>(value, /*ignored_paths*/ None).err()?
-        }
+        DiagnosticSchema::Config => decode_toml_with_ignored::<ConfigToml>(value).err()?,
         DiagnosticSchema::ShellEnvironmentFilters => {
-            serde_path_to_error::deserialize::<_, ShellEnvironmentPolicyFilterConfigToml>(value)
-                .err()?
+            decode_toml_with_ignored::<ShellEnvironmentPolicyFilterConfigToml>(value).err()?
         }
     };
     Some(config_error_from_path(source, contents, err))
@@ -177,19 +174,12 @@ fn config_error_from_typed_toml_for_source(
 pub(crate) fn config_error_from_path(
     source: ConfigDiagnosticSource<'_>,
     contents: &str,
-    err: serde_path_to_error::Error<toml::de::Error>,
+    err: DecodeError,
 ) -> ConfigError {
-    let range = span_for_config_path(contents, err.path())
-        .or_else(|| err.inner().span())
+    let range = span_for_config_path(contents, &err.path)
         .map(|span| text_range_from_span(contents, span))
         .unwrap_or_else(default_range);
-    // The value decoder calls every non-string, non-table enum input a "unit
-    // variant". Keep the text decoder's actionable description of valid TOML.
-    let message = match err.inner().message() {
-        "invalid type: unit variant, expected string only" => "wanted string or table",
-        message => message,
-    };
-    ConfigError::new(source.to_path_buf(), range, message)
+    ConfigError::new(source.to_path_buf(), range, err.message)
 }
 
 pub async fn first_layer_config_error(layers: &ConfigLayerStack) -> Option<ConfigError> {
@@ -387,7 +377,7 @@ enum TomlNode<'a> {
     Value(&'a Value),
 }
 
-fn span_for_path(contents: &str, path: &SerdePath) -> Option<std::ops::Range<usize>> {
+fn span_for_path(contents: &str, path: &[Segment]) -> Option<std::ops::Range<usize>> {
     let doc = contents.parse::<Document<String>>().ok()?;
     let node = node_for_path(doc.as_item(), path)?;
     match node {
@@ -397,7 +387,7 @@ fn span_for_path(contents: &str, path: &SerdePath) -> Option<std::ops::Range<usi
     }
 }
 
-fn span_for_config_path(contents: &str, path: &SerdePath) -> Option<std::ops::Range<usize>> {
+fn span_for_config_path(contents: &str, path: &[Segment]) -> Option<std::ops::Range<usize>> {
     if is_features_table_path(path)
         && let Some(span) = span_for_features_value(contents)
     {
@@ -448,10 +438,8 @@ pub(crate) fn span_for_toml_key_path(
     }
 }
 
-fn is_features_table_path(path: &SerdePath) -> bool {
-    let mut segments = path.iter();
-    matches!(segments.next(), Some(SerdeSegment::Map { key }) if key == "features")
-        && segments.next().is_none()
+fn is_features_table_path(path: &[Segment]) -> bool {
+    matches!(path, [Segment::Key(key)] if key == "features")
 }
 
 fn span_for_features_value(contents: &str) -> Option<std::ops::Range<usize>> {
@@ -471,27 +459,26 @@ fn span_for_features_value(contents: &str) -> Option<std::ops::Range<usize>> {
     None
 }
 
-fn node_for_path<'a>(item: &'a Item, path: &SerdePath) -> Option<TomlNode<'a>> {
+fn node_for_path<'a>(item: &'a Item, path: &[Segment]) -> Option<TomlNode<'a>> {
     let mut segments = path.iter().peekable();
     let mut node = TomlNode::Item(item);
     while let Some(segment) = segments.next() {
         match segment {
-            SerdeSegment::Map { key } => {
+            Segment::Key(key) => {
                 if let Some(next) = map_child(&node, key) {
                     node = next;
                 } else if segments.peek().is_none() {
                     return None;
                 }
             }
-            SerdeSegment::Enum { variant } => {
+            Segment::Variant(variant) => {
                 // A table has a variant key, but a bare variant such as
                 // approval_policy = "granular" is already at the offending value.
                 if let Some(next) = map_child(&node, variant) {
                     node = next;
                 }
             }
-            SerdeSegment::Seq { index } => node = seq_child(&node, *index)?,
-            SerdeSegment::Unknown => return None,
+            Segment::Index(index) => node = seq_child(&node, *index)?,
         }
     }
     Some(node)

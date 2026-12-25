@@ -158,7 +158,7 @@ impl ForkPermissions {
         };
         let approvals_reviewer = overrides.approvals_reviewer.or(flag("approvals_reviewer")
             .cloned()
-            .map(toml::Value::try_into)
+            .map(codex_config::decode_toml)
             .transpose()?);
         if profile_changed
             || (approval_policy.is_none() && supplied("approval_policy"))

@@ -33,7 +33,7 @@ tokio-stream = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true, features = ["router", "transport", "zstd"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

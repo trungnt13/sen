@@ -52,8 +52,10 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 // Override jemalloc's weak const char * symbol with a thin pointer, not a byte array.
+// `start_memory_purge_thread` later adds the thread that returns freed pages.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096\0"[0];
+static MALLOC_CONF: &u8 =
+    &b"narenas:2,dirty_decay_ms:250,muzzy_decay_ms:0,tcache_max:4096,max_background_threads:1\0"[0];
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod app_cmd;
@@ -1016,6 +1018,7 @@ fn main() -> anyhow::Result<()> {
             return codex_cli::shared_sandbox_launcher::run(arg0_paths.codex_linux_sandbox_exe)
                 .await;
         }
+        codex_arg0::start_memory_purge_thread();
         // Finish polling the large subcommand dispatcher before polling interactive TUI events.
         if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
             tui.await?;

@@ -1,5 +1,6 @@
 //! Skill-related configuration types shared across crates.
 
+use crate::toml_decode::decode_toml;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
@@ -81,7 +82,7 @@ impl TryFrom<toml::Value> for SkillsConfig {
     type Error = toml::de::Error;
 
     fn try_from(value: toml::Value) -> Result<Self, Self::Error> {
-        SkillsConfig::deserialize(value)
+        decode_toml(value)
     }
 }
 
@@ -205,7 +206,7 @@ pub fn bundled_skills_enabled_from_stack(config_layer_stack: &ConfigLayerStack) 
         return true;
     };
 
-    let skills: SkillsConfig = match skills_value.clone().try_into() {
+    let skills: SkillsConfig = match decode_toml(skills_value.clone()) {
         Ok(skills) => skills,
         Err(err) => {
             warn!("invalid skills config: {err}");
@@ -230,7 +231,7 @@ pub fn skill_config_rules_from_stack(config_layer_stack: &ConfigLayerStack) -> S
         let Some(skills_value) = layer.config.get("skills") else {
             continue;
         };
-        let skills: SkillsConfig = match skills_value.clone().try_into() {
+        let skills: SkillsConfig = match decode_toml(skills_value.clone()) {
             Ok(skills) => skills,
             Err(err) => {
                 warn!("invalid skills config: {err}");

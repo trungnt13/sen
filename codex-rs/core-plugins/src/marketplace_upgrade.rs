@@ -220,9 +220,7 @@ fn parse_configured_git_marketplace(
     if marketplace.get("source_type").and_then(toml::Value::as_str) != Some("git") {
         return Ok(None);
     }
-    let marketplace = marketplace
-        .clone()
-        .try_into::<MarketplaceConfig>()
+    let marketplace = codex_config::decode_toml::<MarketplaceConfig>(marketplace.clone())
         .map_err(|err| format!("invalid configured Git marketplace: {err}"))?;
     let MarketplaceConfig {
         source_type,

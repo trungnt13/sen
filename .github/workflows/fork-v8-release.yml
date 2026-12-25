@@ -59,7 +59,7 @@ jobs:
           version="$(python3 .github/scripts/rusty_v8_bazel.py resolved-v8-crate-version)"
           if [[ "$REF" == refs/tags/* ]]; then
             case "$REF_NAME" in
-              *-musl.1) TARGET=x86_64-unknown-linux-musl ;;
+              *-musl.2) TARGET=x86_64-unknown-linux-musl ;;
               *-glibc2.35.2) TARGET=aarch64-apple-darwin ;;
               *) echo 'Unsupported V8 dependency tag' >&2; exit 1 ;;
             esac

@@ -2,6 +2,8 @@ load("//:defs.bzl", "codex_rust_crate")
 
 codex_rust_crate(
     name = "code-mode-runtime",
+    build_script_data = ["src/icu_fallback.c"],
+    build_script_srcs = ["src/icu_chunk.rs"],
     compile_data = [
         "src/runtime/content.js",
         "src/runtime/settled.js",

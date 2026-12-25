@@ -32,8 +32,11 @@ pub fn run_standalone() -> anyhow::Result<()> {
         }
         let args: Vec<_> = std::env::args_os().collect();
         let mut cli = ExecServerCli::parse_from(&args);
-        cli.config_overrides = collect_config_overrides(ExecServerCli::command(), args)
-            .unwrap_or_else(|error| error.exit());
+        // Only a subcommand can make Clap discard overrides from an outer scope.
+        if cli.command.command.is_some() {
+            cli.config_overrides = collect_config_overrides(ExecServerCli::command(), args)
+                .unwrap_or_else(|error| error.exit());
+        }
         cli.config_overrides
             .legacy_keys()
             .map_err(anyhow::Error::msg)?;
