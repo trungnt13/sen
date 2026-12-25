@@ -299,21 +299,19 @@ impl CatalogRequestProcessor {
             .await
             .map_err(|err| config_load_error(&err))?;
         if append_defaults {
-            match self
+            let defaults = self
                 .model_catalog
-                .list_models(RefreshStrategy::OnlineIfUncached)
-                .await
-            {
-                Ok(defaults) => {
-                    for mut preset in defaults {
-                        if presets.iter().all(|entry| entry.model != preset.model) {
-                            preset.is_default = false;
-                            presets.push(preset);
-                        }
-                    }
-                }
+                .list_models(RefreshStrategy::OnlineIfUncached);
+            let defaults = defaults.await.unwrap_or_else(|error| {
                 // The provider's own models remain usable.
-                Err(error) => tracing::warn!(%error, "failed to load the default model catalog"),
+                tracing::warn!(%error, "failed to load the default model catalog");
+                Vec::new()
+            });
+            for mut preset in defaults {
+                if presets.iter().all(|entry| entry.model != preset.model) {
+                    preset.is_default = false;
+                    presets.push(preset);
+                }
             }
         }
         let models = supported_models(presets, include_hidden.unwrap_or(false));

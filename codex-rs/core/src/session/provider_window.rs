@@ -43,13 +43,8 @@ impl Session {
         let change_provider = provider != source.model_provider_id;
         let change_runtime = NativeRuntime::model_change_requires_new_thread(current, model);
         // A temporary Antigravity process has no saved conversation to reopen with another model.
-        let restart_agy = source.ephemeral
-            && [current, model].iter().all(|model| {
-                matches!(
-                    NativeRuntime::for_model(model),
-                    Some((NativeRuntime::Agy, _))
-                )
-            });
+        let restart_agy =
+            source.ephemeral && current.starts_with("agy/") && model.starts_with("agy/");
         if !change_provider && !change_runtime && !restart_agy {
             return Ok(None);
         }
@@ -210,7 +205,6 @@ impl Session {
         let items = if side {
             crate::handoff::project_side_switch(
                 self.clone_history().await.annotated_items(),
-                configuration.history_mode,
                 config.handoff.max_history_bytes.get(),
                 native.is_some(),
                 turn.model_info()

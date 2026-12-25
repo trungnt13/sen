@@ -99,9 +99,8 @@ impl ChatWidget {
             // A temporary Antigravity process cannot reopen with another model.
             || (self.active_side_conversation
                 && self.current_rollout_path.is_none()
-                && [current_model, model].iter().all(|id| {
-                    matches!(NativeRuntime::for_model(id), Some((NativeRuntime::Agy, _)))
-                }))
+                && current_model.starts_with("agy/")
+                && model.starts_with("agy/"))
     }
 
     fn has_bound_picker_catalog(&self, provider: &str) -> bool {

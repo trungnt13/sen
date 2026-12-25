@@ -1544,7 +1544,7 @@ impl Session {
             if let InitialHistory::Forked(items) = &mut conversation_history {
                 for item in items {
                     if let RolloutItem::ResponseItem(envelope) = item {
-                        crate::handoff::omit_images(envelope);
+                        crate::handoff::omit_media(envelope, /*max_bytes*/ 0);
                     }
                 }
             }
@@ -7078,13 +7078,7 @@ impl Session {
             crate::context_manager::updates::merge_world_state_updates(context_updates)
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
-                .chain(retained_client_items.into_values().map(|mut item| {
-                    // This window starts fresh, so its items no longer form a handoff prefix.
-                    if let Some(metadata) = &mut item.metadata {
-                        metadata.portable_handoff = false;
-                    }
-                    item
-                }))
+                .chain(retained_client_items.into_values())
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
         let completed = self

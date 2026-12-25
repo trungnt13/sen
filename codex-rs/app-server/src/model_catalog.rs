@@ -261,7 +261,7 @@ impl ModelCatalog {
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
         let bound_scope = provider_scope.filter(|id| config.has_bound_model_catalog(id));
-        catalog.retain(|entry| {
+        catalog.retain_mut(|entry| {
             let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
                 return bound_scope.is_none() && requirements.check_native_model(model).is_ok();
@@ -281,6 +281,9 @@ impl ModelCatalog {
                 }
                 &config.model_provider
             };
+            if provider.wire_api != WireApi::Responses {
+                Arc::make_mut(&mut entry.model).input_modalities = vec![InputModality::Text];
+            }
             !provider.is_removed_cloud_provider()
                 && provider.api_key().is_ok()
                 && (provider.wire_api != WireApi::GeminiInteractions
@@ -328,22 +331,6 @@ impl ModelCatalog {
                 .map(|(index, _)| index);
             for (index, preset) in presets.iter_mut().enumerate() {
                 preset.is_default = Some(index) == default_index;
-            }
-        }
-        for preset in &mut presets {
-            let text_only = match NativeRuntime::for_model(&preset.model) {
-                Some((runtime, _)) => runtime == NativeRuntime::Agy,
-                None => {
-                    external_models
-                        .provider_for_model(&preset.model)
-                        .and_then(|id| route_config.resolve_catalog_model_provider(id).ok())
-                        .unwrap_or(&config.model_provider)
-                        .wire_api
-                        != WireApi::Responses
-                }
-            };
-            if text_only {
-                preset.input_modalities = vec![InputModality::Text];
             }
         }
         if let Some(positions) = positions {

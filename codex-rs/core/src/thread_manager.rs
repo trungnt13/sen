@@ -2295,7 +2295,6 @@ impl ThreadManager {
                     &options.initial_history,
                     source_history_mode,
                     options.config.handoff.max_history_bytes.get(),
-                    /*images*/ true,
                 )?
             } else {
                 crate::handoff::project(

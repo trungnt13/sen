@@ -647,7 +647,12 @@ async fn run_conversation(
                 }
                 None => {
                     new_conversation = true;
-                    let inherited = portable::inherited_prefix(original_history.annotated_items())?;
+                    // A reset ends the handoff, but its boundary stays pinned.
+                    let inherited = if fresh_window {
+                        &[]
+                    } else {
+                        portable::inherited_prefix(original_history.annotated_items())?
+                    };
                     let local = original_history.raw_items().skip(inherited.len());
                     if !fresh_window && has_prior_native_input(local)? {
                         if native_runtime == NativeRuntime::CursorAgent {
