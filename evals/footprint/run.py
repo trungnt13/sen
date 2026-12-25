@@ -511,7 +511,7 @@ def workload(
 
 
 def stage(source, dest):
-    if not (source / ".asm-package-layout").is_file() or not all(
+    if not (source / "codex-package.json").is_file() or not all(
         (source / "bin" / name).is_file() for name in BINARIES
     ):
         raise ValueError(f"Not a standalone SEN package: {source}")
