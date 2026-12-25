@@ -149,6 +149,7 @@ impl CatalogRequestProcessor {
         &self,
         request_id: ConnectionRequestId,
         params: ModelListParams,
+        include_default_catalog: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let mut uses_default_catalog = true;
         let (config, models_manager) = match params.model_provider.as_deref() {
@@ -220,16 +221,37 @@ impl CatalogRequestProcessor {
             .map_err(|err| config_load_error(&err))?;
         // Clients can request different pages or include hidden models.
         // Watch the complete list, even when returning just one page.
-        let models = supported_models(presets);
+        let mut models = supported_models(presets);
+        let own_models = models.len();
+        // An explicitly bound catalog omits other routes in the default picker.
+        let scoped = params
+            .model_provider
+            .as_deref()
+            .is_some_and(|id| config.has_bound_model_catalog(id));
+        // Add the models that a chat on the bound provider can switch to.
+        if include_default_catalog && scoped {
+            let defaults = self
+                .model_catalog
+                .list_models(RefreshStrategy::OnlineIfUncached)
+                .await
+                .unwrap_or_else(|error| {
+                    // The provider's own models remain usable.
+                    tracing::warn!(%error, "failed to load the default model catalog");
+                    Vec::new()
+                });
+            for mut model in supported_models(defaults) {
+                if models.iter().all(|entry| entry.model != model.model) {
+                    model.is_default = false;
+                    models.push(model);
+                }
+            }
+        }
         let response = Self::model_page(&params, &models)?;
+        // The watcher compares only the bound provider's own list.
+        models.truncate(own_models);
         // Queue the first reply before the watcher checks for a refresh that raced with it.
         self.outgoing.send_response(request_id, response).await;
         if uses_default_catalog {
-            // An explicitly bound catalog omits other routes in the default picker.
-            let scoped = params
-                .model_provider
-                .as_deref()
-                .is_some_and(|id| config.has_bound_model_catalog(id));
             self.model_catalog
                 .watch_model_list(
                     &config.model_provider_id,
