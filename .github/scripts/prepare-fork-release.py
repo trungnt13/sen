@@ -32,6 +32,7 @@ HISTORICAL_MUSL_SOURCES = {
     "v0.174.1-alpha.9.1": "0e567dac28678796a21d0f231f290841631fa293",
     "v0.174.1-alpha.10": "50e1d7837f1d05cd7537c4397b78150dde3cc6fe",
 }
+HISTORICAL_LINUX_ONLY_TAG = "v0.181.1-alpha.22"
 PUBLICATION_JOB = "Complete and verify immutable release"
 SYNC_JOB = "Advance main only after release verification"
 
@@ -390,6 +391,7 @@ def next_release_version(upstream):
             break
         page += 1
     superseded = validated_superseded_releases(candidates, tags, releases)
+    verify_historical_linux_only_release(tags, releases)
     occupied = set(tags) | set(releases)
     versions = {
         tag: semver_precedence(tag.removeprefix("v"))
@@ -427,7 +429,9 @@ def next_release_version(upstream):
             raise ValueError(
                 f"Unfinished candidate {reference}; resume its original run"
             )
-    active_musl_tags = sorted(musl_tags - superseded, key=versions.__getitem__)
+    active_musl_tags = sorted(
+        musl_tags - superseded - {HISTORICAL_LINUX_ONLY_TAG}, key=versions.__getitem__
+    )
     highest_active = versions[active_musl_tags[-1]] if active_musl_tags else None
     completed = set()
     resume_runs = None
@@ -497,6 +501,38 @@ def next_release_version(upstream):
                 f"Release verification or main sync unfinished for {tag}; resume its original run"
             )
     return selected
+
+
+def verify_historical_linux_only_release(tags, releases):
+    tag = HISTORICAL_LINUX_ONLY_TAG
+    source = "df73a2d467b4d6af344fb33a66e9063e7c7950db"
+    release = releases.get(tag)
+    required = (
+        {"install.sh"}
+        | target_release_assets(LINUX_MUSL, "sen")
+        | target_release_assets(LINUX_MUSL_V3, "sen")
+    )
+    # Pin the checked bytes and asset IDs without downloading archives on each pin.
+    verified_assets = json.loads(
+        Path(__file__).with_name(f"{tag}-verified-assets.json").read_text()
+    )
+    if (
+        tags.get(tag) != source
+        or not release
+        or release["id"] != 497446653
+        or release["target_commitish"] != source
+        or release["prerelease"]
+        or not release["published_at"]
+        or not matching_uploaded_assets(release, required)
+        or {
+            asset["name"]: [asset["id"], asset["digest"]] for asset in release["assets"]
+        }
+        != verified_assets
+    ):
+        raise ValueError(f"Historical Linux-only release {tag} changed; ask the owner")
+    if api(f"repos/{REPOSITORY}/releases/latest")["id"] == release["id"]:
+        raise ValueError(f"Historical Linux-only release {tag} cannot be Latest")
+    print(f"Preserving {tag} as a Linux-only release, not Latest")
 
 
 def has_release_candidate_subject(revision, tag):

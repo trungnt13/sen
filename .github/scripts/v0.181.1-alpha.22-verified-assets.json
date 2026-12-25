@@ -1,0 +1,17 @@
+{
+  "SHA256SUMS-x86_64-unknown-linux-musl": [941556182, "sha256:025ad482de19d8b712e112085874ca1eaf7d1cbb95b11c3a36f8d9522f406ce9"],
+  "SHA256SUMS-x86_64-unknown-linux-musl-v3": [941405228, "sha256:41f682ac38312792288e72876bd8138771539f71ca576ad51bb8e0cc40bcc450"],
+  "install.sh": [941274895, "sha256:775150ee66aa403118c424ba3e1f68dcf68487056d4288c908e20522a995fa9c"],
+  "sen-app-server-package-x86_64-unknown-linux-musl-v3.tar.gz": [941396275, "sha256:b74821a1edc1d4a7f4687b07b47d58ebd44737ad6fc36c8e980b8353a348191e"],
+  "sen-app-server-package-x86_64-unknown-linux-musl.tar.gz": [941551677, "sha256:fe4a0abda4e3d5420e9de15cc2d1375db96c3672ef21a193f912bf05a278ab8d"],
+  "sen-app-server-x86_64-unknown-linux-musl-v3.tar.gz": [941400862, "sha256:b91cb89271d52b3d8392450eea40a5f7629a7bb3cee279dc88b14b4eea39004c"],
+  "sen-app-server-x86_64-unknown-linux-musl.tar.gz": [941553146, "sha256:c43b1c569e234adf601ab9108a67b2fd500884a5bd0053bc932aa72ad32787aa"],
+  "sen-code-mode-host-x86_64-unknown-linux-musl-v3.tar.gz": [941401480, "sha256:48b2b658b9d615900f83788a21da82ab33b8d7f37ef6780790efbd30d4186e0a"],
+  "sen-code-mode-host-x86_64-unknown-linux-musl.tar.gz": [941554091, "sha256:74b6934e36283bd9e254e558923f82eee36b2f3db86bf8c23d7e06e426d49398"],
+  "sen-exec-server-x86_64-unknown-linux-musl-v3.tar.gz": [941398214, "sha256:699a20dd96039c87d64fd0d572e5a7e72ba2b4ea2f73d0cb11ae863358f93911"],
+  "sen-exec-server-x86_64-unknown-linux-musl.tar.gz": [941551948, "sha256:160487abcaef2e0a8a4273af688b4f19f6cc378badbd7cb4ef963df97a0ece04"],
+  "sen-package-x86_64-unknown-linux-musl-v3.tar.gz": [941394302, "sha256:dad242fc6c83069704c7e3ad13e9211a624a232611f5cf6fa7f2dd5078576255"],
+  "sen-package-x86_64-unknown-linux-musl.tar.gz": [941550789, "sha256:f4c1361c8d516d325c3cbc54f117df9adb91b3dea86d4cfed0506131f5c4b71a"],
+  "sen-x86_64-unknown-linux-musl-v3.tar.gz": [941398779, "sha256:3927b6e23383952696357d6a7332b19ecafadb0c4874ce39f49c9b5d6a3ec509"],
+  "sen-x86_64-unknown-linux-musl.tar.gz": [941552996, "sha256:47766922726ac839c8a995f82dab0ea2a0e2bc35be3e2a5c87de9e53412a5c35"]
+}
