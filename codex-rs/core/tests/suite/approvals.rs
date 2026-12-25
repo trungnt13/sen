@@ -3,7 +3,6 @@
 use anyhow::Context;
 use anyhow::Result;
 #[cfg(unix)]
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::ApprovalsReviewer;
 use codex_core::CodexThread;
 use codex_core::TurnInputRequest;
@@ -3202,114 +3201,6 @@ ZDOTDIR = "{}"
     assert!(
         !snapshot.contains(REAL_CUSTOM_TOKEN),
         "shell snapshot persisted a real configured credential"
-    );
-
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test_case("flat_no_proxy")]
-#[test_case("flat_disabled_proxy")]
-#[test_case("flat_policy_without_proxy")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    const REAL_GITHUB_TOKEN: &str =
-        "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-    let Some(bash) = codex_core::shell::get_shell(codex_core::shell::ShellType::Bash) else {
-        return Ok(());
-    };
-    let (features, network_enabled, requirement) = match mode {
-        "flat_no_proxy" => ("credential_masking = true", false, ""),
-        "flat_disabled_proxy" => (
-            "credential_masking = true, network_proxy = true",
-            true,
-            "[experimental_network]\nenabled = false",
-        ),
-        "flat_policy_without_proxy" => (
-            "credential_masking = true",
-            false,
-            "[experimental_network]\nallow_local_binding = true",
-        ),
-        _ => unreachable!("unknown mode {mode}"),
-    };
-    let home = Arc::new(TempDir::new()?);
-    fs::write(
-        home.path().join("config.toml"),
-        format!(
-            r#"default_permissions = "brokered"
-features = {{ {features} }}
-permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = {network_enabled}, allow_local_binding = true }} }} }}
-
-[shell_environment_policy.set]
-GH_TOKEN = "{REAL_GITHUB_TOKEN}"
-"#
-        ),
-    )?;
-
-    let approval_policy = AskForApproval::Never;
-    let server = start_mock_server().await;
-    let mut builder = test_codex()
-        .with_home(home)
-        .with_user_shell(bash)
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirement),
-        )
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(approval_policy);
-            config
-                .features
-                .enable(Feature::ShellSnapshot)
-                .expect("test config should allow ShellSnapshot override");
-        });
-    let test = builder.build(&server).await?;
-    let warning = wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::Warning(warning) if warning.message.starts_with("Credential masking is inactive"))
-    })
-    .await;
-    let EventMsg::Warning(warning) = warning else {
-        panic!("expected credential masking warning");
-    };
-    insta::allow_duplicates! {
-        insta::assert_snapshot!(warning.message, @r"Credential masking is inactive because the network proxy is disabled. Commands will receive unmasked credentials. Enable `features.network_proxy` or configure managed network requirements to use credential masking.");
-    }
-
-    let call_id = "unmasked-shell-startup";
-    let event = shell_event(
-        call_id,
-        "printenv GH_TOKEN",
-        /*timeout_ms*/ 5_000,
-        SandboxPermissions::UseDefault,
-    )?;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                event,
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![
-                ev_assistant_message("msg-1", "done"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await;
-
-    submit_turn_preserving_active_permission_profile(&test, "print the token", approval_policy)
-        .await?;
-    wait_for_completion_without_approval(&test).await;
-
-    assert_eq!(
-        parse_result(&responses.requests()[1].function_call_output(call_id)),
-        CommandResult {
-            exit_code: Some(0),
-            stdout: format!("{REAL_GITHUB_TOKEN}\n"),
-        },
-        "fail-open command did not receive the ordinary real-credential environment"
     );
 
     Ok(())

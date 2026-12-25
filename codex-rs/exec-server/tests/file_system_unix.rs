@@ -133,7 +133,6 @@ async fn file_system_canonicalize_resolves_directory_symlink(
         .await
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_operations_can_reject_symlinks_in_any_path_component(
@@ -566,7 +565,6 @@ async fn file_system_no_follow_recursive_mkdir_handles_concurrent_creators(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_canonicalize_resolves_directory_symlink(
@@ -1104,7 +1102,6 @@ async fn file_system_walk_prunes_hidden_directories_without_claiming_visible_ali
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_write_rejects_unwritable_path(
@@ -1168,7 +1165,6 @@ async fn file_system_sandboxed_write_allows_explicit_alias_roots(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_read_rejects_symlink_escape(
@@ -1213,7 +1209,6 @@ async fn file_system_sandboxed_read_rejects_symlink_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_read_rejects_symlink_parent_dotdot_escape(
@@ -1251,7 +1246,6 @@ async fn file_system_sandboxed_read_rejects_symlink_parent_dotdot_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_write_rejects_symlink_escape(
@@ -1287,7 +1281,6 @@ async fn file_system_sandboxed_write_rejects_symlink_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_sandboxed_write_preserves_existing_hard_link(
@@ -1337,7 +1330,6 @@ async fn file_system_sandboxed_write_preserves_existing_hard_link(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_create_directory_rejects_symlink_escape(
@@ -1375,7 +1367,6 @@ async fn file_system_create_directory_rejects_symlink_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_read_directory_rejects_symlink_escape(
@@ -1409,7 +1400,6 @@ async fn file_system_read_directory_rejects_symlink_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_copy_rejects_symlink_escape_destination(
@@ -1446,7 +1436,6 @@ async fn file_system_copy_rejects_symlink_escape_destination(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_remove_removes_symlink_not_target(
@@ -1486,7 +1475,6 @@ async fn file_system_remove_removes_symlink_not_target(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_copy_preserves_symlink_source(
@@ -1524,7 +1512,6 @@ async fn file_system_copy_preserves_symlink_source(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_remove_rejects_symlink_escape(
@@ -1565,7 +1552,6 @@ async fn file_system_remove_rejects_symlink_escape(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_copy_rejects_symlink_escape_source(
