@@ -167,7 +167,9 @@ fn api_key_auth_commands_work_when_log_dir_is_unavailable() -> Result<()> {
     std::fs::write(&log_dir, "not a directory")?;
     std::fs::write(
         codex_home.path().join("config.toml"),
-        format!("cli_auth_credentials_store = \"file\"\nlog_dir = {log_dir:?}\n"),
+        format!(
+            "cli_auth_credentials_store = \"file\"\ndiagnostic_log_capture = true\nlog_dir = {log_dir:?}\n"
+        ),
     )?;
 
     codex_command(codex_home.path())?
@@ -219,15 +221,18 @@ fn login_status_rejects_configured_workload_identity() -> Result<()> {
     let missing_assertion = codex_home.path().join("missing-identity-token");
 
     for login_method in ["chatgpt", "api"] {
-        let status = workload_identity_command(codex_home.path(), &missing_assertion)?.args([
-            "-c",
-            &format!("forced_login_method=\"{login_method}\""),
-            "login",
-            "status",
-        ]);
-        command.assert().failure().stderr(contains(
-            "Workload identity authentication is unsupported in SEN",
-        ));
+        workload_identity_command(codex_home.path(), &missing_assertion)?
+            .args([
+                "-c",
+                &format!("forced_login_method=\"{login_method}\""),
+                "login",
+                "status",
+            ])
+            .assert()
+            .failure()
+            .stderr(contains(
+                "Workload identity authentication is unsupported in SEN",
+            ));
     }
 
     Ok(())
@@ -409,7 +414,7 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
-            "cli_auth_credentials_store = \"file\"\nchatgpt_base_url = \"{}/backend-api\"\n",
+            "cli_auth_credentials_store = \"file\"\nchatgpt_base_url = \"{}/backend-api\"\n[features]\ndefer_goal_tools = false\n",
             server.uri()
         ),
     )?;
@@ -493,7 +498,7 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
             let input = prompt["request"]["input"]
                 .as_array()
                 .expect("request input");
-            let (tools_index, instructions_index) = if incremental_tools { (1, 0) } else { (0, 1) };
+            let (tools_index, instructions_index) = (0, 1);
             assert_eq!(
                 input
                     .iter()
