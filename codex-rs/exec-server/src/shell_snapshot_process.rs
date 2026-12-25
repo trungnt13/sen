@@ -24,11 +24,12 @@ pub(super) struct SnapshotCapture {
 }
 
 impl SnapshotCapture {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(super) fn spawn(mut command: Command) -> io::Result<Self> {
         // Subscribe before spawning so a fast exit cannot lose its notification.
         let sigchld = signal(SignalKind::child())?;
         // Group cleanup must not signal the executor or other captures.
-        let mut child = command.process_group(/*pgroup*/ 0).spawn()?;
+        command.process_group(/*pgroup*/ 0);
+        let mut child = codex_utils_pty::process_group::spawn_on_stable_thread(command)?;
         let stdout = child.stdout.take();
         Ok(Self {
             child,

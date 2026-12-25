@@ -30,10 +30,20 @@ pub use linux::try_terminate_process_group_via_pidfd;
 
 pub const CANCELLATION_TERMINATION_GRACE_PERIOD: Duration = Duration::from_millis(50);
 
+/// Keep Linux children tied to the process, not a transient runtime worker.
+/// Either a pre-exec hook or the executable itself (e.g. a sandbox launcher)
+/// can arm a parent-death signal. Other platforms spawn directly.
+pub fn spawn_on_stable_thread(mut command: tokio::process::Command) -> io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    return crate::linux_spawn::spawn(move || command.spawn());
+    #[cfg(not(target_os = "linux"))]
+    command.spawn()
+}
+
 #[cfg(target_os = "linux")]
 /// Ensure the child receives SIGTERM when the original parent dies.
 ///
-/// This should run in `pre_exec` and uses `parent_pid` captured before spawn to
+/// Use with `spawn_on_stable_thread` in `pre_exec`. Capture `parent_pid` before spawn to
 /// avoid a race where the parent exits between fork and exec.
 pub fn set_parent_death_signal(parent_pid: libc::pid_t) -> io::Result<()> {
     if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } == -1 {
