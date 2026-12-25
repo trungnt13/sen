@@ -143,12 +143,6 @@ impl OutboundConnectionState {
         };
         if let OutgoingMessage::AppServerNotification(event) = message {
             let notification = &event.notification;
-            if presentation == Presentation::Standard
-                && let ServerNotification::ItemCompleted(item) = notification
-                && item.item.payload.as_context_activity().is_some()
-            {
-                return None;
-            }
             if !experimental_api && notification.experimental_reason().is_some() {
                 return None;
             }

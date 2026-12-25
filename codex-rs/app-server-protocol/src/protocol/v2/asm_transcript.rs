@@ -4,6 +4,8 @@ use super::ThreadItemPayload;
 
 use crate::JsonSchema;
 use crate::TS;
+use codex_protocol::items::MemoActivity;
+use codex_protocol::models::ResponseItem;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -27,12 +29,12 @@ pub struct AsmTranscriptEnableResponse {
 impl ThreadItemPayload {
     /// Display only, following the native runtime activity convention. Never dispatch
     /// an MCP request, record a tool result, or expose the underlying note.
-    pub fn context_activity(id: String, label: &'static str, read_only_hint: Option<bool>) -> Self {
+    pub fn context_activity(id: String, label: String, read_only_hint: Option<bool>) -> Self {
         Self::McpToolCall {
             id,
             server: "SEN".into(),
             environment_id: None,
-            tool: label.into(),
+            tool: label.clone(),
             status: McpToolCallStatus::Completed,
             arguments: serde_json::json!({}),
             app_context: None,
@@ -48,6 +50,42 @@ impl ThreadItemPayload {
             error: None,
             duration_ms: None,
         }
+    }
+
+    /// Project a confirmed note receipt, live or from saved history. Show the note title, never its text.
+    pub fn from_memo(item: &ResponseItem, activity: MemoActivity) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Note {
+            path: String,
+        }
+        let ResponseItem::FunctionCallOutput {
+            call_id: Some(id),
+            output,
+            ..
+        } = item
+        else {
+            return None;
+        };
+        let (mut label, read_only) = match activity {
+            MemoActivity::NoteUpdated => ("✓ Notes updated".to_string(), false),
+            MemoActivity::NoteRead => ("✓ Note read".to_string(), true),
+            MemoActivity::Requested => return None,
+        };
+        if let Some(Note { path }) = output
+            .text_content()
+            .and_then(|text| serde_json::from_str(text).ok())
+        {
+            // Saved paths look like /root/notes/plan.md; the title is the part the agent chose.
+            let title = path
+                .split_once("/notes/")
+                .map_or(&*path, |(_, title)| title);
+            label.push_str(&format!(" · {title}"));
+        }
+        Some(Self::context_activity(
+            format!("sen:context:{id}"),
+            label,
+            Some(read_only),
+        ))
     }
 
     pub fn as_context_activity(&self) -> Option<(&str, &str, Option<bool>)> {

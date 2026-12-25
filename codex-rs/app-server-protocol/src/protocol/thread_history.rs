@@ -443,6 +443,9 @@ impl ThreadHistoryBuilder {
             EventMsg::ItemCompleted(payload) => self.handle_item_completed(payload),
             EventMsg::HookStarted(_) | EventMsg::HookCompleted(_) => {}
             EventMsg::Error(payload) => self.handle_error(payload),
+            EventMsg::RawResponseItem(payload) if payload.memo_activity.is_some() => {
+                self.handle_memo(&payload.item, payload.memo_activity);
+            }
             EventMsg::RawResponseItem(payload)
                 if matches!(
                     payload.item,
@@ -468,12 +471,17 @@ impl ThreadHistoryBuilder {
                 self.handle_event(event);
             }
             RolloutItem::Compacted(payload) => self.handle_compacted(payload),
-            RolloutItem::ResponseItem(item) => self.handle_response_item(
-                &item.item,
-                item.metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.spawn_arguments.as_deref()),
-            ),
+            RolloutItem::ResponseItem(item) => {
+                let metadata = item.metadata.as_ref();
+                self.handle_memo(
+                    &item.item,
+                    metadata.and_then(|m| m.memo.as_ref()).map(|m| m.activity),
+                );
+                self.handle_response_item(
+                    &item.item,
+                    metadata.and_then(|m| m.spawn_arguments.as_deref()),
+                );
+            }
             RolloutItem::TokenUsageRecord(record) => {
                 let turn = self
                     .current_turn
@@ -548,6 +556,18 @@ impl ThreadHistoryBuilder {
             }
         }
         changes
+    }
+
+    fn handle_memo(
+        &mut self,
+        item: &codex_protocol::models::ResponseItem,
+        activity: Option<codex_protocol::items::MemoActivity>,
+    ) {
+        if let Some(turn_id) = item.turn_id()
+            && let Some(note) = activity.and_then(|a| ThreadItemPayload::from_memo(item, a))
+        {
+            self.upsert_item_in_turn_id(turn_id, note);
+        }
     }
 
     fn handle_response_item(

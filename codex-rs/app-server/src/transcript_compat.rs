@@ -46,8 +46,10 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry) -> bool {
 // An empty page with a next cursor is not the end of history.
 pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
     let project = |item: &mut ThreadItem| {
-        let memento = if presentation != Presentation::Standard
-            && let ThreadItemPayload::ContextCompaction { id } = &mut item.payload
+        if presentation == Presentation::Standard {
+            return item.payload.as_context_activity().is_none() && supported(item);
+        }
+        if let ThreadItemPayload::ContextCompaction { id } = &mut item.payload
             && id.starts_with(ContextCompactionItem::RESET_PREFIX)
         {
             // A start or in-flight snapshot is not proof of installation. Legacy
@@ -57,23 +59,27 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
             }
             item.payload = ThreadItemPayload::context_activity(
                 std::mem::take(id),
-                "↻ New context started · Memento",
+                "↻ New context started · Memento".to_string(),
                 /*read_only_hint*/ None,
             );
-            true
-        } else {
-            // Only note operations carry a read-only hint; summaries keep their native row.
-            matches!(item.payload.as_context_activity(), Some((_, _, Some(_))))
-        };
+        }
         // Desktop folds tool rows into collapsed activity but keeps async messages in the chat.
-        if memento
-            && presentation == Presentation::Desktop
-            && let ThreadItemPayload::McpToolCall { id, tool, .. } = &mut item.payload
+        // Leave summaries alone: Desktop already shows their native row.
+        if presentation == Presentation::Desktop
+            && let Some((source, label, read_only_hint)) = item.payload.as_context_activity()
+            && (read_only_hint.is_some() || source.starts_with("reset:"))
         {
+            let text = match label.split_once(" · ") {
+                // Message text is Markdown; keep a title like plan.md from becoming a web link.
+                Some((status, title)) if read_only_hint.is_some() => {
+                    format!("{status} · `{title}`")
+                }
+                _ => label.to_string(),
+            };
             item.payload = ThreadItemPayload::AgentMessage {
                 moderation: None,
-                id: std::mem::take(id),
-                text: std::mem::take(tool),
+                id: item.id().to_string(),
+                text,
                 phase: Some(MessagePhase::FinalAnswer),
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),
