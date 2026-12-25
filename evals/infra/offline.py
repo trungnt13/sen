@@ -39,7 +39,10 @@ def validate_profile(cfg, parser):
                 "use the selector from sen-optimized.toml or openai-decisions.toml"
             )
     if (
-        cfg.keys() - baseline.keys() - {"diagnostic_log_capture"}
+        cfg.keys()
+        - baseline.keys()
+        - {"diagnostic_log_capture", "developer_instructions"}
+        or not isinstance(cfg.get("developer_instructions", ""), str)
         or cfg.get("model_provider", "openai") != "openai"
         or cfg.get("cli_auth_credentials_store", "file") != "file"
         or cfg.get("web_search") != "disabled"

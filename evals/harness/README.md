@@ -49,6 +49,19 @@ evals/harness/run --tasks golden --configs fixed-medium.toml \
 Tasks target a 40–50% pass rate with upstream Codex. The screens so far have two
 or three graded attempts per model, too few to establish that rate.
 
+[Compact Tools](compact-tools.toml) adds only inline `developer_instructions`
+to Fixed Medium. It asks for shorter calls, independent reads in batches,
+mechanical steps in one call, reuse of findings and fewer polls. Compare the
+combined strategy, not individual effects, with three trials per task and profile:
+
+```sh
+evals/harness/run --oauth --tasks golden deepswe --models gpt-6.2-sol \
+  --configs fixed-medium.toml compact-tools.toml --repeats 3 --timeout 2700 --jobs 4
+```
+
+Check passes per task before comparing elapsed time and token usage. A shorter
+failed attempt is not a speedup. OAuth reports usage, not billed cost.
+
 The default 900-second agent deadline excludes provisioning and grading.
 `--timeout 2700` raises it for every selected task in that invocation. To select a
 subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
