@@ -63,6 +63,7 @@ pub(crate) use delegate::CodeModeDispatchWorker;
 use delegate::ParkedCellScope;
 pub(crate) use execute_handler::CodeModeExecuteHandler;
 use execute_handler::PreparedCodeModeCatalog;
+pub(crate) use output::AgySteerReminder;
 use output::CodeModeToolOutput;
 use response_adapter::into_function_call_output_content_items;
 pub(crate) use tool_definitions::code_mode_schema_options;

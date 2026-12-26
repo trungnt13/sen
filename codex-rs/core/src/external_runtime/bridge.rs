@@ -42,6 +42,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::tools::code_mode::AgySteerReminder;
 use crate::tools::code_mode::ParkedCellCleanup;
 use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
@@ -746,6 +747,7 @@ async fn invoke_message_tool(
                 disconnected,
                 body,
                 response,
+                /*agy_steer_reminder*/ None,
             )
             .await;
         }
@@ -872,12 +874,13 @@ async fn invoke_message_tool(
             result = &mut dispatch => break result?,
         }
     };
+    let agy_steer_reminder = step.extension_data.remove::<AgySteerReminder>();
     let result = convert_output(&output.item);
-    let (body, response) = match result.and_then(|body| {
+    let (body, response, agy_steer_reminder) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
-        Ok(pair) => pair,
+        Ok((body, response)) => (body, response, agy_steer_reminder),
         Err(error) => {
             let payload = match Arc::make_mut(&mut output.item) {
                 ResponseItem::FunctionCallOutput { output, .. }
@@ -898,7 +901,7 @@ async fn invoke_message_tool(
                 "content": [{"type":"text","text":text}]
             });
             let response = bounded_tool_response(&body)?;
-            (body, response)
+            (body, response, None)
         }
     };
     session
@@ -911,6 +914,9 @@ async fn invoke_message_tool(
         disconnected,
         body,
         response,
+        agy_steer_reminder
+            .as_ref()
+            .map(|reminder| reminder.0.as_str()),
     )
     .await
 }
@@ -924,6 +930,7 @@ async fn deliver_response(
     disconnected: CancellationToken,
     mut body: Value,
     (mut response, mut remaining): (Response, u64),
+    agy_steer_reminder: Option<&str>,
 ) -> anyhow::Result<Response> {
     let step = &turn.step;
     if step.turn.reset_pending() {
@@ -960,6 +967,7 @@ async fn deliver_response(
                 remaining,
                 disconnected: &disconnected,
                 woke,
+                agy_steer_reminder,
             };
             match mailbox.append(session, &step.turn, delivery).await {
                 Ok(())

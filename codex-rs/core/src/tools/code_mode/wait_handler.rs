@@ -15,6 +15,7 @@ use codex_tools::ToolSpec;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
+use super::output::AgySteerReminder;
 use super::output::observation_reminder;
 use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
@@ -302,7 +303,13 @@ impl CodeModeWaitHandler {
                     }
                     _ => None,
                 };
-                let ordinary_wait = reminder.is_none() && !args.terminate && completed_or_yielded;
+                let ordinary_wait = reminder.is_none()
+                    && step_context
+                        .extension_data
+                        .get::<AgySteerReminder>()
+                        .is_none()
+                    && !args.terminate
+                    && completed_or_yielded;
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),

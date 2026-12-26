@@ -22,6 +22,9 @@ use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 
+/// Generated guidance carried to AGY's callback, separate from the script's output.
+pub(crate) struct AgySteerReminder(pub(crate) String);
+
 pub(super) fn observation_reminder(
     waits: Option<&Mutex<CellWaits>>,
     response: &RuntimeResponse,
@@ -47,7 +50,14 @@ pub(super) fn observation_reminder(
         } else if let Some(reason) = reason {
             reason.append_context(&mut message, "\n\nReason for waiting (quoted context)");
         }
-        Some(message)
+        if super::is_agy(&step.settings.model_info) {
+            // AGY can only receive the input through the tool callback. Render
+            // this guidance there if the mailbox actually attaches the input.
+            step.extension_data.insert(AgySteerReminder(message));
+            None
+        } else {
+            Some(message)
+        }
     } else {
         thread_reminder
     }
