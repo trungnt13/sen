@@ -1031,6 +1031,16 @@ impl ConfigManager {
         Ok(Some(id))
     }
 
+    pub(crate) fn merged_session_flags(layers: &ConfigLayerStack) -> TomlValue {
+        let mut session_flags = TomlValue::Table(Default::default());
+        for layer in layers.layers_low_to_high() {
+            if layer.name == ConfigLayerSource::SessionFlags {
+                merge_toml_values(&mut session_flags, &layer.config);
+            }
+        }
+        session_flags
+    }
+
     /// Reload sources using the task's session flags before materializing config.
     pub(crate) async fn load_permission_config_for_thread(
         &self,
@@ -1038,13 +1048,7 @@ impl ConfigManager {
         cwd: AbsolutePathBuf,
         permission_profile: String,
     ) -> std::io::Result<Config> {
-        let mut session_flags = TomlValue::Table(Default::default());
-        for layer in thread_config.config_layer_stack.layers_low_to_high() {
-            if matches!(layer.name, codex_config::ConfigLayerSource::SessionFlags) {
-                codex_config::merge_toml_values(&mut session_flags, &layer.config);
-            }
-        }
-        let overrides = session_flags
+        let overrides = Self::merged_session_flags(&thread_config.config_layer_stack)
             .as_table()
             .ok_or_else(|| {
                 std::io::Error::new(

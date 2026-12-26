@@ -1201,6 +1201,15 @@ impl Session {
         thread_extension_init.insert(codex_extension_api::ThreadOriginator(
             session_configuration.originator.clone(),
         ));
+        // A resumed catalog is restored from history; expose it before MCP startup.
+        let startup_dynamic_tools = if session_configuration.dynamic_tools.is_empty()
+            && matches!(initial_history, InitialHistory::Resumed(_))
+        {
+            Arc::<[DynamicToolSpec]>::from(initial_history.get_dynamic_tools().unwrap_or_default())
+        } else {
+            Arc::clone(&session_configuration.dynamic_tools)
+        };
+        thread_extension_init.insert(startup_dynamic_tools);
         thread_extension_init.insert(Arc::clone(&models_manager));
         // Publish the already resolved model before extensions make startup decisions.
         // Turn construction refreshes this attachment when the selected model changes.
@@ -1772,6 +1781,7 @@ impl Session {
                         Arc::clone(&state.persisted_dynamic_tools);
                 }
             }
+            thread_extension_data.insert(Arc::clone(&state.session_configuration.dynamic_tools));
             state.base_instructions_provenance = base_instructions_provenance.clone();
             // Restore a provided effort baseline before startup prewarm can establish a new one.
             if let Some(pin) = thread_extension_data.remove::<ReasoningEffortPin>() {

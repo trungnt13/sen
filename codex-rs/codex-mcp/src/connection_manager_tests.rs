@@ -147,6 +147,10 @@ impl McpConnectionSet {
         self.servers.insert(
             McpServerKey::unscoped(name.clone()),
             McpServerView {
+                #[cfg(unix)]
+                desktop_link: None,
+                #[cfg(unix)]
+                desktop_catalog_generation: None,
                 refresh_tool_list: true,
                 refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
                 tool_filter: ToolFilter::default(),
@@ -663,13 +667,16 @@ async fn prepared_call_timeout_includes_trusted_access_lookup() {
     let catalog_snapshot = client.tool_catalog.read(Arc::new).await;
     let prepared = crate::PreparedMcpCall::new(
         manager,
-        client,
         Arc::new(config),
-        catalog_snapshot,
         tool,
-        server_metadata,
-        Some("docs@test".to_string()),
-        /*selected_plugin_server*/ false,
+        crate::binding::McpCallSource {
+            snapshot: Some(catalog_snapshot),
+            tool_timeout: client.tool_timeout,
+            metadata: server_metadata,
+            plugin_id: Some("docs@test".to_string()),
+            selected_plugin_server: false,
+        },
+        Some(client),
     )
     .expect("docs should retain its permission profile");
 
@@ -6182,6 +6189,10 @@ async fn manager_with_reusable_ready_server(
     manager.servers.insert(
         McpServerKey::unscoped("docs"),
         McpServerView {
+            #[cfg(unix)]
+            desktop_link: None,
+            #[cfg(unix)]
+            desktop_catalog_generation: None,
             refresh_tool_list: true,
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,
@@ -6643,6 +6654,10 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
     previous.servers.insert(
         McpServerKey::unscoped("docs"),
         McpServerView {
+            #[cfg(unix)]
+            desktop_link: None,
+            #[cfg(unix)]
+            desktop_catalog_generation: None,
             refresh_tool_list: true,
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,

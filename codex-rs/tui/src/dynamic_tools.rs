@@ -67,6 +67,7 @@ use codex_features::Features;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::openai_models::ModelAccessPrograms;
+use codex_protocol::turn_input::delegated_prompt;
 use codex_utils_absolute_path::canonicalize_existing_preserving_symlinks;
 use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -100,8 +101,6 @@ const READ_ITEMS_PER_TURN: u32 = 20;
 const DEFAULT_OUTPUT_CHARS: usize = 2_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 248;
-const MAX_INPUT_BYTES: usize = 1_000;
-const MAX_DELEGATED_INPUT_BYTES: usize = MAX_INPUT_BYTES + 256;
 const MAX_WAIT_TARGETS: usize = 8;
 const MAX_WAIT_TIMEOUT_MS: u64 = 120_000;
 
@@ -177,10 +176,7 @@ struct WaitTarget {
 pub(crate) fn tool_specs() -> Vec<DynamicToolSpec> {
     let thread_id = json!({"type": "string", "minLength": 1});
     let limit = json!({"type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT});
-    let prompt = json!({
-        "type": "string", "minLength": 1, "maxLength": MAX_INPUT_BYTES,
-        "description": "Maximum 1,000 UTF-8 bytes."
-    });
+    let prompt = json!({"type": "string"});
     let definitions = [
         (
             "list_threads",
@@ -535,9 +531,7 @@ async fn execute_inner(
         }
         "create_thread" => {
             let arguments: CreateArguments = parse_arguments(params.arguments)?;
-            validate_prompt(&arguments.prompt, MAX_INPUT_BYTES)?;
             let prompt = delegated_prompt(&params.thread_id, &arguments.prompt);
-            validate_prompt(&prompt, MAX_DELEGATED_INPUT_BYTES)?;
             if arguments
                 .title
                 .as_deref()
@@ -776,9 +770,7 @@ async fn execute_inner(
             if arguments.model.as_deref().is_some_and(str::is_empty) {
                 return Err("model must not be empty".to_string());
             }
-            validate_prompt(&arguments.prompt, MAX_INPUT_BYTES)?;
             let prompt = delegated_prompt(&params.thread_id, &arguments.prompt);
-            validate_prompt(&prompt, MAX_DELEGATED_INPUT_BYTES)?;
             let thread_id =
                 ThreadId::from_string(&arguments.thread_id).map_err(|error| error.to_string())?;
             let registration = if let Some(tx) = app_event_tx {
@@ -1291,29 +1283,6 @@ async fn project_for_cwd(
 
 fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|error| format!("Invalid tool arguments: {error}"))
-}
-
-fn validate_prompt(prompt: &str, max_bytes: usize) -> Result<(), String> {
-    if prompt.trim().is_empty() {
-        return Err("prompt must not be empty".to_string());
-    }
-    if prompt.len() > max_bytes {
-        return Err("prompt exceeded the maximum context budget".to_string());
-    }
-    Ok(())
-}
-
-fn delegated_prompt(source_thread_id: &str, prompt: &str) -> String {
-    let escape = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    format!(
-        "<codex_delegation>\n  <source_thread_id>{}</source_thread_id>\n  <input>{}</input>\n</codex_delegation>",
-        escape(source_thread_id),
-        escape(prompt)
-    )
 }
 
 fn parse_delegated_prompt(prompt: &str) -> Option<(String, String)> {

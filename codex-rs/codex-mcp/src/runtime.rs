@@ -1319,6 +1319,8 @@ impl McpRuntime {
 /// environment registry, captured thread selections, and the host-local cwd used by MCP processes.
 #[derive(Clone)]
 pub struct McpRuntimeContext {
+    #[cfg(unix)]
+    pub(crate) desktop_link: Option<crate::DesktopMcpLink>,
     /// Hint for the initial hosted Apps listing. The sampling step can override it.
     pub apps_discovery_model: Option<String>,
     pub(crate) connection_pool: Option<McpConnectionPool>,
@@ -1369,8 +1371,16 @@ pub(crate) fn apply_http_headers_helper_at(
     if !config.is_local_environment() {
         return Err("HTTP headers helpers can only run in the local environment".to_string());
     }
-    with_http_headers_helper(client, wire_url.unwrap_or(url), helper, local_process_cwd)
-        .map_err(|error| error.to_string())
+    match wire_url {
+        Some(wire_url) => codex_rmcp_client::with_http_headers_helper_no_replay(
+            client,
+            wire_url,
+            helper,
+            local_process_cwd,
+        ),
+        None => with_http_headers_helper(client, url, helper, local_process_cwd),
+    }
+    .map_err(|error| error.to_string())
 }
 
 impl McpRuntimeContext {
@@ -1380,6 +1390,8 @@ impl McpRuntimeContext {
                 .with_route_aware_redirects(),
         );
         Self {
+            #[cfg(unix)]
+            desktop_link: None,
             apps_discovery_model: None,
             connection_pool: None,
             apps_prefetch: Weak::new(),
@@ -1389,6 +1401,12 @@ impl McpRuntimeContext {
             local_process_cwd,
             local_http_client,
         }
+    }
+
+    #[cfg(unix)]
+    pub fn with_desktop_link(mut self, link: Option<crate::DesktopMcpLink>) -> Self {
+        self.desktop_link = link;
+        self
     }
 
     /// Uses this process's pool for compatible local stdio servers using MCP 2026-07-28.
@@ -1426,30 +1444,31 @@ impl McpRuntimeContext {
     }
 
     #[cfg(unix)]
-    pub(crate) async fn desktop_http_client(
+    pub(crate) async fn wait_for_desktop_socket(
         &self,
-        id: uuid::Uuid,
+        link: &crate::DesktopMcpLink,
         deadline: Option<tokio::time::Instant>,
-    ) -> Result<Arc<dyn HttpClient>, crate::rmcp_client::StartupOutcomeError> {
+    ) -> Result<(), crate::rmcp_client::StartupOutcomeError> {
         use crate::rmcp_client::StartupOutcomeError;
         use crate::rmcp_client::StartupRetry;
 
-        let path = codex_uds::prepare_shared_daemon_socket_directory()
-            .map_err(anyhow::Error::from)?
-            .join(format!("desktop-{id}.sock"));
         // SSH may publish the forward after thread startup. Preserve the initial
         // handshake retry window without running header helpers against a missing socket.
         let mut delays = [250, 1_000].into_iter().map(Duration::from_millis);
-        while !path.try_exists().map_err(anyhow::Error::from)? {
-            let Some(delay) = delays.next().filter(|delay| {
-                deadline.is_none_or(|end| {
-                    end.saturating_duration_since(tokio::time::Instant::now()) > *delay
+        while !link.socket_exists().map_err(anyhow::Error::from)? {
+            let Some(delay) = delays
+                .next()
+                .filter(|_| link.snapshot().0.is_some())
+                .filter(|delay| {
+                    deadline.is_none_or(|end| {
+                        end.saturating_duration_since(tokio::time::Instant::now()) > *delay
+                    })
                 })
-            }) else {
+            else {
                 return Err(StartupOutcomeError::Failed {
-                    error: "Desktop MCP socket is not available".to_string(),
+                    error: crate::desktop_link::DESKTOP_LINK_LOST.to_string(),
                     http_status: None,
-                    retryable_since: Some(StartupRetry::DesktopSocket(path)),
+                    retryable_since: Some(StartupRetry::DesktopSocket(link.clone())),
                     is_authentication_required: false,
                     is_ema_authentication_required: false,
                     shutdown: None,
@@ -1457,10 +1476,7 @@ impl McpRuntimeContext {
             };
             tokio::time::sleep(delay).await;
         }
-        Ok(Arc::new(RouteAwareHttpClient::for_unix_socket(
-            self.environment_manager.http_client_factory().clone(),
-            path,
-        )))
+        Ok(())
     }
 
     pub(crate) fn resolve_server_environment(

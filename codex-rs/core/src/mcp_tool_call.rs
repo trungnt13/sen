@@ -595,8 +595,13 @@ async fn handle_approved_mcp_tool_call(
     };
     let result = async {
         let result = async {
+            let dispatch_hook = prepared_call.is_desktop_thread_tool()
+                .then(|| sess.services.thread_extension_data
+                    .get::<std::sync::Weak<codex_mcp::McpToolDispatchHook>>())
+                .flatten()
+                .and_then(|hook| hook.upgrade());
             let call = prepared_call
-                .call_with_admission(
+                .call_with_dispatch(
                     /*requested_timeout*/ None,
                     Some(progress),
                     admit,
@@ -770,6 +775,7 @@ async fn handle_approved_mcp_tool_call(
                         }
                         Ok((rewritten_arguments, request_meta))
                     },
+                    dispatch_hook.map(|hook| (sess.thread_id, hook)),
                 );
             let owned_wait = server == "codex_tui" && tool_name == "wait_threads"
                 && prepared_call.tool_info().tool.meta.as_ref()

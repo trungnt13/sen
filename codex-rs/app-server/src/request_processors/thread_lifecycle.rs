@@ -159,9 +159,8 @@ pub(super) fn thread_closing_for_resume(thread_id: impl std::fmt::Display) -> JS
 struct ListenerStarted;
 
 enum ListenerStartup<'a> {
-    Active,
     Subscribe {
-        connection_id: ConnectionId,
+        connection_ids: &'a [ConnectionId],
         raw_events_enabled: bool,
     },
     Created {
@@ -256,21 +255,14 @@ pub(super) async fn attach_created_thread_listener(
 pub(super) async fn ensure_conversation_listener(
     listener_task_context: ListenerTaskContext,
     conversation_id: ThreadId,
-    connection_id: ConnectionId,
+    connection_ids: &[ConnectionId],
     raw_events_enabled: bool,
 ) -> Result<EnsureConversationListenerResult, JSONRPCErrorError> {
-    let conversation = match listener_task_context
+    let conversation = listener_task_context
         .thread_manager
         .get_thread(conversation_id)
         .await
-    {
-        Ok(conv) => conv,
-        Err(_) => {
-            return Err(invalid_request(format!(
-                "thread not found: {conversation_id}"
-            )));
-        }
-    };
+        .map_err(|_| invalid_request(format!("thread not found: {conversation_id}")))?;
     if conversation.has_shutdown_status() {
         return Err(thread_closing_for_resume(conversation_id));
     }
@@ -284,7 +276,7 @@ pub(super) async fn ensure_conversation_listener(
         conversation,
         ListenerStateCandidate::Existing(state),
         ListenerStartup::Subscribe {
-            connection_id,
+            connection_ids,
             raw_events_enabled,
         },
     )
@@ -327,7 +319,10 @@ pub(super) async fn ensure_listener_task_running(
         conversation_id,
         conversation,
         ListenerStateCandidate::Existing(thread_state),
-        ListenerStartup::Active,
+        ListenerStartup::Subscribe {
+            connection_ids: &[],
+            raw_events_enabled: false,
+        },
     )
     .await
     .into_subscription(conversation_id)
@@ -366,15 +361,10 @@ async fn start_listener(
     let thread_state = Arc::clone(listener_state.state());
     let (mut listener_command_rx, listener_generation, mut unloading_state, attached) = {
         let (created, connection_ids, raw_events_enabled) = match &startup {
-            ListenerStartup::Active => (false, &[][..], false),
             ListenerStartup::Subscribe {
-                connection_id,
+                connection_ids,
                 raw_events_enabled,
-            } => (
-                false,
-                std::slice::from_ref(connection_id),
-                *raw_events_enabled,
-            ),
+            } => (false, *connection_ids, *raw_events_enabled),
             ListenerStartup::Created {
                 connection_ids,
                 raw_events_enabled,

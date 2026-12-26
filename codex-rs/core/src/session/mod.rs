@@ -1590,13 +1590,20 @@ impl Session {
             .unwrap_or_else(|| render_model_instructions(&model_info));
 
         // A fork records its initial catalog in the new thread's creation metadata.
-        let dynamic_tools = if dynamic_tools.is_empty()
-            && matches!(conversation_history, InitialHistory::Forked(_))
-        {
-            conversation_history.get_dynamic_tools().unwrap_or_default()
-        } else {
-            dynamic_tools
-        };
+        // An explicitly supplied host catalog replaces rather than inherits it, even when empty.
+        let dynamic_tools =
+            if let Some(tools) = thread_extension_init.get::<Arc<[DynamicToolSpec]>>() {
+                Arc::clone(tools.as_ref())
+            } else if dynamic_tools.is_empty()
+                && matches!(conversation_history, InitialHistory::Forked(_))
+            {
+                conversation_history
+                    .get_dynamic_tools()
+                    .unwrap_or_default()
+                    .into()
+            } else {
+                dynamic_tools.into()
+            };
         let disabled_plugin_ids = disabled_plugin_ids.unwrap_or_else(|| {
             let settings_owner = match &conversation_history {
                 InitialHistory::Resumed(resumed) => Some(resumed.conversation_id),
@@ -1708,7 +1715,7 @@ impl Session {
             parent_thread_id,
             thread_source,
             originator,
-            dynamic_tools: Arc::from(dynamic_tools),
+            dynamic_tools,
             user_shell_override,
         };
         if matches!(conversation_history, InitialHistory::Resumed(_))

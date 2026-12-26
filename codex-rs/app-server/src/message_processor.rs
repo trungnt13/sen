@@ -185,6 +185,7 @@ pub(crate) struct MessageProcessor {
     thread_queue_processor: ThreadQueueRequestProcessor,
     thread_processor: ThreadRequestProcessor,
     turn_processor: TurnRequestProcessor,
+    _desktop_thread_messages: Arc<codex_mcp::McpToolDispatchHook>,
     native_login: crate::native_login::NativeLogin,
     windows_sandbox_processor: WindowsSandboxRequestProcessor,
     request_serialization_queues: RequestSerializationQueues,
@@ -722,6 +723,9 @@ impl MessageProcessor {
             search_processor,
             thread_goal_processor,
             thread_queue_processor,
+            _desktop_thread_messages: crate::request_processors::desktop_thread_message::install(
+                &thread_processor,
+            ),
             thread_processor,
             turn_processor,
             native_login: crate::native_login::NativeLogin::default(),

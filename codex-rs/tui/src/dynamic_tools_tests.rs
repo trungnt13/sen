@@ -721,13 +721,6 @@ fn delegated_prompts_match_desktop_xml_contract() {
         delegated_prompt("thread-1", "Check <main> & report > status"),
         "<codex_delegation>\n  <source_thread_id>thread-1</source_thread_id>\n  <input>Check &lt;main&gt; &amp; report &gt; status</input>\n</codex_delegation>"
     );
-    assert!(
-        validate_prompt(
-            &delegated_prompt("thread-1", &"&".repeat(MAX_INPUT_BYTES)),
-            MAX_DELEGATED_INPUT_BYTES,
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -1220,18 +1213,6 @@ async fn task_creation_and_followup_start_background_turns() -> color_eyre::Resu
     let (codex_home, mut server, source, target) =
         test_server(json!({}), /*older_messages*/ 0).await?;
 
-    for (tool, arguments) in [
-        (
-            "create_thread",
-            json!({"prompt": "&".repeat(MAX_INPUT_BYTES)}),
-        ),
-        (
-            "send_message_to_thread",
-            json!({"threadId": target, "prompt": "&".repeat(MAX_INPUT_BYTES)}),
-        ),
-    ] {
-        assert!(!call_tool(&server, &source, tool, arguments).await.success);
-    }
     assert!(
         !call_tool(
             &server,
@@ -1300,7 +1281,7 @@ async fn task_creation_and_followup_start_background_turns() -> color_eyre::Resu
             &server,
             &target,
             "create_thread",
-            json!({"prompt": "x".repeat(MAX_INPUT_BYTES), "title": "Background task"}),
+            json!({"prompt": "x".repeat(3_000), "title": "Background task"}),
         )
         .await,
     );
@@ -1326,7 +1307,7 @@ async fn task_creation_and_followup_start_background_turns() -> color_eyre::Resu
             &server,
             &source,
             "send_message_to_thread",
-            json!({"threadId": target, "prompt": "x".repeat(MAX_INPUT_BYTES)}),
+            json!({"threadId": target, "prompt": "x".repeat(3_000)}),
         )
         .await,
     );
