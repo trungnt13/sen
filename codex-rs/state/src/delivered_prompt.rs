@@ -14,11 +14,7 @@ pub fn delivered_prompt_preview(output: &FunctionCallOutputItem) -> Option<Strin
     ) {
         return Some(instructions.to_owned());
     }
-    let legacy_delegation = matches!(output.namespace.as_deref(), Some("codex_app" | "codex_tui"))
-        && matches!(
-            output.name.as_str(),
-            "create_thread" | "send_message_to_thread"
-        );
+    let legacy_delegation = is_chat_message(output.namespace.as_deref(), &output.name);
     let text = match (&output.output, &output.kind) {
         (FunctionCallOutputBody::Text(text), Some(FunctionCallOutputKind::Delegation)) => {
             text.clone()
@@ -28,6 +24,12 @@ pub fn delivered_prompt_preview(output: &FunctionCallOutputItem) -> Option<Strin
     };
     let preview = delegation_input(&text).unwrap_or(text);
     (!preview.trim().is_empty()).then_some(preview)
+}
+
+/// Whether a tool output delivered by a client carries a prompt from another chat.
+pub fn is_chat_message(namespace: Option<&str>, name: &str) -> bool {
+    matches!(namespace, Some("codex_app" | "codex_tui"))
+        && matches!(name, "create_thread" | "send_message_to_thread")
 }
 
 /// Return the displayable part of a scheduled prompt. Unknown formats stay

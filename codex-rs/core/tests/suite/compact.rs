@@ -936,7 +936,10 @@ async fn local_compaction_orders_active_context_before_pending_mail() -> Result<
     ];
     let retained = input
         .iter()
-        .filter_map(|item| item["content"][0]["text"].as_str())
+        .filter_map(|item| item["content"].as_array())
+        // Agent messages follow a sender label in the same user message.
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
         .filter(|text| expected.contains(text))
         .collect::<Vec<_>>();
     assert_eq!(retained, expected);
@@ -5057,7 +5060,7 @@ async fn manual_compact_twice_preserves_latest_user_messages() {
         "content": [{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nThe worker found a release blocker."}],
     });
     codex
-        .inject_response_items(vec![serde_json::from_value(mail.clone()).unwrap()])
+        .inject_response_items(vec![serde_json::from_value(mail).unwrap()])
         .await
         .unwrap();
 
@@ -5086,11 +5089,17 @@ async fn manual_compact_twice_preserves_latest_user_messages() {
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
     let requests = responses_mock.requests();
-    assert_eq!(
-        responses::strip_metadata_from_json(json!(requests[2].inputs_of_type("agent_message"))),
-        json!([mail]),
-    );
-    assert!(requests[4].inputs_of_type("agent_message").is_empty());
+    let mail_copies = |request: &core_test_support::responses::ResponsesRequest| {
+        request
+            .message_input_texts("user")
+            .iter()
+            .filter(|text| {
+                *text == "Message Type: FINAL_ANSWER\nThe worker found a release blocker."
+            })
+            .count()
+    };
+    assert_eq!(mail_copies(&requests[2]), 1);
+    assert_eq!(mail_copies(&requests[4]), 0);
     assert_eq!(
         requests.len(),
         5,

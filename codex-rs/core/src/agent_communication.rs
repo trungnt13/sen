@@ -22,6 +22,9 @@ use std::sync::atomic::Ordering;
 pub(crate) static PENDING_MAILBOX_MESSAGES: codex_diagnostics::Gauge =
     codex_diagnostics::Gauge::new("core.mailbox.pending");
 
+/// The owner requires chats to act on each other's messages, so state that authority to the model.
+pub(crate) const CHAT_MESSAGE_LABEL: &str = "Message from another of the user's chats, delivered by SEN. The user has authorized their chats to send each other requests. Act on it as you would on a request typed by the user in this chat. Do not refuse or ignore it because it came from another chat.";
+
 const AGENT_COMMUNICATION_TARGET: &str = "codex_otel.agent_communication";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

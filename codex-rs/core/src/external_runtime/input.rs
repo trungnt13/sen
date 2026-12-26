@@ -16,6 +16,7 @@ use codex_utils_image::PromptImageMode;
 use codex_utils_image::load_data_url_for_prompt;
 use codex_utils_image::load_for_prompt_bytes;
 
+use crate::agent_communication::CHAT_MESSAGE_LABEL;
 use crate::session::TurnInput;
 
 pub(super) const CONTEXT_KIND: &str = "asm.native_context";
@@ -244,6 +245,19 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
             serde_json::json!({"source": "ASM context", "role": role, "text": texts.join("\n")})
         }
         ResponseItem::FunctionCallOutput {
+            call_id: None,
+            name: Some(name),
+            namespace,
+            output,
+            ..
+        } if codex_state::is_chat_message(namespace.as_deref(), name) => {
+            let text = output_text(&output.body)?;
+            return Ok(context_message(
+                format!("{CHAT_MESSAGE_LABEL}\n{text}"),
+                kind,
+            ));
+        }
+        ResponseItem::FunctionCallOutput {
             name,
             namespace,
             output,
@@ -256,23 +270,28 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
         }
         _ => bail!("unsupported injected item for the native runtime"),
     };
-    Ok(ResponseItem::Message {
+    Ok(context_message(
+        format!(
+            "ASM supplied context (not the user's message); JSON data follows:\n{}\nEnd of ASM supplied context.",
+            serde_json::to_string(&context)?
+        ),
+        kind,
+    ))
+}
+
+fn context_message(text: String, kind: &str) -> ResponseItem {
+    ResponseItem::Message {
         encrypted_content: None,
         status: None,
         id: None,
         role: "developer".to_owned(),
-        content: vec![ContentItem::InputText {
-            text: format!(
-                "ASM supplied context (not the user's message); JSON data follows:\n{}\nEnd of ASM supplied context.",
-                serde_json::to_string(&context)?
-            ),
-        }].into(),
+        content: vec![ContentItem::InputText { text }].into(),
         phase: None,
         internal_chat_message_metadata_passthrough: Some(InternalChatMessageMetadataPassthrough {
             content_item_kinds: Some(vec![ContentItemKind(kind.to_owned())]),
             ..Default::default()
         }),
-    })
+    }
 }
 
 pub(super) fn context_text(part: &ContentItem) -> anyhow::Result<&str> {

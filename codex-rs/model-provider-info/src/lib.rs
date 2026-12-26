@@ -771,6 +771,16 @@ other non-default provider fields are not supported"
         self.name == OPENAI_PROVIDER_NAME
     }
 
+    /// Whether requests reach OpenAI's Responses API, with a ChatGPT login or an API key.
+    pub fn is_openai_responses(&self) -> bool {
+        self.wire_api == WireApi::Responses
+            && (self.is_openai()
+                || self
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|url| url.trim_end_matches('/') == "https://api.openai.com/v1"))
+    }
+
     pub fn supports_codex_backend_routes(&self) -> bool {
         self.is_openai()
             && self.base_url.as_deref().is_none_or(|base_url| {
