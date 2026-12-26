@@ -63,6 +63,38 @@ impl OutputCollector {
         }
     }
 
+    pub(crate) fn fits_retention_budget(&self, error_bytes: usize) -> bool {
+        // At most eight completions can be left unobserved by the caller.
+        const MAX_RETAINED_BYTES: usize = 1024 * 1024;
+        let Some(remaining) = MAX_RETAINED_BYTES.checked_sub(error_bytes) else {
+            return false;
+        };
+        match self {
+            Self::Client(items) => {
+                let storage = items
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<OutputItem>());
+                let Some(remaining) = remaining.checked_sub(storage) else {
+                    return false;
+                };
+                items
+                    .iter()
+                    .try_fold(remaining, |remaining, item| {
+                        let bytes = match item {
+                            OutputItem::InputText { text } => text.capacity(),
+                            OutputItem::InputImage { image_url, .. } => image_url.capacity(),
+                            OutputItem::InputAudio { audio_url } => audio_url.capacity(),
+                        };
+                        remaining.checked_sub(bytes)
+                    })
+                    .is_some()
+            }
+            Self::Server(output) => output
+                .as_ref()
+                .is_none_or(|output| output.fits_retention_budget(remaining)),
+        }
+    }
+
     pub(crate) fn take(&mut self) -> Self {
         match self {
             Self::Client(items) => Self::Client(std::mem::take(items)),

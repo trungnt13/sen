@@ -98,6 +98,35 @@ impl CellHandle {
     pub(crate) fn terminate(&self) -> CellEventFuture {
         self.state.request_termination()
     }
+
+    pub(crate) fn stop_if_running(&self) -> Option<CellEventFuture> {
+        let mut phase = self
+            .state
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let CellPhase::Completed {
+            event:
+                CellEvent::Completed {
+                    content_items,
+                    error_text,
+                    ..
+                },
+            ..
+        } = &*phase
+        {
+            if content_items.fits_retention_budget(error_text.as_ref().map_or(0, String::capacity))
+            {
+                return None;
+            }
+            // No observer requested this oversized result. Let the actor close
+            // without cloning it into the ordinary terminating observation.
+            *phase = CellPhase::Tombstone;
+            self.state.cancellation_token.cancel();
+            return Some(closed_event());
+        }
+        Some(self.state.terminate_locked(&mut phase))
+    }
 }
 
 /// The single linearization point for a cell's terminal outcome.
@@ -171,7 +200,11 @@ impl CellState {
             .phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match std::mem::replace(&mut *phase, CellPhase::Tombstone) {
+        self.terminate_locked(&mut phase)
+    }
+
+    fn terminate_locked(&self, phase: &mut CellPhase) -> CellEventFuture {
+        match std::mem::replace(phase, CellPhase::Tombstone) {
             CellPhase::Running => {
                 let (response_tx, response_rx) = oneshot::channel();
                 *phase = CellPhase::Terminating { response_tx };

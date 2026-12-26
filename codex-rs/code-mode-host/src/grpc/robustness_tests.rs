@@ -268,6 +268,7 @@ async fn session_closure_cancels_pending_termination() {
         session_id,
         cell_id,
         max_output_tokens: None,
+        preserve_completed: false,
     }));
     tokio::pin!(termination);
     assert!(termination.as_mut().now_or_never().is_none());

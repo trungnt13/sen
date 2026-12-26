@@ -116,6 +116,7 @@ pub(super) enum Delivery<'a> {
         remaining: u64,
         disconnected: &'a CancellationToken,
         woke: bool,
+        agy_steer_reminder: Option<&'a str>,
     },
 }
 
@@ -216,6 +217,7 @@ impl NativeMailbox {
                 remaining,
                 disconnected,
                 woke,
+                agy_steer_reminder,
             } => {
                 body["content"]
                     .as_array()
@@ -259,6 +261,7 @@ impl NativeMailbox {
                     (Vec::new(), false)
                 };
                 let mut notice = (*woke && inputs.is_empty()).then_some(NO_NATIVE_MAIL);
+                let mut delivered_steer = false;
                 if deferred {
                     self.notify_wait();
                     notice = Some(DEFERRED_MAIL);
@@ -285,6 +288,7 @@ impl NativeMailbox {
                                 load.input == entry.input && push("", &load.text)
                             }),
                         });
+                        delivered_steer = !steers.is_empty();
                         let failed = front.is_some() && steers.is_empty();
                         let next = queue.front_selection().and_then(selection_steer);
                         progress.agy_steer_attempted |= !steers.is_empty();
@@ -298,6 +302,8 @@ impl NativeMailbox {
                 }
                 if let Some(notice) = notice {
                     push("", notice);
+                } else if delivered_steer && let Some(reminder) = agy_steer_reminder {
+                    push("", reminder);
                 }
                 inputs
             }

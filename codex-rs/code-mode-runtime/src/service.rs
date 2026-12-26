@@ -318,6 +318,18 @@ impl InProcessCodeModeSession {
         }
     }
 
+    pub async fn stop_if_running(&self, cell_id: &CellId) -> Result<bool, String> {
+        match self
+            .runtime
+            .stop_if_running(&runtime_cell_id(cell_id))
+            .await
+        {
+            Ok(retained) => Ok(retained),
+            Err(runtime::Error::MissingCell(_) | runtime::Error::ClosedCell(_)) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub async fn wait_to_pending(
         &self,
         request: WaitToPendingRequest,
@@ -406,6 +418,10 @@ impl CodeModeSession for InProcessCodeModeSession {
         request: TerminateRequest,
     ) -> CodeModeSessionResultFuture<'a, WaitOutcome> {
         Box::pin(InProcessCodeModeSession::terminate(self, request))
+    }
+
+    fn stop_if_running(&self, cell_id: CellId) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async move { InProcessCodeModeSession::stop_if_running(self, &cell_id).await })
     }
 
     fn shutdown<'a>(&'a self) -> CodeModeSessionResultFuture<'a, ()> {

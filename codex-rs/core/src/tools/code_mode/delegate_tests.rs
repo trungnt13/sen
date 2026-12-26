@@ -275,7 +275,7 @@ async fn closing_before_a_buffered_yield_balances_timing_without_reopening_dispa
         }
     }
 
-    let (mut session, _) = make_session_and_context().await;
+    let (mut session, turn) = make_session_and_context().await;
     let events = Arc::new(Events::default());
     let mut registry = ExtensionRegistryBuilder::new();
     registry.tool_lifecycle_contributor(events.clone());
@@ -285,7 +285,7 @@ async fn closing_before_a_buffered_yield_balances_timing_without_reopening_dispa
     let id = CellId::new("1".to_string());
     let start = broker.mark_cell_ready_for_dispatch(&id, /*originating_call*/ None);
     broker.close_cell(&id);
-    start.record_yield(&session, "exec");
+    start.record_yield(&session, "exec", StepContext::for_test(Arc::new(turn)));
     assert!(broker.active_cell_ids().is_empty());
     assert!(matches!(
         events.0.lock().unwrap().as_slice(),

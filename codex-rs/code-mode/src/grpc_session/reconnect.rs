@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
+use codex_code_mode_protocol::CellId;
 use codex_code_mode_protocol::CodeModeOutputTruncation;
 use codex_code_mode_protocol::CodeModeSession;
 use codex_code_mode_protocol::CodeModeSessionDelegate;
@@ -139,6 +140,17 @@ impl CodeModeSession for ReconnectableSession {
                 .terminate(TerminateRequest { cell_id, ..request })
                 .await?;
             Ok(generation::public_wait_outcome(binding.generation, outcome))
+        })
+    }
+
+    fn stop_if_running(&self, cell_id: CellId) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async move {
+            let binding = self
+                .inner
+                .binding()
+                .ok_or_else(|| SHUTDOWN_ERROR.to_string())?;
+            let cell_id = generation::remote_cell_id(binding.generation, &cell_id)?;
+            binding.session.stop_if_running(cell_id).await
         })
     }
 

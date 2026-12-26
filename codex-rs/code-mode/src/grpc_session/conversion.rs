@@ -188,6 +188,9 @@ pub(super) fn wait_outcome(
         grpc::wait_response::State::MissingCell(response) => {
             WaitOutcome::MissingCell(runtime_response(response)?)
         }
+        grpc::wait_response::State::Cleanup(_) => {
+            return Err("unexpected code-mode cleanup response".to_string());
+        }
     };
     Ok(outcome)
 }
