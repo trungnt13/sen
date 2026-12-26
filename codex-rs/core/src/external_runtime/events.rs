@@ -62,6 +62,9 @@ pub(super) async fn record_assistant_frame(
             Some("sen_compaction_instructions") => {
                 Some("SEN returned the active AGENTS.md snapshot to Claude's compaction hook.")
             }
+            Some("sen_compaction_instructions_empty") => Some(
+                "SEN told Claude's compaction hook that previously provided AGENTS.md instructions no longer apply.",
+            ),
             _ => None,
         };
         if let Some(message) = notice {

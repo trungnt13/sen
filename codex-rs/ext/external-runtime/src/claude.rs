@@ -86,7 +86,7 @@ pub struct ClaudeOptions {
 
 pub(crate) struct ClaudeDriver {
     pub(super) process: ExternalProcess,
-    pub(super) compaction_instructions: watch::Sender<String>,
+    pub(super) compaction_instructions: watch::Sender<Option<String>>,
     _system_prompt_file: tempfile::NamedTempFile,
     session_id: String,
     usable: bool,
@@ -339,7 +339,7 @@ impl ClaudeDriver {
             )
             .context("starting official Claude CLI")?,
             _system_prompt_file: system_prompt_file,
-            compaction_instructions: watch::channel(String::new()).0,
+            compaction_instructions: watch::channel(/*init*/ None).0,
             session_id,
             usable: true,
             failure_result: None,

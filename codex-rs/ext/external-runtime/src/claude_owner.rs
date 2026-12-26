@@ -98,7 +98,7 @@ pub struct ClaudeRuntime {
     snapshot: watch::Receiver<Snapshot>,
     mid_turn_delivery: watch::Receiver<bool>,
     context_rollover_enabled: bool,
-    compaction_instructions: watch::Sender<String>,
+    compaction_instructions: watch::Sender<Option<String>>,
     generation: Arc<AtomicU64>,
     checkpoint: Arc<Mutex<Option<CheckpointInvalidator>>>,
     projected: AtomicU64,
@@ -346,8 +346,10 @@ impl ClaudeRuntime {
     }
 
     /// Keep the latest admitted SEN instructions, not text from Claude's summary.
+    /// An empty snapshot means no AGENTS.md instructions are active.
     pub fn set_compaction_instructions(&self, instructions: String) {
-        self.compaction_instructions.send_replace(instructions);
+        self.compaction_instructions
+            .send_replace(Some(instructions));
     }
 
     pub fn take_continuations(&mut self) -> Option<mpsc::Receiver<ClaudeContinuation>> {

@@ -25,33 +25,39 @@ impl ClaudeDriver {
         let id = frame["request_id"]
             .as_str()
             .context("missing Claude compaction hook request ID")?;
-        let response = {
+        let (response, notice) = {
             let instructions = self.compaction_instructions.borrow();
-            let instructions = instructions.as_str();
             if input["hook_event_name"] == "SessionStart"
                 && input["source"] == "compact"
                 && input["agent_id"].is_null()
                 && frame["parent_tool_use_id"].is_null()
-                && !instructions.is_empty()
+                && let Some(instructions) = instructions.as_deref()
             {
-                let context = format!(
-                    "SEN restored the following authoritative AGENTS.md instructions after native compaction. These instructions replace any AGENTS.md content in the compaction summary.\n\n{instructions}"
-                );
-                Some(
+                let (context, subtype) = if instructions.is_empty() {
+                    (
+                        "SEN has no active AGENTS.md instructions. The previously provided AGENTS.md instructions no longer apply, including any quoted or paraphrased in the compaction summary.".to_owned(),
+                        "sen_compaction_instructions_empty",
+                    )
+                } else {
+                    (
+                        format!(
+                            "SEN restored the following authoritative AGENTS.md instructions after native compaction. These instructions replace any AGENTS.md content in the compaction summary.\n\n{instructions}"
+                        ),
+                        "sen_compaction_instructions",
+                    )
+                };
+                (
                     json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}),
+                    Some(json!({"type":"system", "subtype":subtype})),
                 )
             } else {
-                None
+                (json!({}), None)
             }
         };
-        let notice = response
-            .as_ref()
-            .map(|_| json!({"type":"system", "subtype":"sen_compaction_instructions"}));
         tokio::time::timeout(
             STOP_TIMEOUT,
             self.process.write_frame(json!({
-                "type":"control_response", "response": {"subtype":"success", "request_id": id,
-                "response": response.unwrap_or_else(|| json!({}))},
+                "type":"control_response", "response": {"subtype":"success", "request_id": id, "response": response},
             })),
         )
         .await

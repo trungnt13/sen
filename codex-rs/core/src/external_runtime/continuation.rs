@@ -150,6 +150,15 @@ pub(super) async fn run(
         .bridge
         .set_turn(Arc::clone(session), Arc::clone(&step), cancellation.clone())
         .await?;
+    let mut capabilities = match &runtime.runtime {
+        RuntimeProcess::Claude(process) => {
+            super::context::publish_claude_compaction_instructions(process, &step);
+            process.subscribe_mid_turn_delivery()
+        }
+        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
+            anyhow::bail!("Claude continuation attached to a different runtime")
+        }
+    };
     continuation
         .admitted
         .send(())
@@ -158,12 +167,6 @@ pub(super) async fn run(
     stream.activity.server = NativeRuntime::ClaudeCode.id();
     let mut last_message = None;
     let mut cancelled = false;
-    let mut capabilities = match &runtime.runtime {
-        RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
-        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-            anyhow::bail!("Claude continuation attached to a different runtime")
-        }
-    };
     let (mut activity, mut pending_activity) = session
         .subscribe_input_activity(|ctx| ctx.same_execution(turn))
         .await;

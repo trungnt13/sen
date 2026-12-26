@@ -832,7 +832,7 @@ async fn token_budget_mid_turn_auto_compaction_resets_before_active_follow_up(
         Some(initial_window_id.as_str())
     );
     assert!(requests[0].body_contains_text("trigger mid-turn auto compaction"));
-    assert!(!requests[1].body_contains_text("trigger mid-turn auto compaction"));
+    assert!(requests[1].body_contains_text("trigger mid-turn auto compaction"));
     assert_eq!(
         requests[1].body_contains_text("MID_TURN_CLIENT_INSTRUCTIONS"),
         retain_client_developer_messages,
@@ -901,7 +901,7 @@ async fn token_budget_auto_compact_fallback_rolls_over_after_buffer() -> Result<
             .any(|text| text == AUTO_COMPACT_FALLBACK_PROMPT)
     );
     assert!(fallback_request.body_contains_text("exhaust the fallback buffer"));
-    assert!(!requests[2].body_contains_text("exhaust the fallback buffer"));
+    assert!(requests[2].body_contains_text("exhaust the fallback buffer"));
     assert!(!requests[2].body_contains_text(AUTO_COMPACT_FALLBACK_PROMPT));
 
     Ok(())

@@ -85,7 +85,7 @@ impl ContextWindowTokenStatus {
             PendingInputPolicy::Ignore => false,
             PendingInputPolicy::FullWindowOnly => full_window_reached,
             PendingInputPolicy::FullWindowAndScope { buffered_limit } => {
-                // A second summary cannot make the pending text itself smaller.
+                // A second compaction cannot make the pending text itself smaller.
                 let skip_scope = already_compacted
                     && self
                         .auto_compact_scope_limit
@@ -171,10 +171,19 @@ pub(crate) async fn context_window_token_status(
                     >= i128::from(limit) * i128::from(post_turn_percent)
             }));
 
-    // Instructions injected just before the prompt belong to this turn. Don't let
-    // the prompt estimate trigger a summary before the model sees them together.
+    // Keep unsampled instructions with their prompt. A budget reminder only
+    // describes the old window: it may delay a soft reset, never a hard one.
+    let mut input_scope_limit = buffered_auto_compact_limit;
     let can_compact_for_input = !state.history.annotated_items().is_empty()
         && !state.history.items_since_last_usage().any(|item| {
+            if token_budget.is_some()
+                && matches!(item, ResponseItem::Message { role, internal_chat_message_metadata_passthrough: Some(meta), .. }
+                    if role == "developer" && matches!(meta.content_item_kinds.as_deref(), Some([kind])
+                        if matches!(kind.as_str(), crate::context::TokenBudgetReminder::KIND | "compaction.auto_fallback_prompt")))
+            {
+                input_scope_limit = None;
+                return false;
+            }
             matches!(item, ResponseItem::Message { role, .. } if role == "developer")
                 || matches!(
                     item,
@@ -182,8 +191,6 @@ pub(crate) async fn context_window_token_status(
                         if name == "proposed_plan"
                 )
         });
-    let input_scope_limit = buffered_auto_compact_limit;
-
     let pending_input_policy = match (can_compact_for_input, input_scope_limit) {
         (false, _) => PendingInputPolicy::Ignore,
         (true, None) => PendingInputPolicy::FullWindowOnly,

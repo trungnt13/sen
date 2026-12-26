@@ -267,7 +267,7 @@ pub(crate) async fn run_turn(
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // Estimate pending user text before adding it to the old window.
-    let pending_tokens = if auto_summarization_enabled {
+    let pending_tokens = if auto_compaction_enabled {
         let text_bytes = user_input_items(&input)
             .filter_map(ResolvedUserInput::as_text)
             .map(str::len)
@@ -303,10 +303,10 @@ pub(crate) async fn run_turn(
             Recording::Live(PersistContext::Standard),
         )
         .await;
-        if crate::tasks::ends_turn_as_interrupted(&err) {
-            return Err(err);
-        }
-        if matches!(err.details(), CodexErrorDetails::ToolCollision(_)) {
+        if !auto_summarization_enabled
+            || crate::tasks::ends_turn_as_interrupted(&err)
+            || matches!(err.details(), CodexErrorDetails::ToolCollision(_))
+        {
             return Err(err);
         }
         let error = err.to_codex_protocol_error();
@@ -1005,7 +1005,11 @@ pub(crate) async fn run_turn(
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            if crate::tasks::ends_turn_as_interrupted(&err) {
+                            // The summary engines report their own terminal error;
+                            // reset failures must reach the task's error handler.
+                            if !auto_summarization_enabled
+                                || crate::tasks::ends_turn_as_interrupted(&err)
+                            {
                                 return Err(err);
                             }
                             let error = err.to_codex_protocol_error();
@@ -1641,6 +1645,10 @@ async fn run_pre_sampling_compact(
         cancellation_token,
     )
     .await?;
+    if compacted && turn_context.config.features.enabled(Feature::TokenBudget) {
+        // The model transition already opened a fresh window for this input.
+        return Ok(());
+    }
     let token_status = super::context_window::context_window_token_status(
         sess,
         turn_context,

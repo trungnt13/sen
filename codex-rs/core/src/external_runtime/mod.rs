@@ -69,7 +69,6 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
 use tokio_util::sync::CancellationToken;
 
-use crate::context::ContextualUserFragment;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
@@ -1209,13 +1208,7 @@ async fn run_conversation(
                 .unwrap_or(CLAUDE_STANDARD_CONTEXT_WINDOW);
             turn.extension_data
                 .insert(context::ClaudeReminderWindow(window));
-            process.set_compaction_instructions(
-                prepared_step
-                    .loaded_agents_md
-                    .as_ref()
-                    .and_then(|loaded| loaded.contextual_user_fragment().render().into_text())
-                    .unwrap_or_default(),
-            );
+            context::publish_claude_compaction_instructions(process, &prepared_step);
         }
         let prompt_start = runtime.checkpoint.input_count;
         let (input_count, mut pending_messages) = session.native_input_after(prompt_start).await?;

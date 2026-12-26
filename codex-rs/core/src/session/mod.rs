@@ -7050,6 +7050,27 @@ impl Session {
             ResponseItemEnvelope::is_always_retained,
             Some(&turn_context.config.features),
         );
+        // A pre-turn reset runs before admitting input, so it cannot carry the
+        // previous turn's task forward. Never turn a manual or agent reset into a replay.
+        let mut continuation = None;
+        if actor == ContextTransitionActor::Auto {
+            let inputs = crate::compact_remote_v2::retained_turn_inputs(
+                history.annotated_items(),
+                &history.file_audio_durations,
+                &turn_context.sub_id,
+                &step_context.settings.model_info,
+            );
+            if !inputs.is_empty() {
+                retained_client_items.extend(inputs);
+                let mut notice: ResponseItem = ContextualUserFragment::into(
+                    DeveloperInstructions::new(
+                        "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified.",
+                    ),
+                );
+                notice.set_turn_id_if_missing(&turn_context.sub_id);
+                continuation = Some(ResponseItemEnvelope::new(notice));
+            }
+        }
         crate::context::world_state::ActiveInputContext::from_history(&history)
             .retain(history.annotated_items(), &mut retained_client_items);
         // Resolve the roster before allocating a new context window.
@@ -7063,6 +7084,7 @@ impl Session {
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
                 .chain(retained_client_items.into_values())
+                .chain(continuation)
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
         let completed = self

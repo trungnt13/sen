@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
 use codex_history::ContextTransitionActor;
@@ -156,6 +157,16 @@ where
         .await?;
     prepared.record_injections(session).await;
     Ok(())
+}
+
+pub(super) fn publish_claude_compaction_instructions(process: &ClaudeRuntime, step: &StepContext) {
+    // Preparation resolved the current snapshot even when no instructions apply.
+    process.set_compaction_instructions(
+        step.loaded_agents_md
+            .as_ref()
+            .and_then(|loaded| loaded.contextual_user_fragment().render().into_text())
+            .unwrap_or_default(),
+    );
 }
 
 /// A resumed Claude process can advertise step support only after its first input.

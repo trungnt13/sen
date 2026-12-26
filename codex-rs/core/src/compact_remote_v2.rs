@@ -584,6 +584,81 @@ fn build_v2_compacted_history(
     (retained, retained_image_count)
 }
 
+/// Keep the assignment first, then the newest steers. Preserve the original
+/// positions so caller pins and attached notices merge without duplication.
+pub(crate) fn retained_turn_inputs(
+    items: &[ResponseItemEnvelope],
+    audio_durations: &FileAudioDurations,
+    turn_id: &str,
+    model: &codex_protocol::openai_models::ModelInfo,
+) -> BTreeMap<usize, ResponseItemEnvelope> {
+    let is_input = |item: &ResponseItemEnvelope| {
+        item.item.turn_id() == Some(turn_id)
+            && !item.metadata.as_ref().is_some_and(|meta| {
+                meta.inherited_user_message
+                    || meta.client_authored
+                    || meta.retain_across_windows == Some(false)
+            })
+            && (crate::context::is_user_authorization_message(&item.item)
+                || matches!(item.item.as_ref(), ResponseItem::AgentMessage { content, .. }
+                    if matches!(content.first(), Some(AgentMessageInputContent::InputText { text })
+                        if text.starts_with("Message Type: NEW_TASK\n"))))
+    };
+    let mut inputs = items.iter().enumerate().filter(|(_, item)| is_input(item));
+    let Some((original, task)) = inputs.next() else {
+        return BTreeMap::new();
+    };
+    let budget = model
+        .usable_context_window()
+        .and_then(|window| usize::try_from(window / 4).ok())
+        .unwrap_or(RETAINED_MESSAGE_TOKEN_BUDGET)
+        .min(RETAINED_MESSAGE_TOKEN_BUDGET);
+    let select = |slice: &[ResponseItemEnvelope], limit| {
+        select_retained_items(
+            slice,
+            is_input,
+            ResponseItemEnvelope::is_always_retained,
+            limit,
+            RetainedImageBudget::Enabled,
+            audio_durations,
+        )
+    };
+    let steer = inputs.next().map_or(items.len(), |(position, _)| position);
+    let task_budget = if steer == items.len() {
+        budget
+    } else {
+        budget / 2
+    };
+    let mut kept = select(&items[..steer], task_budget);
+    // The ordinary message truncator cannot split an agent envelope. Shorten
+    // only a plaintext assignment, preserving its sender, recipient and ID.
+    if let std::collections::btree_map::Entry::Vacant(slot) = kept.entry(original) {
+        let mut task = task.clone();
+        if let ResponseItem::AgentMessage { content, .. } = Arc::make_mut(&mut task.item)
+            && let [AgentMessageInputContent::InputText { text }] = content.as_mut_slice()
+        {
+            *text = truncate_text(text, TruncationPolicy::Tokens(task_budget));
+            slot.insert(task);
+        }
+    }
+    if steer == items.len() {
+        return kept;
+    }
+    let remaining = kept.values().fold(budget, |remaining, item| {
+        remaining.saturating_sub(retained_message_token_count(
+            &item.item,
+            RetainedImageBudget::Enabled,
+            audio_durations,
+        ))
+    });
+    kept.extend(
+        select(&items[steer..], remaining)
+            .into_iter()
+            .map(|(i, item)| (steer + i, item)),
+    );
+    kept
+}
+
 /// Select pins for the destination, plus configured client items on a window reset.
 pub(crate) fn retained_client_items(
     items: &[ResponseItemEnvelope],
