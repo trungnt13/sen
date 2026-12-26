@@ -156,8 +156,8 @@ fn file_versions() -> Option<Vec<FileVersion>> {
 
 /// Returns the platform roots for a new HTTP client, or `None` if reqwest must load them.
 ///
-/// Reading and decoding every certificate dominates the cost of building a client, and each turn
-/// builds one. Checking the files is cheap and still picks up every trust change.
+/// Check file metadata instead of decoding every certificate again. On NFS, cached metadata
+/// can delay detection of trust changes made on another host.
 #[cfg(target_os = "linux")]
 pub(crate) fn certificates() -> Option<Arc<[reqwest::Certificate]>> {
     type Cache = (Vec<FileVersion>, Arc<[reqwest::Certificate]>);

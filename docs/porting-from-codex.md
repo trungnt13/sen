@@ -246,7 +246,9 @@ Do not introduce optional diagnostics or depend on them. Change existing collect
 
 ### System certificates on Linux
 
-Every turn builds an HTTP client. Linux clients [reuse the decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while each certificate file and its directory keep the same identity, size and timestamps. Check them for every client and load again after any change, including a removal. If they cannot be checked or changed within the last two seconds, do not keep the result. Clients with a configured CA bundle read everything themselves. Do not extend this cache to macOS or Windows, whose trust settings are not plain files.
+Linux HTTP clients [reuse decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while the identity, size and timestamps of the certificate files and directories match. Each new client checks this metadata and reloads on a detected change. Do not cache a new result if the metadata cannot be checked or changed within the last two seconds. Configured CA bundles bypass the cache. Keep this optimization Linux-only.
+
+NFS can return stale metadata for a certificate file, directory or symlink target changed on another host. New clients may continue trusting a removed CA until the change becomes visible. The two-second check applies when storing certificates, not when reusing them. Prefer a local system trust store or configure an explicit CA bundle to bypass this cache.
 
 ### WebSocket startup and warmup
 
