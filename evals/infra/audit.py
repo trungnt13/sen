@@ -68,10 +68,9 @@ TOOL_EVENTS = (
 )
 
 
-def scrub_payloads(directory, secrets):
-    """Discard text or opaque artifacts that still contain credentials."""
+def credential_artifacts(directory, secrets):
+    """Find artifacts to discard without exposing their contents."""
     secrets = [value.encode() for value in secrets]
-    discarded = False
     for path in directory.rglob("*"):
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             continue
@@ -80,10 +79,7 @@ def scrub_payloads(directory, secrets):
             mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data,
         ):
             if any(data.find(secret) != -1 for secret in secrets):
-                path.unlink()
-                discarded = True
-    if discarded:
-        raise RuntimeError("Credential in trial payload; discarded affected files")
+                yield path
 
 
 async def stream_events(environment, agent, command, meta):

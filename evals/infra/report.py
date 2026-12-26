@@ -18,6 +18,8 @@ def validity(row):
     meta = row["metadata"]
     if row["status"] == "error":
         issues.append(meta.get("exception", "error"))
+    if row["status"] == "timeout" and meta.get("artifact") == "ungraded":
+        issues.append("missing verifier grade")
     if "audit" in meta:
         audit = meta["audit"]
         events = audit.get("events", {})
@@ -152,11 +154,7 @@ def behavior_stats(records):
 
 def report(directory, rows, previous=()):
     groups = defaultdict(dict)
-    matched = set()
-    invalid = set()
-    for r in rows:
-        key = r["task"], r["repeat"]
-        groups[r["variant"]][key] = r
+    for r in (*rows, *previous):
         meta = r["metadata"]
         r["artifact"] = meta.get("artifact", "ungraded")
         r["issue"] = validity(r)
@@ -166,22 +164,23 @@ def report(directory, rows, previous=()):
         degraded = any(
             c == "transport" or c.startswith("provider_") for c in r["diagnostics"]
         )
-        r["infra"] = (
-            "invalid"
-            if r["status"] == "error"
-            else "degraded"
-            if r["issue"] or degraded
-            else "no issue observed"
-        )
+        r["infra"] = "degraded" if r["issue"] or degraded else "no issue observed"
+        if r["status"] == "error":
+            r["infra"] = "invalid"
         r["success"] = 100 * (r["status"] == "pass")
         # Exec also emits zero when the provider omitted the counter.
         r["reasoning"] = (
             r["metadata"].get("usage", {}).get("reasoning_output_tokens") or None
         )
-        matched.add(key)
-        if r["issue"] or not r["success"]:
-            invalid.add(key)
-    matched -= invalid
+    for r in rows:
+        key = r["task"], r["repeat"]
+        groups[r["variant"]][key] = r
+    matched = set.intersection(
+        *(
+            {key for key, row in group.items() if row["success"] and not row["issue"]}
+            for group in groups.values()
+        )
+    )
     parts = [
         """<!doctype html><meta charset=utf-8><title>SEN evals</title>
 <style>body{font:16px system-ui;margin:3em auto;max-width:1400px;color:#183346}
@@ -288,17 +287,19 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     if models:
         outcomes = defaultdict(Counter)
         for r in rows:
-            result = "flagged" if r["issue"] else r["status"]
-            outcomes[r["task"], r["variant"]][result] += 1
+            counts = outcomes[r["task"], r["variant"]]
+            counts["timeout"] += r["status"] == "timeout"
+            counts["flagged"] += bool(r["issue"])
+            counts["valid"] += not r["issue"]
+            counts["pass"] += not r["issue"] and r["status"] == "pass"
 
         task_results = []
         for task in sorted({r["task"] for r in rows}):
             cells = [task]
             for i in models:
                 counts = outcomes[task, i]
-                valid = counts.total() - counts["flagged"]
                 cells.append(
-                    f"{counts['pass']}/{valid} · {counts['timeout']} timeout · {counts['flagged']} flagged"
+                    f"{counts['pass']}/{counts['valid']} · {counts['timeout']} timeout · {counts['flagged']} flagged"
                 )
             task_results.append(cells)
         coverage = ["Cost coverage (clean estimates / attempts)"]
@@ -334,51 +335,40 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         )
         table("Variant|Logs / trials|" + selector_columns, selectors)
 
-    if previous:
-        parts.append(
-            "<h2>Earlier attempts in retried slots</h2>"
-            "<p>Not included in the comparison or its cost totals. "
-            "Reported costs may be partial; missing costs are not zero.</p>"
-        )
+    def attempt_table(attempts):
         table(
-            "Task|Repeat|Variant|Trial|Status|Seconds|Est. $",
+            "Task|Repeat|Variant|Trial|Execution|Artifact|Infrastructure|Permission issues|Diagnostics|Flags|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
             (
                 [
                     r["task"],
                     r["repeat"],
                     r["variant"],
                     r["trial"],
-                    r["metadata"].get("exception", r["status"]),
+                    "completed" if r["status"] in ("pass", "fail") else r["status"],
+                    r["artifact"],
+                    r["infra"],
+                    ", ".join(r["metadata"].get("permissions", [])) or "—",
+                    ", ".join(r["diagnostics"]) or "—",
+                    r["issue"] or "—",
                     fmt(r["seconds"], 1),
-                    fmt(r["cost"], 5),
+                    fmt(r["reasoning"]),
+                    fmt(r["cost"], 4),
+                    fmt(r["added"]),
+                    fmt(r["complexity"]),
                 ]
-                for r in previous
+                for r in attempts
             ),
         )
 
     parts.append("<h2>Attempts</h2>")
-    table(
-        "Task|Repeat|Variant|Execution|Artifact|Infrastructure|Permission issues|Diagnostics|Flags|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
-        (
-            [
-                r["task"],
-                r["repeat"],
-                r["variant"],
-                "completed" if r["status"] in ("pass", "fail") else r["status"],
-                r["artifact"],
-                r["infra"],
-                ", ".join(r["metadata"].get("permissions", [])) or "—",
-                ", ".join(r["diagnostics"]) or "—",
-                r["issue"] or "—",
-                fmt(r["seconds"], 1),
-                fmt(r["reasoning"]),
-                fmt(r["cost"], 4),
-                fmt(r["added"]),
-                fmt(r["complexity"]),
-            ]
-            for r in rows
-        ),
-    )
+    attempt_table(rows)
+    if previous:
+        parts.append(
+            "<details><summary>Earlier attempts in retried slots</summary>"
+            "<p>Excluded from comparison and totals. Costs may be partial.</p>"
+        )
+        attempt_table(previous)
+        parts.append("</details>")
     if selectors:
         table(
             "Task|Repeat|Variant|" + selector_columns,

@@ -14,7 +14,7 @@ import tomllib
 from itertools import product
 from pathlib import Path
 
-from audit import scrub_payloads
+from audit import credential_artifacts
 from grades import verifier_checks
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.result import TrialResult
@@ -229,12 +229,14 @@ def schedule(tasks, variants, repeats, seed):
 
 def outcome(result, name, trial_dir, *, cancelled=False):
     # A saved artifact can pass grading after the agent missed its deadline.
-    grade = "ungraded"
-    if result.reward_valid:
-        grade = "pass" if result.verifier_result.rewards["reward"] == 1 else "fail"
     agent = result.agent_result
     meta = dict(agent.metadata or {}) if agent else {}
-    meta["artifact"] = grade
+    meta["artifact"] = "ungraded"
+    if result.reward_valid:
+        rewards = result.verifier_result.rewards
+        meta["artifact"] = "pass" if rewards["reward"] == 1 else "fail"
+        if checks := verifier_checks(name, trial_dir / "verifier", rewards):
+            meta["checks"] = checks
     if cancelled and not (result.finished_at and result.reward_valid):
         meta["exception"] = "CancelledError"
         status = "error"
@@ -242,7 +244,7 @@ def outcome(result, name, trial_dir, *, cancelled=False):
         meta["exception"] = error.exception_type
         status = "timeout" if error.exception_type == "AgentTimeoutError" else "error"
     else:
-        status = grade if result.reward_valid else "error"
+        status = meta["artifact"] if result.reward_valid else "error"
     elapsed = meta.get("seconds", meta.get("timeout_seconds"))
     timing = result.agent_execution
     if elapsed is None and timing and timing.finished_at:
@@ -250,12 +252,6 @@ def outcome(result, name, trial_dir, *, cancelled=False):
     cost = agent.cost_usd if agent else None
     if cost is None and meta.get("exception") == "CancelledError":
         cost = meta.get("partial_cost_usd")
-    if result.reward_valid and (
-        checks := verifier_checks(
-            name, trial_dir / "verifier", result.verifier_result.rewards
-        )
-    ):
-        meta["checks"] = checks
     return status, elapsed, cost, result.task_checksum, meta
 
 
@@ -377,8 +373,42 @@ async def run_trials(directory, tasks, variants, args, preparation):
     slots = dict.fromkeys(schedule(tasks, len(variants), args.repeats, directory.name))
     receipts = directory / "attempts"
     receipts.mkdir(exist_ok=True)
-    current = {}
     previous = []
+
+    def finalize_attempt(path, slot, result=None, *, failure=None, cancelled=False):
+        name, _, _, i = slot
+        trial_dir = directory / path.stem
+        rejected = []
+        if not args.check:
+            env = variants[i].kwargs["env_names"].values()
+            secrets = credential_values((os.environ[k] for k in env), login)
+            try:
+                rejected.extend(credential_artifacts(trial_dir, secrets))
+            except OSError as exc:
+                failure = type(exc).__name__
+        if rejected:
+            failure = "CredentialInArtifact"
+        elif not failure and result is None:
+            # Recover a Harbor result written before the runner could save its receipt.
+            try:
+                raw = json.loads((trial_dir / "result.json").read_bytes())
+            except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+                failure = "interrupted"
+            else:
+                result = TrialResult.model_validate(raw)
+                if result.trial_name != path.stem:
+                    raise SystemExit(f"Mismatched trial result: {trial_dir}")
+                if not result.finished_at:
+                    failure = "interrupted"
+        if failure:
+            summary = "error", None, None, None, {"exception": failure}
+        else:
+            summary = outcome(result, name, trial_dir, cancelled=cancelled)
+        # Rejection must survive deletion of the evidence that triggered it.
+        write_receipt(path, {"slot": slot, "summary": summary})
+        for artifact in rejected:
+            artifact.unlink(missing_ok=True)
+        return attempt(slot, path.stem, summary)
 
     def attempt(slot, trial_name, summary):
         name, repeat, position, i = slot
@@ -430,38 +460,18 @@ async def run_trials(directory, tasks, variants, args, preparation):
             slot = tuple(receipt["slot"])
             if slot not in slots:
                 raise SystemExit(f"Trial receipt does not match the run plan: {path}")
-            trial_dir = directory / path.stem
-            result_path = trial_dir / "result.json"
-            if "summary" not in receipt and result_path.exists():
-                # Harbor may have finished just before the runner was interrupted.
-                if not args.check:
-                    env = variants[slot[3]].kwargs["env_names"].values()
-                    scrub_payloads(
-                        trial_dir,
-                        credential_values((os.environ[k] for k in env), login),
-                    )
-                try:
-                    raw = json.loads(result_path.read_bytes())
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    print(f"Interrupted Harbor write: {result_path}", flush=True)
-                else:
-                    result = TrialResult.model_validate(raw)
-                    if result.trial_name != path.stem:
-                        raise SystemExit(f"Mismatched trial result: {result_path}")
-                    if result.finished_at:
-                        receipt["summary"] = outcome(result, slot[0], trial_dir)
-                        write_receipt(path, receipt)
-            summary = receipt.get(
-                "summary", ("error", None, None, None, {"exception": "interrupted"})
+            row = (
+                attempt(slot, path.stem, receipt["summary"])
+                if "summary" in receipt
+                else finalize_attempt(path, slot)
             )
-            row = attempt(slot, path.stem, summary)
             if row["status"] == "error":
                 previous.append(row)
-            elif slot in current:
+            elif slots[slot] is not None:
                 raise SystemExit(f"Multiple completed trials for {slot}")
             else:
-                current[slot] = row
-        publish(current.values())
+                slots[slot] = row
+        publish(filter(None, slots.values()))
 
     limit = asyncio.Semaphore(args.jobs)
     expired = False
@@ -481,7 +491,7 @@ async def run_trials(directory, tasks, variants, args, preparation):
                 config.environment.kwargs["image_ids"] = preparation["images"]
             path = receipts / f"{config.trial_name}.json"
             write_receipt(path, {"slot": slot})
-            cancelled = None
+            result = failure = cancelled = None
             try:
                 trial = await Trial.create(config)
                 if not args.check:
@@ -493,25 +503,18 @@ async def run_trials(directory, tasks, variants, args, preparation):
                     # Cancellation can interrupt Harbor before it saves accrued usage.
                     cancelled = exc
                     result = trial.result
-                finally:
-                    if not args.check:
-                        scrub_payloads(trial.paths.trial_dir, trial.agent.secrets)
-                summary = outcome(
-                    result, name, trial.paths.trial_dir, cancelled=cancelled is not None
-                )
-            except Exception as exc:  # noqa: BLE001 - record errors without losing the batch
-                print(
-                    name,
-                    i,
-                    type(exc).__name__,
-                    str(exc)[:500] if args.check else "",
-                    flush=True,
-                )
-                summary = "error", None, None, None, {"exception": type(exc).__name__}
-            write_receipt(path, {"slot": slot, "summary": summary})
-            current[slot] = attempt(slot, config.trial_name, summary)
-            publish([current[slot]])
-            print(name, repeat, i, summary[0], flush=True)
+            except Exception as exc:  # noqa: BLE001 - isolate Harbor failures by trial
+                failure = type(exc).__name__
+                if args.check:
+                    print(str(exc)[:500], flush=True)
+            row = finalize_attempt(
+                path, slot, result, failure=failure, cancelled=cancelled is not None
+            )
+            slots[slot] = row
+            publish([row])
+            if reason := row["metadata"].get("exception"):
+                print(name, i, reason, flush=True)
+            print(name, repeat, i, row["status"], flush=True)
             if cancelled is not None:
                 raise cancelled
 
@@ -519,30 +522,25 @@ async def run_trials(directory, tasks, variants, args, preparation):
     try:
         async with asyncio.TaskGroup() as group:
             for slot in slots:
-                if slot not in current:
+                if slots[slot] is None:
                     group.create_task(execute(slot))
     finally:
         if deferred:
-            publish(current.values(), timeout=5)
-    if deferred:
-        raise SystemExit(
-            f"Results saved but not indexed. Repeat with --resume {directory.name}"
-        )
-    if expired:
-        raise SystemExit(
-            f"Codex login is expiring. Sign in again and repeat with --resume {directory.name}"
-        )
-    if current.keys() != slots.keys():
-        raise SystemExit(f"Interrupted trials. Repeat with --resume {directory.name}")
-    rows = sorted(
-        current.values(), key=lambda r: (r["task"], r["repeat"], r["variant"])
-    )
+            publish(filter(None, slots.values()), timeout=5)
+    if None in slots.values():
+        reason = "Login expiring. Sign in again." if expired else "Interrupted trials."
+        raise SystemExit(f"{reason} Repeat with --resume {directory.name}")
+    rows = sorted(slots.values(), key=lambda r: (r["task"], r["repeat"], r["variant"]))
     checksums = {}
     for row in rows:
         name, checksum = row["task"], row["checksum"]
         if checksum and checksums.setdefault(name, checksum) != checksum:
             raise SystemExit(f"Task changed during comparison: {name}")
     incomplete = report(directory, rows, previous)
+    if deferred:
+        raise SystemExit(
+            f"Results saved but not indexed. Repeat with --resume {directory.name}"
+        )
     if incomplete or (
         args.check and any(r["status"] != ("fail", "pass")[r["variant"]] for r in rows)
     ):
