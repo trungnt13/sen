@@ -392,18 +392,23 @@ async def run_trials(directory, tasks, variants, args, preparation):
             # Recover a Harbor result written before the runner could save its receipt.
             try:
                 raw = json.loads((trial_dir / "result.json").read_bytes())
+                result = TrialResult.model_validate(raw)
             except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
                 failure = "interrupted"
+            except ValueError as exc:
+                failure = type(exc).__name__
             else:
-                result = TrialResult.model_validate(raw)
                 if result.trial_name != path.stem:
                     raise SystemExit(f"Mismatched trial result: {trial_dir}")
                 if not result.finished_at:
                     failure = "interrupted"
+        if not failure:
+            try:
+                summary = outcome(result, name, trial_dir, cancelled=cancelled)
+            except Exception as exc:  # noqa: BLE001 - isolate grading failures by trial
+                failure = type(exc).__name__
         if failure:
             summary = "error", None, None, None, {"exception": failure}
-        else:
-            summary = outcome(result, name, trial_dir, cancelled=cancelled)
         # Rejection must survive deletion of the evidence that triggered it.
         write_receipt(path, {"slot": slot, "summary": summary})
         for artifact in rejected:
