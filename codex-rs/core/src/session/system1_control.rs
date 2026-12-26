@@ -121,11 +121,12 @@ impl Session {
                         .to_string(),
                 ));
             }
-            if !self
-                .services
-                .thread_extension_data
-                .get::<System1Session>()
-                .is_some_and(|session| session.profile.get().is_some())
+            if !config.system1.is_self_directed()
+                && !self
+                    .services
+                    .thread_extension_data
+                    .get::<System1Session>()
+                    .is_some_and(|session| session.profile.get().is_some())
             {
                 config
                     .system1

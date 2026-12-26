@@ -27,6 +27,7 @@ Harbor starts fresh containers. First use downloads tasks and images.
   off. [Fixed High](fixed-high.toml) remains available for comparisons with the
   previous baseline. [OpenAI Decisions](openai-decisions.toml) is an optional
   selector comparator using `gpt-6-luna` instead of JEV.
+- [Self](self.toml) uses the same Medium baseline and XHigh ceiling as SEN Optimized. The executing model adjusts effort inside Code Mode without a selector key. Compare with `--configs sen-optimized.toml self.toml`.
 - Use `--models NAME [NAME ...]` for other SEN models. An explicit
   `--configs FILE [FILE ...]` replaces the full default config. The runner
   passes model names through to SEN. Provider endpoints must be reachable

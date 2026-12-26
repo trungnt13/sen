@@ -31,8 +31,11 @@ COLLECT = shlex.join(
 )
 
 
-def system1_enabled(cfg):
-    return cfg.get("system1", cfg.get("adaptive_reasoning", {})).get("enabled", False)
+def uses_external_selector(cfg):
+    policy = cfg.get("system1", cfg.get("adaptive_reasoning", {}))
+    return policy.get("enabled", False) and (
+        policy.get("profile") != "self" or "self" in policy.get("profiles", {})
+    )
 
 
 def codex_login():
@@ -159,7 +162,7 @@ class Sen(BaseAgent):
                 await environment.upload_file(config, "/tmp/sen/config.toml")
                 sums += f"\n{self.config_hash}  home/config.toml"
                 cfg = tomllib.loads(raw.decode())
-                if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
+                if uses_external_selector(cfg) and cfg.get("diagnostic_log_capture"):
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
             install = "mv config.toml home/ && " if self.config else ""

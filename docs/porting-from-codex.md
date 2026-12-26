@@ -318,11 +318,13 @@ Built-in profiles need no profile table:
 
 | `system1.profile` | Protocol | Model | Key variable |
 | --- | --- | --- | --- |
+| `self` | Code Mode | Executing model | None |
 | `jev` | `typesafe` | `jev-1.16.0` | `JEV_API_KEY` |
 | `decision_api` | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` |
 
 - A custom profile replaces a same-named built-in entirely. Validate all profiles. Accept `backend` as an alias, never alongside `protocol`. Selection is optional only when disabled. Never infer a connection or fall back on an unknown name.
-- On first use, fix profile, protocol, endpoint, image permission and model for the session, even on failed credential lookup. Missing credentials can be retried; an initialized client retains its credentials. No automatic failover or adapter retries.
+- Built-in `self` starts each turn at the manual baseline or model default. Expose `tools.update_reasoning_effort({effort})` eagerly inside Code Mode only, on routes with mid-conversation updates and `tool_result` enabled. Use the same rubric, tier descriptions and eligible next-step choices. The baseline is not a floor. Bundle updates with work where possible. Return the accepted level; discard the adjustment at turn end. Never start a Decisions client, schedule selector calls or silently switch profiles.
+- For external profiles, on first use, fix profile, protocol, endpoint, image permission and model for the session, even on failed credential lookup. Missing credentials can be retried; an initialized client retains its credentials. No automatic failover or adapter retries.
 - Default to the protocol’s official endpoint. A custom endpoint receives credentials and bounded conversation evidence. Use the full URL as supplied. Require HTTPS except on loopback; reject embedded credentials and fragments. Reject blank URLs at validation and malformed destinations at construction. Read only the selected environment variable, never main-model authentication. Do not log keys, endpoints, evidence or attachments.
 
 ### Effort selection

@@ -5573,12 +5573,18 @@ impl Session {
         // Read the step's model and record its environments together so an update cannot split them.
         // Match apply_turn_settings and activate_turn_environments: active_turn before state.
         // Wait for executor startup below, after releasing both locks.
-        let (mut settings, active_collaboration_mode, environments, inherited_environments) = {
+        let (
+            mut settings,
+            active_collaboration_mode,
+            environments,
+            inherited_environments,
+            self_reasoning,
+        ) = {
             // Serialize fallback with accepted manual baseline updates.
             let _settings_guard = thread_settings::acquire_persistence_lock(self)
                 .or_cancel(cancellation_token)
                 .await?;
-            let (_active, state) = self
+            let (active, state) = self
                 .lock_active_with(&self.state)
                 .or_cancel(cancellation_token)
                 .await?;
@@ -5594,6 +5600,12 @@ impl Session {
             }
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
+            let self_reasoning = self.capture_self_reasoning_step(
+                &turn_context,
+                &settings,
+                active.as_ref(),
+                state.session_configuration.thread_source.as_ref(),
+            );
             (
                 settings,
                 active_collaboration_mode,
@@ -5601,6 +5613,7 @@ impl Session {
                 self.features
                     .enabled(Feature::SubagentThreadEnvironments)
                     .then(|| self.services.turn_environments.configured_snapshot_now()),
+                self_reasoning,
             )
         };
         let mut settings_before_tier_inheritance = None;
@@ -5735,6 +5748,9 @@ impl Session {
             }
             let extension_data =
                 codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+            if let Some(self_reasoning) = self_reasoning {
+                extension_data.insert(self_reasoning);
+            }
             if turn_context.config.include_environment_context
                 && let Some(local) = environments.local()
             {

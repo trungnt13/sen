@@ -5,9 +5,12 @@ use super::environment::environment_has_full_disk_write;
 use super::environment::validate_environment_configs;
 use super::session::Session;
 use super::session::SessionConfiguration;
+use super::step_context::StepContext;
 use super::step_settings::ResolvedStepSettings;
 use super::step_settings::StepSettingsConstraints;
 use super::step_settings::StepSettingsUpdate;
+use super::system1::SelfReasoningOverride;
+use super::system1::SelfReasoningStep;
 use super::turn_context::TurnContext;
 use crate::config::Config;
 use crate::config::ConstraintResult;
@@ -22,6 +25,7 @@ use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
@@ -29,6 +33,12 @@ use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
 use std::sync::Weak;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+enum AutomaticEffort<'a> {
+    External(&'a super::system1_task::System1DecisionGuard),
+    SelfDirected(&'a Arc<SelfReasoningStep>, &'a CancellationToken),
+}
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
@@ -204,7 +214,7 @@ impl Session {
     ) -> TurnSettingsUpdateOutcome {
         let _guard = super::thread_settings::acquire_persistence_lock(self).await;
         self.apply_turn_settings_locked(
-            turn_id, update, /*expected_turn_state*/ None, /*system1_guard*/ None,
+            turn_id, update, /*expected_turn_state*/ None, /*automatic_effort*/ None,
         )
         .await
     }
@@ -242,7 +252,7 @@ impl Session {
                     }
                 },
                 Some(expected_turn_state),
-                Some(guard),
+                Some(AutomaticEffort::External(guard)),
             ),
         )
         .await
@@ -260,15 +270,49 @@ impl Session {
     }
 
     #[tracing::instrument(skip_all)]
+    pub(super) async fn apply_self_reasoning_effort(
+        &self,
+        step: &StepContext,
+        captured: &Arc<SelfReasoningStep>,
+        effort: ReasoningEffort,
+    ) -> TurnSettingsUpdateOutcome {
+        let Ok(_settings_guard) = self.thread_settings_persistence.try_acquire() else {
+            return TurnSettingsUpdateOutcome::TargetUnavailable;
+        };
+        let turn = &step.turn;
+        if !captured.revision.matches(self, turn)
+            || step.turn_cancellation.is_cancelled()
+            || !self.self_reasoning_effort_allowed(turn, &captured.expected.model_info, &effort)
+        {
+            return TurnSettingsUpdateOutcome::TargetUnavailable;
+        }
+        let effort = (captured.expected.effective_reasoning_effort().as_ref() != Some(&effort))
+            .then_some(Some(effort));
+        self.apply_turn_settings_locked(
+            &turn.sub_id,
+            TurnSettingsUpdate {
+                effort,
+                ..Default::default()
+            },
+            Some(&captured.target),
+            Some(AutomaticEffort::SelfDirected(
+                captured,
+                &step.turn_cancellation,
+            )),
+        )
+        .await
+    }
+
+    #[tracing::instrument(skip_all)]
     async fn apply_turn_settings_locked(
         &self,
         turn_id: &str,
         update: TurnSettingsUpdate,
         expected_turn_state: Option<&Weak<Mutex<TurnState>>>,
-        system1_guard: Option<&super::system1_task::System1DecisionGuard>,
+        automatic_effort: Option<AutomaticEffort<'_>>,
     ) -> TurnSettingsUpdateOutcome {
-        let manual_model = system1_guard.is_none() && update.model.is_some();
-        let updates_system1_baseline = system1_guard.is_none() && update.effort.is_some();
+        let manual_model = automatic_effort.is_none() && update.model.is_some();
+        let updates_system1_baseline = automatic_effort.is_none() && update.effort.is_some();
         let updates_model_settings = update.model.is_some()
             || update.effort.is_some()
             || update.summary.is_some()
@@ -387,10 +431,19 @@ impl Session {
         // Managed requirements can change during model lookup. Keep the live authorization and
         // safety checks together with applying the update under state and active_turn; no model
         // lookup or other preparation runs under these locks.
-        if system1_guard.is_some_and(|guard| {
+        if automatic_effort.as_ref().is_some_and(|automatic| {
             self.shutting_down.is_cancelled()
-                || guard.freshness.is_cancelled()
-                || tokio::time::Instant::now() >= guard.deadline
+                || match automatic {
+                    AutomaticEffort::External(guard) => {
+                        guard.freshness.is_cancelled()
+                            || tokio::time::Instant::now() >= guard.deadline
+                    }
+                    AutomaticEffort::SelfDirected(captured, cancellation) => {
+                        !captured.revision.matches(self, turn_context)
+                            || cancellation.is_cancelled()
+                            || !Arc::ptr_eq(current, &captured.expected)
+                    }
+                }
         }) {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         }
@@ -457,10 +510,17 @@ impl Session {
                 source.invalidate_for_model_switch(&task.turn_context.sub_id);
             }
             let settings = Arc::new(settings);
-            let settings = if system1_guard.is_some() {
-                self.request_step_settings(settings, turn_context, &state)
-            } else {
-                settings
+            let settings = match automatic_effort {
+                Some(AutomaticEffort::External(_)) => {
+                    self.request_step_settings(settings, turn_context, &state)
+                }
+                Some(AutomaticEffort::SelfDirected(captured, _)) => {
+                    turn_context
+                        .extension_data
+                        .insert(SelfReasoningOverride(Arc::clone(captured)));
+                    settings
+                }
+                None => settings,
             };
             task.turn_context.next_step_settings.store(settings);
         }
