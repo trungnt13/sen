@@ -18,9 +18,8 @@ import certifi
 import lizard
 from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
-from steps import events, records
+from steps import EFFORTS, events, records
 
-EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SNAPSHOT = """import json, pathlib
 print(json.dumps({str(p): p.read_text(errors='replace')
     for p in pathlib.Path('/app').rglob('*.py')
@@ -99,6 +98,7 @@ class Sen(BaseAgent):
         config,
         config_hash,
         env_names,
+        pass_env,
         rates,
         timeout,
         audit=False,
@@ -119,6 +119,7 @@ class Sen(BaseAgent):
         self.decision_dir = None
         self.login = None
         self.env = {name: os.environ[source] for name, source in env_names.items()}
+        self.pass_env = pass_env
         self.rates = rates
         self.timeout = timeout
         self.audit = audit
@@ -187,13 +188,15 @@ class Sen(BaseAgent):
                     and cfg.get("model_provider", "openai") == "openai"
                 ):
                     self.env.setdefault("CODEX_API_KEY", self.env["OPENAI_API_KEY"])
+                variables = {name: os.environ[name] for name in self.pass_env}
+                variables.update(self.env)
                 if bundle.return_code:
-                    self.env["CODEX_CA_CERTIFICATE"] = "/tmp/sen/ca.pem"
+                    variables["CODEX_CA_CERTIFICATE"] = "/tmp/sen/ca.pem"
                 exports = Path(folder) / "env"
                 exports.write_text(
                     "".join(
                         f"export {name}={shlex.quote(value)}\n"
-                        for name, value in self.env.items()
+                        for name, value in variables.items()
                     )
                 )
                 await environment.upload_file(exports, "/tmp/sen/env")
@@ -302,8 +305,7 @@ class Sen(BaseAgent):
                         behavior["quiet_cost"] = (
                             self.estimate_cost(quiet) if quiet else 0
                         )
-                if not stopped:
-                    await self.measure(meta)
+                await self.measure(meta)
         except Exception as exc:  # noqa: BLE001 - preserve timeout and grader outcome
             key = "partial_usage_error" if stopped else "measurement_error"
             meta[key] = type(exc).__name__
@@ -320,6 +322,8 @@ class Sen(BaseAgent):
             if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
                 raise ValueError("Missing or oversized System1 log")
             meta["system1"] = decision_summary(result.stdout, thread)
+        if "seconds" not in meta:
+            return
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
             meta.update(await asyncio.to_thread(code_delta, self.before, after))
@@ -354,6 +358,7 @@ def decision_summary(log, thread):
     pending = {}
     seen = set()
     efforts = []
+    applied = []
     failures = Counter()
     selected = []
     missing = elapsed = escalations = reversals = requests = warmups = 0
@@ -402,6 +407,8 @@ def decision_summary(log, thread):
             missing += 1
         else:
             efforts.append(effort)
+            if disposition == "applied":
+                applied.append(effort)
             reversals += last_raise == (effort, previous)
             if previous in EFFORTS and EFFORTS.index(effort) > EFFORTS.index(previous):
                 escalations += 1
@@ -410,6 +417,7 @@ def decision_summary(log, thread):
         last_raise = None
     return {
         "efforts": efforts,
+        "applied": applied,
         "failures": failures,
         "nonaccepted": failures.total(),
         "selected": selected,

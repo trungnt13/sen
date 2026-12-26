@@ -92,6 +92,7 @@ def agents(args, parser):
                 "config": config,
                 "config_hash": config_hash,
                 "env_names": env,
+                "pass_env": [] if LOCAL else sorted(set(args.env) - env.keys()),
                 "rates": None if args.oauth else args.rates or RATES.get(model),
             },
         )
@@ -103,7 +104,16 @@ def agents(args, parser):
 
 def credentials(cfg, args, parser):
     """Map container variables to host names, never values in the saved plan."""
-    env = {name: name for name in args.env}
+    provider = cfg.get("model_provider", "openai")
+    official = provider == "openai" and not cfg.keys() & {
+        "openai_base_url",
+        "chatgpt_base_url",
+        "model_providers",
+        "external_models",
+        "profile",
+    }
+    if args.oauth and not official:
+        parser.error("use explicit --env credentials for custom inference routes")
     hosts = []
     if LOCAL:
         from offline import validate_profile
@@ -111,8 +121,18 @@ def credentials(cfg, args, parser):
         validate_profile(cfg, parser)
         env = {"CODEX_API_KEY": args.env[0]} if args.env else {}
         hosts = ["chatgpt.com" if args.oauth else "api.openai.com"]
-    if args.oauth and cfg.get("model_provider", "openai") != "openai":
-        parser.error("use explicit --env credentials for other inference providers")
+    else:
+        # --env also forwards non-secret settings. Do not redact a flag like "1".
+        keys = {
+            "CODEX_API_KEY",
+            "OPENAI_API_KEY",
+            "JEV_API_KEY",
+            "SEN_EVAL_DECISIONS_KEY",
+        }
+        for info in cfg.get("model_providers", {}).values():
+            keys.add(info.get("env_key"))
+            keys.update(info.get("env_http_headers", {}).values())
+        env = {name: name for name in args.env if name in keys}
     if system1_enabled(cfg):
         policy = cfg.get("system1", cfg.get("adaptive_reasoning"))
         name = policy.get("profile")
@@ -127,22 +147,30 @@ def credentials(cfg, args, parser):
             }.get(name, {})
         protocol = profile.get("protocol", profile.get("backend"))
         target = profile.get("api_key_env")
-        if "endpoint" in profile:
-            if target not in env:
-                parser.error(f"pass --env {target} for a custom selector endpoint")
+        if not target:
+            parser.error("select a System1 profile with an API key variable")
+        if target in {"OPENAI_API_KEY", "CODEX_API_KEY"} and (
+            args.oauth or os.getenv("SEN_EVAL_AUTH") or not official
+        ):
+            parser.error("use a separate selector key as in openai-decisions.toml")
+        if not LOCAL and target in args.env:
+            env[target] = target
+        elif "endpoint" in profile:
+            parser.error(f"pass --env {target} for a custom selector endpoint")
         elif protocol == "typesafe" and target == "JEV_API_KEY":
             env[target] = target
             if LOCAL:
                 hosts.append("api.typesafe.ai")
-        elif protocol == "openai" and target in (
-            "SEN_EVAL_DECISIONS_KEY",
-            "OPENAI_API_KEY",
+        elif (
+            protocol == "openai"
+            and target in {"SEN_EVAL_DECISIONS_KEY", "OPENAI_API_KEY"}
+            and official
         ):
             env[target] = env.get("CODEX_API_KEY", "OPENAI_API_KEY")
             if LOCAL and args.oauth:
                 hosts.append("api.openai.com")
-        elif not target or target not in env:
-            parser.error("select a System1 profile and pass custom keys with --env")
+        else:
+            parser.error(f"pass --env {target} for the selected System1 profile")
     for source in set(env.values()):
         key = os.getenv(source, "")
         if not key.strip() or "\n" in key or "\r" in key:

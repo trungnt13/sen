@@ -2,7 +2,7 @@
 
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
 `evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
-syncs the shared Python 3.14.10 `.venv` from the [hash-locked requirements](../infra/requirements.txt).
+syncs the shared Python 3.14.11 `.venv` from the [hash-locked requirements](../infra/requirements.txt).
 Harbor starts fresh containers. First use downloads tasks and images.
 
 ```sh
@@ -49,7 +49,12 @@ without a refresh token. Do not combine `--oauth` with either alternative.
 
 The JEV selector needs `JEV_API_KEY`. The OpenAI Decisions comparator uses
 `OPENAI_API_KEY` with OAuth inference, or reuses the OpenAI inference key
-in API-key mode. Fixed controls need no selector key.
+for standard API inference. With a custom inference route, pass the separate
+selector key explicitly (`--env SEN_EVAL_DECISIONS_KEY`). The runner will not
+send your default login to a custom inference route. With a login, use a
+separate selector variable, not `OPENAI_API_KEY` or `CODEX_API_KEY`, to avoid
+enabling paid inference.
+Fixed controls need no selector key.
 
 **Only run trusted tasks and binaries with scoped credentials.** SEN runs
 unsandboxed inside the task container, where task code can access the config
@@ -154,8 +159,13 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
 - System1 requires diagnostics. `agent_result.metadata.system1` in Harbor's
   `result.json` records root-thread step decisions. Applied and unchanged
   decisions count as accepted. Any nonaccepted decision marks a degraded run.
-  The report separates native selections from applied efforts. A selection
-  alone does not confirm application. Completed native turns count for outcomes.
+  Only `system1.applied` lists actual effort changes. Cross-check these against
+  `agent_result.metadata.behavior.effort_changes`: each entry gives the number
+  of completed responses so far, the rollout record type and the effort.
+  A `turn_context` records the runtime setting; a `response_item` records a
+  harness-authored configuration update. Neither proves how the provider
+  executed the request.
+  Native selection alone does not confirm application. Completed native turns count for outcomes.
   Unpaired records or a lack of accepted or native decisions flag a completed trial.
   Agent timeouts stay in pass rates even if no selector log was collected.
   An immediate return undoes a raise on the next logged decision; cadence
