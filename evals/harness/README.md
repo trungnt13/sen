@@ -9,34 +9,40 @@ Use the results for local comparisons only.
 ```sh
 evals/harness/run --prepare
 evals/harness/run --check
-# After checking controls, set OPENAI_API_KEY outside the command.
-evals/harness/run --env OPENAI_API_KEY
-# Or use the existing Codex login for inference and the key for System1.
-evals/harness/run --oauth --tasks deepswe --models gpt-6.2-sol \
+# After checking controls, set JEV_API_KEY outside the command and use your Codex login.
+evals/harness/run
+# Compare against the fixed control on one model.
+evals/harness/run --tasks deepswe --models gpt-6.2-sol \
   --configs fixed-medium.toml sen-optimized.toml
 ```
 
 ## Configuration
 
-The default is [Fixed Medium](fixed-medium.toml): Medium effort, standard tier,
-System1 and delegation off. [Seven tasks](tasks.toml) × three models (Luna, Terra,
-Sol) × two rounds = 42 attempts. [SEN Optimized](sen-optimized.toml) adds adaptive
-effort (Medium fallback) and one direct child at a time, inheriting the model.
+The default is [SEN Optimized](sen-optimized.toml): standard tier, adaptive
+System1 effort (Medium fallback), and one direct child at a time, inheriting the
+model. [Seven tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 28
+attempts. System1 uses JEV `jev-latest` via `JEV_API_KEY`.
+[Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1 and
+delegation off. [OpenAI Decisions](openai-decisions.toml) is an optional selector
+comparator using `gpt-6-luna` instead of JEV. `jev-latest` can change. To pin
+it, copy SEN Optimized and set `system1.profiles.jev.model` to a versioned JEV
+model. Record the model, config hash and binary hashes with the results.
 
 `--configs FILE [FILE ...]` takes absolute paths or paths relative to `evals/harness/`.
 The first file is the reference. To compare files, select one model and one binary.
 Each file replaces the full configuration. Keep the OpenAI provider, file store
 and shell exclusions. Disable web search, apps and memories. Omit custom roles. For
-[System1](../../docs/porting-from-codex.md#system1), keep SEN Optimized's selector,
-`SEN_EVAL_DECISIONS_KEY` exclusion and diagnostics. Use Sol or Terra: bundled Luna
-lacks live effort updates. The profile name does not imply a measured improvement.
+[System1](../../docs/porting-from-codex.md#system1), keep the selector key
+excluded from the shell environment and keep diagnostics enabled. Use Sol or
+Terra: bundled Luna lacks live effort updates. The profile name does not imply
+a measured improvement.
 
 The `golden` group is the small suite for frequent comparisons, one task per
 duration. It currently holds csstree (about 4 minutes) and biped (10–14 minutes)
 at Medium effort. The long task is not chosen yet. Run it with:
 
 ```sh
-evals/harness/run --env OPENAI_API_KEY --tasks golden \
+evals/harness/run --tasks golden --configs fixed-medium.toml \
   --models gpt-6.1-terra gpt-6.2-sol --repeats 3 --timeout 2700
 ```
 
@@ -52,11 +58,15 @@ binary comparison add `--baseline /other/codex --models gpt-6-luna`.
 
 ## Authentication
 
-Use one `--env NAME` with a scoped OpenAI key (e.g. `OPENAI_API_KEY`), or `--oauth`
-with the ChatGPT login at `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`).
-Do not combine them or set `SEN_EVAL_AUTH`. OAuth uses `OPENAI_API_KEY` only for
-System1 Decisions, never for inference. The token must outlast the attempt;
-the runner does not refresh it or modify your login.
+Inference defaults to the Codex ChatGPT login at `$CODEX_HOME/auth.json`
+(default `~/.codex/auth.json`); `--oauth` requests it explicitly. The access token
+must outlast the attempt; the runner does not refresh it or modify your login.
+Use `--env NAME` with a scoped OpenAI API key to opt out of OAuth. Do not combine
+`--oauth` and `--env` or set `SEN_EVAL_AUTH` for this suite.
+
+The JEV selector needs `JEV_API_KEY` in either mode. The OpenAI Decisions
+comparator uses `OPENAI_API_KEY` with OAuth inference, or reuses the inference
+key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 ## Preparation and isolation
 
@@ -79,8 +89,9 @@ the runner does not refresh it or modify your login.
   verifier logs for setup failures before interpreting results. Only oracles
   receive reference solutions. Hidden tests run in separate verifier images.
   DeepSWE grades committed patches, not the dirty working tree.
-- **Live runs.** Harbor permits `api.openai.com` for API-key runs and
-  `chatgpt.com` for OAuth, adding `api.openai.com` only for OAuth with System1.
+- **Live runs.** Harbor permits `api.openai.com` for API-key inference or
+  `chatgpt.com` for OAuth, plus the endpoint of the configured System1 selector
+  when enabled (`api.typesafe.ai` for JEV, `api.openai.com` for Decisions).
   A second packet filter permits only the host-resolved IPv4 destinations on
   TCP 443 and blocks Docker DNS. The runner probes unrelated destinations,
   validates endpoint TLS before starting SEN and denies egress before grading.
@@ -129,17 +140,20 @@ per attempt. SQLite stores summaries in `results/evals.db`. Review:
 
 The runner sends credentials over stdin and excludes keys from tool environments.
 OAuth's temporary auth file omits the original ID and refresh tokens. Use only
-trusted tasks and binaries. Redaction, credential scans and isolation reduce
-risk but are not a security boundary against malicious code in the CLI's own
-container. Supplemental rollouts can be tampered with; abrupt host or container
+trusted tasks and binaries: code in the task container can access the temporary
+credentials. System1 sends bounded task and conversation evidence to its selected
+provider; use only data you are authorized to send there. Redaction, credential
+scans and isolation reduce risk but are not a security boundary against
+malicious code in the CLI's own container. Supplemental rollouts can be tampered with; abrupt host or container
 loss can interrupt collection. Review the submitted changes against the
 [starter](tasks/) and verifier evidence, not just the recorded score.
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). The report shows root usage and System1 decisions;
-cost estimates omit child agents and Decisions. OAuth does not accept `--rates`.
-Missing usage is not zero cost. To resume a stopped run, repeat its options with
-`--resume RUN_ID`. Missing and error slots can incur charges. Never resume a running job.
+cost estimates omit child agents and Decisions. OAuth runs do not report
+estimated USD and do not accept `--rates`. Missing usage is not zero cost.
+To resume a stopped run, repeat its options with `--resume RUN_ID`. Missing
+and error slots can incur charges. Never resume a running job.
 
 The earlier public-network calibration is **not an offline baseline**. Two
 rounds screen for difficulty, not the underlying pass probability.

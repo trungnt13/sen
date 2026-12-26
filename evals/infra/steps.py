@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
+EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 ACTIVITIES = (
     "explore",
     "read",
@@ -206,6 +207,7 @@ def result_info(output, waiting):
 
 def trace(rows):
     steps = []
+    effort_changes = []
     calls = {}
     batch = []
     fallback = "unknown"
@@ -215,6 +217,19 @@ def trace(rows):
     totals = Counter()
     prior = {}
     for row in rows:
+        if row["type"] == "turn_context":
+            effort = row["payload"].get("effort")
+        elif (
+            row["type"] == "response_item"
+            and row["payload"].get("type") == "configuration_update"
+            and (row.get("metadata") or {}).get("harness_authored_configuration")
+            is True
+        ):
+            effort = row["payload"]["reasoning"]["effort"]
+        else:
+            effort = None
+        if effort in EFFORTS:
+            effort_changes.append([len(steps), row["type"], effort])
         if row["type"] not in ("response_item", "token_usage_record", "event_msg"):
             continue
         p = row["payload"]
@@ -348,6 +363,7 @@ def trace(rows):
         )
     return {
         "steps": rows,
+        "effort_changes": effort_changes,
         "peak": peak,
         "quiet_usage": quiet_usage,
         "longest_quiet": longest,

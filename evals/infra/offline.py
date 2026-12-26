@@ -30,13 +30,14 @@ def validate_profile(cfg, parser):
     keys = {"CODEX_API_KEY", "OPENAI_API_KEY"}
     if policy.get("enabled"):
         profile = policy.get("profiles", {}).get(policy.get("profile"), {})
-        keys.add("SEN_EVAL_DECISIONS_KEY")
-        if (
-            profile.get("protocol") != "openai"
-            or "endpoint" in profile
-            or profile.get("api_key_env") != "SEN_EVAL_DECISIONS_KEY"
-        ):
-            parser.error("use the Decisions settings from sen-optimized.toml")
+        key = {"typesafe": "JEV_API_KEY", "openai": "SEN_EVAL_DECISIONS_KEY"}.get(
+            profile.get("protocol")
+        )
+        keys.add(key)
+        if not key or "endpoint" in profile or profile.get("api_key_env") != key:
+            parser.error(
+                "use the selector from sen-optimized.toml or openai-decisions.toml"
+            )
     if (
         cfg.keys() - baseline.keys() - {"diagnostic_log_capture"}
         or cfg.get("model_provider", "openai") != "openai"
@@ -213,9 +214,13 @@ class OfflineDocker(DockerEnvironment):
     async def run_sen(self, command, agent, receive):
         # Send only the credentials required by this attempt, over stdin.
         policy = self.network_policy
-        hosts = {"api.openai.com"} if agent.env else set()
+        hosts = set()
+        if "CODEX_API_KEY" in agent.env or "SEN_EVAL_DECISIONS_KEY" in agent.env:
+            hosts.add("api.openai.com")
+        if "JEV_API_KEY" in agent.env:
+            hosts.add("api.typesafe.ai")
         lines = []
-        script = "set -e; unset CODEX_API_KEY OPENAI_API_KEY SEN_EVAL_DECISIONS_KEY; "
+        script = "set -e; unset CODEX_API_KEY OPENAI_API_KEY JEV_API_KEY SEN_EVAL_DECISIONS_KEY; "
         if agent.login:
             hosts.add("chatgpt.com")
             lines.append(json.dumps(agent.login))
@@ -307,7 +312,7 @@ table inet sen {{
             not self.live
             or network_policy.network_mode != NetworkMode.ALLOWLIST
             or not hosts
-            or not set(hosts) <= {"chatgpt.com", "api.openai.com"}
+            or not set(hosts) <= {"chatgpt.com", "api.openai.com", "api.typesafe.ai"}
         ):
             raise ValueError("Unexpected model endpoint or network policy")
         try:
