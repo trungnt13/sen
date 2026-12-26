@@ -5,8 +5,17 @@ import json
 import mmap
 import os
 import re
+from datetime import UTC, datetime
 
-from steps import collect_trace, command_kind, events, token_usage
+from steps import (
+    SHELL_DENIED,
+    collect_trace,
+    command_kind,
+    error_diagnostic,
+    events,
+    record_diagnostic,
+    token_usage,
+)
 
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_TEXT_BYTES = 8192
@@ -86,18 +95,25 @@ async def stream_events(environment, agent, command, meta):
     with (agent.logs_dir / "sen-events.jsonl").open("x", buffering=1) as log:
 
         async def receive(line, _stream):
+            timestamp = datetime.now(UTC).isoformat()
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Expected an event")
                 evidence = cli_event(row, key, agent.secrets)
-                summary = events([row])
+                summary = events([row], timestamp=timestamp)
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
                 return
             meta["turns"] += summary.pop("turns")
+            if diagnostic := next(iter(summary.pop("diagnostics", ())), None):
+                record_diagnostic(meta, diagnostic)
+            summary.pop("permissions", None)
             meta.update(summary)
             if evidence:
+                evidence["timestamp"] = timestamp
+                if diagnostic:
+                    evidence.update(diagnostic)
                 print(json.dumps(evidence), file=log)
                 state["records"] += 1
                 if (
@@ -137,6 +153,31 @@ async def collect_audit(environment, agent, summary):
                     summary["partial_usage"] = usage
     else:
         state["tools"] = {"missing_thread": True}
+
+
+async def collect_stderr(environment, meta):
+    result = await environment.exec("tail -c 65536 /tmp/sen/stderr")
+    if result.return_code:
+        return
+    timestamp = datetime.now(UTC).isoformat()
+    for line in (result.stdout or "").splitlines():
+        diagnostic = error_diagnostic(line)
+        if SHELL_DENIED.search(line):
+            diagnostic = {"classification": "permission", "permission": "shell"}
+        elif line.startswith("Codex cannot access session files at ") and (
+            " (permission denied)." in line
+        ):
+            diagnostic = {"classification": "permission", "permission": "file"}
+        if diagnostic["classification"] not in ("unknown", "rerouted"):
+            record_diagnostic(
+                meta,
+                {
+                    "event": "stderr",
+                    "timestamp": timestamp,
+                    "timestamp_source": "collection",
+                    **diagnostic,
+                },
+            )
 
 
 def tail_records(result):

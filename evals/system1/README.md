@@ -146,8 +146,13 @@ Open the printed `results/<run>/report.html`. SQLite stores each attempt
 in `results/evals.db` (table `attempts`, keyed by run, task, repeat and
 variant). Position is zero-based. Harbor keeps raw trials in the run directory.
 
-- Only full reward passes. Agent timeouts count as failures. Infrastructure
-  errors, explicit model reroutes, measurement errors and degraded selection
+- On-time success requires full reward and completion before the deadline.
+  Artifact pass rates use valid grades, including submissions from timed-out
+  attempts. Ungraded attempts are not failed artifacts. Permission issues are
+  separate observations: a denied operation can be followed by a successful
+  alternative. Absence of a reported denial does not prove access was available.
+  Infrastructure errors, explicit model reroutes, measurement errors and
+  degraded selection
   flag the comparison and give a nonzero exit. Raw grades remain visible.
   Do not interpret a clean subset as overall improvement.
 - For each candidate, pair by task and repeat against variant 0. Exclude a
