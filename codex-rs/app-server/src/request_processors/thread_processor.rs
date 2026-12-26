@@ -770,8 +770,8 @@ fn clear_native_desktop_speed(config: &mut codex_core::config::Config, client: O
         config.service_tier = config
             .config_layer_stack
             .layers_high_to_low()
-            .find(|layer| layer.name == codex_config::ConfigLayerSource::SessionFlags)
-            .and_then(|layer| layer.config.get("service_tier")?.as_str())
+            .filter(|layer| layer.name == codex_config::ConfigLayerSource::SessionFlags)
+            .find_map(|layer| layer.config.get("service_tier")?.as_str())
             .map(str::to_owned);
     }
 }
