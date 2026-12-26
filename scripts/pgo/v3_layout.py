@@ -8,12 +8,14 @@ coverage, not votes. Translated-PC coverage is not native execution frequency.
 import argparse
 import bisect
 import json
+import re
 import struct
 import subprocess
 from collections import defaultdict
 from pathlib import Path
 
 EXCLUDED = (".", "_ZL", "OUTLINED_FUNCTION_")
+NATIVE_CLONE = re.compile(r"\.(?:constprop|isra|llvm|lto_priv|part)\.\d+(?:\.|$)")
 
 
 def symbols(binary):
@@ -29,20 +31,20 @@ def symbols(binary):
         if kind in ("t", "T", "w", "W") and (length := int(size, 16)):
             groups[address].append((length, name))
     starts = sorted(groups)
-    ends, names = [], []
+    ends, aliases = [], []
     for addr in starts:
         ends.append(addr + max(length for length, _ in groups[addr]))
-        names.append(
-            next(
-                (
-                    name
-                    for _, name in groups[addr]
-                    if len(addresses[name]) == 1 and not name.startswith(EXCLUDED)
-                ),
-                None,
+        # A rebuild can keep a different symbol for the same folded code.
+        aliases.append(
+            tuple(
+                name
+                for _, name in groups[addr]
+                if len(addresses[name]) == 1
+                and not name.startswith(EXCLUDED)
+                and (name.startswith("_R") or not NATIVE_CLONE.search(name))
             )
         )
-    return starts, ends, names
+    return starts, ends, aliases
 
 
 def coverage(trace, entry, starts, ends):
@@ -80,7 +82,7 @@ def write_order(binary, output, traces):
     ):
         raise ValueError(f"Expected a little-endian x86-64 ELF: {binary}")
     (entry,) = struct.unpack_from("<Q", header, 24)
-    starts, ends, names = symbols(binary)
+    starts, ends, aliases = symbols(binary)
     membership, stats = defaultdict(set), {}
     scenarios = range(len(traces))
     for scenario, (case, paths) in enumerate(traces.items()):
@@ -109,9 +111,12 @@ def write_order(binary, output, traces):
             starts[index],
         )
 
-    order = [names[i] for i in sorted(membership, key=priority) if names[i]]
-    if len(order) < 1000:
-        raise ValueError(f"Only {len(order)} unambiguous orderable symbols in {binary}")
+    ranked = [i for i in sorted(membership, key=priority) if aliases[i]]
+    if len(ranked) < 1000:
+        raise ValueError(
+            f"Only {len(ranked)} unambiguous orderable addresses in {binary}"
+        )
+    order = dict.fromkeys(name for i in ranked for name in aliases[i])
     with output.open("x") as file:
         file.write("\n".join(order) + "\n")
     print(
