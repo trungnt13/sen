@@ -1,8 +1,6 @@
-models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]
-config = "fixed-medium.toml"
+models = ["gpt-6.1-terra", "gpt-6.2-sol"]
 timeout = 900
 repeats = 2
-agent_hosts = ["api.openai.com"]
 local = ["sglang-qwen-burst", "vpp-loss-divergence", "microarch-modeling", "amr-poisson-optimize", "participle-grammar-conflict-analysis", "csstree-shorthand-expansion-compression", "biped-contact-dynamics"]
 
 [groups]

@@ -1,0 +1,20 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+diagnostic_log_capture = true
+web_search = "disabled"
+
+[features]
+step_model_switching = true
+reasoning_effort_override = true
+apps = false
+memories = false
+
+[features.multi_agent_v2]
+enabled = true
+tool_namespace = "agents"
+max_concurrent_threads_per_session = 1
+
+[system1]
+enabled = false

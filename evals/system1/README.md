@@ -9,32 +9,54 @@ Harbor starts fresh containers. First use downloads tasks and images.
 # Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
 ./run --check
 
-# Compare the previous release to a build. Set OPENAI_API_KEY outside this command.
-./run --baseline /old/codex --candidate /new/codex \
-  --env OPENAI_API_KEY --tasks session-window-debug
+# Use your Codex login and set JEV_API_KEY outside the command.
+./run --tasks session-window-debug
 
-# Same binary from PATH; compare two isolated configs, e.g. System1 off vs on.
-./run --configs /path/off.toml /path/on.toml \
-  --env OPENAI_API_KEY --tasks quick
+# Same binary from PATH; compare the fixed control to the adaptive profile.
+./run --configs fixed-medium.toml sen-optimized.toml --tasks quick
 ```
 
 - Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
   immutable builds. The runner records both hashes and the config hash.
-- Default: `gpt-6.1-terra` at fixed High, standard tier, System1 off
-  ([fixed-high.toml](fixed-high.toml)). Use `--models NAME [NAME ...]` for
-  other SEN models. An explicit `--configs FILE [FILE ...]` replaces the
-  default config; it does not inherit from it. The runner passes
-  model names through to SEN. Provider endpoints must be reachable inside Docker;
-  external runtimes also need their executables in the image.
-- **Only run trusted tasks with scoped credentials.** SEN runs unsandboxed inside
-  the task container. Task code can access the config and credentials. No personal
-  SEN home is mounted. Repeat `--env NAME` for the variables the config uses, or
-  point `SEN_EVAL_AUTH` at a temporary access-only auth file without a refresh token.
-  Keep credentials, trial directories and reports private.
+- Default: `gpt-6.1-terra` at standard tier with adaptive System1 effort
+  (Medium fallback), using JEV `jev-latest` via `JEV_API_KEY`
+  ([SEN Optimized](sen-optimized.toml)). `jev-latest` can change. To pin it,
+  copy SEN Optimized and set `system1.profiles.jev.model` to a versioned JEV
+  model. Record the model, config hash and binary hashes with the results.
+- [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1
+  off. [Fixed High](fixed-high.toml) remains available for comparisons with the
+  previous baseline. [OpenAI Decisions](openai-decisions.toml) is an optional
+  selector comparator using `gpt-6-luna` instead of JEV.
+- Use `--models NAME [NAME ...]` for other SEN models. An explicit
+  `--configs FILE [FILE ...]` replaces the full default config. The runner
+  passes model names through to SEN. Provider endpoints must be reachable
+  inside Docker; external runtimes also need their executables in the image.
 
 To update dependencies, from `evals/infra`, edit [pyproject.toml](../infra/pyproject.toml), run
 `uv export --upgrade --no-emit-project --no-annotate -o requirements.txt`
 and review the pins. Commit the export, not the local `uv.lock`.
+
+## Authentication
+
+Inference defaults to the Codex ChatGPT login at `$CODEX_HOME/auth.json`
+(default `~/.codex/auth.json`); `--oauth` requests it explicitly. The runner
+copies temporary access credentials, not ID or refresh tokens, and does not
+refresh or modify your login. The access token must outlast the attempt.
+Use `--env OPENAI_API_KEY` or `--env CODEX_API_KEY` for API inference. Custom
+configs can repeat `--env NAME` to forward variables by name. This suite
+also accepts `SEN_EVAL_AUTH` pointing to a temporary access-only auth file
+without a refresh token. Do not combine `--oauth` with either alternative.
+
+The JEV selector needs `JEV_API_KEY`. The OpenAI Decisions comparator uses
+`OPENAI_API_KEY` with OAuth inference, or reuses the OpenAI inference key
+in API-key mode. Fixed controls need no selector key.
+
+**Only run trusted tasks and binaries with scoped credentials.** SEN runs
+unsandboxed inside the task container, where task code can access the config
+and credentials. Task networks can allow public internet access. No personal
+SEN home is mounted. System1 sends bounded task
+and conversation evidence to the selected provider; use only data you are
+authorized to send there. Keep credentials, trial directories and reports private.
 
 ## Tasks and budget
 
@@ -72,7 +94,7 @@ task checksums, provider and budget fixed within each comparison. Record the
 deadline and concurrency with the score.
 
 ```sh
-./run --candidate /path/codex --env OPENAI_API_KEY \
+./run --candidate /path/codex \
   --tasks private --repeats 4 --jobs 5
 ```
 
@@ -89,22 +111,26 @@ A small calibration run is not an estimate of general capability.
 
 ## Compare System1 policies
 
-Use the same binary and model. Keep the provider, baseline effort, selector
-profile, cadence and bounds identical for the two adaptive configs. Enable
-`diagnostic_log_capture` at the top level in all files. For adaptive variants,
-set `enabled = true` under `[system1]` and configure the required
+Use the same binary and inference model. Keep baseline effort, selector profile,
+cadence and bounds identical for the two adaptive configs unless one of them is
+the variable under comparison. Enable `diagnostic_log_capture` at the top level
+in all files. For adaptive variants, set `enabled = true` under `[system1]` and
+configure the required
 [features and profile](../../docs/porting-from-codex.md#system1).
 Specify the effort descriptions explicitly if the binary defaults have
 changed. The runner checks hashes, not semantic equivalence.
 
+With OAuth inference, set both `JEV_API_KEY` and `OPENAI_API_KEY` for this
+selector comparison:
+
 ```sh
 ./run --candidate /path/codex --models MODEL \
-  --configs previous.toml proposed.toml fixed-high.toml \
-  --env OPENAI_API_KEY --tasks quick --repeats 3
+  --configs sen-optimized.toml openai-decisions.toml fixed-medium.toml \
+  --tasks quick --repeats 3
 ```
 
 This gives 27 trials. The first variant is the reference. For a five-way
-comparison add fixed Medium and XHigh configs and use five repeats. Each
+comparison add fixed High and XHigh configs and use five repeats. Each
 round shuffles tasks. Per task, a random initial variant order rotates by
 one each round. Each variant occupies each launch position once per full
 cycle. Only a serial run guarantees execution in that order.
@@ -140,7 +166,9 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   and paired token differences.
 - Estimated USD uses reported turn usage, not invoices. Helper calls and retries
   can be missing. Set `--rates INPUT CACHED WRITE OUTPUT` in USD per million for
-  one model or add per-model rates to [models.toml](../infra/models.toml). Unknown costs suppress totals.
+  one model or add per-model rates to [models.toml](../infra/models.toml).
+  OAuth runs do not report estimated USD and do not accept `--rates`. Unknown
+  costs suppress totals.
 - Added lines and change in summed function cyclomatic complexity (Lizard) are
   review signals, not quality scores. They cover visible Python files under
   `/app` smaller than 1 MB, including comments in the line count. Compare only

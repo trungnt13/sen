@@ -16,15 +16,14 @@ default_subagent_reasoning_effort = "medium"
 
 [system1]
 enabled = true
-profile = "decisions"
+profile = "jev"
 max_effort = "xhigh"
 decision_timeout_ms = 5000
 
-# Keep the selector key separate from automatic API fallback for inference.
-[system1.profiles.decisions]
-protocol = "openai"
-model = "gpt-6-luna"
-api_key_env = "SEN_EVAL_DECISIONS_KEY"
+[system1.profiles.jev]
+protocol = "typesafe"
+model = "jev-latest"
+api_key_env = "JEV_API_KEY"
 
 [shell_environment_policy]
-exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SEN_EVAL_DECISIONS_KEY"]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "JEV_API_KEY"]

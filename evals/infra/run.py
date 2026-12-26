@@ -26,7 +26,7 @@ ROOT = Path.cwd()
 RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
 LOCAL = SUITE.get("local", [])
-DEFAULT_CONFIG = SUITE.get("config", "fixed-high.toml")
+DEFAULT_CONFIG = SUITE.get("config", "sen-optimized.toml")
 
 
 def digest(path):
@@ -40,14 +40,10 @@ def agents(args, parser):
             AgentConfig(name=name, override_timeout_sec=args.timeout)
             for name in ("nop", "oracle")
         ]
-    if LOCAL:
-        expected_keys = 0 if args.oauth else 1
-        if os.getenv("SEN_EVAL_AUTH") or len(args.env) != expected_keys:
-            parser.error("select either --oauth or one --env NAME; unset SEN_EVAL_AUTH")
-    elif not (args.env or args.configs or os.getenv("SEN_EVAL_AUTH")):
-        parser.error(
-            "provide --env NAME, --configs or SEN_EVAL_AUTH; no ambient SEN login"
-        )
+    if LOCAL and (os.getenv("SEN_EVAL_AUTH") or len(args.env) > 1):
+        parser.error("use at most one --env NAME; unset SEN_EVAL_AUTH")
+    if args.env == ["JEV_API_KEY"] and not os.getenv("SEN_EVAL_AUTH"):
+        parser.error("JEV_API_KEY is automatic; --env selects the inference key")
     if args.baseline and not args.candidate:
         parser.error("--baseline needs --candidate")
     configs = args.configs or [ROOT / DEFAULT_CONFIG]
@@ -70,24 +66,11 @@ def agents(args, parser):
     for config in configs:
         raw = config.read_bytes()
         cfg = tomllib.loads(raw.decode())
-        adaptive = system1_enabled(cfg)
-        if adaptive and not cfg.get("diagnostic_log_capture"):
+        if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
             parser.error(
                 "System1 requires diagnostic_log_capture = true for evaluation"
             )
-        env = args.env
-        hosts = SUITE.get("agent_hosts", [])
-        if LOCAL:
-            from offline import validate_profile
-
-            validate_profile(cfg, parser)
-            if args.oauth:
-                env = ["OPENAI_API_KEY"] if adaptive else []
-                hosts = ["chatgpt.com", *hosts] if adaptive else ["chatgpt.com"]
-            if env:
-                key = os.getenv(env[0], "")
-                if not key.strip() or "\n" in key or "\r" in key:
-                    parser.error(f"set {env[0]} to a single-line API key")
+        env, hosts = credentials(cfg, args, parser)
         profiles.append(
             (str(config.resolve()), hashlib.sha256(raw).hexdigest(), env, hosts)
         )
@@ -96,7 +79,7 @@ def agents(args, parser):
             import_path="sen:Sen",
             model_name=model,
             skip_model_parsing=True,
-            model_api_key_name=env[0] if LOCAL and env else None,
+            model_api_key_name=next(iter(env.values()), None),
             exclude_logs=["*"] if LOCAL else [],
             extra_allowed_hosts=hosts,
             # The in-container timer owns the deadline. Allow for shutdown and Docker I/O.
@@ -116,6 +99,55 @@ def agents(args, parser):
             builds, profiles, args.models
         )
     ]
+
+
+def credentials(cfg, args, parser):
+    """Map container variables to host names, never values in the saved plan."""
+    env = {name: name for name in args.env}
+    hosts = []
+    if LOCAL:
+        from offline import validate_profile
+
+        validate_profile(cfg, parser)
+        env = {"CODEX_API_KEY": args.env[0]} if args.env else {}
+        hosts = ["chatgpt.com" if args.oauth else "api.openai.com"]
+    if args.oauth and cfg.get("model_provider", "openai") != "openai":
+        parser.error("use explicit --env credentials for other inference providers")
+    if system1_enabled(cfg):
+        policy = cfg.get("system1", cfg.get("adaptive_reasoning"))
+        name = policy.get("profile")
+        profile = policy.get("profiles", {}).get(name)
+        if profile is None:
+            profile = {
+                "jev": {"protocol": "typesafe", "api_key_env": "JEV_API_KEY"},
+                "decision_api": {
+                    "protocol": "openai",
+                    "api_key_env": "OPENAI_API_KEY",
+                },
+            }.get(name, {})
+        protocol = profile.get("protocol", profile.get("backend"))
+        target = profile.get("api_key_env")
+        if "endpoint" in profile:
+            if target not in env:
+                parser.error(f"pass --env {target} for a custom selector endpoint")
+        elif protocol == "typesafe" and target == "JEV_API_KEY":
+            env[target] = target
+            if LOCAL:
+                hosts.append("api.typesafe.ai")
+        elif protocol == "openai" and target in (
+            "SEN_EVAL_DECISIONS_KEY",
+            "OPENAI_API_KEY",
+        ):
+            env[target] = env.get("CODEX_API_KEY", "OPENAI_API_KEY")
+            if LOCAL and args.oauth:
+                hosts.append("api.openai.com")
+        elif not target or target not in env:
+            parser.error("select a System1 profile and pass custom keys with --env")
+    for source in set(env.values()):
+        key = os.getenv(source, "")
+        if not key.strip() or "\n" in key or "\r" in key:
+            parser.error(f"set {source} to a single-line value")
+    return env, hosts
 
 
 def tasks_for_run(selection, directory, parser):
@@ -227,25 +259,24 @@ async def main():
         default=LOCAL or ["public", "private"],
         help="Task or group names from the suite manifest",
     )
-    parser.set_defaults(oauth=False)
+    parser.add_argument(
+        "--oauth", action="store_true", help="Use Codex ChatGPT login (default)"
+    )
     if LOCAL:
         parser.add_argument("--prepare", action="store_true")
-        parser.add_argument(
-            "--oauth",
-            action="store_true",
-            help="Use the Codex ChatGPT login for inference and OPENAI_API_KEY only for System1",
-        )
     args = parser.parse_args()
+    explicit_auth = args.env or os.getenv("SEN_EVAL_AUTH")
+    if args.oauth and explicit_auth:
+        parser.error("do not combine --oauth with --env or SEN_EVAL_AUTH")
+    args.oauth = not (args.check or explicit_auth)
+    if args.oauth and args.rates:
+        parser.error("--rates requires API inference")
     preparation = {}
     if LOCAL:
         from offline import prepared
 
-        if args.check and (args.configs or args.oauth):
-            parser.error(
-                "--check runs controls without SEN; omit --configs and --oauth"
-            )
-        if args.oauth and args.rates:
-            parser.error("--rates requires API inference")
+        if args.check and args.configs:
+            parser.error("--check runs controls without SEN; omit --configs")
         preparation = prepared(LOCAL, args.prepare)
         if args.prepare:
             return
@@ -264,6 +295,7 @@ async def main():
         {
             **({"preparation": preparation} if LOCAL else {}),
             "suite": SUITE,
+            "oauth": args.oauth,
             "tasks": args.tasks,
             "jobs": args.jobs,
             "repeats": args.repeats,
@@ -324,7 +356,7 @@ async def main():
                 try:
                     result = await trial.run()
                 finally:
-                    if LOCAL and not args.check:
+                    if not args.check:
                         scrub_payloads(trial.paths.trial_dir, trial.agent.secrets)
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)

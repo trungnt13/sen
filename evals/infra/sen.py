@@ -105,9 +105,11 @@ class Sen(BaseAgent):
         model_api_key_name=None,
         **kwargs,
     ):
-        # Register the key name for Harbor output scrubbing, but supply the
-        # value ourselves via stdin, not an installed-agent connection.
-        if audit and env_names != ([model_api_key_name] if model_api_key_name else []):
+        if audit and env_names.keys() - {
+            "CODEX_API_KEY",
+            "JEV_API_KEY",
+            "SEN_EVAL_DECISIONS_KEY",
+        }:
             raise ValueError("Unexpected audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
@@ -116,7 +118,7 @@ class Sen(BaseAgent):
         self.config_hash = config_hash
         self.decision_dir = None
         self.login = None
-        self.env = {name: os.environ[name] for name in env_names}
+        self.env = {name: os.environ[source] for name, source in env_names.items()}
         self.rates = rates
         self.timeout = timeout
         self.audit = audit
@@ -174,14 +176,12 @@ class Sen(BaseAgent):
             )
             if bundle.return_code:
                 await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
-            if self.audit and self.env:
-                _, key = self.env.popitem()
-                if not self.login:
-                    self.env["CODEX_API_KEY"] = key
-                if self.decision_dir:
-                    self.env["SEN_EVAL_DECISIONS_KEY"] = key
             if not self.audit:
-                if (
+                if self.login:
+                    auth_file = Path(folder) / "auth.json"
+                    auth_file.write_text(json.dumps(self.login))
+                    await environment.upload_file(auth_file, "/tmp/sen/home/auth.json")
+                elif (
                     "OPENAI_API_KEY" in self.env
                     and not os.getenv("SEN_EVAL_AUTH")
                     and cfg.get("model_provider", "openai") == "openai"
@@ -294,7 +294,7 @@ class Sen(BaseAgent):
                         context.cost_usd = self.estimate_cost(usage)
                 elif not stopped:
                     meta["measurement_error"] = "missing turn completion"
-                if not meta.get("rerouted"):
+                if self.rates and not meta.get("rerouted"):
                     if partial := meta.get("partial_usage"):
                         meta["partial_cost_usd"] = self.estimate_cost(partial)
                     if behavior := meta.get("behavior"):
