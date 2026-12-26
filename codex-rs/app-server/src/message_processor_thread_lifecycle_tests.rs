@@ -340,7 +340,11 @@ async fn disconnected_v2_child_lifecycle(
         let _: InitializeResponse =
             read_response_from(&mut outgoing, owner_id, /*request_id*/ 1).await;
         processor
-            .connection_initialized(owner_id, owner.request_attestation())
+            .connection_initialized(
+                owner_id,
+                owner.request_attestation(),
+                /*desktop_tools*/ false,
+            )
             .await;
         send_request(
             &processor,
@@ -371,7 +375,9 @@ async fn disconnected_v2_child_lifecycle(
 
         if let Some(observer) = observer {
             processor
-                .connection_initialized(observer, /*request_attestation*/ false)
+                .connection_initialized(
+                    observer, /*request_attestation*/ false, /*desktop_tools*/ false,
+                )
                 .await;
         } else {
             processor.connection_closed(owner_id, &owner).await;
@@ -657,7 +663,11 @@ decision = "prompt-user"
             let _: InitializeResponse =
                 read_response_from(&mut outgoing, id, /*request_id*/ 1).await;
             processor
-                .connection_initialized(id, session.request_attestation())
+                .connection_initialized(
+                    id,
+                    session.request_attestation(),
+                    /*desktop_tools*/ false,
+                )
                 .await;
         }
         send_request(
@@ -729,7 +739,11 @@ decision = "prompt-user"
         let _: InitializeResponse =
             read_response_from(&mut outgoing, unrelated_id, /*request_id*/ 1).await;
         processor
-            .connection_initialized(unrelated_id, unrelated.request_attestation())
+            .connection_initialized(
+                unrelated_id,
+                unrelated.request_attestation(),
+                /*desktop_tools*/ false,
+            )
             .await;
         for connection_id in [incompatible_id, unrelated_id] {
             processor

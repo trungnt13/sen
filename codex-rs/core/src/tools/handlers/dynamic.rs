@@ -418,7 +418,12 @@ async fn request_dynamic_tool(
         match active.as_mut() {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
-                ts.insert_pending_dynamic_tool(call_id.clone(), tx_response)
+                ts.insert_pending_dynamic_tool(
+                    call_id.clone(),
+                    turn_context.sub_id.clone(),
+                    tx_response,
+                    cancellation_token.clone(),
+                )
             }
             None => return None,
         }

@@ -183,7 +183,7 @@ pub(crate) struct MessageProcessor {
     search_processor: SearchRequestProcessor,
     thread_goal_processor: ThreadGoalRequestProcessor,
     thread_queue_processor: ThreadQueueRequestProcessor,
-    thread_processor: ThreadRequestProcessor,
+    thread_processor: Arc<ThreadRequestProcessor>,
     turn_processor: TurnRequestProcessor,
     _desktop_thread_messages: Arc<codex_mcp::McpToolDispatchHook>,
     native_login: crate::native_login::NativeLogin,
@@ -283,6 +283,7 @@ impl ConnectionSessionState {
         Some(ConnectionActivation {
             id,
             request_attestation: self.request_attestation(),
+            desktop_tools: self.app_server_client_name() == Some("Codex Desktop"),
             broadcasts: self.routing.publish(policy)?,
         })
     }
@@ -292,6 +293,7 @@ impl ConnectionSessionState {
 pub(crate) struct ConnectionActivation {
     id: ConnectionId,
     request_attestation: bool,
+    desktop_tools: bool,
     broadcasts: OpenBroadcasts,
 }
 
@@ -620,7 +622,7 @@ impl MessageProcessor {
             outgoing.clone(),
             Arc::clone(&thread_list_state_permit),
         );
-        let thread_processor = ThreadRequestProcessor::new(
+        let thread_processor = Arc::new(ThreadRequestProcessor::new(
             auth_manager,
             Arc::clone(&thread_manager),
             outgoing.clone(),
@@ -639,7 +641,11 @@ impl MessageProcessor {
             turn_cost_worker.as_ref().map(TurnCostWorker::handle),
             config_warnings.clone(),
             sample_responses,
-        );
+        ));
+        #[cfg(unix)]
+        let _ = outgoing
+            .desktop_thread_host
+            .set(Arc::downgrade(&thread_processor));
         let turn_processor = TurnRequestProcessor::new(
             Arc::clone(&thread_manager),
             Arc::clone(&thread_store),
@@ -821,8 +827,12 @@ impl MessageProcessor {
                 };
                 // Embedded startup may broadcast during registration.
                 activation.broadcasts.open();
-                self.connection_initialized(activation.id, activation.request_attestation)
-                    .await;
+                self.connection_initialized(
+                    activation.id,
+                    activation.request_attestation,
+                    activation.desktop_tools,
+                )
+                .await;
                 true
             })
             .await;
@@ -918,13 +928,24 @@ impl MessageProcessor {
             .await;
         // Embedded clients can supply a catalog in memory that a config reload would discard.
         self.catalog_processor.connection_initialized().await;
-        self.connection_initialized(activation.id, activation.request_attestation)
-            .await;
+        self.connection_initialized(
+            activation.id,
+            activation.request_attestation,
+            activation.desktop_tools,
+        )
+        .await;
         activation.broadcasts.open();
     }
 
-    async fn connection_initialized(&self, connection_id: ConnectionId, request_attestation: bool) {
-        self.outgoing.connection_initialized(connection_id).await;
+    async fn connection_initialized(
+        &self,
+        connection_id: ConnectionId,
+        request_attestation: bool,
+        desktop_tools: bool,
+    ) {
+        self.outgoing
+            .connection_initialized(connection_id, desktop_tools)
+            .await;
         self.account_processor
             .notify_workspace_routing_to_connection(connection_id);
         self.thread_processor
@@ -1584,7 +1605,7 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadArchive { params, .. } => {
                 self.thread_processor
-                    .thread_archive(request_id.clone(), params)
+                    .thread_archive(Some(request_id.clone()), params)
                     .await
             }
             ClientRequest::ThreadDelete { params, .. } => {
@@ -1602,11 +1623,11 @@ impl MessageProcessor {
                     .thread_decrement_elicitation(params)
                     .await
             }
-            ClientRequest::ThreadSetName { params, .. } => {
-                self.thread_processor
-                    .thread_set_name(request_id.clone(), params)
-                    .await
-            }
+            ClientRequest::ThreadSetName { params, .. } => self
+                .thread_processor
+                .thread_set_name(Some(request_id.clone()), params)
+                .await
+                .map(|_| None),
             ClientRequest::ThreadGoalSet { params, .. } => {
                 self.thread_goal_processor
                     .thread_goal_set(request_id.clone(), params)
@@ -1724,7 +1745,7 @@ impl MessageProcessor {
             ClientRequest::RolloutCompress { .. } => self.thread_processor.rollout_compress(),
             ClientRequest::ThreadUnarchive { params, .. } => {
                 self.thread_processor
-                    .thread_unarchive(request_id.clone(), params)
+                    .thread_unarchive(Some(request_id.clone()), params)
                     .await
             }
             ClientRequest::ThreadPredictionRequest { .. } => Err(method_not_found(

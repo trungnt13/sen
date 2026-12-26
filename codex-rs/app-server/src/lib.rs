@@ -157,6 +157,7 @@ mod thread_image_references;
 mod thread_sample;
 mod thread_state;
 mod thread_status;
+pub mod thread_tool_output;
 mod transcript_compat;
 mod transport;
 mod turn_admission;

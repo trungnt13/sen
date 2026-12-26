@@ -753,6 +753,7 @@ static DESKTOP_FALLBACK_CONFIG: std::sync::LazyLock<Option<codex_config::McpServ
 /// Marks a Desktop-origin root when the request names Desktop before its MCP
 /// registration exists. On recovery, the saved originator provides the same scope.
 #[cfg(unix)]
+#[derive(Clone, Copy)]
 pub(crate) enum DesktopThreadTools {
     Enabled,
     Disabled,
@@ -764,12 +765,47 @@ impl DesktopThreadTools {
         init: &mut codex_extension_api::ExtensionDataInit,
         client: Option<&str>,
     ) {
-        let marker = match client {
-            Some("codex-tui") => Self::Disabled,
-            Some("Codex Desktop") => Self::Enabled,
-            _ => return,
-        };
-        init.insert(marker);
+        if let Some(marker) = Self::from_client(client) {
+            init.insert(marker);
+        }
+    }
+
+    pub(crate) fn from_client(client: Option<&str>) -> Option<Self> {
+        match client {
+            Some("codex-tui") => Some(Self::Disabled),
+            Some("Codex Desktop") => Some(Self::Enabled),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn enabled(
+        tools: &[codex_protocol::dynamic_tools::DynamicToolSpec],
+        mut marker: Option<Self>,
+        originator: Option<&str>,
+        has_link: bool,
+    ) -> bool {
+        use codex_protocol::dynamic_tools::DynamicToolSpec;
+
+        for tool in tools {
+            if let DynamicToolSpec::Namespace(namespace) = tool {
+                match namespace.name.as_str() {
+                    "codex_tui" => return false,
+                    "codex_app" => marker = Some(Self::Enabled),
+                    _ => {}
+                }
+            }
+        }
+        match marker {
+            Some(Self::Enabled) => true,
+            Some(Self::Disabled) => false,
+            None => {
+                has_link
+                    || matches!(
+                        originator,
+                        Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
+                    )
+            }
+        }
     }
 
     fn needs_fallback(
@@ -786,29 +822,15 @@ impl DesktopThreadTools {
         }
         let tools =
             store.and_then(codex_extension_api::ExtensionData::get::<Arc<[DynamicToolSpec]>>);
-        let mut saved_marker = None;
-        for tool in tools.iter().flat_map(|tools| tools.iter()) {
-            if let DynamicToolSpec::Namespace(namespace) = tool {
-                match namespace.name.as_str() {
-                    "codex_tui" => return false,
-                    "codex_app" => saved_marker = Some(Self::Enabled),
-                    _ => {}
-                }
-            }
-        }
         let client_marker = init
             .and_then(codex_extension_api::ExtensionDataInit::get::<Self>)
             .or_else(|| store.and_then(codex_extension_api::ExtensionData::get::<Self>));
-        match saved_marker.as_ref().or(client_marker.as_deref()) {
-            Some(Self::Enabled) => true,
-            Some(Self::Disabled) => false,
-            None => {
-                matches!(
-                    originator,
-                    Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
-                ) || store.is_some_and(|store| store.get::<codex_mcp::DesktopMcpLink>().is_some())
-            }
-        }
+        Self::enabled(
+            tools.as_deref().map(AsRef::as_ref).unwrap_or_default(),
+            client_marker.as_deref().copied(),
+            originator,
+            store.is_some_and(|store| store.get::<codex_mcp::DesktopMcpLink>().is_some()),
+        )
     }
 }
 
@@ -823,23 +845,60 @@ impl codex_extension_api::McpServerContributor<Config> for ThreadStateManager {
         context: codex_extension_api::McpServerContributionContext<'a, Config>,
     ) -> ExtensionFuture<'a, Vec<codex_extension_api::McpServerContribution>> {
         Box::pin(async move {
-            if !DesktopThreadTools::needs_fallback(
+            use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
+            use codex_protocol::dynamic_tools::DynamicToolSpec;
+
+            let fallback = DesktopThreadTools::needs_fallback(
                 context.config(),
                 context.thread_store(),
                 context.thread_init(),
                 context.originator(),
-            ) {
-                return Vec::new();
-            }
-            DESKTOP_FALLBACK_CONFIG
+            )
+            .then(|| DESKTOP_FALLBACK_CONFIG.as_ref())
+            .flatten();
+            let tools = context
+                .thread_store()
+                .and_then(codex_extension_api::ExtensionData::get::<Arc<[DynamicToolSpec]>>);
+            let tools = tools.as_deref().map(AsRef::as_ref).unwrap_or_default();
+            let legacy_updates = tools
                 .iter()
-                .map(|config| {
-                    codex_extension_api::McpServerContribution::set(
-                        "codex_app".to_owned(),
-                        Box::new(config.clone()),
-                    )
+                .filter_map(|tool| match tool {
+                    DynamicToolSpec::Namespace(ns) if ns.name == "codex_app" => Some(ns),
+                    _ => None,
                 })
-                .collect()
+                .flat_map(|ns| ns.tools.iter())
+                .filter_map(|tool| match tool {
+                    DynamicToolNamespaceTool::Function(f)
+                        if crate::request_processors::desktop_thread_updates::handles(&f.name) =>
+                    {
+                        Some(f.name.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let servers = context.config().mcp_servers.get();
+            let Some(config) = (if !legacy_updates.is_empty()
+                && !servers.contains_key("codex_tui")
+                && DesktopThreadTools::enabled(
+                    tools, /*marker*/ None, /*originator*/ None, /*has_link*/ false,
+                ) {
+                servers.get("codex_app").or(fallback)
+            } else {
+                fallback
+            }) else {
+                return Vec::new();
+            };
+            let mut config = config.clone();
+            if !legacy_updates.is_empty() {
+                config
+                    .disabled_tools
+                    .get_or_insert_with(Vec::new)
+                    .extend(legacy_updates);
+            }
+            vec![codex_extension_api::McpServerContribution::set(
+                "codex_app".to_owned(),
+                Box::new(config),
+            )]
         })
     }
 }

@@ -1176,6 +1176,18 @@ pub(crate) async fn apply_bespoke_event_handling(
                     });
                     return;
                 }
+                #[cfg(unix)]
+                if crate::request_processors::desktop_thread_reads::handles(&params)
+                    && let Some(host) = outgoing.desktop_thread_host()
+                {
+                    tokio::spawn(crate::request_processors::desktop_thread_reads::execute(
+                        host,
+                        params,
+                        conversation,
+                        outgoing,
+                    ));
+                    return;
+                }
                 let call_id = params.call_id.clone();
                 let (_pending_request_id, rx) = outgoing
                     .send_request(ServerRequestPayload::DynamicToolCall(params))

@@ -150,6 +150,9 @@ pub(crate) enum NotificationTarget {
 
 /// Sends messages to the client and manages request callbacks.
 pub(crate) struct OutgoingMessageSender {
+    #[cfg(unix)]
+    pub(crate) desktop_thread_host:
+        OnceLock<std::sync::Weak<crate::request_processors::ThreadRequestProcessor>>,
     verification_auth: OnceLock<Arc<codex_login::AuthManager>>,
     verification_connections: Mutex<HashSet<ConnectionId>>,
     human_approval_connections: Mutex<HashSet<ConnectionId>>,
@@ -171,6 +174,8 @@ struct ReplayConnection {
     pending: StdMutex<Option<Shared<oneshot::Receiver<()>>>>,
     turn: Semaphore,
     disconnect: CancellationToken,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    desktop_tools: bool,
 }
 
 impl ReplayConnection {
@@ -216,13 +221,21 @@ pub(crate) struct ThreadScopedOutgoingMessageSender {
 
 struct PendingCallbackEntry {
     human_approval_recipients: HashSet<ConnectionId>,
-    verification_owner: Option<ConnectionId>,
+    owner: CallbackOwner,
     verification_auth_revision: Option<u64>,
     verification_identity: Option<user_verification_auth::Identity>,
     callback: oneshot::Sender<ClientRequestResult>,
     thread_id: Option<ThreadId>,
     request: ServerRequest,
     _diagnostics_guard: GaugeGuard,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallbackOwner {
+    Shared,
+    // A one-shot call must never be replayed to a rejoining connection.
+    Desktop(ConnectionId),
+    Verification(ConnectionId),
 }
 
 impl ThreadScopedOutgoingMessageSender {
@@ -249,6 +262,50 @@ impl ThreadScopedOutgoingMessageSender {
                 Some(self.thread_id),
             )
             .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn desktop_thread_host(
+        &self,
+    ) -> Option<Arc<crate::request_processors::ThreadRequestProcessor>> {
+        self.outgoing.desktop_thread_host.get()?.upgrade()
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn desktop_subscriber(&self) -> Option<(ConnectionId, CancellationToken)> {
+        let subscribers = self.outgoing.replay_connections.lock().await;
+        self.connection_ids.iter().find_map(|id| {
+            let connection = subscribers.get(id)?;
+            (connection.desktop_tools && !connection.disconnect.is_cancelled())
+                .then(|| (*id, connection.disconnect.clone()))
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn desktop_tool_request(
+        &self,
+        id: ConnectionId,
+        params: codex_app_server_protocol::DynamicToolCallParams,
+    ) -> (
+        RequestId,
+        impl Future<Output = std::result::Result<ClientRequestResult, oneshot::error::RecvError>> + '_,
+    ) {
+        let request_id = self.outgoing.next_request_id();
+        let reply_id = request_id.clone();
+        let reply = async move {
+            let (_, reply) = self
+                .outgoing
+                .send_request_with_id_to_connections(
+                    reply_id,
+                    /*connection_ids*/ None,
+                    ServerRequestPayload::DynamicToolCall(params),
+                    Some(self.thread_id),
+                    Some(id),
+                )
+                .await;
+            reply.await
+        };
+        (request_id, reply)
     }
 
     pub(crate) fn track_effective_permissions_approval_response(
@@ -338,6 +395,8 @@ impl OutgoingMessageSender {
         analytics_events_client: AnalyticsEventsClient,
     ) -> Self {
         Self {
+            #[cfg(unix)]
+            desktop_thread_host: OnceLock::new(),
             verification_auth: OnceLock::new(),
             verification_connections: Mutex::new(HashSet::new()),
             human_approval_connections: Mutex::new(HashSet::new()),
@@ -413,13 +472,18 @@ impl OutgoingMessageSender {
             .insert(connection_id);
     }
 
-    pub(crate) async fn connection_initialized(&self, connection_id: ConnectionId) {
+    pub(crate) async fn connection_initialized(
+        &self,
+        connection_id: ConnectionId,
+        desktop_tools: bool,
+    ) {
         self.replay_connections.lock().await.insert(
             connection_id,
             Arc::new(ReplayConnection {
                 pending: StdMutex::new(None),
                 turn: Semaphore::new(1),
                 disconnect: CancellationToken::new(),
+                desktop_tools,
             }),
         );
     }
@@ -509,7 +573,28 @@ impl OutgoingMessageSender {
         request: ServerRequestPayload,
         thread_id: Option<ThreadId>,
     ) -> (RequestId, oneshot::Receiver<ClientRequestResult>) {
-        let id = self.next_request_id();
+        self.send_request_with_id_to_connections(
+            self.next_request_id(),
+            connection_ids,
+            request,
+            thread_id,
+            /*desktop_owner*/ None,
+        )
+        .await
+    }
+
+    async fn send_request_with_id_to_connections(
+        &self,
+        id: RequestId,
+        connection_ids: Option<&[ConnectionId]>,
+        request: ServerRequestPayload,
+        thread_id: Option<ThreadId>,
+        desktop_owner: Option<ConnectionId>,
+    ) -> (RequestId, oneshot::Receiver<ClientRequestResult>) {
+        let connection_ids = desktop_owner
+            .as_ref()
+            .map(std::slice::from_ref)
+            .or(connection_ids);
         let outgoing_message_id = id.clone();
         let request = request.request_with_id(outgoing_message_id.clone());
         let user_verification = matches!(
@@ -574,7 +659,13 @@ impl OutgoingMessageSender {
                     } else {
                         HashSet::new()
                     },
-                    verification_owner,
+                    owner: if let Some(owner) = verification_owner {
+                        CallbackOwner::Verification(owner)
+                    } else if let Some(owner) = desktop_owner {
+                        CallbackOwner::Desktop(owner)
+                    } else {
+                        CallbackOwner::Shared
+                    },
                     verification_auth_revision,
                     verification_identity: verification_identity.clone(),
                     callback: tx_approve,
@@ -723,7 +814,7 @@ impl OutgoingMessageSender {
         match entry {
             Some((id, entry)) => {
                 let completed_at_ms = now_unix_timestamp_ms();
-                if entry.verification_owner.is_none()
+                if !matches!(entry.owner, CallbackOwner::Verification(_))
                     && let Ok(response) = entry.request.response_from_result(result.clone())
                 {
                     tracing::info!("<- response for {id:?}");
@@ -823,16 +914,20 @@ impl OutgoingMessageSender {
         {
             return None;
         }
-        if let Some(owner) = entry.verification_owner {
-            if owner != connection_id {
-                return None;
+        match entry.owner {
+            CallbackOwner::Desktop(owner) if owner != connection_id => return None,
+            CallbackOwner::Verification(owner) => {
+                if owner != connection_id {
+                    return None;
+                }
+                if entry.verification_identity != self.verification_identity()
+                    || entry.verification_auth_revision != self.verification_auth_revision()
+                {
+                    callbacks.remove(id);
+                    return None;
+                }
             }
-            if entry.verification_identity != self.verification_identity()
-                || entry.verification_auth_revision != self.verification_auth_revision()
-            {
-                callbacks.remove(id);
-                return None;
-            }
+            CallbackOwner::Shared | CallbackOwner::Desktop(_) => {}
         }
         callbacks.remove_entry(id)
     }
@@ -845,7 +940,7 @@ impl OutgoingMessageSender {
         let mut requests = request_id_to_callback
             .values()
             .filter_map(|entry| {
-                (entry.thread_id == Some(thread_id) && entry.verification_owner.is_none())
+                (entry.thread_id == Some(thread_id) && matches!(entry.owner, CallbackOwner::Shared))
                     .then_some(entry.request.clone())
             })
             .collect::<Vec<_>>();

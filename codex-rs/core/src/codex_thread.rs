@@ -549,6 +549,19 @@ impl CodexThread {
         task.turn_context.extension_data.get::<T>()
     }
 
+    /// Lets a tool host stop work when the caller cancels or stops waiting.
+    pub async fn dynamic_tool_cancellation(
+        &self,
+        call_id: &str,
+        turn_id: &str,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        let state = Arc::clone(&self.session.active_turn.lock().await.as_ref()?.turn_state);
+        state
+            .lock()
+            .await
+            .dynamic_tool_cancellation(call_id, turn_id)
+    }
+
     /// Returns the model selected for the named running turn's next step, not future turns.
     /// Returns `None` if that turn is no longer running.
     pub async fn current_turn_model(&self, expected_turn_id: &str) -> Option<String> {

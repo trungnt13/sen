@@ -252,6 +252,20 @@ impl ThreadWatchManager {
         self.state.lock().await.subscribe(thread_id.to_string())
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn subscribe_loaded(
+        &self,
+        thread_id: ThreadId,
+    ) -> Option<watch::Receiver<ThreadStatus>> {
+        let thread_id = thread_id.to_string();
+        let mut state = self.state.lock().await;
+        state
+            .runtime_by_thread_id
+            .get(&thread_id)
+            .is_some_and(|facts| facts.is_loaded)
+            .then(|| state.subscribe(thread_id))
+    }
+
     async fn note_active_guard_released(
         &self,
         thread_id: String,

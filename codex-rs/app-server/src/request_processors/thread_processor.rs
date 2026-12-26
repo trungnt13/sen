@@ -709,6 +709,12 @@ fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
     Ok(())
 }
 
+enum PaginatedTurnQuery<'a> {
+    Page(Option<ImageHydration>),
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Exact(&'a str),
+}
+
 #[derive(Clone)]
 pub(crate) struct ThreadRequestProcessor {
     turn_cache: Arc<TurnCache>,
@@ -938,26 +944,22 @@ impl ThreadRequestProcessor {
 
     pub(crate) async fn thread_archive(
         &self,
-        request_id: ConnectionRequestId,
+        request_id: Option<ConnectionRequestId>,
         params: ThreadArchiveParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
-        match self.thread_archive_response(params).await {
-            Ok((response, archived_thread_ids)) => {
-                self.outgoing
-                    .send_response(request_id.clone(), response)
-                    .await;
-                for thread_id in archived_thread_ids {
-                    self.outgoing
-                        .send_server_notification(ServerNotification::ThreadArchived(
-                            ThreadArchivedNotification { thread_id },
-                        ))
-                        .await;
-                }
-                Ok(None)
-            }
-            Err(error) => Err(error),
+        let (response, archived_thread_ids) = self.thread_archive_response(params).await?;
+        if let Some(request_id) = request_id {
+            self.outgoing.send_response(request_id, response).await;
         }
+        for thread_id in archived_thread_ids {
+            self.outgoing
+                .send_server_notification(ServerNotification::ThreadArchived(
+                    ThreadArchivedNotification { thread_id },
+                ))
+                .await;
+        }
+        Ok(None)
     }
 
     pub(crate) async fn thread_increment_elicitation(
@@ -980,25 +982,43 @@ impl ThreadRequestProcessor {
 
     pub(crate) async fn thread_set_name(
         &self,
-        request_id: ConnectionRequestId,
+        request_id: Option<ConnectionRequestId>,
         params: ThreadSetNameParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        match self.thread_set_name_response_inner(params).await {
-            Ok((response, notification)) => {
-                self.outgoing
-                    .send_response(request_id.clone(), response)
-                    .await;
-                if let Some(notification) = notification {
-                    self.outgoing
-                        .send_server_notification(ServerNotification::ThreadNameUpdated(
-                            notification,
-                        ))
-                        .await;
-                }
-                Ok(None)
-            }
-            Err(error) => Err(error),
+    ) -> Result<String, JSONRPCErrorError> {
+        let ThreadSetNameParams { thread_id, name } = params;
+        let thread_id = ThreadId::from_string(&thread_id)
+            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let Some(name) = codex_core::util::normalize_thread_name(&name) else {
+            return Err(invalid_request("thread name must not be empty"));
+        };
+        {
+            let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
+            self.thread_manager
+                .update_thread_metadata(
+                    thread_id,
+                    StoreThreadMetadataPatch {
+                        name: Some(Some(name.clone())),
+                        ..Default::default()
+                    },
+                    /*include_archived*/ false,
+                )
+                .await
+                .map_err(|err| core_thread_write_error("set thread name", err))?;
         }
+        if let Some(request_id) = request_id {
+            self.outgoing
+                .send_response(request_id, ThreadSetNameResponse {})
+                .await;
+        }
+        self.outgoing
+            .send_server_notification(ServerNotification::ThreadNameUpdated(
+                ThreadNameUpdatedNotification {
+                    thread_id: thread_id.to_string(),
+                    thread_name: Some(name.clone()),
+                },
+            ))
+            .await;
+        Ok(name)
     }
 
     pub(crate) async fn thread_metadata_update(
@@ -1078,29 +1098,25 @@ impl ThreadRequestProcessor {
 
     pub(crate) async fn thread_unarchive(
         &self,
-        request_id: ConnectionRequestId,
+        request_id: Option<ConnectionRequestId>,
         params: ThreadUnarchiveParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         // Queue every restoration notification before another list mutation can run.
         let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
-        match self.thread_unarchive_response(params).await {
-            Ok((response, unarchived_thread_ids)) => {
-                self.outgoing
-                    .send_response(request_id.clone(), response)
-                    .await;
-                for thread_id in unarchived_thread_ids {
-                    self.outgoing
-                        .send_server_notification(ServerNotification::ThreadUnarchived(
-                            ThreadUnarchivedNotification {
-                                thread_id: thread_id.to_string(),
-                            },
-                        ))
-                        .await;
-                }
-                Ok(None)
-            }
-            Err(error) => Err(error),
+        let (response, unarchived_thread_ids) = self.thread_unarchive_response(params).await?;
+        if let Some(request_id) = request_id {
+            self.outgoing.send_response(request_id, response).await;
         }
+        for thread_id in unarchived_thread_ids {
+            self.outgoing
+                .send_server_notification(ServerNotification::ThreadUnarchived(
+                    ThreadUnarchivedNotification {
+                        thread_id: thread_id.to_string(),
+                    },
+                ))
+                .await;
+        }
+        Ok(None)
     }
 
     pub(crate) async fn thread_compact_start(
@@ -1157,7 +1173,8 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_list_response_inner(params)
+        let account = self.local_history_account(params.current_account_only);
+        self.thread_list_response_inner(params, account)
             .await
             .map(|response| Some(response.into()))
     }
@@ -1966,6 +1983,14 @@ impl ThreadRequestProcessor {
             .map(|local| local.dynamic_tools.to_vec())
             .or(dynamic_tools)
             .unwrap_or_default();
+        #[cfg(unix)]
+        if explicit_instructions.is_none() {
+            super::desktop_thread_catalog::add_tools(
+                &mut dynamic_tools,
+                app_server_client_name.as_deref(),
+                /*originator*/ None,
+            );
+        }
         crate::desktop_worktrees::amend_tools(&mut dynamic_tools);
         if !dynamic_tools.is_empty() {
             validate_dynamic_tools(&dynamic_tools).map_err(invalid_request)?;
@@ -2409,40 +2434,6 @@ impl ThreadRequestProcessor {
             count,
             paused: count > 0,
         })
-    }
-
-    async fn thread_set_name_response_inner(
-        &self,
-        params: ThreadSetNameParams,
-    ) -> Result<(ThreadSetNameResponse, Option<ThreadNameUpdatedNotification>), JSONRPCErrorError>
-    {
-        let ThreadSetNameParams { thread_id, name } = params;
-        let thread_id = ThreadId::from_string(&thread_id)
-            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        let Some(name) = codex_core::util::normalize_thread_name(&name) else {
-            return Err(invalid_request("thread name must not be empty"));
-        };
-
-        let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
-        self.thread_manager
-            .update_thread_metadata(
-                thread_id,
-                StoreThreadMetadataPatch {
-                    name: Some(Some(name.clone())),
-                    ..Default::default()
-                },
-                /*include_archived*/ false,
-            )
-            .await
-            .map_err(|err| core_thread_write_error("set thread name", err))?;
-
-        Ok((
-            ThreadSetNameResponse {},
-            Some(ThreadNameUpdatedNotification {
-                thread_id: thread_id.to_string(),
-                thread_name: Some(name),
-            }),
-        ))
     }
 
     async fn thread_memory_mode_set_response_inner(
@@ -3203,13 +3194,14 @@ impl ThreadRequestProcessor {
         Ok(ThreadShellCommandResponse {})
     }
 
-    async fn thread_list_response_inner(
+    pub(super) async fn thread_list_response_inner(
         &self,
         params: ThreadListParams,
+        account: Option<LocalHistoryAccount>,
     ) -> Result<ThreadListResponse, JSONRPCErrorError> {
         let ThreadListParams {
             include_attached_threads,
-            current_account_only,
+            current_account_only: _,
             cursor,
             limit,
             included_thread_ids,
@@ -3336,7 +3328,7 @@ impl ThreadRequestProcessor {
                 store_sort_key,
                 sort_direction,
                 ThreadListFilters {
-                    account: self.local_history_account(current_account_only),
+                    account,
                     model_providers,
                     source_kinds,
                     archived: archived.unwrap_or(false),
@@ -3849,7 +3841,7 @@ impl ThreadRequestProcessor {
         Ok(thread)
     }
 
-    async fn thread_turns_list_response_inner(
+    pub(super) async fn thread_turns_list_response_inner(
         &self,
         params: ThreadTurnsListParams,
         experimental_api_enabled: bool,
@@ -3890,7 +3882,7 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
-                        summary_images,
+                        PaginatedTurnQuery::Page(summary_images),
                     )
                     .await?;
                 if summary_images == Some(ImageHydration::DeferDisplay)
@@ -4028,7 +4020,7 @@ impl ThreadRequestProcessor {
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
         items_view: TurnItemsView,
-        summary_images: Option<ImageHydration>,
+        query: PaginatedTurnQuery<'_>,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
@@ -4050,16 +4042,31 @@ impl ThreadRequestProcessor {
             sort_direction,
             items_view: stored_items_view,
         };
-        let metadata_store = summary_images.zip(self.local_store());
+        let local = self.local_store();
+        let (images, turn_id) = match query {
+            PaginatedTurnQuery::Page(images) => (images, None),
+            PaginatedTurnQuery::Exact(turn_id) => {
+                if local.is_none() {
+                    return Err(unsupported_thread_store_operation("read turn"));
+                }
+                (
+                    Some(ImageHydration::for_display(/*defer_images*/ false)),
+                    Some(turn_id),
+                )
+            }
+        };
+        let metadata_store = images.zip(local);
         let page = if let Some((images, store)) = metadata_store {
-            store
-                .list_turns_with_sources(params, /*turn_id*/ None, images)
-                .await
+            store.list_turns_with_sources(params, turn_id, images).await
         } else {
             self.thread_store.list_turns(params).await
         }
         .map_err(paginated_history_list_error)?;
-        let mut cache = self.turn_cache.open_reader(&page.turns).await;
+        let mut cache = if turn_id.is_none() {
+            self.turn_cache.open_reader(&page.turns).await
+        } else {
+            None
+        };
         let mut turns = Vec::with_capacity(page.turns.len());
         for turn in page.turns {
             let metadata = TurnCache::records(
@@ -4133,6 +4140,28 @@ impl ThreadRequestProcessor {
         })
     }
 
+    #[cfg(unix)]
+    pub(super) async fn paginated_thread_turn_for_tool(
+        &self,
+        thread_id: ThreadId,
+        turn_id: &str,
+    ) -> Result<Turn, JSONRPCErrorError> {
+        self.paginated_thread_turns_page(
+            thread_id,
+            /*cursor*/ None,
+            Some(1),
+            Some(SortDirection::Desc),
+            TurnItemsView::NotLoaded,
+            PaginatedTurnQuery::Exact(turn_id),
+        )
+        .await?
+        .data
+        .into_iter()
+        .next()
+        .map(|entry| entry.turn)
+        .ok_or_else(|| invalid_request(format!("turn not found: {turn_id}")))
+    }
+
     // Older clients still request `itemsView: "full"` from turn pages. Keep this
     // app-server-only hydration path until those clients use `thread/items/list`.
     async fn paginated_turn_full_items(
@@ -4188,7 +4217,7 @@ impl ThreadRequestProcessor {
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
                     TurnItemsView::Full,
-                    /*summary_images*/ None,
+                    PaginatedTurnQuery::Page(None),
                 )
                 .await?;
             turns.extend(page.data.into_iter().map(|entry| entry.turn));
@@ -4215,7 +4244,7 @@ impl ThreadRequestProcessor {
             params.limit,
             params.sort_direction,
             params.items_view.unwrap_or(TurnItemsView::Summary),
-            /*summary_images*/ None,
+            PaginatedTurnQuery::Page(None),
         )
         .await
         .map(Into::into)
@@ -4257,7 +4286,7 @@ impl ThreadRequestProcessor {
             .map_err(paginated_history_list_error)
     }
 
-    async fn thread_items_list_response_inner(
+    pub(super) async fn thread_items_list_response_inner(
         &self,
         params: ThreadItemsListParams,
     ) -> Result<ThreadItemsListResponse, JSONRPCErrorError> {
@@ -5004,6 +5033,12 @@ impl ThreadRequestProcessor {
         }
         let response_history = thread_history.clone();
         let mut dynamic_tools = thread_history.get_dynamic_tools().unwrap_or_default();
+        #[cfg(unix)]
+        super::desktop_thread_catalog::add_tools(
+            &mut dynamic_tools,
+            app_server_client_name.as_deref(),
+            thread_history.get_session_originator().as_deref(),
+        );
         crate::desktop_worktrees::amend_tools(&mut dynamic_tools);
 
         #[cfg_attr(not(unix), allow(unused_mut))]
@@ -6232,7 +6267,14 @@ impl ThreadRequestProcessor {
         let source_thread_name = source_thread
             .name
             .as_deref()
-            .and_then(codex_core::util::normalize_thread_name);
+            .and_then(codex_core::util::normalize_thread_name)
+            .map(|name| {
+                if local_creation.is_some() {
+                    format!("{name} (fork)")
+                } else {
+                    name
+                }
+            });
         let mut prepared_fork = if paginated_source && !temporary_source_history {
             let boundary = match (last_turn_id.as_deref(), before_turn_id.as_deref()) {
                 (Some(turn_id), None) => {
@@ -6524,6 +6566,19 @@ impl ThreadRequestProcessor {
             options
                 .thread_extension_init
                 .insert(Arc::clone(&local.dynamic_tools));
+        }
+        #[cfg(unix)]
+        if local_creation.is_none() && !experimental_prediction_mode {
+            let origin = fork_source_history.get_session_originator();
+            let mut tools = fork_source_history.get_dynamic_tools().unwrap_or_default();
+            if super::desktop_thread_catalog::add_tools(
+                &mut tools,
+                app_server_client_name.as_deref(),
+                origin.as_deref(),
+            ) {
+                let tools: Arc<[DynamicToolSpec]> = tools.into();
+                options.thread_extension_init.insert(tools);
+            }
         }
         drop(fork_source_history);
         super::app_context_filter::apply(&mut options.config);

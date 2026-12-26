@@ -752,6 +752,8 @@ After approval, app-server delivers `codex_app.send_message_to_thread` itself wh
 
 Always list `send_message_to_thread`, `create_thread` and `fork_thread` in Desktop chats, with or without a Desktop connection. App-server creates chats in directories and projects it can resolve on this host and forks chats saved here. Desktop keeps worktrees, other hosts and unresolved projects. Once a local create or fork may have started, never forward it, and return the chat ID with any error. Do not change provider attribution to decide which chats get these tools.
 
+Apply the same rule to `list_threads`, `read_thread`, `wait_threads`, `set_thread_title` and `set_thread_archived`. List through Desktop when it is connected; otherwise list this host and report other hosts and sources as unavailable. Limit reads and waits to the caller's account. Never replay a rename or archive that Desktop may have received. If a call needs Desktop and no client is connected, return an error instead of waiting.
+
 On the thread host, app-server handles recognized `codex_app.create_worktree` and `attach_worktree` dynamic tools. Create or attach durable managed worktrees. Do not change chat cwd, workspace roots, or skills. Return paths for explicit execution. Do not call the Desktop handler that changes workspace. Keep explicit navigation.
 
 Reject explicitly untrusted chat or source projects. Allow unset trust, like TUI. Require non-ephemeral chats, local execution, and durable attachments. Allow immediate completion with `allowAsync: true`. Recover partial registration without duplicate checkouts. Verify attachment rendering and next-turn skill retention in Desktop. Backend checks are not enough.
