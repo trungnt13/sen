@@ -2,13 +2,27 @@ use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::TokenBudgetConfig;
 use codex_features::Feature;
+use codex_protocol::AgentPath;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
+use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
+use codex_tools::ToolName;
+use codex_tools::ToolPayload;
 
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId);
+
+/// Only accepted local note writes from this execution can authorize retirement.
+pub(crate) struct MementoCheckpoint {
+    pub(crate) window_id: ContextWindowId,
+    pub(crate) path: String,
+}
+
+/// Gate tool actions while continuing a task automatically after a reset.
+pub(crate) struct PendingMementoRead(pub(crate) String);
 
 impl TurnContext {
     pub(crate) fn reset_pending(&self) -> bool {
@@ -17,10 +31,82 @@ impl TurnContext {
 }
 
 impl Session {
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn rearm_native_token_budget_reminders(&self) {
+        self.state.lock().await.rearm_token_budget_reminders();
+    }
+
     pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
         let state = self.state.lock().await;
         let window = state.auto_compact_window_ids().window_id.clone();
         turn.extension_data.insert(RequestedReset(window));
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn observe_memento_receipt(
+        &self,
+        turn: &TurnContext,
+        tool_name: &ToolName,
+        payload: &ToolPayload,
+        receipt: MemoRecord,
+    ) {
+        let ToolPayload::Function { arguments } = payload else {
+            return;
+        };
+        if receipt.thread_id != self.thread_id() {
+            return;
+        }
+        let Ok(args) = serde_json::from_str::<serde_json::Value>(arguments) else {
+            return;
+        };
+        // Receipts also cover peer writes, but those cannot back a local rollover.
+        let Some(mut path) = args["path"].as_str() else {
+            return;
+        };
+        if path.starts_with('/') {
+            let agent = turn
+                .session_source
+                .get_agent_path()
+                .unwrap_or_else(AgentPath::root);
+            let Some(relative) = path
+                .strip_prefix(agent.as_str())
+                .and_then(|path| path.strip_prefix("/notes/"))
+            else {
+                return;
+            };
+            path = relative;
+        }
+        match receipt.activity {
+            MemoActivity::NoteUpdated
+                if *tool_name == ToolName::namespaced("memo", "write_file") =>
+            {
+                if args["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+                {
+                    turn.extension_data.insert(MementoCheckpoint {
+                        window_id: self.current_window().await.2,
+                        path: path.to_owned(),
+                    });
+                } else if turn
+                    .extension_data
+                    .get::<MementoCheckpoint>()
+                    .is_some_and(|checkpoint| checkpoint.path == path)
+                {
+                    turn.extension_data.remove::<MementoCheckpoint>();
+                }
+            }
+            MemoActivity::NoteRead => {
+                if turn
+                    .extension_data
+                    .get::<PendingMementoRead>()
+                    .is_some_and(|pending| pending.0 == path)
+                {
+                    turn.extension_data.remove::<PendingMementoRead>();
+                }
+            }
+            MemoActivity::Requested | MemoActivity::NoteUpdated => {}
+        }
     }
 
     pub(crate) async fn previous_window_id(&self) -> Option<ContextWindowId> {

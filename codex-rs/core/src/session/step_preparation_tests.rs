@@ -149,7 +149,12 @@ async fn step_preparation_for_token_budget_reset_is_visible_without_retention() 
         .capture_speculative_step_context(Arc::new(turn), &CancellationToken::new())
         .await?;
     let id = step.extension_data.get::<PreparationId>().unwrap().0;
-    assert!(crate::compact_token_budget::run_context_reset(&session, &step).await?);
+    assert!(
+        crate::compact_token_budget::run_context_reset(
+            &session, &step, /*checkpoint_path*/ None
+        )
+        .await?
+    );
     let logs = std::fs::read_to_string(capture.path())?;
     let key = format!("preparation_id={id}");
     for event in ["candidate_preparation_us", "world_state.build"] {

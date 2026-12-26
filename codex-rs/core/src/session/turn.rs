@@ -966,7 +966,12 @@ pub(crate) async fn run_turn(
                 // as long as compaction works well in getting us way below the token limit, we shouldn't worry about being in an infinite loop.
                 if should_roll_over {
                     let compacted = if reset_requested {
-                        crate::compact_token_budget::run_context_reset(&sess, &step_context).await
+                        crate::compact_token_budget::run_context_reset(
+                            &sess,
+                            &step_context,
+                            /*checkpoint_path*/ None,
+                        )
+                        .await
                     } else {
                         run_auto_compact(
                             &sess,

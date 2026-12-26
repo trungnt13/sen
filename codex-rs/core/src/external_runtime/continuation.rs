@@ -139,6 +139,10 @@ pub(super) async fn run(
     runtime
         .linkage
         .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+    if let Some(window) = runtime.checkpoint.auto_compact_window {
+        turn.extension_data
+            .insert(super::context::ClaudeReminderWindow(window));
+    }
     let step = session
         .capture_speculative_step_context(Arc::clone(turn), cancellation)
         .await?;

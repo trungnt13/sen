@@ -76,10 +76,14 @@ impl AutoCompactWindow {
     pub(super) fn advance(&mut self, window_id: ContextWindowId) -> (u64, AutoCompactWindowIds) {
         self.window_number = self.window_number.saturating_add(1);
         self.ids.previous_window_id = Some(std::mem::replace(&mut self.ids.window_id, window_id));
+        self.rearm_reminders();
+        (self.window_number, self.ids.clone())
+    }
+
+    pub(super) fn rearm_reminders(&mut self) {
         self.token_budget_reminder_delivered = false;
         self.context_cost_reminder_delivered = false;
         self.auto_compact_fallback_delivered = false;
-        (self.window_number, self.ids.clone())
     }
 
     pub(super) fn claim_token_budget_reminder(&mut self) -> bool {

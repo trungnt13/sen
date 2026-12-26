@@ -8,6 +8,7 @@ use codex_protocol::error::Result as CodexResult;
 pub(crate) async fn run_context_reset(
     sess: &Arc<Session>,
     step_context: &StepContext,
+    checkpoint_path: Option<&str>,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
     if !sess.inline_compaction_allowed(turn_context)? {
@@ -21,7 +22,7 @@ pub(crate) async fn run_context_reset(
         return Ok(false);
     }
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
-    sess.start_new_context_window(step_context, world_state)
+    sess.start_new_context_window(step_context, world_state, checkpoint_path)
         .await?;
     Ok(true)
 }

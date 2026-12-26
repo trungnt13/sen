@@ -260,13 +260,20 @@ pub(super) async fn reset_if_requested(
             "Claude still has pending work; keeping the current window"
         );
     }
+    let window = session.current_window().await.2;
+    let checkpoint = turn
+        .extension_data
+        .remove::<crate::session::context_window::MementoCheckpoint>()
+        .filter(|checkpoint| checkpoint.window_id == window)
+        .context("No confirmed Memento checkpoint; keeping the current window")?;
     let mut runtime = lease.runtime.take().expect("checked above");
     runtime.runtime.shutdown().await?;
     runtime.bridge.shutdown().await?;
-    runtime.checkpoint.reset_from = Some(session.current_window().await.2);
+    runtime.checkpoint.reset_from = Some(window);
     runtime.checkpoint.save(&runtime.checkpoint_path)?;
     anyhow::ensure!(
-        crate::compact_token_budget::run_context_reset(session, step).await?,
+        crate::compact_token_budget::run_context_reset(session, step, Some(&checkpoint.path))
+            .await?,
         "Could not install fresh context"
     );
     *session
@@ -276,6 +283,10 @@ pub(super) async fn reset_if_requested(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
     Ok(true)
 }
+
+/// The pinned Claude launch target is useful for advisory reminders before the
+/// first result reports actual capacity. Do not expose it as verified headroom.
+pub(super) struct ClaudeReminderWindow(pub(super) i64);
 
 impl Session {
     #[tracing::instrument(skip_all)]
@@ -289,9 +300,19 @@ impl Session {
             return None;
         }
         let (runtime, _) = codex_protocol::openai_models::NativeRuntime::for_model(&model.slug)?;
-        let (input, window) = self
+        let verified = self
             .native_context_usage(&step.turn, runtime, &model.slug)
-            .await?;
+            .await;
+        let (input, window) = verified.or_else(|| {
+            let window = step.turn.extension_data.get::<ClaudeReminderWindow>()?.0;
+            let input = step
+                .turn
+                .extension_data
+                .get::<super::events::RequestContext>()?
+                .usage
+                .input_tokens;
+            (window > 0 && input > 0).then_some((input, window))
+        })?;
         crate::session::token_budget::claim_reminder(
             self,
             step,

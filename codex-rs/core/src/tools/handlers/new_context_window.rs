@@ -74,6 +74,17 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                                 "Local history unavailable; keeping current window.".into(),
                             ));
                         }
+                        let turn = &invocation.step_context.turn;
+                        let window = invocation.session.current_window().await.2;
+                        if !turn
+                            .extension_data
+                            .get::<crate::session::context_window::MementoCheckpoint>()
+                            .is_some_and(|checkpoint| checkpoint.window_id == window)
+                        {
+                            return Err(FunctionCallError::RespondToModel(
+                                "Save a nonempty checkpoint in your own notes with memo.write_file, then call new_context again. The current window was kept.".into(),
+                            ));
+                        }
                         "Reset queued. End this response now with no more tools. SEN will resume the task in a fresh window."
                     } else if matches!(readable, Ok(true)) {
                         "A new context window will start without summarizing conversation history."

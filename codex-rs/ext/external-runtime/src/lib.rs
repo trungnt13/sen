@@ -4,6 +4,7 @@
 mod agy;
 mod claude;
 mod claude_batch;
+mod claude_compaction;
 mod claude_owner;
 mod cleanup;
 mod cursor;

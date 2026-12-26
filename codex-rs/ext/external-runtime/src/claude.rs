@@ -82,6 +82,7 @@ pub struct ClaudeOptions {
 
 pub(crate) struct ClaudeDriver {
     pub(super) process: ExternalProcess,
+    pub(super) compaction_instructions: watch::Sender<String>,
     _system_prompt_file: tempfile::NamedTempFile,
     session_id: String,
     usable: bool,
@@ -327,6 +328,7 @@ impl ClaudeDriver {
             )
             .context("starting official Claude CLI")?,
             _system_prompt_file: system_prompt_file,
+            compaction_instructions: watch::channel(String::new()).0,
             session_id,
             usable: true,
             failure_result: None,
@@ -350,11 +352,11 @@ impl ClaudeDriver {
                 "settings": flag_settings,
                 "disallowedTools": ["ToolSearch"],
                 "plugins": [{"type": "local", "path": plugin_path}],
+                "hooks": {"SessionStart": [{"matcher": "compact",
+                    "hookCallbackIds": [crate::claude_compaction::COMPACTION_HOOK], "timeout": 10}]},
             });
             if driver.step_effort_enabled {
-                request["hooks"] = json!({
-                    "PostToolBatch": [{"hookCallbackIds": [BATCH_HOOK], "timeout": 10}],
-                });
+                request["hooks"]["PostToolBatch"] = json!([{"hookCallbackIds": [BATCH_HOOK], "timeout": 10}]);
             }
             driver
                 .process
@@ -749,6 +751,11 @@ impl ClaudeDriver {
             if is_session_writes_lost(&frame) {
                 continue;
             }
+            let frame = match self.compaction_hook(&frame).await? {
+                Some(Some(notice)) => notice,
+                Some(None) => continue,
+                None => frame,
+            };
             if self.step_effort_enabled
                 && let Some((id, input)) = post_tool_batch(&frame)
             {

@@ -97,6 +97,7 @@ pub struct ClaudeRuntime {
     continuations: Option<mpsc::Receiver<ClaudeContinuation>>,
     snapshot: watch::Receiver<Snapshot>,
     mid_turn_delivery: watch::Receiver<bool>,
+    compaction_instructions: watch::Sender<String>,
     generation: Arc<AtomicU64>,
     checkpoint: Arc<Mutex<Option<CheckpointInvalidator>>>,
     projected: AtomicU64,
@@ -114,6 +115,7 @@ impl ClaudeRuntime {
         );
         let mut driver = ClaudeDriver::spawn(options).await?;
         let mid_turn_delivery = driver.subscribe_mid_turn_delivery();
+        let compaction_instructions = driver.compaction_instructions.clone();
         let (requests, mut receiver) = mpsc::channel(/*buffer*/ 1);
         let (continuation_tx, continuations) = mpsc::channel(/*buffer*/ 1);
         let (snapshot_tx, snapshot) = watch::channel(Snapshot::default());
@@ -151,6 +153,16 @@ impl ClaudeRuntime {
                             }
                             continue;
                         }
+                        let frame = match driver.compaction_hook(&frame).await {
+                            Ok(Some(Some(notice))) => notice,
+                            Ok(Some(None)) => continue,
+                            Ok(None) => frame,
+                            Err(error) => {
+                                tracing::warn!(%error, "Claude compaction hook failed");
+                                driver.transcript_uncertain = true;
+                                break;
+                            }
+                        };
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             let metadata = frame["type"] == "command_lifecycle"
@@ -316,6 +328,7 @@ impl ClaudeRuntime {
             continuations: Some(continuations),
             snapshot,
             mid_turn_delivery,
+            compaction_instructions,
             generation,
             checkpoint,
             projected: AtomicU64::new(/*v*/ 0),
@@ -323,6 +336,11 @@ impl ClaudeRuntime {
             active_cancel,
             owner,
         })
+    }
+
+    /// Keep the latest admitted SEN instructions, not text from Claude's summary.
+    pub fn set_compaction_instructions(&self, instructions: String) {
+        self.compaction_instructions.send_replace(instructions);
     }
 
     pub fn take_continuations(&mut self) -> Option<mpsc::Receiver<ClaudeContinuation>> {

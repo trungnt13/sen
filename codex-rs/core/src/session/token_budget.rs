@@ -89,14 +89,16 @@ pub(super) fn resolve_token_budget(
         if budget.reminder_message_template
             == TokenBudgetConfig::default().reminder_message_template
         {
-            budget.reminder_message_template = "Estimated remaining context: {n_remaining} tokens. Save progress with memo.write_file. Call new_context only after the write succeeds.".into();
+            budget.reminder_message_template = "Estimated remaining context: {n_remaining} tokens. If the task is not close to completion, finish the current short step, save a nonempty checkpoint with memo.write_file in your own notes, then call new_context before the next long step. Saving notes alone does not start a fresh window.".into();
         }
         if crate::external_runtime::is_native_model(&model_info.slug) {
             // Leave time for the checkpoint before the CLI's own automatic compaction.
             budget.context_window_as_tool_output = false;
             if let Some(window) = model_info.resolved_context_window() {
                 budget.reminder_threshold_tokens.get_or_insert_with(|| {
-                    defaults.map_or(window / 5, |settings| settings.reminder_threshold_tokens)
+                    // Native Claude reserves output and compaction space within the
+                    // launch window. Leave room for both checkpoint and reset calls.
+                    defaults.map_or(window / 3, |settings| settings.reminder_threshold_tokens)
                 });
             }
             return Some(budget);

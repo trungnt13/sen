@@ -48,6 +48,32 @@ pub(super) async fn record_assistant_frame(
     frame: &Value,
     stream: &mut MessageStream,
 ) -> anyhow::Result<Option<String>> {
+    if frame["type"] == "system" && frame["parent_tool_use_id"].is_null() {
+        let notice = match frame["subtype"].as_str() {
+            Some("compact_boundary") => {
+                // Claude changed the vendor context, not SEN's recoverable history window.
+                turn.extension_data.remove::<RequestContext>();
+                session.rearm_native_token_budget_reminders().await;
+                Some(
+                    "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.",
+                )
+            }
+            Some("sen_compaction_instructions") => {
+                Some("SEN returned the active AGENTS.md snapshot to Claude's compaction hook.")
+            }
+            _ => None,
+        };
+        if let Some(message) = notice {
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+                        message: message.to_owned(),
+                    }),
+                )
+                .await;
+        }
+    }
     if frame["parent_tool_use_id"].is_null() && frame["type"] == "stream_event" {
         let event = &frame["event"];
         match event["type"].as_str() {

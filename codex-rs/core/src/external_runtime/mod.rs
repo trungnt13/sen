@@ -676,9 +676,11 @@ async fn run_conversation(
                     let (input_count, reference) = portable::reference_message(inherited)?;
                     initial_context = reference;
                     let id = if fresh_window || previous_window.is_some() && inherited.is_empty() {
-                        initial_context = Some(Value::String(
-                            "SEN started a fresh context. Read your latest checkpoint with direct_tool (memo__read_file) and continue the unfinished task. Recover missing requests from the previous window with recall.".to_owned(),
-                        ));
+                        if !fresh_window {
+                            initial_context = Some(Value::String(
+                                "SEN started a fresh context. Read your latest checkpoint with direct_tool (memo__read_file) and continue the unfinished task. Recover missing requests from the previous window with recall.".to_owned(),
+                            ));
+                        }
                         uuid::Uuid::new_v4().to_string()
                     } else if previous_window.is_none()
                         && (native_runtime == NativeRuntime::CursorAgent || inherited.is_empty())
@@ -1167,6 +1169,21 @@ async fn run_conversation(
                 codex_thread_store::PersistContext::TurnStart,
             )
             .await?;
+        }
+        if let RuntimeProcess::Claude(process) = &runtime.runtime {
+            let window = runtime
+                .checkpoint
+                .auto_compact_window
+                .unwrap_or(CLAUDE_STANDARD_CONTEXT_WINDOW);
+            turn.extension_data
+                .insert(context::ClaudeReminderWindow(window));
+            process.set_compaction_instructions(
+                prepared_step
+                    .loaded_agents_md
+                    .as_ref()
+                    .map(|loaded| loaded.text())
+                    .unwrap_or_default(),
+            );
         }
         let prompt_start = runtime.checkpoint.input_count;
         let (input_count, mut pending_messages) = session.native_input_after(prompt_start).await?;
