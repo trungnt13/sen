@@ -130,7 +130,7 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json,link-v3.py,link-v3.sh,discard-unwind-v3.lds,*-v3.order.gz} \
+      scripts/pgo/{setup.py,agent-linux-musl.json,agent-linux-musl-v3-cli.json,link-v3.py,link-v3.sh,discard-unwind-v3.lds,*-v3.order.gz} \
       .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
@@ -178,13 +178,14 @@ build_env+=(
 cd codex-rs
 echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO, $jobs Cargo jobs"
 : > "$output/pgo.env"
+: > "$output/pgo-cli.env"
 "${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --cargo-jobs "$jobs" --output "$cache/pgo" --env-file "$output/pgo.env"
+"${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --cargo-jobs "$jobs" \
+  --manifest agent-linux-musl-v3-cli.json --output "$cache/pgo/cli" --env-file "$output/pgo-cli.env"
 "${build_env[@]}" "$python" ../scripts/local-cargo.py build --locked --release --target "$target" --bin bwrap 2>&1 | tee "$output/bwrap.log"
 release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
-mapfile -t pgo_env < "$output/pgo.env"
 v3_env=("${build_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" "SEN_V3_PYTHON=$python")
-sen_env=("${v3_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}")
 # The CLI and executor use the smallest code, except on the paths that dominate turns and history.
 opt_levels=(--config 'profile.release.opt-level="z"')
 for package in serde_json serde_core serde memchr hashbrown regex-automata; do
@@ -196,9 +197,13 @@ for package in tokio libsqlite3-sys toml \
 done
 # Separate builds keep one executable's dependency features out of the others.
 build_sen() {
-  local package=$1 binary=$2
+  local package=$1 binary=$2 profile=pgo pgo_env
   shift 2
-  "${sen_env[@]}" "$python" ../scripts/local-cargo.py build "$@" --locked --release --target "$target" \
+  # The CLI has its own profile.
+  [[ $binary != codex ]] || profile=pgo-cli
+  mapfile -t pgo_env < "$output/$profile.env"
+  "${v3_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+    "$python" ../scripts/local-cargo.py build "$@" --locked --release --target "$target" \
     --package "$package" --bin "$binary" --timings 2>&1 | tee "$output/build-$binary.log"
 }
 build_sen codex-cli codex "${opt_levels[@]}"
@@ -235,7 +240,7 @@ TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/smoke-codex-archive.
 if [[ $cache != "$output" ]]; then
   # Only external dependencies may survive a change of candidate.
   mkdir -p "$output/pgo"
-  cp "$cache/pgo/"{validation.json,agent.profdata} "$output/pgo/"
+  cp -r "$cache/pgo/"{validation.json,agent.profdata,cli} "$output/pgo/"
   (cd codex-rs && "${build_env[@]}" cargo clean --workspace --release --target "$target" --frozen)
   # Bitcode and objects that v3-rustc.sh kept for the linker wrapper.
   find "$release_dir/deps" -type f \( -name '*.bc' -o -name '*.o' -o -name '*.hot.csv' \) -delete

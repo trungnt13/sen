@@ -13,7 +13,9 @@ impl Tier {
     pub(super) fn for_model(slug: &str) -> Self {
         let id = System1Config::policy_model_id(slug);
         match id.split_once('-') {
-            Some(("gpt", version)) if version.ends_with("-astra") => Self::Frontier,
+            Some(("gpt", version)) if version.ends_with("-astra") || version.ends_with("-sol") => {
+                Self::Frontier
+            }
             Some(("gpt", version)) if version.ends_with("-terra") || version.ends_with("-luna") => {
                 Self::CostEffective
             }

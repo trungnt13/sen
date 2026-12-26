@@ -18,9 +18,8 @@ import certifi
 import lizard
 from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
-from steps import events, records
+from steps import EFFORTS, events, records
 
-EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SNAPSHOT = """import json, pathlib
 print(json.dumps({str(p): p.read_text(errors='replace')
     for p in pathlib.Path('/app').rglob('*.py')
@@ -99,15 +98,18 @@ class Sen(BaseAgent):
         config,
         config_hash,
         env_names,
+        pass_env,
         rates,
         timeout,
         audit=False,
         model_api_key_name=None,
         **kwargs,
     ):
-        # Register the key name for Harbor output scrubbing, but supply the
-        # value ourselves via stdin, not an installed-agent connection.
-        if audit and env_names != ([model_api_key_name] if model_api_key_name else []):
+        if audit and env_names.keys() - {
+            "CODEX_API_KEY",
+            "JEV_API_KEY",
+            "SEN_EVAL_DECISIONS_KEY",
+        }:
             raise ValueError("Unexpected audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
@@ -116,7 +118,8 @@ class Sen(BaseAgent):
         self.config_hash = config_hash
         self.decision_dir = None
         self.login = None
-        self.env = {name: os.environ[name] for name in env_names}
+        self.env = {name: os.environ[source] for name, source in env_names.items()}
+        self.pass_env = pass_env
         self.rates = rates
         self.timeout = timeout
         self.audit = audit
@@ -174,26 +177,26 @@ class Sen(BaseAgent):
             )
             if bundle.return_code:
                 await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
-            if self.audit and self.env:
-                _, key = self.env.popitem()
-                if not self.login:
-                    self.env["CODEX_API_KEY"] = key
-                if self.decision_dir:
-                    self.env["SEN_EVAL_DECISIONS_KEY"] = key
             if not self.audit:
-                if (
+                if self.login:
+                    auth_file = Path(folder) / "auth.json"
+                    auth_file.write_text(json.dumps(self.login))
+                    await environment.upload_file(auth_file, "/tmp/sen/home/auth.json")
+                elif (
                     "OPENAI_API_KEY" in self.env
                     and not os.getenv("SEN_EVAL_AUTH")
                     and cfg.get("model_provider", "openai") == "openai"
                 ):
                     self.env.setdefault("CODEX_API_KEY", self.env["OPENAI_API_KEY"])
+                variables = {name: os.environ[name] for name in self.pass_env}
+                variables.update(self.env)
                 if bundle.return_code:
-                    self.env["CODEX_CA_CERTIFICATE"] = "/tmp/sen/ca.pem"
+                    variables["CODEX_CA_CERTIFICATE"] = "/tmp/sen/ca.pem"
                 exports = Path(folder) / "env"
                 exports.write_text(
                     "".join(
                         f"export {name}={shlex.quote(value)}\n"
-                        for name, value in self.env.items()
+                        for name, value in variables.items()
                     )
                 )
                 await environment.upload_file(exports, "/tmp/sen/env")
@@ -294,7 +297,7 @@ class Sen(BaseAgent):
                         context.cost_usd = self.estimate_cost(usage)
                 elif not stopped:
                     meta["measurement_error"] = "missing turn completion"
-                if not meta.get("rerouted"):
+                if self.rates and not meta.get("rerouted"):
                     if partial := meta.get("partial_usage"):
                         meta["partial_cost_usd"] = self.estimate_cost(partial)
                     if behavior := meta.get("behavior"):
@@ -302,8 +305,7 @@ class Sen(BaseAgent):
                         behavior["quiet_cost"] = (
                             self.estimate_cost(quiet) if quiet else 0
                         )
-                if not stopped:
-                    await self.measure(meta)
+                await self.measure(meta)
         except Exception as exc:  # noqa: BLE001 - preserve timeout and grader outcome
             key = "partial_usage_error" if stopped else "measurement_error"
             meta[key] = type(exc).__name__
@@ -320,6 +322,8 @@ class Sen(BaseAgent):
             if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
                 raise ValueError("Missing or oversized System1 log")
             meta["system1"] = decision_summary(result.stdout, thread)
+        if "seconds" not in meta:
+            return
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
             meta.update(await asyncio.to_thread(code_delta, self.before, after))
@@ -354,6 +358,7 @@ def decision_summary(log, thread):
     pending = {}
     seen = set()
     efforts = []
+    applied = []
     failures = Counter()
     selected = []
     missing = elapsed = escalations = reversals = requests = warmups = 0
@@ -402,6 +407,8 @@ def decision_summary(log, thread):
             missing += 1
         else:
             efforts.append(effort)
+            if disposition == "applied":
+                applied.append(effort)
             reversals += last_raise == (effort, previous)
             if previous in EFFORTS and EFFORTS.index(effort) > EFFORTS.index(previous):
                 escalations += 1
@@ -410,6 +417,7 @@ def decision_summary(log, thread):
         last_raise = None
     return {
         "efforts": efforts,
+        "applied": applied,
         "failures": failures,
         "nonaccepted": failures.total(),
         "selected": selected,
