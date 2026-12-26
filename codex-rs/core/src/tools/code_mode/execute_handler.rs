@@ -25,7 +25,6 @@ use super::PUBLIC_TOOL_NAME;
 use super::code_mode_schema_options;
 use super::handle_runtime_response;
 use super::is_exec_tool_name;
-use super::native_cells::NativeCellObservations;
 use super::output::CodeModeToolOutput;
 use super::output::observation_reminder;
 use super::prepare_code_mode_tool_definitions;
@@ -177,9 +176,6 @@ impl CodeModeExecuteHandler {
             /*reason*/ None,
         );
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
-            if let Some(native) = exec.turn.extension_data.get::<NativeCellObservations>() {
-                native.observe(&cell_id, /*yielded*/ true);
-            }
             starting.record_yield(&exec.session, &call_id);
         } else {
             code_cell_trace.record_ended(&response);

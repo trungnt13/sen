@@ -1,7 +1,6 @@
 mod delegate;
 mod execute_handler;
 pub(crate) mod execute_spec;
-pub(crate) mod native_cells;
 mod output;
 mod response_adapter;
 mod telemetry;
@@ -10,6 +9,7 @@ mod tool_definitions;
 mod wait_handler;
 pub(crate) mod wait_spec;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -60,6 +60,7 @@ use codex_utils_output_truncation::formatted_truncate_function_output_items_with
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
 pub(crate) use delegate::CodeModeDispatchWorker;
+use delegate::ParkedCellScope;
 pub(crate) use execute_handler::CodeModeExecuteHandler;
 use execute_handler::PreparedCodeModeCatalog;
 use output::CodeModeToolOutput;
@@ -81,6 +82,15 @@ pub(crate) fn is_exec_tool_name(tool_name: &ToolName) -> bool {
 pub(crate) struct ExecContext {
     pub(super) session: Arc<Session>,
     pub(super) turn: Arc<TurnContext>,
+}
+
+/// Recovery must not carry output across changes to additional tool grants.
+pub(crate) fn has_additional_environment_grants(step: &StepContext) -> bool {
+    step.environments.turn_environments().any(|environment| {
+        step.turn
+            .granted_permissions(&environment.selection.environment_id)
+            .is_some()
+    })
 }
 
 pub(crate) struct CodeModeService {
@@ -205,21 +215,135 @@ impl CodeModeService {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain_active_cells(&self) -> Result<(), String> {
+        self.close_cells(/*retain*/ None).await.map(|_| ())
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(crate) async fn discard_stopped_bridge_cells(&self) -> Result<(), String> {
         let Some(session) = self.session.get() else {
             return Ok(());
         };
-        for result in join_all(self.dispatch_broker.active_cell_ids().into_iter().map(
-            |cell_id| async move {
-                session.terminate(cell_id.clone().into()).await?;
-                self.finish_cell_dispatch(&cell_id);
-                Ok::<_, String>(())
-            },
-        ))
+        let stopped = self
+            .dispatch_broker
+            .active_cell_ids()
+            .into_iter()
+            .filter(|cell_id| {
+                self.dispatch_broker
+                    .parked_cell_scope(cell_id)
+                    .is_some_and(|scope| scope.bridge_stop.is_cancelled())
+            });
+        join_all(stopped.map(|cell_id| async move {
+            session.terminate(cell_id.clone().into()).await?;
+            self.finish_cell_dispatch(&cell_id);
+            Ok(())
+        }))
         .await
+        .into_iter()
+        .collect()
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(crate) async fn finish_native_cells(
+        &self,
+        step: Arc<StepContext>,
+        bridge_stop: CancellationToken,
+    ) -> Result<Option<String>, String> {
+        self.close_cells(Some(Arc::new(ParkedCellScope { step, bridge_stop })))
+            .await
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    async fn close_cells(
+        &self,
+        retain: Option<Arc<ParkedCellScope>>,
+    ) -> Result<Option<String>, String> {
+        let Some(session) = self.session.get() else {
+            return Ok(None);
+        };
+        const MAX_RETAINED_CELLS: usize = 8;
+        // Inspect only a bounded candidate batch; stopping a live candidate can
+        // use a slot without retaining a result. Stop all cells concurrently.
+        let mut slots = if retain
+            .as_ref()
+            .is_some_and(|scope| !has_additional_environment_grants(&scope.step))
         {
-            result?;
+            MAX_RETAINED_CELLS
+        } else {
+            0
+        };
+        let mut ids = self.dispatch_broker.active_cell_ids();
+        ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut pending = 0;
+        let mut terminals = BTreeSet::new();
+        let outcomes =
+            join_all(ids.into_iter().map(|cell_id| {
+                let yielded = retain.as_ref().and_then(|_| {
+                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some() {
+                        return None;
+                    }
+                    self.dispatch_broker.yielded_cell(&cell_id)
+                });
+                let scope =
+                    yielded.and_then(|cell| {
+                        pending += 1;
+                        let waits = cell
+                            .waits
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        terminals.extend(waits.collectors.iter().filter_map(|(done, process)| {
+                            process.filter(|_| !done.is_cancelled())
+                        }));
+                        if slots == 0 {
+                            return None;
+                        }
+                        slots -= 1;
+                        retain.clone()
+                    });
+                async move {
+                    match scope {
+                        Some(scope) => {
+                            if session.stop_if_running(cell_id.clone()).await? {
+                                if self.dispatch_broker.park_cell(&cell_id, scope) {
+                                    return Ok::<_, String>(Some(cell_id));
+                                }
+                                session.terminate(cell_id.clone().into()).await?;
+                            }
+                        }
+                        None => {
+                            session.terminate(cell_id.clone().into()).await?;
+                        }
+                    }
+                    self.finish_cell_dispatch(&cell_id);
+                    Ok(None)
+                }
+            }));
+        let retained = outcomes
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        if pending == 0 {
+            return Ok(None);
         }
-        Ok(())
+        let mut message = format!(
+            "The native response ended with {pending} uncollected Code Mode cell(s). No script will be resumed automatically."
+        );
+        if !retained.is_empty() {
+            message.push_str(&format!(" Buffered completions available through wait while this native session and its context remain unchanged: {}.", retained.join(", ")));
+        }
+        if pending > retained.len() {
+            message.push_str(&format!(
+                " No result could be retained for {} cell(s). Any unobserved partial output from stopped scripts was discarded.",
+                pending - retained.len()
+            ));
+        }
+        if !terminals.is_empty() {
+            message.push_str(&format!(" Known terminal session IDs (current status unverified): {terminals:?}. Check them before rerunning commands."));
+        }
+        Ok(Some(message))
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), String> {

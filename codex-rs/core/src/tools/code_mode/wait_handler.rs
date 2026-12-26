@@ -7,7 +7,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
-use codex_code_mode::CodeModeOutputTruncation;
 use codex_code_mode::RuntimeResponse;
 use codex_extension_api::CodeModeCellTiming;
 use codex_tools::ToolName;
@@ -16,7 +15,6 @@ use codex_tools::ToolSpec;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
-use super::native_cells::NativeCellObservations;
 use super::output::observation_reminder;
 use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
@@ -130,33 +128,36 @@ impl CodeModeWaitHandler {
                 telemetry.cell_id = Some(args.cell_id.clone());
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
-                let native = exec.turn.extension_data.get::<NativeCellObservations>();
-                if let Some(retained) = native
-                    .as_ref()
-                    .and_then(|native| native.take_retained(&cell_id))
-                {
-                    let mut reminder = format!(
-                        "This is the terminal result for Code Mode cell {cell_id}, retained when the native response ended. The script is no longer active."
-                    );
-                    if !retained.terminal_ids.is_empty() {
-                        reminder.push_str(&format!(" Terminal session IDs observed during cleanup (current status unverified): {:?}. Check them before rerunning commands.", retained.terminal_ids));
+                if let Some(parked) = code_mode.dispatch_broker.parked_cell_scope(&cell_id) {
+                    let window = exec.session.current_window_id().await;
+                    let original = &parked.step;
+                    if parked.bridge_stop.is_cancelled()
+                        || super::has_additional_environment_grants(&step_context)
+                        || !code_mode
+                            .cell_originating_call(&cell_id)
+                            .is_some_and(|origin| origin.window_id == window)
+                        || original.settings.model_info.slug
+                            != step_context.settings.model_info.slug
+                        || original.environments.all_selections()
+                            != step_context.environments.all_selections()
+                        || original
+                            .turn
+                            .permission_profile_for_environments(&original.environments)
+                            != exec
+                                .turn
+                                .permission_profile_for_environments(&step_context.environments)
+                    {
+                        match code_mode.terminate(cell_id.clone().into()).await {
+                            Ok(_) => code_mode.finish_cell_dispatch(&cell_id),
+                            Err(error) => {
+                                tracing::warn!(%error, "could not discard unavailable code-mode cell")
+                            }
+                        }
+                        telemetry.finish(/*success*/ false);
+                        return Err(FunctionCallError::RespondToModel(format!(
+                            "Code Mode cell {cell_id} is no longer available"
+                        )));
                     }
-                    let truncation = code_mode.output_truncation();
-                    let mut output = handle_runtime_response(
-                        &step_context.settings.model_info,
-                        retained.response,
-                        args.max_tokens,
-                        truncation,
-                        started_at.elapsed(),
-                        &exec.turn,
-                        /*reminder*/ None,
-                    );
-                    if truncation == CodeModeOutputTruncation::Server && args.max_tokens.is_some() {
-                        output.cap_retained_content(args.max_tokens);
-                    }
-                    output.append_wait_reminder(reminder);
-                    telemetry.finish(output.success_for_logging());
-                    return Ok(boxed_tool_output(output));
                 }
                 let yielded = code_mode.dispatch_broker.yielded_cell(&cell_id);
                 // The script may not have received these session IDs, so a native model
@@ -228,15 +229,6 @@ impl CodeModeWaitHandler {
                 } else {
                     wait_response
                 };
-                if let Some(native) = native {
-                    native.observe(
-                        &cell_id,
-                        matches!(
-                            &wait_response,
-                            codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
-                        ),
-                    );
-                }
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
                     // replay used to abort the whole trace, and even a valid string can name

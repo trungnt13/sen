@@ -1,6 +1,7 @@
 //! Session-local JSON transport for canonical ASM tools and native child communication.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -41,8 +42,6 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::tools::code_mode::native_cells::NativeCellObservations;
-use crate::tools::code_mode::native_cells::NativeCellScope;
 use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
@@ -67,6 +66,7 @@ const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bri
 
 pub(super) struct ExternalMessageBridge {
     state: Arc<BridgeState>,
+    session: OnceLock<Weak<Session>>,
     stop: CancellationToken,
     server: Option<JoinHandle<std::io::Result<()>>>,
     directory: tempfile::TempDir,
@@ -81,7 +81,6 @@ struct BridgeState {
     requests: Semaphore,
     stop: CancellationToken,
     message_tools: Mutex<Option<Vec<MessageTool>>>,
-    code_mode_observations: Mutex<Option<Arc<NativeCellObservations>>>,
 }
 
 struct BridgeTurn {
@@ -89,10 +88,10 @@ struct BridgeTurn {
     stop: CancellationToken,
     step: Arc<StepContext>,
     cancel: CancellationToken,
+    parent_cancel: CancellationToken,
     execution: Arc<Semaphore>,
     tracker: crate::tools::context::SharedTurnDiffTracker,
     worker: Option<Mutex<crate::tools::code_mode::CodeModeDispatchWorker>>,
-    code_mode_observations: Arc<NativeCellObservations>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -135,7 +134,6 @@ impl ExternalMessageBridge {
             requests: Semaphore::new(ADMITTED_REQUESTS as usize),
             stop: stop.clone(),
             message_tools: Mutex::new(/*t*/ None),
-            code_mode_observations: Mutex::new(/*t*/ None),
         });
         let app = if runtime == NativeRuntime::Agy {
             Router::new().route("/mcp", post(serve_json))
@@ -185,6 +183,7 @@ impl ExternalMessageBridge {
         });
         Ok(Self {
             state,
+            session: OnceLock::new(),
             stop,
             server: Some(server),
             directory,
@@ -264,38 +263,22 @@ impl ExternalMessageBridge {
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
         }
-        let scope = NativeCellScope::capture(&session, &step).await;
-        let code_mode_observations = {
-            let mut slot = self.state.code_mode_observations.lock().await;
-            if slot
-                .as_ref()
-                .is_none_or(|observations| observations.scope != scope)
-            {
-                *slot = Some(Arc::new(NativeCellObservations::new(scope)));
-            }
-            Arc::clone(
-                slot.as_ref()
-                    .expect("native Code Mode observations initialized"),
-            )
-        };
-        step.turn
-            .extension_data
-            .insert_arc(Arc::clone(&code_mode_observations));
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let worker = session.services.code_mode_service.start_turn_worker(
             &session,
             Arc::clone(&step),
             Arc::clone(&tracker),
         );
+        self.session.get_or_init(|| Arc::downgrade(&session));
         *turn = Some(Arc::new(BridgeTurn {
             session: Arc::downgrade(&session),
             stop: self.stop.clone(),
             step,
             cancel: cancel.child_token(),
+            parent_cancel: cancel,
             execution: Arc::new(Semaphore::new(/*permits*/ 1)),
             tracker,
             worker: worker.map(Mutex::new),
-            code_mode_observations,
         }));
         Ok(())
     }
@@ -344,12 +327,13 @@ impl ExternalMessageBridge {
             }
         };
         if let Some(turn) = turn {
-            let retain_results = outcome
+            let retain = outcome
                 .is_some_and(|outcome| !outcome.interrupted && outcome.failure.is_none())
                 && !turn.cancel.is_cancelled()
                 && !turn.step.turn.reset_pending();
             turn.cancel.cancel();
-            // Yielded cells outlive exec: revoke them and drain callbacks before a clean checkpoint.
+            // Cancel live JavaScript and drain callbacks before a clean checkpoint.
+            // A finished cell's buffered result has no callback authority.
             let cleanup = async {
                 let _permit = turn.execution.acquire().await?;
                 let Some(worker) = &turn.worker else {
@@ -360,13 +344,45 @@ impl ExternalMessageBridge {
                     .upgrade()
                     .context("ASM thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
-                let observed = turn
-                    .code_mode_observations
-                    .close(code_mode, retain_results)
-                    .await;
-                let worker = worker.lock().await.drain().await;
-                worker.map_err(anyhow::Error::msg)?;
-                observed.map_err(anyhow::Error::msg)
+                let had_grants =
+                    crate::tools::code_mode::has_additional_environment_grants(&turn.step);
+                let cells = if retain
+                    && !turn.parent_cancel.is_cancelled()
+                    && !turn.step.turn.reset_pending()
+                {
+                    code_mode
+                        .finish_native_cells(Arc::clone(&turn.step), self.stop.clone())
+                        .await
+                } else {
+                    code_mode.drain_active_cells().await.map(|()| None)
+                };
+                worker
+                    .lock()
+                    .await
+                    .drain()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                let warning = cells.map_err(anyhow::Error::msg)?;
+                if retain
+                    && (turn.parent_cancel.is_cancelled()
+                        || turn.step.turn.reset_pending()
+                        || (!had_grants
+                            && crate::tools::code_mode::has_additional_environment_grants(
+                                &turn.step,
+                            )))
+                {
+                    code_mode
+                        .drain_active_cells()
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                    if turn.parent_cancel.is_cancelled() || turn.step.turn.reset_pending() {
+                        return Ok(None);
+                    }
+                    // If permissions changed while callbacks drained, do not
+                    // advertise a result we just discarded.
+                    return Ok(warning.map(|_| "The native response ended with uncollected Code Mode cells. Additional permissions changed during cleanup, so results and unobserved partial output were discarded.".to_string()));
+                }
+                Ok(warning)
             };
             // A retry must not start while the previous callbacks still own the turn.
             let result = if retry_requires_drain {
@@ -400,6 +416,20 @@ impl ExternalMessageBridge {
     pub(super) async fn shutdown(&mut self) -> anyhow::Result<()> {
         let drained = self.clear_turn(/*outcome*/ None).await;
         self.stop.cancel();
+        let discarded = if let Some(session) = self.session.get().and_then(Weak::upgrade) {
+            tokio::time::timeout(
+                Duration::from_secs(/*secs*/ 5),
+                session
+                    .services
+                    .code_mode_service
+                    .discard_stopped_bridge_cells(),
+            )
+            .await
+            .context("Discarding closed bridge Code Mode cells exceeded 5 seconds")
+            .and_then(|result| result.map_err(anyhow::Error::msg))
+        } else {
+            Ok(())
+        };
         if let Some(mut server) = self.server.take() {
             match tokio::time::timeout(Duration::from_secs(/*secs*/ 5), &mut server).await {
                 Ok(result) => result.context("Native messaging HTTP task failed")??,
@@ -409,7 +439,7 @@ impl ExternalMessageBridge {
                 }
             }
         }
-        drained
+        drained.and(discarded)
     }
 }
 

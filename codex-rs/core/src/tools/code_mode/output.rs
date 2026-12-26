@@ -39,7 +39,7 @@ pub(super) fn observation_reminder(
     {
         let id = json!(cell_id.as_str());
         let mut message = format!(
-            "New input arrived while observing Code Mode cell {id}. A status question alone does not stop or pause the work. If the task should continue, give any status update as commentary, then call wait with cell_id {id} and a reason. Do not start the script again or finish the turn before collecting the result. Respect requests to stop, pause, or change the task."
+            "New input arrived while observing Code Mode cell {id}. If the task should continue, give any  update as commentary, then call wait with cell_id {id} and a reason. Do not start the script again or finish the turn before collecting the result. Respect requests to stop, pause, or change the task."
         );
         if let Some(thread_reminder) = thread_reminder {
             message.push_str("\n\n");
@@ -177,13 +177,6 @@ pub(super) struct CodeModeToolOutput {
 }
 
 impl CodeModeToolOutput {
-    pub(super) fn cap_retained_content(&mut self, max_tokens: Option<usize>) {
-        let content = self.output.body.split_off(/*at*/ 1);
-        self.output
-            .body
-            .extend(super::truncate_code_mode_result(content, max_tokens));
-    }
-
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {
         self.output
             .body

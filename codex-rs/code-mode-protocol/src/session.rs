@@ -341,6 +341,15 @@ pub trait CodeModeSession: Send + Sync {
         request: TerminateRequest,
     ) -> CodeModeSessionResultFuture<'a, WaitOutcome>;
 
+    /// Stops execution without collecting a bounded result already buffered for wait.
+    /// Returns whether that result is still available. Older implementations may discard it.
+    fn stop_if_running(&self, cell_id: CellId) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async move {
+            self.terminate(cell_id.into()).await?;
+            Ok(false)
+        })
+    }
+
     fn shutdown<'a>(&'a self) -> CodeModeSessionResultFuture<'a, ()>;
 }
 
