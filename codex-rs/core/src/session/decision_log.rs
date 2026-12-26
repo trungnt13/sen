@@ -1,5 +1,6 @@
 use super::session::Session;
 use codex_api::DecisionsError;
+use codex_api::DecisionsUsage;
 use codex_protocol::ThreadId;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::Event;
@@ -36,7 +37,7 @@ pub(super) enum DecisionPurpose {
 }
 
 pub(super) enum DecisionApiOutcome {
-    Success,
+    Success(Option<DecisionsUsage>),
     Error(DecisionsError),
     InvalidImage,
     ImagePreparationFailed,
@@ -74,6 +75,8 @@ struct Record {
     disposition: Option<DecisionDisposition>,
     selected_effort: Option<ReasoningEffort>,
     current_effort: Option<ReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<DecisionsUsage>,
 }
 
 struct FailureNotice {
@@ -165,6 +168,7 @@ impl DecisionLog {
             disposition: None,
             selected_effort: None,
             current_effort: retained,
+            usage: None,
         };
         self.record(&record);
         DecisionAttempt {
@@ -242,7 +246,10 @@ impl DecisionAttempt {
         self.record.disposition = Some(disposition);
         self.record.selected_effort = selected;
         self.record.api = Some(match api {
-            DecisionApiOutcome::Success => "success",
+            DecisionApiOutcome::Success(usage) => {
+                self.record.usage = usage;
+                "success"
+            }
             DecisionApiOutcome::Timeout => "timeout",
             DecisionApiOutcome::Cancelled => "cancelled",
             DecisionApiOutcome::InvalidImage => {

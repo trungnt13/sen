@@ -46,6 +46,18 @@ evals/harness/run --tasks golden --configs fixed-medium.toml \
   --models gpt-6.1-terra gpt-6.2-sol --repeats 3 --timeout 2700
 ```
 
+To isolate reasoning effort on the golden tasks, keep delegation off and compare
+Fixed Medium, [Fixed Low](fixed-low.toml) and [System1 Low–Medium](system1-low-medium.toml).
+Only the adaptive profile enables diagnostic capture. Its time includes that
+work as well as selection and inference. It falls back to Medium. Check selector acceptance before
+interpreting the adaptive results. A failed selector is not a Low–Medium trial.
+
+```sh
+evals/harness/run --oauth --tasks golden --models gpt-6.2-sol \
+  --configs fixed-medium.toml fixed-low.toml system1-low-medium.toml \
+  --repeats 6 --timeout 2700 --jobs 4
+```
+
 Tasks target a 40–50% pass rate with upstream Codex. The screens so far have two
 or three graded attempts per model, too few to establish that rate.
 

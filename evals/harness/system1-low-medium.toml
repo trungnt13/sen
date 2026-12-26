@@ -1,0 +1,33 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+web_search = "disabled"
+diagnostic_log_capture = true
+
+[features]
+step_model_switching = true
+apps = false
+memories = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[system1]
+enabled = true
+profile = "decisions"
+max_effort = "medium"
+decision_timeout_ms = 5000
+
+# Override the Sol tier floor, which otherwise leaves only Medium.
+[system1.models."gpt-6.2-sol"]
+min_effort = "low"
+
+[system1.profiles.decisions]
+protocol = "openai"
+model = "gpt-6-luna"
+api_key_env = "SEN_EVAL_DECISIONS_KEY"
+
+[shell_environment_policy]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SEN_EVAL_DECISIONS_KEY"]

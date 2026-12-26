@@ -65,7 +65,7 @@ def delta(pairs, metric, digits):
 def selector_stats(records):
     attempts = [s for s in records if "efforts" in s]
     if not attempts:
-        return ["No log"] + ["—"] * 7
+        return ["No log"] + ["—"] * 10
 
     def distribution(counter):
         return ", ".join(f"{e}: {n}" for e, n in sorted(counter.items())) or "—"
@@ -80,6 +80,11 @@ def selector_stats(records):
     def tally(key):
         return sum(s[key] for s in attempts)
 
+    usage = Counter()
+    for attempt in attempts:
+        usage.update(attempt.get("usage") or {})
+    http = tally("requests") + tally("warmups")
+    metered = sum(s.get("metered", 0) for s in attempts)
     return [
         f"{ok}/{total} ({ok / total:.0%})" if total else "—",
         distribution(failures),
@@ -87,6 +92,9 @@ def selector_stats(records):
         tally("missing"),
         f"{tally('requests')} + {tally('warmups')}",
         tally("elapsed_ms"),
+        tally("warmup_ms") if all("warmup_ms" in s for s in attempts) else "—",
+        f"{metered}/{http}",
+        f"{usage['input_tokens']} / {usage['output_tokens']}" if metered else "—",
         f"{tally('escalations')} / {tally('reversals')}",
         distribution(counts),
     ]
@@ -293,11 +301,11 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
 
     selector_columns = (
         "Accepted|Nonaccepted|Native selections|Unpaired/invalid|HTTP steps + warmups|"
-        "Step ms|Raises / immediate returns|Accepted efforts"
+        "Step ms|Warmup ms|Metered / HTTP|Reported input / output|Raises / immediate returns|Accepted efforts"
     )
     if selectors:
         parts.append(
-            "<h2>System1 · root thread</h2><p>Includes degraded attempts. Accepted fraction uses completed ordinary decisions. Native selections are not application receipts. Step time is cumulative, already inside agent time. HTTP counts are not billed costs.</p>"
+            "<h2>System1 · root thread</h2><p>Includes degraded attempts. Accepted fraction uses completed ordinary decisions. Native selections are not application receipts. Step time is cumulative, already inside agent time. Warmup can overlap. Selector tokens include metered warmups and steps only. HTTP counts are not billed costs.</p>"
         )
         table("Variant|Logs / trials|" + selector_columns, selectors)
 

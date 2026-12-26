@@ -62,7 +62,14 @@ async fn basic_decisions_uses_custom_rubric_and_large_context() {
                 &[],
             )
             .await,
-        Ok("high".to_string()),
+        Ok(DecisionsResponse {
+            choice: "high".to_string(),
+            usage: Some(DecisionsUsage {
+                input_tokens: 40,
+                output_tokens: 1,
+                cached_input_tokens: None,
+            }),
+        }),
     );
     server.verify().await;
 }
@@ -103,7 +110,10 @@ async fn basic_decisions_returns_low_effort() {
                 &[],
             )
             .await,
-        Ok("low".to_string()),
+        Ok(DecisionsResponse {
+            choice: "low".to_string(),
+            usage: None,
+        }),
     );
     server.verify().await;
 }
