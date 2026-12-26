@@ -94,7 +94,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
         captured_window,
     ) = match input {
         RemoteCompactV2AttemptInput::Foreground(client_session) => {
-            let model_info = turn_context.model_info();
+            let model_info = &step_context.settings.model_info;
             let mut history = sess.clone_history().await;
             let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
             let tools_in_history =
@@ -111,7 +111,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 trim_function_call_history_to_fit_context_window(
                     &mut history,
                     turn_context,
-                    turn_context.model_context_window(),
+                    model_info.usable_context_window(),
                     &base_instructions,
                 );
             if rewritten_outputs > 0 {

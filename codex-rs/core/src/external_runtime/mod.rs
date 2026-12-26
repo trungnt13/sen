@@ -1174,10 +1174,13 @@ async fn run_conversation(
             prompt_start <= input_count,
             "native input history was truncated"
         );
-        if !pending_messages.is_empty()
-            && let Some(reminder) = session.native_reminder(&prepared_step).await
-        {
-            pending_messages.push(Value::String(reminder));
+        let reminder = if pending_messages.is_empty() {
+            None
+        } else {
+            session.native_reminder(&prepared_step).await
+        };
+        if let Some(reminder) = &reminder {
+            pending_messages.push(Value::String(reminder.message().to_owned()));
         }
         if pending_messages
             .iter()
@@ -1251,6 +1254,12 @@ async fn run_conversation(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             baseline.submitted = baseline.rendered.clone();
+        }
+        if let Some(reminder) = reminder {
+            runtime
+                .bridge
+                .record_prompt_reminder(session, reminder)
+                .await?;
         }
         let mut replay_delay = std::time::Duration::from_secs(/*secs*/ 1);
         let (outcome, stream) = loop {

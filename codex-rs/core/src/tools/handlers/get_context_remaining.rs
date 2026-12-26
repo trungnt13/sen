@@ -111,9 +111,14 @@ impl ToolExecutor<ToolInvocation> for GetContextRemainingHandler {
                     .native_context_tokens_remaining(turn, runtime, model)
                     .await
             } else {
-                crate::session::context_window::context_window_token_status(session, turn)
-                    .await
-                    .base_window_tokens_remaining
+                crate::session::context_window::context_window_token_status(
+                    session,
+                    turn,
+                    &invocation.step_context.settings.model_info,
+                    invocation.step_context.token_budget.as_ref(),
+                )
+                .await
+                .base_window_tokens_remaining
             };
 
             Ok(boxed_tool_output(GetContextRemainingOutput {

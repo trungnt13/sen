@@ -305,6 +305,7 @@ pub(crate) async fn install_checkpoint(
     {
         return false;
     }
-    sess.recompute_token_usage(&step.turn).await;
+    sess.recompute_token_usage(&step.turn, step.settings.model_info.usable_context_window())
+        .await;
     true
 }

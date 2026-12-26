@@ -64,6 +64,8 @@ pub(super) async fn run_compaction(
             let status = crate::session::context_window::context_window_token_status(
                 sess,
                 &replacement_step_context.turn,
+                &replacement_step_context.settings.model_info,
+                replacement_step_context.token_budget.as_ref(),
             )
             .await;
             let input_overflow = match fallback {
@@ -129,11 +131,10 @@ async fn build_and_install_compaction(
     let compaction_trace = sess.services.rollout_thread_trace.compaction_trace_context(
         turn_context.sub_id.as_str(),
         compaction_id.as_str(),
-        candidate
-            .as_ref()
-            .map_or(turn_context.model_info().slug.as_str(), |candidate| {
-                candidate.model_info.slug.as_str()
-            }),
+        candidate.as_ref().map_or(
+            step_context.settings.model_info.slug.as_str(),
+            |candidate| candidate.model_info.slug.as_str(),
+        ),
         turn_context.provider.info().name.as_str(),
     );
     let defer_start = sess.defer_compaction_start(turn_context, compaction_metadata.phase());
@@ -141,7 +142,7 @@ async fn build_and_install_compaction(
         sess.emit_turn_item_started(turn_context, &compaction_item)
             .await;
     }
-    let (attempt, compaction_turn_context, prefix) = if let Some(candidate) = candidate {
+    let (attempt, compaction_step, prefix) = if let Some(candidate) = candidate {
         let mut attempt = candidate.attempt;
         if compaction_trace.is_enabled() {
             attempt.trace_input_history =
@@ -149,7 +150,7 @@ async fn build_and_install_compaction(
         }
         (
             attempt,
-            turn_context,
+            step_context,
             Some((
                 candidate.prefix,
                 candidate.model_info,
@@ -175,11 +176,12 @@ async fn build_and_install_compaction(
             RemoteCompactV2AttemptInput::Foreground(client_session.as_deref_mut()),
         )
         .await;
-        let (attempt, compaction_turn_context) = match attempt {
-            Ok(attempt) => (attempt, turn_context),
+        let (attempt, compaction_step) = match attempt {
+            Ok(attempt) => (attempt, step_context),
             Err(error) => {
                 let fallback_turn_context = &replacement_step_context.turn;
-                if !should_retry_with_current_model(&error, turn_context, fallback_turn_context) {
+                if !should_retry_with_current_model(&error, step_context, replacement_step_context)
+                {
                     return Err(error);
                 }
                 sess.set_last_known_step_context(replacement_step_context)
@@ -188,7 +190,7 @@ async fn build_and_install_compaction(
                     sess.services.rollout_thread_trace.compaction_trace_context(
                         fallback_turn_context.sub_id.as_str(),
                         compaction_id.as_str(),
-                        fallback_turn_context.model_info().slug.as_str(),
+                        replacement_step_context.settings.model_info.slug.as_str(),
                         fallback_turn_context.provider.info().name.as_str(),
                     );
                 let fallback_result = run_remote_compact_v2_attempt(
@@ -202,14 +204,14 @@ async fn build_and_install_compaction(
                 .await;
                 record_model_fallback(
                     &sess.services.session_telemetry,
-                    turn_context.model_info().slug.as_str(),
-                    fallback_turn_context.model_info().slug.as_str(),
+                    step_context.settings.model_info.slug.as_str(),
+                    replacement_step_context.settings.model_info.slug.as_str(),
                     compaction_metadata.reason(),
                     compaction_metadata.implementation(),
                     fallback_result.as_ref().err(),
                 );
                 match fallback_result {
-                    Ok(attempt) => (attempt, fallback_turn_context),
+                    Ok(attempt) => (attempt, replacement_step_context),
                     Err(fallback_error)
                         if crate::tasks::ends_turn_as_interrupted(&fallback_error)
                             || crate::responses_retry::is_terminal_sampling_outcome(
@@ -222,7 +224,7 @@ async fn build_and_install_compaction(
                 }
             }
         };
-        (attempt, compaction_turn_context, None)
+        (attempt, compaction_step, None)
     };
     let RemoteCompactV2Attempt {
         rejected_audio_file_ids,
@@ -319,7 +321,7 @@ async fn build_and_install_compaction(
             window: CompactionWindow::Planned(window_ids),
             transition,
             compaction_response_id: Some(compaction_response_id),
-            compaction_model_hash: compaction_turn_context.model_info().comp_hash.clone(),
+            compaction_model_hash: compaction_step.settings.model_info.comp_hash.clone(),
             reviewer_compaction_hash: None,
         };
         if needs_start && defer_start {
@@ -357,10 +359,16 @@ async fn build_and_install_compaction(
             replacement_history: &replacement_history,
         });
     }
-    sess.recompute_token_usage(&replacement_step_context.turn)
-        .await;
+    sess.recompute_token_usage(
+        &replacement_step_context.turn,
+        replacement_step_context
+            .settings
+            .model_info
+            .usable_context_window(),
+    )
+    .await;
     sess.emit_turn_item_completed(
-        compaction_turn_context,
+        &compaction_step.turn,
         compaction_item.with_installed_transition(transition),
     )
     .await;

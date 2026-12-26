@@ -534,6 +534,7 @@ async fn file_image_model_downshift_uses_the_incoming_turn_gate() {
         !maybe_run_previous_model_inline_compact(
             &session,
             &turn,
+            turn.model_info(),
             &mut client,
             &CancellationToken::new()
         )

@@ -483,6 +483,17 @@ impl Session {
         runtime: NativeRuntime,
         model: &str,
     ) -> Option<i64> {
+        let (input, window) = self.native_context_usage(turn, runtime, model).await?;
+        Some(window.saturating_sub(input).max(0))
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn native_context_usage(
+        &self,
+        turn: &TurnContext,
+        runtime: NativeRuntime,
+        model: &str,
+    ) -> Option<(i64, i64)> {
         let reported = self
             .services
             .thread_extension_data
@@ -503,7 +514,7 @@ impl Session {
         } else {
             snapshot.last_token_usage.input_tokens
         };
-        (window > 0 && input > 0).then(|| window.saturating_sub(input).max(0))
+        (window > 0 && input > 0).then_some((input, window))
     }
 }
 

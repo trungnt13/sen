@@ -272,16 +272,24 @@ pub(crate) struct TokenBudgetReminder {
 }
 
 impl TokenBudgetReminder {
+    pub(crate) const KIND: &str = "token_budget.reminder";
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn new(message_template: &str, n_remaining: i64) -> Self {
-        Self {
-            message: message_template.replace("{n_remaining}", &n_remaining.to_string()),
-        }
+        Self::from_message(message_template.replace("{n_remaining}", &n_remaining.to_string()))
+    }
+
+    pub(crate) fn from_message(message: String) -> Self {
+        Self { message }
     }
 }
 
 impl ContextualUserFragment for TokenBudgetReminder {
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind("token_budget.reminder".to_string())
+        ContentItemKind(Self::KIND.to_string())
     }
 
     fn role(&self) -> &'static str {
