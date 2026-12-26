@@ -112,6 +112,7 @@ use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::AgentReasoningSectionBreakEvent;
 use codex_protocol::protocol::CodexErrorInfo;
@@ -288,6 +289,7 @@ pub(crate) async fn run_turn(
             run_pre_sampling_compact(
                 &sess,
                 &turn_context,
+                &model_info,
                 &mut client,
                 &cancellation_token,
                 pending_tokens,
@@ -316,7 +318,7 @@ pub(crate) async fn run_turn(
             .await;
         // Publish the failure only after recording input, so clients cannot react to
         // an error by steering follow-up input into a turn still preserving its prompt.
-        let message_prefix = match sess.remote_compaction(&turn_context) {
+        let message_prefix = match sess.remote_compaction(&turn_context, &model_info.slug) {
             RemoteCompactionSupport::V2 => Some("Error running remote compact task".to_string()),
             RemoteCompactionSupport::Unsupported => None,
         };
@@ -508,10 +510,16 @@ pub(crate) async fn run_turn(
     }
 
     let client_session = client.ready(&sess).await?;
-    if super::async_compaction::enabled(&sess, &turn_context) {
+    if super::async_compaction::enabled(
+        &sess,
+        &turn_context,
+        &first_step_context.settings.model_info.slug,
+    ) {
         let token_status = super::context_window::context_window_token_status(
             sess.as_ref(),
             turn_context.as_ref(),
+            &first_step_context.settings.model_info,
+            first_step_context.token_budget.as_ref(),
         )
         .await;
         super::async_compaction::maybe_start(
@@ -823,6 +831,8 @@ pub(crate) async fn run_turn(
                     let token_status = super::context_window::context_window_token_status(
                         sess.as_ref(),
                         turn_context.as_ref(),
+                        &step_context.settings.model_info,
+                        step_context.token_budget.as_ref(),
                     )
                     .await;
                     Ok::<_, CodexErr>((has_pending_input, token_status))
@@ -903,24 +913,54 @@ pub(crate) async fn run_turn(
                     );
                 }
 
-                let candidate = if needs_follow_up && !reset_requested && !below_async_threshold {
-                    super::async_compaction::take_ready(&sess, &turn_context).await
+                // Summarize with the outgoing model before the next step drains pending input.
+                let next_model = (auto_compaction_enabled && needs_follow_up)
+                    .then(|| turn_context.capture_current_model_info())
+                    .filter(|next| {
+                        !crate::external_runtime::is_native_model(&next.slug)
+                            && next
+                                .usable_context_window()
+                                .zip(token_status.full_context_window_limit)
+                                .is_some_and(|(next, current)| next < current)
+                    });
+                let downshift_requires_rollover =
+                    if !token_limit_reached && let Some(next_model) = next_model {
+                        let next_budget = turn_context.token_budget_for_model(&next_model);
+                        super::context_window::context_window_token_status(
+                            &sess,
+                            &turn_context,
+                            &next_model,
+                            next_budget.as_ref(),
+                        )
+                        .await
+                        .token_limit_reached
+                    } else {
+                        false
+                    };
+                let rollover_limit_reached = token_limit_reached || downshift_requires_rollover;
+                let candidate = if needs_follow_up
+                    && !reset_requested
+                    && !below_async_threshold
+                    && !downshift_requires_rollover
+                {
+                    super::async_compaction::take_ready(
+                        &sess,
+                        &turn_context,
+                        &step_context.settings.model_info.slug,
+                    )
+                    .await
                 } else {
                     None
                 };
                 let should_roll_over = new_context_requested
                     || (auto_compaction_enabled
                         && needs_follow_up
-                        && (token_limit_reached || candidate.is_some()));
-                if auto_compaction_enabled {
-                    let allow_auto_compact_fallback = !should_roll_over && !token_limit_reached;
-                    super::token_budget::maybe_record(
-                        sess.as_ref(),
-                        &step_context,
-                        token_status.base_window_tokens_remaining,
-                        allow_auto_compact_fallback,
-                    )
-                    .await;
+                        && (rollover_limit_reached || candidate.is_some()));
+                if auto_compaction_enabled
+                    && !should_roll_over
+                    && (needs_follow_up || !token_status.turn_end_compaction_threshold_reached)
+                {
+                    super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
                 // as long as compaction works well in getting us way below the token limit, we shouldn't worry about being in an infinite loop.
@@ -940,9 +980,9 @@ pub(crate) async fn run_turn(
                             },
                             CompactionPhase::MidTurn,
                             candidate,
-                            if below_async_threshold {
+                            if below_async_threshold || downshift_requires_rollover {
                                 CompactionFallback::ForegroundOnly
-                            } else if new_context_requested || token_limit_reached {
+                            } else if new_context_requested || rollover_limit_reached {
                                 CompactionFallback::Foreground
                             } else {
                                 CompactionFallback::Skip
@@ -1069,11 +1109,17 @@ pub(crate) async fn run_turn(
                         let token_status = super::context_window::context_window_token_status(
                             sess.as_ref(),
                             turn_context.as_ref(),
+                            &step_context.settings.model_info,
+                            step_context.token_budget.as_ref(),
                         )
                         .await;
                         let foreground_due = token_status.turn_end_compaction_threshold_reached;
-                        let candidate =
-                            super::async_compaction::take_ready(&sess, &turn_context).await;
+                        let candidate = super::async_compaction::take_ready(
+                            &sess,
+                            &turn_context,
+                            &step_context.settings.model_info.slug,
+                        )
+                        .await;
                         if (foreground_due || candidate.is_some())
                             && let Err(err) = run_auto_compact(
                                 &sess,
@@ -1608,6 +1654,7 @@ async fn build_extension_turn_input_items(
 async fn run_pre_sampling_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
+    model_info: &ModelInfo,
     client_session: &mut FirstTurnClient,
     cancellation_token: &CancellationToken,
     pending_tokens: i64,
@@ -1615,14 +1662,19 @@ async fn run_pre_sampling_compact(
     let compacted = maybe_run_previous_model_inline_compact(
         sess,
         turn_context,
+        model_info,
         client_session,
         cancellation_token,
     )
     .await?;
-    let token_status =
-        super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
-            .await;
-    let candidate = super::async_compaction::take_ready(sess, turn_context).await;
+    let token_status = super::context_window::context_window_token_status(
+        sess,
+        turn_context,
+        model_info,
+        turn_context.token_budget_for_model(model_info).as_ref(),
+    )
+    .await;
+    let candidate = super::async_compaction::take_ready(sess, turn_context, &model_info.slug).await;
     let fallback =
         if pending_tokens > 0 && token_status.input_reaches_limit(pending_tokens, compacted) {
             CompactionFallback::BeforeInput(pending_tokens)
@@ -1666,6 +1718,7 @@ fn comp_hash_changed(previous: Option<&str>, current: Option<&str>) -> bool {
 async fn maybe_run_previous_model_inline_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
+    model_info: &ModelInfo,
     client_session: &mut FirstTurnClient,
     cancellation_token: &CancellationToken,
 ) -> CodexResult<bool> {
@@ -1674,10 +1727,10 @@ async fn maybe_run_previous_model_inline_compact(
     };
     let should_compact_for_comp_hash_change = comp_hash_changed(
         previous_turn_settings.comp_hash.as_deref(),
-        turn_context.model_info().comp_hash.as_deref(),
+        model_info.comp_hash.as_deref(),
     );
     let previous_model = previous_turn_settings.model;
-    if !should_compact_for_comp_hash_change && previous_model == turn_context.model_info().slug {
+    if !should_compact_for_comp_hash_change && previous_model == model_info.slug {
         return Ok(false);
     }
     let mut previous_model_turn_context = turn_context
@@ -1699,20 +1752,22 @@ async fn maybe_run_previous_model_inline_compact(
         let Some(old_context_window) = previous_model_turn_context.model_context_window() else {
             return Ok(false);
         };
-        let Some(new_context_window) = turn_context.model_context_window() else {
+        let Some(new_context_window) = model_info.usable_context_window() else {
             return Ok(false);
         };
-        let active_context_tokens =
-            super::context_window::context_window_token_status(sess, turn_context)
-                .await
-                .active_context_tokens;
+        let status = super::context_window::context_window_token_status(
+            sess,
+            turn_context,
+            model_info,
+            turn_context.token_budget_for_model(model_info).as_ref(),
+        )
+        .await;
+        let active_context_tokens = status.active_context_tokens;
         let previous_model_limit_reached =
             match turn_context.config.model_auto_compact_token_limit_scope {
                 AutoCompactTokenLimitScope::Total => {
-                    let new_auto_compact_limit = turn_context
-                        .model_info()
-                        .auto_compact_token_limit()
-                        .unwrap_or(i64::MAX);
+                    let new_auto_compact_limit =
+                        model_info.auto_compact_token_limit().unwrap_or(i64::MAX);
                     active_context_tokens > new_auto_compact_limit
                         || active_context_tokens >= new_context_window
                 }
@@ -1721,7 +1776,7 @@ async fn maybe_run_previous_model_inline_compact(
                 }
             };
         if !previous_model_limit_reached
-            || previous_model_turn_context.model_info().slug == turn_context.model_info().slug
+            || previous_model_turn_context.model_info().slug == model_info.slug
             || old_context_window <= new_context_window
         {
             return Ok(false);
@@ -1782,7 +1837,7 @@ async fn run_auto_compact(
         conversation.id = %sess.thread_id,
         turn.id = %turn_context.sub_id,
     );
-    match sess.remote_compaction(turn_context) {
+    match sess.remote_compaction(turn_context, &step_context.settings.model_info.slug) {
         RemoteCompactionSupport::V2 => {
             let has_candidate = candidate.is_some();
             if !has_candidate {
@@ -1984,8 +2039,13 @@ async fn run_sampling_request(
         &step_context.session_telemetry,
         top_level_instructions.is_none(),
     );
-    sess.route_openai_request(&turn_context, client_session, /*rejection*/ None)
-        .await?;
+    sess.route_openai_request(
+        &turn_context,
+        &step_context.settings.model_info.slug,
+        client_session,
+        /*rejection*/ None,
+    )
+    .await?;
     client_session.retry_websocket_at_request_start();
     let mut retry_state = ResponsesStreamRetryState::default();
     let mut initial_input = Some(input);
@@ -2149,7 +2209,12 @@ async fn run_sampling_request(
                         && !cancellation_token.is_cancelled()
                         && !draining_for_mailbox
                         && sess
-                            .route_openai_request(&turn_context, client_session, Some(limit))
+                            .route_openai_request(
+                                &turn_context,
+                                &step_context.settings.model_info.slug,
+                                client_session,
+                                Some(limit),
+                            )
                             .await?
                     {
                         continue;
@@ -2268,7 +2333,7 @@ impl PreparedToolRecommendations {
 pub(super) async fn built_tools(
     sess: &Session,
     turn_context: &TurnContext,
-    model_info: &codex_protocol::openai_models::ModelInfo,
+    model_info: &ModelInfo,
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
     step_store: &ExtensionData,

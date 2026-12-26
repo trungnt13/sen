@@ -243,6 +243,12 @@ Do not introduce optional diagnostics or depend on them. Change existing collect
 - Allow explicit reads of historical logs and local feedback ZIP export with consent. Thread deletion can remove old diagnostics on demand; never create missing files. Preserve direct warnings, daemon startup and fatal stderr, exit status, protocol events, usage, security checks, history and operational state.
 - SEN rejects `feedback/upload` before collection. No Sentry uploads, Statsig, product analytics delivery/dashboard, OTLP exporters, TUI session recorder, unsolicited storage scans or rollout-trace replay. Keep compatibility keys, trace propagation, `otel.metrics_exporter = "none"` and optional manual `runtime_metrics` without a timer or network exporter. Reject unsupported collectors. `doctor` and `debug trace-reduce` report unsupported.
 
+### System certificates on Linux
+
+Linux HTTP clients [reuse decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while the identity, size and timestamps of the certificate files and directories match. Each new client checks this metadata and reloads on a detected change. Do not cache a new result if the metadata cannot be checked or changed within the last two seconds. Configured CA bundles bypass the cache. Keep this optimization Linux-only.
+
+NFS can return stale metadata for a certificate file, directory or symlink target changed on another host. New clients may continue trusting a removed CA until the change becomes visible. The two-second check applies when storing certificates, not when reusing them. Prefer a local system trust store or configure an explicit CA bundle to bypass this cache.
+
 ### WebSocket startup and warmup
 
 For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
@@ -415,7 +421,9 @@ Keep upstream `per_environment_context` disabled by default. When enabled, it gr
 - Boolean `token_budget = true` includes local plaintext Memento (`memo` and `recall`). Set `use_history_notes_extension = false` to keep only the budget and summary compaction, or `token_budget = false` to disable both. Upstream's `tools.history`, `tools.notes.enabled` and `tools.notes.recent` override that default separately, even with the budget off. `new_context` needs both tools. `recent` defaults to `names` with notes enabled and `none` otherwise; `content` adds note text to every window, so keep it opt-in. Send that text only as Responses tool output, never as developer or user input; other wire formats and native runtimes list names. Do not request provider ingestion, hosted notes or MCP hints. Notes and retrieved text can enter inference requests and rollouts.
 - For SEN-managed inference with the budget active, expose the read-only counter, reminders and one [context action](../codex-rs/core/src/session/turn_context.rs). Use `new_context` only with experimental context management, a known window and persistent local recovery outside explicit isolation. Otherwise use `summarize_context`. Reuse or await eligible background work; compact in the foreground below the async threshold.
 - For Claude, Cursor and Antigravity, provide Memento guidance, window IDs, recent notes, reminders and `new_context` with the same local recovery prerequisites. Manual native reset requires recovery, not a numeric capacity. Only report headroom or send reminders with a known window. Use `direct_tool` for reset, notes and recall. After the native turn drains and accounting finishes, retire its conversation, install SEN’s durable no-summary window and continue the task with a fresh provider session. Do not replay the old prompt or tools. Refuse reset on unreadable history or unconfirmed native state. Native automatic compaction remains a fallback; never offer Responses summary tools there.
+- Record native reminders immediately before submission, as HTTP reminders are, and never replay them. The record is not a receipt: a launch cancelled before the send can leave an undelivered reminder.
 - Report native headroom against the latest verified request and matching effective window, not cumulative spend. Return unknown without a usable sample. Root chats use the catalog window unless explicitly configured. See [provider details](model-providers.md#external-runtime-boundary).
+- With token budget and `new_context` available, send a cost reminder once per window after active context passes 250,000 tokens, using verified native usage for native runtimes. Skip it when a rollover would discard it or a headroom reminder or fallback is due or has already been sent; it does not consume either warning.
 - Give every fork its own window ID, live and on cold resume. If the last hint the model saw names another window, append a new hint. Unlike upstream, do not rewrite inherited hints: that breaks the cached prefix. Keep older root forks readable when their first checkpoint names the source window.
 - Do not carry reset requests across executions or windows. For Responses, fall back to summary compaction on unreadable history. Require resume if reset persistence is uncertain.
 
@@ -423,7 +431,7 @@ Store virtual note files in `asm_notes/asm_notes_1.sqlite` under the host SQLite
 
 When local reset and native Board tools are available together, include routing guidance in each fresh window. Keep Board posts actionable without access to notes. Do not copy note paths or contents to the Board. Cite full Board message IDs in checkpoints and supporting notes so peers in the same session can find evidence by ID. Keep thread IDs for follow-up discussion. Do not replay Board traffic or wake peers on reset.
 
-Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
+Treat Memento as the primary way to continue long work and summary compaction as the fallback. Keep upstream async and post-turn compaction off by default. Do not add separate thresholds for subagents. Use the captured step’s model and budget for window status, reminders and compaction. Before a mid-turn switch to a smaller window, compact with the outgoing model before draining new input.
 
 ### Automatic memory
 
@@ -484,7 +492,7 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 
 ### Shell snapshots
 
-Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. Other commands, including `!` commands, use normal login startup.
+Use only `shell_snapshot_v2`, on by default. It keeps the login environment in executor memory and covers Unix shells in the selected working directory. On the local machine, a chat and its subagents share one capture. Its startup files do not see `CODEX_THREAD_ID` or `CODEX_PERMISSION_PROFILE`; each command still receives its own. Remote executors and credential-protected captures are not shared. Other commands, including `!` commands, use normal login startup.
 
 SEN removed v1 because it wrote the login environment, including API keys, to plain-text files in `$CODEX_HOME/shell_snapshots`. Keep `shell_snapshot` as a removed feature: accept the key but ignore it. In syncs, drop upstream changes to `core/src/shell_snapshot*.rs`, v1 snapshot tasks and caches, and command wrapping that sources a snapshot file. Keep `shell-command/src/shell_snapshot*.rs`, which v2 uses.
 

@@ -11,6 +11,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::input;
+use crate::context::TokenBudgetReminder;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 
@@ -44,6 +45,16 @@ pub(super) fn input_messages_after<'a>(
     let mut messages = Vec::new();
     for item in items {
         match item {
+            // These warnings travel with a native submission, not the history suffix.
+            ResponseItem::Message {
+                role,
+                internal_chat_message_metadata_passthrough: Some(metadata),
+                ..
+            } if role == "developer"
+                && metadata.content_item_kinds.as_deref().is_some_and(
+                    |kinds| matches!(kinds, [kind] if kind.as_str() == TokenBudgetReminder::KIND),
+                ) => {}
+
             ResponseItem::Message {
                 content,
                 internal_chat_message_metadata_passthrough: Some(metadata),

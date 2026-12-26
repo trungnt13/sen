@@ -335,16 +335,6 @@ pub struct ConfigToml {
     #[schemars(range(min = 0, max = 100))]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
 
-    /// Override the post-turn threshold for spawned subagents. Zero disables
-    /// post-turn compaction; omission inherits the model setting.
-    #[schemars(range(min = 0, max = 100))]
-    pub subagent_post_turn_compact_threshold_percent: Option<u8>,
-
-    /// Override the background compaction threshold for spawned subagents.
-    /// Omission inherits the model setting. Does not enable async compaction.
-    #[schemars(range(min = 1, max = 100))]
-    pub subagent_async_compact_threshold_percent: Option<u8>,
-
     /// Default approval policy for executing commands.
     #[schemars(with = "Option<crate::schema::ConfigAskForApproval>")]
     pub approval_policy: Option<AskForApproval>,

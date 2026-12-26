@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
+use crate::context::TokenBudgetReminder;
 use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
@@ -278,22 +279,26 @@ pub(super) async fn reset_if_requested(
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<String> {
-        let config = step.token_budget.as_ref()?;
+    pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<TokenBudgetReminder> {
         let model = &step.settings.model_info;
         if !step.turn.supports_context_action(model)
             || !self.allows_auto_compaction()
+            || step.turn.reset_pending()
             || !step.turn.config.features.enabled(Feature::TokenBudget)
         {
             return None;
         }
         let (runtime, _) = codex_protocol::openai_models::NativeRuntime::for_model(&model.slug)?;
-        let remaining = self
-            .native_context_tokens_remaining(&step.turn, runtime, &model.slug)
+        let (input, window) = self
+            .native_context_usage(&step.turn, runtime, &model.slug)
             .await?;
-        crate::session::token_budget::claim_reminder(self, config, remaining)
-            .await?
-            .body()
-            .into_text()
+        crate::session::token_budget::claim_reminder(
+            self,
+            step,
+            input,
+            window.saturating_sub(input).max(0),
+            /*fallback_due*/ false,
+        )
+        .await
     }
 }

@@ -7107,7 +7107,11 @@ impl Session {
             self.send_token_count_event(turn_context, /*output_tokens_per_second*/ None)
                 .await;
         } else {
-            self.recompute_token_usage(turn_context).await;
+            self.recompute_token_usage(
+                turn_context,
+                step_context.settings.model_info.usable_context_window(),
+            )
+            .await;
         }
         self.observe_item_completion(
             turn_context,
@@ -7555,7 +7559,11 @@ impl Session {
         budget_result
     }
 
-    pub(crate) async fn recompute_token_usage(&self, turn_context: &TurnContext) {
+    pub(crate) async fn recompute_token_usage(
+        &self,
+        turn_context: &TurnContext,
+        model_context_window: Option<i64>,
+    ) {
         let history = self.clone_history().await;
         let base_instructions = self.get_base_instructions().await;
         let Some(estimated_total_tokens) =
@@ -7582,7 +7590,7 @@ impl Session {
                 codex_rollout_budget_units: None,
             };
 
-            if let Some(model_context_window) = turn_context.model_context_window() {
+            if let Some(model_context_window) = model_context_window {
                 info.model_context_window = Some(model_context_window);
             }
 

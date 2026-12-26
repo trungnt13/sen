@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use codex_exec_server::ExecParams;
 use codex_exec_server::FileSystemSandboxContext;
+use codex_exec_server::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use codex_exec_server::ShellInfo;
 use codex_exec_server::ShellSnapshotRequest;
 use codex_features::Feature;
@@ -138,9 +139,10 @@ impl Session {
                         environment.shell_environment_policy(),
                     )),
                     shell_snapshot: Some(ShellSnapshotRequest {
+                        // Subagents reuse the login environment their root captured.
                         scope_id: format!(
-                            "{}:{}",
-                            session.thread_id(),
+                            "{SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX}{}:{}",
+                            session.session_id(),
                             environment.selection.environment_id
                         ),
                         shell: ShellInfo {
@@ -183,11 +185,19 @@ pub(super) fn shell_snapshot_request(
         return None;
     }
 
+    // Older remote executors ignore the shared prefix, so keep their captures per thread.
+    let owner = if request.turn_environment.environment().is_remote() {
+        context.session.thread_id().to_string()
+    } else {
+        format!(
+            "{SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX}{}",
+            context.session.session_id()
+        )
+    };
     let shell = &request.resolved.shell.shell;
     Some(ShellSnapshotRequest {
         scope_id: format!(
-            "{}:{}",
-            context.session.thread_id(),
+            "{owner}:{}",
             request.turn_environment.selection.environment_id
         ),
         shell: ShellInfo {

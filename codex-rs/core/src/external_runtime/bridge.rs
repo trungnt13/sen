@@ -35,6 +35,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::cursor_mail::Delivery;
+use crate::context::ContextualUserFragment;
+use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::ToolPayload;
@@ -270,6 +272,31 @@ impl ExternalMessageBridge {
             tracker,
             worker: worker.map(Mutex::new),
         }));
+        Ok(())
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(super) async fn record_prompt_reminder(
+        &self,
+        session: &Session,
+        reminder: TokenBudgetReminder,
+    ) -> anyhow::Result<()> {
+        let turn = self
+            .state
+            .turn
+            .lock()
+            .await
+            .clone()
+            .context("missing native tool turn")?;
+        // A late callback must finish its call/output pair before this record is added.
+        let _execution = turn.execution.acquire().await?;
+        session
+            .record_conversation_items(
+                &turn.step.turn,
+                &turn.step.settings.model_info,
+                &[ContextualUserFragment::into(reminder)],
+            )
+            .await;
         Ok(())
     }
 
@@ -844,12 +871,21 @@ async fn deliver_response(
         return Ok(response);
     }
     if remaining >= 16 * 1024
-        && let Some(text) = session.native_reminder(step).await
+        && !disconnected.is_cancelled()
+        && let Some(reminder) = session.native_reminder(step).await
     {
-        body["content"]
+        let content = body["content"]
             .as_array_mut()
-            .context("Missing native tool output")?
-            .push(json!({"type":"text","text":text}));
+            .context("Missing native tool output")?;
+        let text = json!({"type":"text","text":reminder.message()});
+        session
+            .record_conversation_items(
+                &step.turn,
+                &step.settings.model_info,
+                &[ContextualUserFragment::into(reminder)],
+            )
+            .await;
+        content.push(text);
         (response, remaining) = bounded_tool_response(&body)?;
     }
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()

@@ -282,7 +282,12 @@ async fn run_remote_compaction_request_v2(
     let turn_context = &step_context.turn;
     let (client_session, phase) = match transport {
         CompactionRequestTransport::Background(turn_state, auth_owner) => {
-            let settings = &step_context.settings;
+            let settings =
+                if step_context.settings.model_info.slug == turn_context.model_info().slug {
+                    &turn_context.initial_settings
+                } else {
+                    &step_context.settings
+                };
             let cancellation = crate::session::async_compaction::shutdown_cancellation(sess).await;
             let effort = sess
                 .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
@@ -298,7 +303,7 @@ async fn run_remote_compaction_request_v2(
                 /*event_sender*/ None,
                 prompt,
                 &settings.model_info,
-                &step_context.session_telemetry,
+                &turn_context.session_telemetry,
                 SamplingOptions {
                     reasoning_effort: effort,
                     reasoning_summary: settings.reasoning_summary,
@@ -328,7 +333,7 @@ async fn run_remote_compaction_request_v2(
         }
         CompactionRequestTransport::Foreground(client_session, phase) => (client_session, *phase),
     };
-    let settings = &turn_context.initial_settings;
+    let settings = &step_context.settings;
     let mut retry_state = ResponsesStreamRetryState::default();
     let cancellation = &step_context.turn_cancellation;
     let interrupt_request = cancellation.child_token();
@@ -337,8 +342,8 @@ async fn run_remote_compaction_request_v2(
         let trace = InferenceTraceContext::disabled();
         let send = client_session.open_model_response(
             prompt,
-            &settings.model_info,
-            &turn_context.session_telemetry,
+            &step_context.settings.model_info,
+            &step_context.session_telemetry,
             SamplingOptions {
                 reasoning_effort: sess
                     .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)

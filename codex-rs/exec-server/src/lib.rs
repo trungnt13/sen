@@ -242,6 +242,7 @@ pub use protocol::ProcessOutputChunk;
 pub use protocol::ProcessSignal;
 pub use protocol::ReadParams;
 pub use protocol::ReadResponse;
+pub use protocol::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 pub use protocol::ShellInfo;
 pub use protocol::ShellSnapshotRequest;
 pub use protocol::SignalParams;
