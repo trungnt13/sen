@@ -12,6 +12,9 @@ from itertools import chain
 from pathlib import Path
 
 HERE = Path(__file__).parent
+# Protecting every listed function from the outliner makes the CLI larger. The
+# lists are ranked, so the first ones cover the frequent code.
+PROTECTED = 22_197
 
 
 def crate(symbol):
@@ -132,7 +135,9 @@ def main():
         path = Path(os.environ["CARGO_TARGET_DIR"]) / f"{binary}-v3.order"
         path.write_text("\n".join(order) + "\n")
         extra += ["-Xlinker", f"--symbol-ordering-file={path}"]
-        args[args.index(obj)] = outline_cold(obj, order.keys() & defined)
+        args[args.index(obj)] = outline_cold(
+            obj, [name for name in order if name in defined][:PROTECTED]
+        )
     linker = os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]
     os.execv(linker, [linker, *args, *extra])
 

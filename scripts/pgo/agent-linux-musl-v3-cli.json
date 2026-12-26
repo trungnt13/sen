@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "agent-offline-musl-v3-cli-20261226",
+  "target": "x86_64-unknown-linux-musl",
+  "url": "https://github.com/trungnt13/sen/releases/download/pgo-agent-musl-v3-cli-20261226-eb744146/agent-linux-musl-v3-cli.profdata.gz",
+  "archive_sha256": "d769582ce59cd64e52d0f0e5da88a8847cc1eb15d1f481c3598989e6f2c805b3",
+  "profile_sha256": "eb7441469acc9b35cf318de578a4d9c0a1fdea5eacac828394c9eb91d12a4516",
+  "profile_bytes": 201163120,
+  "training": {
+    "commit": "9abef6c8e34cf8708844535b539a3077dc944d66",
+    "rust": "1.99.1",
+    "llvm": "23.1.1",
+    "lto": "fat",
+    "codegen_units": 1,
+    "opt_level": "z (same package exceptions as release CLI)",
+    "preinline_threshold": 20,
+    "workloads": {
+      "app-idle": 1,
+      "turns": 3,
+      "children": 2,
+      "history": 1,
+      "exec": 2
+    },
+    "live": false
+  },
+  "compatibility": "The training commit is local; its product code equals 06942de836 except for one comment. Trained on offline footprint scenarios without terminal UI counters. Validate the format with the consuming LLVM, compiler diagnostics, packaged smoke and a live check of the candidate."
+}
