@@ -6265,7 +6265,14 @@ impl ThreadRequestProcessor {
         let source_thread_name = source_thread
             .name
             .as_deref()
-            .and_then(codex_core::util::normalize_thread_name);
+            .and_then(codex_core::util::normalize_thread_name)
+            .map(|name| {
+                if local_creation.is_some() {
+                    format!("{name} (fork)")
+                } else {
+                    name
+                }
+            });
         let mut prepared_fork = if paginated_source && !temporary_source_history {
             let boundary = match (last_turn_id.as_deref(), before_turn_id.as_deref()) {
                 (Some(turn_id), None) => {
