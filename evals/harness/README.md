@@ -48,9 +48,9 @@ evals/harness/run --tasks golden --configs fixed-medium.toml \
 
 To isolate reasoning effort on the golden tasks, keep delegation off and compare
 Fixed Medium, [Fixed Low](fixed-low.toml) and [System1 Low–Medium](system1-low-medium.toml).
-Only the adaptive profile enables diagnostic capture. Its time includes that
-work as well as selection and inference. It falls back to Medium. Check selector acceptance before
-interpreting the adaptive results. A failed selector is not a Low–Medium trial.
+The adaptive profile uses JEV 1.14.0 with `JEV_API_KEY`. Only this profile
+enables diagnostic capture. Its time includes capture, selection and inference.
+It falls back to Medium. Check selector acceptance before interpreting results.
 
 ```sh
 evals/harness/run --oauth --tasks golden --models gpt-6.2-sol \
@@ -175,7 +175,9 @@ loss can interrupt collection. Review the submitted changes against the
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). The report shows root usage and System1 decisions;
-cost estimates omit child agents and Decisions. OAuth runs do not report
+cost estimates omit child agents and selectors. For JEV, check coverage and
+multiply reported selector input tokens (including warmups) by the
+[model rate](https://docs.typesafe.ai/models). Do not add selector time to agent time. OAuth runs do not report
 estimated USD and do not accept `--rates`. Missing usage is not zero cost.
 To resume a stopped run, repeat its options with `--resume RUN_ID`. Missing
 and error slots can incur charges. Never resume a running job.

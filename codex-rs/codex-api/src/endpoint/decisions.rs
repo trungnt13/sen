@@ -335,22 +335,17 @@ impl DecisionsClient {
             .map(|(allowed, _)| allowed.clone())
             .ok_or(DecisionsError::InvalidResponse)?;
         // Usage is diagnostic only: a missing or invalid count cannot reject a valid choice.
-        let usage = match self.backend {
-            DecisionBackend::OpenAi => {
-                let usage = &body["usage"];
-                usage["input_tokens"]
+        let usage = &body["usage"];
+        let usage = usage["input_tokens"]
+            .as_u64()
+            .zip(usage["output_tokens"].as_u64())
+            .map(|(input_tokens, output_tokens)| DecisionsUsage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
                     .as_u64()
-                    .zip(usage["output_tokens"].as_u64())
-                    .map(|(input_tokens, output_tokens)| DecisionsUsage {
-                        input_tokens,
-                        output_tokens,
-                        cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
-                            .as_u64()
-                            .filter(|&cached| cached <= input_tokens),
-                    })
-            }
-            DecisionBackend::TypeSafe => None,
-        };
+                    .filter(|&cached| cached <= input_tokens),
+            });
         Ok(DecisionsResponse { choice, usage })
     }
 }

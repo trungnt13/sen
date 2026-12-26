@@ -16,7 +16,7 @@ enabled = false
 
 [system1]
 enabled = true
-profile = "decisions"
+profile = "jev"
 max_effort = "medium"
 decision_timeout_ms = 5000
 
@@ -24,10 +24,10 @@ decision_timeout_ms = 5000
 [system1.models."gpt-6.2-sol"]
 min_effort = "low"
 
-[system1.profiles.decisions]
-protocol = "openai"
-model = "gpt-6-luna"
-api_key_env = "SEN_EVAL_DECISIONS_KEY"
+[system1.profiles.jev]
+protocol = "typesafe"
+model = "jev-1.14.0"
+api_key_env = "JEV_API_KEY"
 
 [shell_environment_policy]
-exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "SEN_EVAL_DECISIONS_KEY"]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "JEV_API_KEY"]
