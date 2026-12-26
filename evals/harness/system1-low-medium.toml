@@ -20,10 +20,6 @@ profile = "jev"
 max_effort = "medium"
 decision_timeout_ms = 5000
 
-# Override the Sol tier floor, which otherwise leaves only Medium.
-[system1.models."gpt-6.2-sol"]
-min_effort = "low"
-
 [system1.profiles.jev]
 protocol = "typesafe"
 model = "jev-1.14.0"
