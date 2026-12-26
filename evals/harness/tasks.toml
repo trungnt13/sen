@@ -1,10 +1,11 @@
 models = ["gpt-6.1-terra", "gpt-6.2-sol"]
 timeout = 900
 repeats = 2
-local = ["sglang-qwen-burst", "vpp-loss-divergence", "microarch-modeling", "amr-poisson-optimize", "participle-grammar-conflict-analysis", "csstree-shorthand-expansion-compression", "biped-contact-dynamics"]
+local = ["sglang-qwen-burst", "vpp-loss-divergence", "microarch-modeling", "amr-poisson-optimize", "participle-grammar-conflict-analysis", "csstree-shorthand-expansion-compression", "biped-contact-dynamics", "mxfp16-block-matrix-inverse"]
 
 [groups]
 terminal = ["sglang-qwen-burst", "vpp-loss-divergence"]
 science = ["microarch-modeling", "amr-poisson-optimize"]
 deepswe = ["participle-grammar-conflict-analysis"]
 golden = ["csstree-shorthand-expansion-compression", "biped-contact-dynamics"]
+kernels = ["mxfp16-block-matrix-inverse"]

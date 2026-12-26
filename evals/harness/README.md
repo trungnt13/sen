@@ -20,7 +20,7 @@ evals/harness/run --tasks deepswe --models gpt-6.2-sol \
 
 The default is [SEN Optimized](sen-optimized.toml): standard tier, adaptive
 System1 effort (Medium fallback), and one direct child at a time, inheriting the
-model. [Seven tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 28
+model. [Eight tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 32
 attempts. System1 uses JEV `jev-latest` via `JEV_API_KEY`.
 [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1 and
 delegation off. [OpenAI Decisions](openai-decisions.toml) is an optional selector
@@ -49,9 +49,16 @@ evals/harness/run --tasks golden --configs fixed-medium.toml \
 Tasks target a 40–50% pass rate with upstream Codex. The screens so far have two
 or three graded attempts per model, too few to establish that rate.
 
+The `kernels` group holds [MXFP16 block matrix inverse](tasks/mxfp16-block-matrix-inverse/instruction.md),
+a CPU SIMD task. It grades accuracy and a deterministic Cachegrind cost model,
+not measured speed. It is not in `golden` because it is too easy: upstream Codex
+0.180.0 at Medium effort passed 3/3 with Sol (3–6 minutes) and 3/3 with Terra
+(5–12 minutes). The verifier checks input rounding but not every intermediate
+rounding step. Source review found that one Terra pass skipped a required step.
+
 The default 900-second agent deadline excludes provisioning and grading.
 `--timeout 2700` raises it for every selected task in that invocation. To select a
-subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
+subset, use `--tasks terminal`, `science`, `deepswe`, `kernels` or individual names.
 Pin a release with `--candidate /path/to/codex`. For upstream Codex, use Fixed
 Medium and stage the release's `codex-code-mode-host` next to `codex`. For a paired
 binary comparison add `--baseline /other/codex --models gpt-6-luna`.
@@ -75,11 +82,12 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
   fetches missing SGLang and Participle snapshots from GitHub (~21 MB) and
   four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
   It also fetches most CSSTree and Biped task files from GitHub (~1.5 MB).
-  Each task pins its inputs in `task.toml`. Preparation verifies new and
+  MXFP16 matrices are generated during the image builds and checked by hash.
+  Tasks pin external inputs in `task.toml`. Preparation verifies new and
   cached inputs before building. You can copy these ignored files from another
   prepared checkout to the same paths. Remove a bad cache file before retrying.
   Do not upload Docker images or private results.
-- Preparation syncs the hash-locked Harbor environment and builds fourteen task
+- Preparation syncs the hash-locked Harbor environment and builds sixteen task
   images and Harbor's egress sidecar. Python dependencies are version locked;
   apt inventories are checked for drift, not mirrored. A clean rebuild needs
   access to the pinned base images and packages. If a package disappears or
