@@ -243,6 +243,12 @@ Do not introduce optional diagnostics or depend on them. Change existing collect
 - Allow explicit reads of historical logs and local feedback ZIP export with consent. Thread deletion can remove old diagnostics on demand; never create missing files. Preserve direct warnings, daemon startup and fatal stderr, exit status, protocol events, usage, security checks, history and operational state.
 - SEN rejects `feedback/upload` before collection. No Sentry uploads, Statsig, product analytics delivery/dashboard, OTLP exporters, TUI session recorder, unsolicited storage scans or rollout-trace replay. Keep compatibility keys, trace propagation, `otel.metrics_exporter = "none"` and optional manual `runtime_metrics` without a timer or network exporter. Reject unsupported collectors. `doctor` and `debug trace-reduce` report unsupported.
 
+### System certificates on Linux
+
+Linux HTTP clients [reuse decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while the identity, size and timestamps of the certificate files and directories match. Each new client checks this metadata and reloads on a detected change. Do not cache a new result if the metadata cannot be checked or changed within the last two seconds. Configured CA bundles bypass the cache. Keep this optimization Linux-only.
+
+NFS can return stale metadata for a certificate file, directory or symlink target changed on another host. New clients may continue trusting a removed CA until the change becomes visible. The two-second check applies when storing certificates, not when reusing them. Prefer a local system trust store or configure an explicit CA bundle to bypass this cache.
+
 ### WebSocket startup and warmup
 
 For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
