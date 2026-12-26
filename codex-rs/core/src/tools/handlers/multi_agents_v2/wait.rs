@@ -72,7 +72,7 @@ impl Handler {
             None => default_timeout_ms,
         };
 
-        let (activity_rx, pending_activity) =
+        let (mut activity_rx, mut pending_activity) =
             subscribe_input_activity(&session, &turn.sub_id).await;
 
         session
@@ -112,34 +112,38 @@ impl Handler {
             })
             .unzip();
         let mut repeat_delay = MIN_REPEAT_DELAY;
-        let mut latest = activity_rx.clone();
         let wait_started = Instant::now();
-        // Only the next model response takes pending input. Without this delay, a loop in
-        // one cell would report the same input as fast as it can run.
+        let deadline = wait_started + Duration::from_millis(timeout_ms as u64);
+        // Waiting does not consume pending input. Without this delay, a loop in one cell
+        // would report the same input as fast as it can run.
         if pending_activity.is_some()
             && let Some((mut reported, delay)) = reported.flatten()
         {
-            let delay = delay.min(Duration::from_millis(timeout_ms as u64));
-            if tokio::time::timeout(delay, reported.changed())
+            let until = deadline.min(Instant::now() + delay);
+            if tokio::time::timeout_at(until, reported.changed())
                 .await
                 .is_err()
             {
                 repeat_delay = (delay * 2).min(MAX_REPEAT_DELAY);
             }
+            // The input may have been taken, or a steer may have arrived.
+            (activity_rx, pending_activity) =
+                subscribe_input_activity(&session, &turn.sub_id).await;
         }
-        let outcome = tokio::time::timeout(
-            Duration::from_millis(timeout_ms as u64),
-            wait_for_activity(activity_rx, pending_activity),
+        let outcome = tokio::time::timeout_at(
+            deadline,
+            wait_for_activity(&mut activity_rx, pending_activity),
         )
         .await
         .unwrap_or(WaitOutcome::TimedOut);
         drop(collector);
-        if let Some(waits) = cell {
-            latest.mark_unchanged();
+        if outcome != WaitOutcome::TimedOut
+            && let Some(waits) = cell
+        {
             waits
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .reported_input = Some((latest, repeat_delay));
+                .reported_input = Some((activity_rx, repeat_delay));
         }
         // A completed wait may wake for a message, user input, or its timeout.
         // Dropped waits do not have an observed outcome and are not included.
