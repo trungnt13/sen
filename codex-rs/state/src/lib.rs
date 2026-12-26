@@ -58,7 +58,7 @@ pub use audit::read_thread_state_audit_rows;
 pub use delivered_prompt::automation_instructions;
 pub use delivered_prompt::delegation_input;
 pub use delivered_prompt::delivered_prompt_preview;
-pub use delivered_prompt::is_delegation;
+pub use delivered_prompt::is_chat_message;
 pub use extract::GUARDIAN_THREAD_PREVIEW;
 pub use extract::GUARDIAN_THREAD_TITLE;
 /// Low-level storage engine: useful for focused tests.

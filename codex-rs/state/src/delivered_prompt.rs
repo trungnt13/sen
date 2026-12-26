@@ -14,37 +14,22 @@ pub fn delivered_prompt_preview(output: &FunctionCallOutputItem) -> Option<Strin
     ) {
         return Some(instructions.to_owned());
     }
-    if !is_delegation(output.kind, output.namespace.as_deref(), &output.name) {
-        return None;
-    }
-    let text = match (&output.output, output.kind) {
-        (FunctionCallOutputBody::Text(text), _) => text.clone(),
-        // Only older senders could wrap a delegation in content items.
-        (body, None) => body.to_text()?,
-        (FunctionCallOutputBody::ContentItems(_), Some(_)) => return None,
+    let legacy_delegation = is_chat_message(output.namespace.as_deref(), &output.name);
+    let text = match (&output.output, &output.kind) {
+        (FunctionCallOutputBody::Text(text), Some(FunctionCallOutputKind::Delegation)) => {
+            text.clone()
+        }
+        (body, None) if legacy_delegation => body.to_text()?,
+        _ => return None,
     };
     let preview = delegation_input(&text).unwrap_or(text);
     (!preview.trim().is_empty()).then_some(preview)
 }
 
-/// Whether a client delivered this output as a prompt from another chat.
-pub fn is_delegation(
-    kind: Option<FunctionCallOutputKind>,
-    namespace: Option<&str>,
-    name: &str,
-) -> bool {
-    match kind {
-        Some(FunctionCallOutputKind::Delegation) => true,
-        Some(FunctionCallOutputKind::Automation | FunctionCallOutputKind::ToolResult) => false,
-        // Older senders did not label the output.
-        None => matches!(
-            (namespace, name),
-            (
-                Some("codex_app" | "codex_tui"),
-                "create_thread" | "send_message_to_thread"
-            )
-        ),
-    }
+/// Whether a tool output delivered by a client carries a prompt from another chat.
+pub fn is_chat_message(namespace: Option<&str>, name: &str) -> bool {
+    matches!(namespace, Some("codex_app" | "codex_tui"))
+        && matches!(name, "create_thread" | "send_message_to_thread")
 }
 
 /// Return the displayable part of a scheduled prompt. Unknown formats stay

@@ -151,20 +151,8 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
     let mut skipped = 0;
     let mut prepared = Vec::with_capacity(input.len());
     for mut item in input.drain(..) {
-        let mut from_chat = false;
-        if let TurnInput::FunctionCallOutput {
-            item,
-            original,
-            kind,
-            ..
-        } = &mut item
-        {
+        if let TurnInput::FunctionCallOutput { item, original, .. } = &mut item {
             *original = Some(Arc::clone(&item.item));
-            from_chat = matches!(
-                item.item.as_ref(),
-                ResponseItem::FunctionCallOutput { name: Some(name), namespace, .. }
-                    if codex_state::is_delegation(*kind, namespace.as_deref(), name)
-            );
         }
         match &mut item {
             TurnInput::InterAgentCommunication(message) if message.encrypted_content.is_some() => {
@@ -181,16 +169,7 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
                     continue;
                 }
                 if !matches!(original, ResponseItem::AgentMessage { .. }) {
-                    envelope.item = match original {
-                        ResponseItem::FunctionCallOutput { output, .. } if from_chat => {
-                            context_message(
-                                format!("{CHAT_MESSAGE_LABEL}\n{}", output_text(&output.body)?),
-                                CONTEXT_KIND,
-                            )
-                        }
-                        _ => context_item(original)?,
-                    }
-                    .into();
+                    envelope.item = context_item(original)?.into();
                 }
             }
             TurnInput::UserInput { content, .. } => {
@@ -264,6 +243,19 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
                 .map(context_text)
                 .collect::<anyhow::Result<Vec<_>>>()?;
             serde_json::json!({"source": "ASM context", "role": role, "text": texts.join("\n")})
+        }
+        ResponseItem::FunctionCallOutput {
+            call_id: None,
+            name: Some(name),
+            namespace,
+            output,
+            ..
+        } if codex_state::is_chat_message(namespace.as_deref(), name) => {
+            let text = output_text(&output.body)?;
+            return Ok(context_message(
+                format!("{CHAT_MESSAGE_LABEL}\n{text}"),
+                kind,
+            ));
         }
         ResponseItem::FunctionCallOutput {
             name,

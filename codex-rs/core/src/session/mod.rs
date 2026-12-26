@@ -256,6 +256,7 @@ use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::WireApi;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -5749,10 +5750,10 @@ impl Session {
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
             extension_data.insert_arc(Arc::clone(&turn_context.config));
             let mut history_notes = turn_context.config.history_notes();
-            // Only OpenAI Responses keeps a standalone tool output. Elsewhere note text would become
+            // Only Responses keeps a standalone tool output. Elsewhere note text would become
             // user or developer input, so list names instead.
             if history_notes.recent_notes == RecentNotes::Content
-                && (!turn_context.provider.info().is_openai_responses()
+                && (turn_context.provider.info().wire_api != WireApi::Responses
                     || crate::external_runtime::is_native_model(&settings.model_info.slug))
             {
                 history_notes.recent_notes = RecentNotes::Names;

@@ -31,10 +31,10 @@ pub(super) fn project(item: &ResponseItem) -> Option<ResponseItem> {
             output,
             ..
         }
-        // Older hints can hold saved note text, which must not become user input.
+        // Hints can hold saved note text, which must not become user input.
         if (namespace.as_deref(), name.as_str()) != (Some("agent"), "thread_hint") => {
             let label =
-                if codex_state::is_delegation(/*kind*/ None, namespace.as_deref(), name) {
+                if codex_state::is_chat_message(namespace.as_deref(), name) {
                     format!("{CHAT_MESSAGE_LABEL}\n")
                 } else {
                     let namespace = namespace
