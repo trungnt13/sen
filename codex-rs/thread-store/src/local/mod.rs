@@ -60,6 +60,7 @@ mod timestamp_metadata_tests;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionMeta;
+use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::realtime::RealtimeItem;
 use codex_rollout::ResponseItemEnvelope;
@@ -468,6 +469,17 @@ impl LocalThreadStore {
     /// Return the live local rollout path for legacy local-only code paths.
     pub async fn live_rollout_path(&self, thread_id: ThreadId) -> ThreadStoreResult<PathBuf> {
         live_writer::rollout_path(self, thread_id).await
+    }
+
+    /// Reads the live writer's creation metadata without materializing its rollout.
+    pub async fn read_unpersisted_thread(&self, thread_id: ThreadId) -> Option<StoredThread> {
+        let (path, meta) = live_writer::unpersisted_session_meta(self, thread_id).await?;
+        Some(read_thread::stored_thread_from_meta_line(
+            self,
+            SessionMetaLine { meta, git: None },
+            &path,
+            /*archived*/ false,
+        ))
     }
 
     /// Select only materialized rollout inputs without creating a file for untouched threads.

@@ -512,6 +512,7 @@ async fn failed_background_validation_releases_only_the_requested_subscription()
 fn turn_summary(turn: &Turn, include_outputs: bool, output_chars: usize) -> Value {
     summarize_turn(
         turn,
+        ReadOutput::Tui,
         include_outputs,
         output_chars,
         READ_ITEMS_PER_TURN,

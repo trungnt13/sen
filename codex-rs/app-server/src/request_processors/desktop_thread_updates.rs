@@ -127,7 +127,7 @@ pub(super) async fn prepare(
         )
         .await?
     {
-        ToolHistory::Saved | ToolHistory::Untouched => {}
+        ToolHistory::Saved(_) | ToolHistory::Untouched => {}
         ToolHistory::Missing => return remote("threadId is not stored here"),
         ToolHistory::Denied(reason) => return Ok(Prepared::Remote(reason)),
     }

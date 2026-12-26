@@ -25,6 +25,8 @@ use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::delegated_prompt;
+use codex_thread_store::LocalHistoryAccount;
+use codex_thread_store::LocalThreadStore;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::StoredThread;
 use serde::Deserialize;
@@ -129,9 +131,18 @@ async fn deliver(
     {
         return ineligible("the calling thread is ephemeral or isolated");
     }
-    let Some(target) = read_local_thread(processor, target_id, loaded_target.as_deref()).await?
-    else {
-        return Ok(None);
+    let target = match read_local_thread(
+        processor,
+        &DelegationSource::new(&source),
+        target_id,
+        loaded_target.as_deref(),
+        ThreadToolIntent::Prepare,
+    )
+    .await?
+    {
+        ToolHistory::Saved(target) => target,
+        ToolHistory::Denied(reason) => return ineligible(&reason),
+        ToolHistory::Untouched | ToolHistory::Missing => return Ok(None),
     };
     drop(loaded_target);
     if target.rollout_path.is_none() || target.archived_at.is_some() {
@@ -145,11 +156,6 @@ async fn deliver(
     ) && !is_loaded
     {
         return ineligible("a cold subagent must be resumed through its parent");
-    }
-    if let Some(reason) =
-        delegation_owner_mismatch(processor, &DelegationSource::new(&source), &target).await?
-    {
-        return ineligible(&reason);
     }
     let prompt = delegated_prompt(&source_id.to_string(), &args.prompt);
     if args
@@ -262,12 +268,64 @@ async fn deliver(
     }
 }
 
-/// Read saved metadata, checkpointing an independently writable local target on its first use.
+/// Select an authorized local target before a tool observes or checkpoints it.
 #[tracing::instrument(skip_all)]
 pub(super) async fn read_local_thread(
     processor: &ThreadRequestProcessor,
+    source: &DelegationSource<'_>,
     thread_id: ThreadId,
     loaded: Option<&CodexThread>,
+    intent: ThreadToolIntent,
+) -> Result<ToolHistory> {
+    // The creation record is immutable. If the writer has already published it,
+    // the same identity is available from the saved rollout instead.
+    let pending = match (
+        loaded,
+        processor
+            .thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>(),
+    ) {
+        (Some(thread), Some(store)) => store
+            .read_unpersisted_thread(thread_id)
+            .await
+            .map(|meta| (thread, meta)),
+        _ => None,
+    };
+    let (writer, target) = match pending {
+        Some((thread, meta)) => (Some(thread), meta),
+        None => match read_saved_thread(processor, thread_id).await? {
+            Some(target) => (None, target),
+            None => return Ok(ToolHistory::Missing),
+        },
+    };
+    if let Some(reason) = delegation_owner_mismatch(processor, source, &target).await? {
+        return Ok(ToolHistory::Denied(reason));
+    }
+    let Some(thread) = writer else {
+        return Ok(ToolHistory::Saved(Box::new(target)));
+    };
+    if !matches!(intent, ThreadToolIntent::Prepare) {
+        return Ok(ToolHistory::Untouched);
+    }
+    if thread.session_isolation() != codex_extension_api::SessionIsolation::Inherit
+        || thread.configured_snapshot().await.ephemeral
+        || ensure_direct_input_allowed(thread).await.is_err()
+    {
+        return Ok(ToolHistory::Missing);
+    }
+    thread.checkpoint_preparation().await?;
+    let target = thread
+        .read_thread(
+            /*include_archived*/ true, /*include_history*/ false,
+        )
+        .await?;
+    Ok(ToolHistory::Saved(Box::new(target)))
+}
+
+pub(super) async fn read_saved_thread(
+    processor: &ThreadRequestProcessor,
+    thread_id: ThreadId,
 ) -> Result<Option<StoredThread>> {
     match processor
         .thread_store
@@ -279,25 +337,7 @@ pub(super) async fn read_local_thread(
         .await
     {
         Ok(thread) => Ok(Some(thread)),
-        Err(error) if error.is_missing_for_read(thread_id) => {
-            let Some(thread) = loaded else {
-                return Ok(None);
-            };
-            if thread.session_isolation() != codex_extension_api::SessionIsolation::Inherit
-                || thread.configured_snapshot().await.ephemeral
-                || ensure_direct_input_allowed(thread).await.is_err()
-            {
-                return Ok(None);
-            }
-            thread.checkpoint_preparation().await?;
-            Ok(Some(
-                thread
-                    .read_thread(
-                        /*include_archived*/ true, /*include_history*/ false,
-                    )
-                    .await?,
-            ))
-        }
+        Err(error) if error.is_missing_for_read(thread_id) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -309,16 +349,15 @@ pub(super) struct ThreadToolTarget {
     loaded: Option<Arc<CodexThread>>,
 }
 
-#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(super) enum ThreadToolIntent {
     Observe,
     Edit,
+    Prepare,
 }
 
-#[cfg(unix)]
 pub(super) enum ToolHistory {
-    Saved,
+    Saved(Box<StoredThread>),
     Untouched,
     Missing,
     Denied(String),
@@ -371,40 +410,49 @@ impl ThreadToolTarget {
                 return Ok(ToolHistory::Denied("This chat is a subagent".to_owned()));
             }
         }
-        let Some(stored) = read_local_thread(owner, self.id, /*loaded*/ None).await? else {
-            return Ok(if self.loaded.is_some() {
-                ToolHistory::Untouched
-            } else {
-                ToolHistory::Missing
-            });
-        };
-        if editing && is_worker(&stored.source) {
+        let history =
+            read_local_thread(owner, source, self.id, self.loaded.as_deref(), intent).await?;
+        if editing && matches!(&history, ToolHistory::Saved(stored) if is_worker(&stored.source)) {
             return Ok(ToolHistory::Denied("This chat is a subagent".to_owned()));
         }
-        if let Some(reason) = delegation_owner_mismatch(owner, source, &stored).await? {
-            return Ok(ToolHistory::Denied(reason));
-        }
-        Ok(ToolHistory::Saved)
+        Ok(history)
     }
 }
 
-/// The caller's saved account identity, read only when a target has an owner.
+/// The caller's saved account identity, read only when a tool needs it.
 pub(super) struct DelegationSource<'a> {
     thread: &'a CodexThread,
-    identity: OnceCell<(Option<String>, Option<String>)>,
+    account: OnceCell<LocalHistoryAccount>,
 }
 
 impl<'a> DelegationSource<'a> {
     pub(super) fn new(thread: &'a CodexThread) -> Self {
         Self {
             thread,
-            identity: OnceCell::new(),
+            account: OnceCell::new(),
         }
+    }
+
+    pub(super) async fn account(&self) -> Result<&LocalHistoryAccount> {
+        Ok(self
+            .account
+            .get_or_try_init(|| async {
+                self.thread
+                    .read_thread(
+                        /*include_archived*/ false, /*include_history*/ false,
+                    )
+                    .await
+                    .map(|stored| LocalHistoryAccount {
+                        account_id: stored.creator_account_id,
+                        user_id: stored.creator_user_id,
+                    })
+            })
+            .await?)
     }
 }
 
 #[tracing::instrument(skip_all)]
-pub(super) async fn delegation_owner_mismatch(
+async fn delegation_owner_mismatch(
     processor: &ThreadRequestProcessor,
     source: &DelegationSource<'_>,
     target: &StoredThread,
@@ -417,19 +465,10 @@ pub(super) async fn delegation_owner_mismatch(
         return Ok(Some(error.message));
     }
     if target.creator_account_id.is_some() || target.creator_user_id.is_some() {
-        let (account_id, user_id) = source
-            .identity
-            .get_or_try_init(|| async {
-                source
-                    .thread
-                    .read_thread(
-                        /*include_archived*/ false, /*include_history*/ false,
-                    )
-                    .await
-                    .map(|stored| (stored.creator_account_id, stored.creator_user_id))
-            })
-            .await?;
-        if &target.creator_account_id != account_id || &target.creator_user_id != user_id {
+        let account = source.account().await?;
+        if target.creator_account_id != account.account_id
+            || target.creator_user_id != account.user_id
+        {
             return Ok(Some(
                 "`threadId` belongs to another account or workspace".to_owned(),
             ));

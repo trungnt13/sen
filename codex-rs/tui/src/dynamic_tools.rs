@@ -7,6 +7,8 @@ use crate::app_server_session::ResumeClaim;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_client::thread_tool_output::READ_ITEMS_PER_TURN;
+use codex_app_server_client::thread_tool_output::ReadOutput;
+use codex_app_server_client::thread_tool_output::is_model_visible;
 pub(crate) use codex_app_server_client::thread_tool_output::marked_delegation_text;
 pub(crate) use codex_app_server_client::thread_tool_output::parse_delegated_tool_output;
 use codex_app_server_client::thread_tool_output::requests;
@@ -497,7 +499,7 @@ async fn execute_inner(
                     "hasMore": next_cursor.is_some(),
                     "nextCursor": next_cursor
                 },
-                "turns": turns.iter().map(|turn| summarize_turn(turn, arguments.include_outputs == Some(true), output_chars, READ_ITEMS_PER_TURN, &mut owners)).collect::<Vec<_>>(),
+                "turns": turns.iter().map(|turn| summarize_turn(turn, ReadOutput::Tui, arguments.include_outputs == Some(true), output_chars, READ_ITEMS_PER_TURN, &mut owners)).collect::<Vec<_>>(),
             }))
         }
         "create_thread" => {
@@ -980,9 +982,7 @@ async fn execute_inner(
                                         turn.items
                                             .iter()
                                             .rev()
-                                            .filter(|item| {
-                                                item.payload.as_context_activity().is_none()
-                                            })
+                                            .filter(|item| is_model_visible(&item.payload))
                                             .take(READ_ITEMS_PER_TURN as usize)
                                             .cloned()
                                             .map(|item| ThreadItemEntry {
@@ -1503,13 +1503,13 @@ async fn background_turn_program(
         .map(|program| program.map(Into::into))
 }
 
-/// Load a turn's newest items for model output, newest first, without display-only rows.
+/// Load a turn's newest items, newest first, for the shared model projection.
 async fn newest_items(
     handle: &AppServerRequestHandle,
     thread_id: &str,
     turn_id: &str,
 ) -> Result<Vec<ThreadItemEntry>, String> {
-    let mut page: ThreadItemsListResponse =
+    let page: ThreadItemsListResponse =
         request(handle, |request_id| ClientRequest::ThreadItemsList {
             request_id,
             params: requests::items(
@@ -1520,8 +1520,6 @@ async fn newest_items(
             ),
         })
         .await?;
-    page.data
-        .retain(|entry| entry.item.payload.as_context_activity().is_none());
     Ok(page.data)
 }
 

@@ -9,6 +9,7 @@ use super::desktop_thread_updates;
 use super::desktop_thread_wait;
 use super::thread_processor::ThreadRequestProcessor;
 use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
+use crate::thread_tool_output::ReadOutput;
 use crate::thread_tool_output::requests;
 use crate::thread_tool_output::summarize_turn;
 use crate::thread_tool_output::thread_summary;
@@ -223,6 +224,7 @@ async fn route(
             }
             list(
                 owner,
+                &DelegationSource::new(conversation),
                 List::deserialize(&params.arguments).context("This list query requires Desktop")?,
             )
             .await?
@@ -256,7 +258,7 @@ async fn route(
                 )
                 .await?
             {
-                ToolHistory::Saved => true,
+                ToolHistory::Saved(_) => true,
                 ToolHistory::Untouched => false,
                 ToolHistory::Denied(reason) => bail!(reason),
                 ToolHistory::Missing if desktop_first => return Err(ForwardError::NotSent.into()),
@@ -336,15 +338,16 @@ async fn route(
         }
         _ => unreachable!("only managed Desktop thread tools enter this dispatcher"),
     };
-    text_result(value)
+    Ok(text_result(&value))
 }
 
-pub(super) fn text_result(value: Value) -> Result<DynamicToolCallResult> {
-    let text = crate::thread_tool_output::serialize(value).map_err(anyhow::Error::msg)?;
-    Ok(DynamicToolCallResult::ContentItems(DynamicToolResponse {
+pub(super) fn text_result(value: &Value) -> DynamicToolCallResult {
+    DynamicToolCallResult::ContentItems(DynamicToolResponse {
         success: true,
-        content_items: vec![DynamicToolCallOutputContentItem::InputText { text }],
-    }))
+        content_items: vec![DynamicToolCallOutputContentItem::InputText {
+            text: value.to_string(),
+        }],
+    })
 }
 
 #[derive(Deserialize)]
@@ -359,7 +362,11 @@ struct List {
     archived: Option<bool>,
 }
 
-async fn list(owner: &ThreadRequestProcessor, args: List) -> Result<Value> {
+async fn list(
+    owner: &ThreadRequestProcessor,
+    source: &DelegationSource<'_>,
+    args: List,
+) -> Result<Value> {
     let limit = args.limit.unwrap_or(10);
     ensure!((1..=50).contains(&limit), "limit must be between 1 and 50");
     let history = match args.mode.as_deref() {
@@ -394,7 +401,7 @@ async fn list(owner: &ThreadRequestProcessor, args: List) -> Result<Value> {
     );
     params.project_id = args.project_id.map(Some);
     let page = owner
-        .thread_list_response_inner(params)
+        .thread_list_response_inner(params, Some(source.account().await?.clone()))
         .await
         .map_err(|error| anyhow::anyhow!(error.message))?;
     let threads: Vec<_> = page
@@ -581,6 +588,7 @@ async fn read(
             }
             let mut value = summarize_turn(
                 &turn,
+                ReadOutput::Desktop,
                 args.include_outputs == Some(true),
                 output_chars,
                 item_limit,

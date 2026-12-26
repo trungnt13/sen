@@ -1173,7 +1173,8 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_list_response_inner(params)
+        let account = self.local_history_account(params.current_account_only);
+        self.thread_list_response_inner(params, account)
             .await
             .map(|response| Some(response.into()))
     }
@@ -3196,10 +3197,11 @@ impl ThreadRequestProcessor {
     pub(super) async fn thread_list_response_inner(
         &self,
         params: ThreadListParams,
+        account: Option<LocalHistoryAccount>,
     ) -> Result<ThreadListResponse, JSONRPCErrorError> {
         let ThreadListParams {
             include_attached_threads,
-            current_account_only,
+            current_account_only: _,
             cursor,
             limit,
             included_thread_ids,
@@ -3326,7 +3328,7 @@ impl ThreadRequestProcessor {
                 store_sort_key,
                 sort_direction,
                 ThreadListFilters {
-                    account: self.local_history_account(current_account_only),
+                    account,
                     model_providers,
                     source_kinds,
                     archived: archived.unwrap_or(false),

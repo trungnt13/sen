@@ -3,7 +3,7 @@ use super::desktop_thread_message::DelegationSource;
 use super::desktop_thread_message::ThreadToolIntent;
 use super::desktop_thread_message::ThreadToolTarget;
 use super::desktop_thread_message::ToolHistory;
-use super::desktop_thread_message::read_local_thread;
+use super::desktop_thread_message::read_saved_thread;
 use super::desktop_thread_reads::ForwardError;
 use super::desktop_thread_reads::READ_TIMEOUT;
 use super::desktop_thread_reads::forward;
@@ -61,11 +61,7 @@ async fn snapshot(
         .await
         .map_err(super::thread_processor::thread_read_view_error)
         .map_err(|error| anyhow::anyhow!(error.message))?;
-    if !initially_saved
-        && read_local_thread(owner, id, /*loaded*/ None)
-            .await?
-            .is_none()
-    {
+    if !initially_saved && read_saved_thread(owner, id).await?.is_none() {
         return Ok((thread, None, Vec::new()));
     }
     let turn = turns(
@@ -144,7 +140,7 @@ pub(super) async fn wait(
     let mut remote = Vec::new();
     let mut ids = HashSet::new();
     let mut has_desktop = None;
-    let caller = DelegationSource::new(conversation);
+    let caller = &DelegationSource::new(conversation);
     for target in args.targets {
         let local_target = async {
             let Ok(parsed) = WaitTarget::deserialize(&target) else {
@@ -168,10 +164,10 @@ pub(super) async fn wait(
                 }
             }
             let saved = match candidate
-                .history(owner, &caller, ThreadToolIntent::Observe)
+                .history(owner, caller, ThreadToolIntent::Observe)
                 .await?
             {
-                ToolHistory::Saved => true,
+                ToolHistory::Saved(_) => true,
                 ToolHistory::Untouched => false,
                 ToolHistory::Missing => return Ok(None),
                 ToolHistory::Denied(reason) => bail!(reason),
@@ -208,6 +204,10 @@ pub(super) async fn wait(
             .and_then(remote_snapshot)
     };
     tokio::pin!(remote_wait);
+    let remote_done = |result: &Result<Value, ForwardError>| match result {
+        Ok(value) => !value["wake"].is_null(),
+        Err(error) => matches!(error, ForwardError::NotSent),
+    };
     let mut remote_result = None;
     let mut watchers: Vec<_> = if timeout > 0 {
         futures::future::join_all(
@@ -265,17 +265,15 @@ pub(super) async fn wait(
         if wake.is_some()
             || polls.is_empty()
             || Instant::now() >= deadline
-            || remote_result
-                .as_ref()
-                .is_some_and(|result| result.as_ref().is_ok_and(|value| !value["wake"].is_null()))
+            || remote_result.as_ref().is_some_and(remote_done)
         {
             break (polls, wake, errors);
         }
         tokio::select! {
             result = &mut remote_wait, if !remote.is_empty() && remote_result.is_none() => {
-                let has_wake = result.as_ref().is_ok_and(|value| !value["wake"].is_null());
+                let done = remote_done(&result);
                 remote_result = Some(result);
-                if has_wake { break (polls, wake, errors); }
+                if done { break (polls, wake, errors); }
             }
             _ = async {
                 futures::future::select_all(
@@ -326,7 +324,7 @@ pub(super) async fn wait(
     if !errors.is_empty() {
         result["errors"] = json!(errors);
     }
-    text_result(result)
+    Ok(text_result(&result))
 }
 
 fn remote_snapshot(mut raw: Value) -> Result<Value, ForwardError> {

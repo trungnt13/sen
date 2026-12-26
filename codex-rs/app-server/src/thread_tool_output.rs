@@ -11,6 +11,7 @@ use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::UserInput;
+use codex_protocol::items::INTER_AGENT_COMMUNICATION_ITEM_PREFIX;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -28,6 +29,19 @@ pub use budget::serialize;
 
 const DEFAULT_OUTPUT_CHARS: usize = 2_000;
 pub const READ_ITEMS_PER_TURN: u32 = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReadOutput {
+    Tui,
+    Desktop,
+}
+
+pub fn is_model_visible(item: &ThreadItemPayload) -> bool {
+    item.as_context_activity().is_none()
+        && !matches!(item, ThreadItemPayload::InterAgentMessage { .. })
+        && !matches!(item, ThreadItemPayload::CollabAgentToolCall { id, .. }
+            if id.starts_with(INTER_AGENT_COMMUNICATION_ITEM_PREFIX))
+}
 
 fn parse_delegated_prompt(prompt: &str) -> Option<(String, String)> {
     let delegation = prompt.strip_prefix("<codex_delegation>\n  <source_thread_id>")?;
@@ -105,6 +119,7 @@ pub fn thread_summary(thread: &Thread) -> Value {
 
 pub fn summarize_turn(
     turn: &Turn,
+    format: ReadOutput,
     include_outputs: bool,
     output_chars: usize,
     item_limit: u32,
@@ -121,8 +136,7 @@ pub fn summarize_turn(
     let mut items: Vec<Value> = turn
         .item_payloads()
         .rev()
-        // This output goes to a model. Context activity is for display only.
-        .filter(|item| item.as_context_activity().is_none())
+        .filter(|item| is_model_visible(item))
         .map(|item| match item {
             ThreadItemPayload::UserMessage { id, content, .. } => json!({
                 "type": "userMessage",
@@ -223,12 +237,22 @@ pub fn summarize_turn(
                 let mut item = json!({
                     "type": "commandExecution",
                     "id": id,
-                    "command": truncate(command, DEFAULT_OUTPUT_CHARS),
                     "cwd": cwd,
                     "exitCode": exit_code,
                     "status": status,
                     "durationMs": duration_ms
                 });
+                match format {
+                    ReadOutput::Tui => item["command"] = json!(truncate(command, DEFAULT_OUTPUT_CHARS)),
+                    ReadOutput::Desktop => {
+                        if let Some(prefix) = char_prefix(command, output_chars) {
+                            item["command"] = json!(prefix);
+                            item["commandTruncated"] = Value::Bool(true);
+                        } else {
+                            item["command"] = json!(command);
+                        }
+                    }
+                }
                 if include_outputs && let Some(output) = aggregated_output {
                     item["output"] = output_summary(output, output_chars);
                 }
@@ -265,10 +289,14 @@ pub fn summarize_turn(
                 arguments,
                 duration_ms,
                 ..
-            } => json!({
-                "type": "mcpToolCall", "id": id, "server": server, "tool": tool,
-                "arguments": arguments, "status": status, "durationMs": duration_ms
-            }),
+            } => {
+                let mut item = json!({
+                    "type": "mcpToolCall", "id": id, "server": server, "tool": tool,
+                    "status": status, "durationMs": duration_ms
+                });
+                describe_arguments(&mut item, arguments, format, output_chars);
+                item
+            }
             ThreadItemPayload::DynamicToolCall {
                 id,
                 namespace,
@@ -278,11 +306,17 @@ pub fn summarize_turn(
                 success,
                 duration_ms,
                 ..
-            } => json!({
-                "type": "dynamicToolCall", "id": id, "namespace": namespace,
-                "tool": tool, "arguments": arguments, "status": status,
-                "success": success, "durationMs": duration_ms
-            }),
+            } => {
+                let mut item = json!({
+                    "type": "dynamicToolCall", "id": id, "tool": tool, "status": status,
+                    "success": success, "durationMs": duration_ms
+                });
+                if format == ReadOutput::Tui {
+                    item["namespace"] = json!(namespace);
+                }
+                describe_arguments(&mut item, arguments, format, output_chars);
+                item
+            }
             ThreadItemPayload::CollabAgentToolCall {
                 id,
                 tool,
@@ -293,15 +327,22 @@ pub fn summarize_turn(
                 model,
                 reasoning_effort,
                 ..
-            } => json!({
-                "type": "collabAgentToolCall", "id": id, "tool": tool,
-                "status": status, "senderThreadId": sender_thread_id,
-                "receiverThreadIds": receiver_thread_ids, "prompt": prompt,
-                "model": model, "reasoningEffort": reasoning_effort
-            }),
-            ThreadItemPayload::InterAgentMessage { id, .. } => json!({
-                "type": "interAgentMessage", "id": id
-            }),
+            } => {
+                let mut item = json!({
+                    "type": "collabAgentToolCall", "id": id, "tool": tool,
+                    "status": status, "senderThreadId": sender_thread_id,
+                    "receiverThreadIds": receiver_thread_ids, "prompt": prompt,
+                    "model": model, "reasoningEffort": reasoning_effort
+                });
+                if format == ReadOutput::Desktop
+                    && let Some(prefix) = prompt.as_deref().and_then(|prompt| char_prefix(prompt, output_chars))
+                {
+                    item["prompt"] = json!(prefix);
+                    item["promptTruncated"] = Value::Bool(true);
+                }
+                item
+            }
+            ThreadItemPayload::InterAgentMessage { .. } => unreachable!("display-only item"),
             ThreadItemPayload::SubAgentActivity {
                 id,
                 kind,
@@ -384,6 +425,21 @@ pub fn summarize_turn(
     })
 }
 
+fn describe_arguments(item: &mut Value, arguments: &Value, format: ReadOutput, limit: usize) {
+    if format == ReadOutput::Desktop {
+        let text = arguments.to_string();
+        if char_prefix(&text, limit).is_some() {
+            item["argumentsPreview"] = output_summary(&text, limit);
+            return;
+        }
+    }
+    item["arguments"] = arguments.clone();
+}
+
+fn char_prefix(text: &str, limit: usize) -> Option<&str> {
+    text.char_indices().nth(limit).map(|(end, _)| &text[..end])
+}
+
 fn output_summary(text: &str, limit: usize) -> Value {
     let original_chars = text.chars().count();
     if original_chars <= limit {
@@ -416,7 +472,7 @@ pub fn wait_snapshot(
     let mut latest_items = latest_items
         .into_iter()
         .flatten()
-        .filter(|entry| entry.item.payload.as_context_activity().is_none());
+        .filter(|entry| is_model_visible(&entry.item.payload));
     let cursor = serde_json::to_string(&json!({
         "updatedAt": thread.updated_at,
         "status": thread.status,
