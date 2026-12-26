@@ -14,6 +14,8 @@ pub(crate) mod usage;
 pub use decisions::DECISIONS_URL;
 pub use decisions::DecisionsClient;
 pub use decisions::DecisionsError;
+pub use decisions::DecisionsResponse;
+pub use decisions::DecisionsUsage;
 pub use images::ImageRequestError;
 pub use images::ImagesClient;
 pub use memories::MemoriesClient;

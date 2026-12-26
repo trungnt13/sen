@@ -46,8 +46,33 @@ evals/harness/run --tasks golden --configs fixed-medium.toml \
   --models gpt-6.1-terra gpt-6.2-sol --repeats 3 --timeout 2700
 ```
 
+To isolate reasoning effort on the golden tasks, keep delegation off and compare
+Fixed Medium, [Fixed Low](fixed-low.toml) and [System1 Low–Medium](system1-low-medium.toml).
+The adaptive profile uses JEV 1.14.0 with `JEV_API_KEY`. Only this profile
+enables diagnostic capture. Its time includes capture, selection and inference.
+It falls back to Medium. Check selector acceptance before interpreting results.
+
+```sh
+evals/harness/run --oauth --tasks golden --models gpt-6.2-sol \
+  --configs fixed-medium.toml fixed-low.toml system1-low-medium.toml \
+  --repeats 6 --timeout 2700 --jobs 4
+```
+
 Tasks target a 40–50% pass rate with upstream Codex. The screens so far have two
 or three graded attempts per model, too few to establish that rate.
+
+[Compact Tools](compact-tools.toml) adds only inline `developer_instructions`
+to Fixed Medium. It asks for shorter calls, independent reads in batches,
+mechanical steps in one call, reuse of findings and fewer polls. Compare the
+combined strategy, not individual effects, with three trials per task and profile:
+
+```sh
+evals/harness/run --oauth --tasks golden deepswe --models gpt-6.2-sol \
+  --configs fixed-medium.toml compact-tools.toml --repeats 3 --timeout 2700 --jobs 4
+```
+
+Check passes per task before comparing elapsed time and token usage. A shorter
+failed attempt is not a speedup. OAuth reports usage, not billed cost.
 
 The default 900-second agent deadline excludes provisioning and grading.
 `--timeout 2700` raises it for every selected task in that invocation. To select a
@@ -150,7 +175,9 @@ loss can interrupt collection. Review the submitted changes against the
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). The report shows root usage and System1 decisions;
-cost estimates omit child agents and Decisions. OAuth runs do not report
+cost estimates omit child agents and selectors. For JEV, check coverage and
+multiply reported selector input tokens (including warmups) by the
+[model rate](https://docs.typesafe.ai/models). Do not add selector time to agent time. OAuth runs do not report
 estimated USD and do not accept `--rates`. Missing usage is not zero cost.
 To resume a stopped run, repeat its options with `--resume RUN_ID`. Missing
 and error slots can incur charges. Never resume a running job.

@@ -4,6 +4,7 @@ use codex_http_client::HttpClient;
 use codex_http_client::RouteAwareRequestError;
 use codex_http_client::RouteFailureClass;
 use codex_protocol::protocol::System1TransportCode;
+use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use thiserror::Error;
@@ -31,6 +32,20 @@ pub enum DecisionsError {
     ResponseTooLarge,
     #[error("Decision backend returned an invalid answer")]
     InvalidResponse,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecisionsResponse {
+    pub choice: String,
+    pub usage: Option<DecisionsUsage>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct DecisionsUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_input_tokens: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -102,7 +117,7 @@ impl DecisionsClient {
         instructions: &str,
         choices: &[(String, String)],
         images: &[String],
-    ) -> Result<String, DecisionsError> {
+    ) -> Result<DecisionsResponse, DecisionsError> {
         let url = match self.backend {
             DecisionBackend::OpenAi => DECISIONS_URL,
             DecisionBackend::TypeSafe => TYPESAFE_URL,
@@ -127,7 +142,7 @@ impl DecisionsClient {
         instructions: &str,
         choices: &[(String, String)],
         images: &[String],
-    ) -> Result<String, DecisionsError> {
+    ) -> Result<DecisionsResponse, DecisionsError> {
         if model.trim().is_empty()
             || (input.trim().is_empty() && images.is_empty())
             || instructions.trim().is_empty()
@@ -314,11 +329,24 @@ impl DecisionsClient {
         let choice = answer["choice"]
             .as_str()
             .ok_or(DecisionsError::InvalidResponse)?;
-        choices
+        let choice = choices
             .iter()
             .find(|(allowed, _)| allowed.as_str() == choice)
             .map(|(allowed, _)| allowed.clone())
-            .ok_or(DecisionsError::InvalidResponse)
+            .ok_or(DecisionsError::InvalidResponse)?;
+        // Usage is diagnostic only: a missing or invalid count cannot reject a valid choice.
+        let usage = &body["usage"];
+        let usage = usage["input_tokens"]
+            .as_u64()
+            .zip(usage["output_tokens"].as_u64())
+            .map(|(input_tokens, output_tokens)| DecisionsUsage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .filter(|&cached| cached <= input_tokens),
+            });
+        Ok(DecisionsResponse { choice, usage })
     }
 }
 

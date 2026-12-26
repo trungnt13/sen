@@ -18,7 +18,7 @@ import certifi
 import lizard
 from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
-from steps import EFFORTS, events, records
+from steps import EFFORTS, events, records, token_usage
 
 SNAPSHOT = """import json, pathlib
 print(json.dumps({str(p): p.read_text(errors='replace')
@@ -361,15 +361,15 @@ def decision_summary(log, thread):
     applied = []
     failures = Counter()
     selected = []
+    usage = Counter()
+    metered = warmup_ms = 0
+    cache_complete = True
     missing = elapsed = escalations = reversals = requests = warmups = 0
     last_raise = None
     for row in map(json.loads, log.splitlines()):
         if row["thread_id"] != thread:
             continue
-        if row["purpose"] == "warmup":
-            warmups += row["phase"] == "end" and row["http_attempted"]
-            continue
-        if row["purpose"] != "step":
+        if row["purpose"] not in ("step", "warmup"):
             continue
         attempt = row["attempt_id"]
         if row["phase"] == "start" and attempt not in seen:
@@ -381,6 +381,16 @@ def decision_summary(log, thread):
             last_raise = None
             continue
         previous = pending.pop(attempt)
+        if row["http_attempted"]:
+            counts = token_usage(row.get("usage"))
+            if "input_tokens" in counts and "output_tokens" in counts:
+                cache_complete &= "cached_input_tokens" in counts
+                usage.update(counts)
+                metered += 1
+        if row["purpose"] == "warmup":
+            warmups += row["http_attempted"]
+            warmup_ms += row["elapsed_ms"]
+            continue
         elapsed += row["elapsed_ms"]
         requests += row["http_attempted"]
         effort = row["selected_effort"]
@@ -415,6 +425,8 @@ def decision_summary(log, thread):
                 last_raise = (previous, effort)
                 continue
         last_raise = None
+    if not cache_complete:
+        usage.pop("cached_input_tokens", None)
     return {
         "efforts": efforts,
         "applied": applied,
@@ -427,4 +439,7 @@ def decision_summary(log, thread):
         "reversals": reversals,
         "requests": requests,
         "warmups": warmups,
+        "warmup_ms": warmup_ms,
+        "metered": metered,
+        "usage": usage or None,
     }

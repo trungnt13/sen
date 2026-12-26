@@ -170,7 +170,13 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   Agent timeouts stay in pass rates even if no selector log was collected.
   An immediate return undoes a raise on the next logged decision; cadence
   skips are invisible. Step latency includes unsuccessful decisions, excludes
-  warmups and is already part of agent time. HTTP attempts are not invoices.
+  warmups and is already part of agent time. Warmup can overlap step execution.
+  Do not add either duration to agent time. With a binary that records Decisions
+  usage, `metered` counts HTTP attempts with reported input and output totals.
+  Selector `usage` sums those totals across steps and warmups. Check coverage
+  against `requests + warmups` and missing records before pricing the selector
+  separately. Unknown cache detail is not evidence of zero cache hits. HTTP
+  attempts are not invoices.
 - The CLI can emit zero reasoning tokens for missing usage details. Retain the
   raw count, but show ambiguous zeros as unknown and suppress affected medians
   and paired token differences.

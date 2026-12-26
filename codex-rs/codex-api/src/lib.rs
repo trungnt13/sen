@@ -74,6 +74,8 @@ pub use crate::endpoint::CurrentUserSpend;
 pub use crate::endpoint::DECISIONS_URL;
 pub use crate::endpoint::DecisionsClient;
 pub use crate::endpoint::DecisionsError;
+pub use crate::endpoint::DecisionsResponse;
+pub use crate::endpoint::DecisionsUsage;
 pub use crate::endpoint::ImageRequestError;
 pub use crate::endpoint::ImagesClient;
 pub use crate::endpoint::MemoriesClient;

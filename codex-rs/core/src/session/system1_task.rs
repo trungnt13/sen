@@ -6,6 +6,7 @@ use super::step_settings::ResolvedStepSettings;
 use super::turn_context::TurnContext;
 use crate::state::TurnState;
 use codex_api::DecisionsClient;
+use codex_api::DecisionsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::System1Error;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -132,18 +133,19 @@ pub(super) async fn run_decision(
                 let error = match &api {
                     DecisionApiOutcome::Error(error) => Some(super::system1::health::classify_error(*error)),
                     DecisionApiOutcome::InvalidImage | DecisionApiOutcome::ImagePreparationFailed => None,
-                    DecisionApiOutcome::Success | DecisionApiOutcome::Timeout | DecisionApiOutcome::Cancelled => unreachable!(),
+                    DecisionApiOutcome::Success(_) | DecisionApiOutcome::Timeout | DecisionApiOutcome::Cancelled => unreachable!(),
                 };
                 (api, DecisionDisposition::TargetUnavailable, None, error)
             },
-            Ok(Ok(selected)) => {
+            Ok(Ok(DecisionsResponse { choice: selected, usage })) => {
                 tracing::debug!(selected_effort = %selected, latency_ms = started.elapsed().as_millis(),
                     "System1 request completed");
                 let effort = selected.parse::<ReasoningEffort>().ok().filter(|effort|
                     !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent)
                 );
+                let api = DecisionApiOutcome::Success(usage);
                 match &target {
-                    DecisionTarget::Warmup { .. } => (DecisionApiOutcome::Success, DecisionDisposition::Warmup, effort, None),
+                    DecisionTarget::Warmup { .. } => (api, DecisionDisposition::Warmup, effort, None),
                     DecisionTarget::System1 { turn, expected, turn_state, native, .. } => {
                         if let (Some(session), Some(turn), Some(effort)) = (session.upgrade(), turn.upgrade(), effort) {
                             let unchanged = expected.effective_reasoning_effort().as_ref() == Some(&effort);
@@ -157,9 +159,9 @@ pub(super) async fn run_decision(
                                 TurnSettingsUpdateOutcome::TargetUnavailable => (DecisionDisposition::TargetUnavailable,
                                     (Instant::now() >= guard.deadline).then_some(System1Error::Timeout)),
                             };
-                            (DecisionApiOutcome::Success, disposition, Some(effort), error)
+                            (api, disposition, Some(effort), error)
                         } else {
-                            (DecisionApiOutcome::Success, DecisionDisposition::TargetUnavailable, None, None)
+                            (api, DecisionDisposition::TargetUnavailable, None, None)
                         }
                     }
                 }
