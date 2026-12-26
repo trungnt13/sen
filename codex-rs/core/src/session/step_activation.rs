@@ -447,6 +447,28 @@ impl Session {
         }) {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         }
+        // A later retained step can reuse the same settings. Keep its identity
+        // stable through publication so a cell from an earlier step cannot adjust it.
+        let _retained_step =
+            if let Some(AutomaticEffort::SelfDirected(captured, _)) = &automatic_effort {
+                let Some(turn_state) = active
+                    .as_ref()
+                    .and_then(|active| active.turn_state.try_lock().ok())
+                else {
+                    return TurnSettingsUpdateOutcome::TargetUnavailable;
+                };
+                if !turn_state
+                    .last_known_step_context
+                    .as_ref()
+                    .and_then(|step| step.extension_data.get::<SelfReasoningStep>())
+                    .is_some_and(|latest| Arc::ptr_eq(captured, &latest))
+                {
+                    return TurnSettingsUpdateOutcome::TargetUnavailable;
+                }
+                Some(turn_state)
+            } else {
+                None
+            };
         // Environment configuration can arrive before its executor connects. If this update
         // omits environments, use what the running turn's manager knows now.
         let current_environments = self.services.turn_environments.selections();

@@ -229,6 +229,14 @@ impl ToolRouter {
             || (trusted(&searched) && self.exposes_tool(&searched))
     }
 
+    pub(crate) fn exposes_self_reasoning(&self) -> bool {
+        let name = ToolName::plain(crate::tools::handlers::UpdateReasoningEffort::NAME);
+        self.code_mode_tool_names.get(&name.name) == Some(&name)
+            && self
+                .registered_tool(&name)
+                .is_some_and(|tool| tool.is_trusted)
+    }
+
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {
         let name = ToolName::plain(LIST_AGENT_MODELS_TOOL_NAME);
         self.registered_tool(&name)

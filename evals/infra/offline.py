@@ -14,6 +14,7 @@ from pathlib import Path
 
 from harbor.environments.docker.docker import DockerEnvironment
 from harbor.models.task.config import NetworkMode
+from sen import uses_external_selector
 from sources import prepare_sources
 
 INFRA = Path(__file__).parent
@@ -28,7 +29,7 @@ def validate_profile(cfg, parser):
     features = cfg.get("features", {})
     policy = cfg.get("system1", {})
     keys = {"CODEX_API_KEY", "OPENAI_API_KEY"}
-    if policy.get("enabled"):
+    if uses_external_selector(cfg):
         profile = policy.get("profiles", {}).get(policy.get("profile"), {})
         key = {"typesafe": "JEV_API_KEY", "openai": "SEN_EVAL_DECISIONS_KEY"}.get(
             profile.get("protocol")

@@ -297,7 +297,7 @@ impl Session {
         let reasoning_effort = step.settings.effective_reasoning_effort();
         let config = &step.turn.config.system1;
         let eligible = if config.is_self_directed() {
-            step.extension_data.get::<SelfReasoningStep>().is_some()
+            step.tool_router.exposes_self_reasoning()
         } else {
             self.system1_model_eligible(
                 config,

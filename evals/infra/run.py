@@ -20,7 +20,7 @@ from harbor.tasks.client import TaskClient
 from harbor.trial.hooks import TrialEvent
 from harbor.trial.trial import Trial
 from report import report
-from sen import codex_login, uses_external_selector
+from sen import codex_login, system1_enabled, uses_external_selector
 
 ROOT = Path.cwd()
 RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
@@ -66,7 +66,7 @@ def agents(args, parser):
     for config in configs:
         raw = config.read_bytes()
         cfg = tomllib.loads(raw.decode())
-        if uses_external_selector(cfg) and not cfg.get("diagnostic_log_capture"):
+        if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
             parser.error(
                 "System1 requires diagnostic_log_capture = true for evaluation"
             )

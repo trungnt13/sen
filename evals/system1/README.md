@@ -167,7 +167,9 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   harness-authored configuration update. Neither proves how the provider
   executed the request.
   Native selection alone does not confirm application. Completed native turns count for outcomes.
-  Unpaired records or a lack of accepted or native decisions flag a completed trial.
+  Self reports parsed model decisions without HTTP. Its log starts on demand:
+  “No log” is not a measured zero or a trial failure. Unpaired records flag
+  completed trials, as do missing decisions from an external selector.
   Agent timeouts stay in pass rates even if no selector log was collected.
   An immediate return undoes a raise on the next logged decision; cadence
   skips are invisible. Step latency includes unsuccessful decisions, excludes
