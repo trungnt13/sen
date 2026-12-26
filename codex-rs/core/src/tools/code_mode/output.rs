@@ -13,8 +13,10 @@ use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::WaitReason;
 use serde_json::json;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::session::InputQueueActivity;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
@@ -27,6 +29,8 @@ pub(crate) struct CellWaits {
     reasons: Vec<Arc<Option<WaitReason>>>,
     interrupt: Option<CancellationToken>,
     pub(crate) pending: Vec<ThreadId>,
+    /// The input already reported by an agent wait, and how long to hold a repeated report.
+    pub(crate) reported_input: Option<(watch::Receiver<InputQueueActivity>, Duration)>,
 }
 
 impl CellWaits {
