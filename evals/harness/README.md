@@ -50,7 +50,10 @@ Tasks target a 40–50% pass rate with upstream Codex. The screens so far have t
 or three graded attempts per model, too few to establish that rate.
 
 The default 900-second agent deadline excludes provisioning and grading.
-`--timeout 2700` raises it for every selected task in that invocation. To select a
+`--timeout 2700` raises it for every selected task in that invocation.
+The runner gives the agent this deadline instead of the original task allowance.
+It does not change the pinned task or the verifier budget. Start a new run
+rather than mixing older prompts with deadline-aware attempts. To select a
 subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
 Pin a release with `--candidate /path/to/codex`. For upstream Codex, use Fixed
 Medium and stage the release's `codex-code-mode-host` next to `codex`. For a paired
@@ -125,9 +128,17 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 Keep `results/` private. Each run has a plan (settings, binary/helper and
 config hashes, prepared inputs and image IDs), HTML report and one directory
-per attempt. SQLite stores summaries in `results/evals.db`. Review:
+per attempt. The runner records each slot under `attempts/` before launch and
+saves its outcome before indexing it in `results/evals.db`. The receipts, not
+SQLite, determine which slots to resume. A locked index gets a bounded retry
+after all workers stop. If it stays locked, resume with the same options to
+rebuild the index without repeating completed trials. Keep the entire run
+directory, including earlier receipts and any partial costs. Review:
 
-- `agent/sen-events.jsonl`: sanitized CLI events streamed to the host.
+- `agent/sen-events.jsonl`: sanitized CLI events with host receipt times.
+  Diagnostics retain recognized categories, retry counts and HTTP status when
+  available, not arbitrary provider text. Check `result.json` for the effective
+  instruction hash, deadline, and observed file, shell or guardrail denials.
   `agent/sen-tools.jsonl`: supplemental root rollout calls captured at agent
   end, including normal deadline expiry. No raw command outputs. Text fields
   are limited to 8 KiB and rollout capture to 16 MiB. Check capture status in
@@ -153,7 +164,7 @@ See [shared metrics](../system1/README.md#shared-behavior-metrics) and
 cost estimates omit child agents and Decisions. OAuth runs do not report
 estimated USD and do not accept `--rates`. Missing usage is not zero cost.
 To resume a stopped run, repeat its options with `--resume RUN_ID`. Missing
-and error slots can incur charges. Never resume a running job.
+and error slots can incur charges. The runner rejects a concurrent resume of the same run.
 
 The earlier public-network calibration is **not an offline baseline**. Two
 rounds screen for difficulty, not the underlying pass probability.
