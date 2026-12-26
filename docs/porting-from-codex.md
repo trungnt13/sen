@@ -99,7 +99,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `f8cc658d4616a071489aa0d2d67a04b57cb20412`, 2026-12-25. Subject: Restrict new rollout logs and the session index to their owner on Unix (#70646).
+Last incorporated commit: `2c3aa99b28a441c46d5ccff3deb0e794d7cef93b`, 2026-12-26. Subject: Use `ExtensionMetrics` for the web search payload size histogram (#70850).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 
