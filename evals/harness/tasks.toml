@@ -8,3 +8,10 @@ terminal = ["sglang-qwen-burst", "vpp-loss-divergence"]
 science = ["microarch-modeling", "amr-poisson-optimize"]
 deepswe = ["csstree-shorthand-expansion-compression"]
 golden = ["csstree-shorthand-expansion-compression", "biped-contact-dynamics"]
+
+# Agent deadlines in seconds for tasks that need more than the default.
+# --timeout replaces them. The AMR and microarch values are not calibrated.
+[timeouts]
+biped-contact-dynamics = 2700
+microarch-modeling = 2700
+amr-poisson-optimize = 7200

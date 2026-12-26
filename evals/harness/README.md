@@ -50,7 +50,10 @@ Tasks target a 40–50% pass rate with upstream Codex. The screens so far have t
 or three graded attempts per model, too few to establish that rate.
 
 The default 900-second agent deadline excludes provisioning and grading.
-`--timeout 2700` raises it for every selected task in that invocation.
+`[timeouts]` in `tasks.toml` gives a longer deadline to biped (2700), microarch
+(2700) and AMR (7200). The microarch and AMR values are not calibrated.
+`--timeout 2700` replaces all of them for every selected task in that invocation.
+Run AMR with `--jobs 1`: its verifier compares wall time, and co-load changes the result.
 The runner gives the agent this deadline instead of the original task allowance.
 It does not change the pinned task or the verifier budget. Start a new run
 rather than mixing older prompts with deadline-aware attempts. To select a

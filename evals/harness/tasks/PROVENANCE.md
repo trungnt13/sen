@@ -5,12 +5,12 @@ task. Use them to compare our copy with the original.
 
 | Task | Original | License and authors | SEN changes |
 | --- | --- | --- | --- |
-| [sglang-qwen-burst](sglang-qwen-burst/) | [Terminal-Bench `6dac399`][tb-sglang] | [Apache-2.0][tb-license], Arpandeep Khatua. Starter: [SGLang][sglang], [Apache-2.0][sglang-license] | Starter fetched at preparation. Verifier dependencies preinstalled |
+| [sglang-qwen-burst](sglang-qwen-burst/) | [Terminal-Bench `6dac399`][tb-sglang] | [Apache-2.0][tb-license], Arpandeep Khatua. Starter: [SGLang][sglang], [Apache-2.0][sglang-license] | Starter fetched at preparation. Verifier dependencies preinstalled. Prompt names the graded paths |
 | [vpp-loss-divergence](vpp-loss-divergence/) | [Terminal-Bench `6dac399`][tb-vpp] | [Apache-2.0][tb-license], Chaitanya Dwivedi | See below |
 | [microarch-modeling](microarch-modeling/) | [Terminal-Bench Science v0.1.0][tbs-microarch] | [Apache-2.0][tbs-license], Chenyu Wang. [ChampSim policies](microarch-modeling/environment/data/policies/STOCK_CHAMPSIM_LICENSE) and [traces](microarch-modeling/NOTICE) have their own terms | Traces fetched at preparation. Verifier dependencies preinstalled |
 | [amr-poisson-optimize](amr-poisson-optimize/) | [Terminal-Bench Science v0.1.0][tbs-amr] | [Apache-2.0][tbs-license], Bo Chen | Common changes only |
-| [csstree-shorthand-expansion-compression](csstree-shorthand-expansion-compression/) | [DeepSWE `0b9fabb`][ds-csstree] | [Apache-2.0][ds-license], Datacurve. Starter: [CSSTree][csstree], [MIT][csstree-license] | Most files fetched at preparation. Starter from the upstream image, pinned by digest |
-| [biped-contact-dynamics](biped-contact-dynamics/) | [Terminal-Bench 4.0 `452bf30`][tb4-biped] | [Apache-2.0][tb4-license], Qingquan Bao. [2DBiped model notice][biped-notice] | Most files fetched at preparation. Python and apt packages locked |
+| [csstree-shorthand-expansion-compression](csstree-shorthand-expansion-compression/) | [DeepSWE `0b9fabb`][ds-csstree] | [Apache-2.0][ds-license], Datacurve. Starter: [CSSTree][csstree], [MIT][csstree-license] | Most files fetched at preparation. Starter from the upstream image, pinned by digest. Git identity set. Prompt names the actual branch, `master` |
+| [biped-contact-dynamics](biped-contact-dynamics/) | [Terminal-Bench 4.0 `452bf30`][tb4-biped] | [Apache-2.0][tb4-license], Qingquan Bao. [2DBiped model notice][biped-notice] | Most files fetched at preparation. Python and apt packages locked. Verifier helper readable by the unprivileged solver |
 
 ## Changes
 
@@ -20,7 +20,7 @@ task. Use them to compare our copy with the original.
 - **Starter pack:** SGLang contains only the base commit, with no
   history. `task.toml` pins a SHA-256 over the Git objects, because pack
   compression can differ between Git versions.
-- **VPP:** submitted modules run as an unprivileged user with a private output
+- **VPP:** the prompt names the graded packages. Submitted modules run as an unprivileged user with a private output
   directory. The verifier exchanges only a bounded JSON loss trace, restores
   clean packages before reference generation and keeps them for grading. The
   PyTorch CPU pin is repeated during NeMo dependency resolution. Both images use
