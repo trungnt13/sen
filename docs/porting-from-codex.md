@@ -510,6 +510,8 @@ Explain early return on exit in terminal tool descriptions. Encourage independen
 
 When an implicit Code Mode `exec` or `wait` timer yields without output during an explicit non-TTY resumable `exec_command` wait, an empty `write_stdin` poll or a V2 `agents.wait_agent` call, keep the same tool call pending. Reuse ordinary `wait` on the same cell while those collectors run. Only the terminal or agent wait enforces its deadline. Preserve partial output, explicit yields (including those between observations), interruption, cancellation and native bridge limits. Do not restart work or wait on unrelated later calls. Check both productive overlap and final result delivery, not only model request counts.
 
+Only the next model response takes pending agent messages and steering. When one cell calls V2 `wait_agent` again before then, hold the repeated report until new input arrives, for 1 second at first and then twice as long each time, up to 30 seconds. Do not block for the whole timeout: an agent's status can change after its last message.
+
 Benchmark round trips offline from existing session rollouts. Count `token_usage_record` entries per turn as responses with reported usage, not transport attempts. Use tool calls, results and timestamps to distinguish model-driven polling from waits inside a Code Mode cell.
 
 ### Wait and sleep intent reminders

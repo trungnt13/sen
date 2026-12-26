@@ -7,8 +7,13 @@ use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_spec::create_wait_agent_tool_v2;
 use codex_tools::ToolSpec;
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use std::time::Duration;
 use tokio::time::Instant;
+
+/// Bounds for holding a wait that would report the same unread input again.
+const MIN_REPEAT_DELAY: Duration = Duration::from_secs(1);
+const MAX_REPEAT_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Handler {
@@ -89,20 +94,39 @@ impl Handler {
             .await;
 
         // Keep the Code Mode call open on implicit yields, as terminal waits do.
-        let collector = match &invocation.source {
+        let cell = match &invocation.source {
             ToolCallSource::CodeMode { cell_id, .. } => session
                 .services
                 .code_mode_service
-                .cell_waits(cell_id.clone())
-                .map(|waits| {
-                    waits
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .track_collector(/*process_id*/ None)
-                }),
+                .cell_waits(cell_id.clone()),
             _ => None,
         };
+        let (collector, reported) = cell
+            .as_ref()
+            .map(|waits| {
+                let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+                (
+                    waits.track_collector(/*process_id*/ None),
+                    waits.reported_input.take(),
+                )
+            })
+            .unzip();
+        let mut repeat_delay = MIN_REPEAT_DELAY;
+        let mut latest = activity_rx.clone();
         let wait_started = Instant::now();
+        // Only the next model response takes pending input. Without this delay, a loop in
+        // one cell would report the same input as fast as it can run.
+        if pending_activity.is_some()
+            && let Some((mut reported, delay)) = reported.flatten()
+        {
+            let delay = delay.min(Duration::from_millis(timeout_ms as u64));
+            if tokio::time::timeout(delay, reported.changed())
+                .await
+                .is_err()
+            {
+                repeat_delay = (delay * 2).min(MAX_REPEAT_DELAY);
+            }
+        }
         let outcome = tokio::time::timeout(
             Duration::from_millis(timeout_ms as u64),
             wait_for_activity(activity_rx, pending_activity),
@@ -110,6 +134,13 @@ impl Handler {
         .await
         .unwrap_or(WaitOutcome::TimedOut);
         drop(collector);
+        if let Some(waits) = cell {
+            latest.mark_unchanged();
+            waits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reported_input = Some((latest, repeat_delay));
+        }
         // A completed wait may wake for a message, user input, or its timeout.
         // Dropped waits do not have an observed outcome and are not included.
         turn.session_telemetry.record_duration(
