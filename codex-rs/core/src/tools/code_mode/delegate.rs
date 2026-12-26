@@ -57,6 +57,7 @@ pub(super) struct YieldedCell {
     session: Weak<Session>,
     call_id: String,
     cell_id: CellId,
+    pub(super) step: Arc<StepContext>,
     pub(super) collected: AtomicBool,
     pub(super) waits: Arc<Mutex<CellWaits>>,
 }
@@ -94,11 +95,17 @@ pub(super) struct StartingCell<'a> {
 }
 
 impl StartingCell<'_> {
-    pub(super) fn record_yield(mut self, session: &Arc<Session>, call_id: &str) {
+    pub(super) fn record_yield(
+        mut self,
+        session: &Arc<Session>,
+        call_id: &str,
+        step: Arc<StepContext>,
+    ) {
         let cell = Arc::new(YieldedCell {
             session: Arc::downgrade(session),
             call_id: call_id.into(),
             cell_id: self.cell_id.clone(),
+            step,
             collected: AtomicBool::new(false),
             waits: Arc::clone(&self.waits),
         });

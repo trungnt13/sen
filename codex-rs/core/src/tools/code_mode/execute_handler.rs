@@ -176,7 +176,7 @@ impl CodeModeExecuteHandler {
             /*reason*/ None,
         );
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
-            starting.record_yield(&exec.session, &call_id);
+            starting.record_yield(&exec.session, &call_id, step_context.clone());
         } else {
             code_cell_trace.record_ended(&response);
             drop(starting);

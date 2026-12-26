@@ -85,12 +85,18 @@ pub(crate) struct ExecContext {
 }
 
 /// Recovery must not carry output across changes to additional tool grants.
-pub(crate) fn has_additional_environment_grants(step: &StepContext) -> bool {
-    step.environments.turn_environments().any(|environment| {
+fn has_additional_environment_grants(step: &StepContext) -> bool {
+    step.environments.registrations().any(|environment| {
         step.turn
-            .granted_permissions(&environment.selection.environment_id)
+            .granted_permissions(&environment.selection().environment_id)
             .is_some()
     })
+}
+
+pub(crate) enum ParkedCellCleanup {
+    StoppedBridge,
+    AdditionalGrants,
+    Abort,
 }
 
 pub(crate) struct CodeModeService {
@@ -219,43 +225,51 @@ impl CodeModeService {
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
-    pub(crate) async fn discard_stopped_bridge_cells(&self) -> Result<(), String> {
+    pub(crate) async fn discard_parked_cells(
+        &self,
+        reason: ParkedCellCleanup,
+    ) -> Result<bool, String> {
         let Some(session) = self.session.get() else {
-            return Ok(());
+            return Ok(false);
         };
-        let stopped = self
+        let discarded = self
             .dispatch_broker
             .active_cell_ids()
             .into_iter()
             .filter(|cell_id| {
                 self.dispatch_broker
                     .parked_cell_scope(cell_id)
-                    .is_some_and(|scope| scope.bridge_stop.is_cancelled())
+                    .is_some_and(|scope| match reason {
+                        ParkedCellCleanup::StoppedBridge => scope.bridge_stop.is_cancelled(),
+                        ParkedCellCleanup::AdditionalGrants => {
+                            has_additional_environment_grants(&scope.step)
+                        }
+                        ParkedCellCleanup::Abort => true,
+                    })
             });
-        join_all(stopped.map(|cell_id| async move {
+        let closed = join_all(discarded.map(|cell_id| async move {
             session.terminate(cell_id.clone().into()).await?;
             self.finish_cell_dispatch(&cell_id);
             Ok(())
         }))
-        .await
-        .into_iter()
-        .collect()
+        .await;
+        let discarded = !closed.is_empty();
+        closed.into_iter().collect::<Result<(), String>>()?;
+        Ok(discarded)
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn finish_native_cells(
         &self,
-        step: Arc<StepContext>,
         bridge_stop: CancellationToken,
     ) -> Result<Option<String>, String> {
-        self.close_cells(Some(Arc::new(ParkedCellScope { step, bridge_stop })))
-            .await
+        self.close_cells(Some(bridge_stop)).await
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     async fn close_cells(
         &self,
-        retain: Option<Arc<ParkedCellScope>>,
+        retain: Option<CancellationToken>,
     ) -> Result<Option<String>, String> {
         let Some(session) = self.session.get() else {
             return Ok(None);
@@ -263,14 +277,7 @@ impl CodeModeService {
         const MAX_RETAINED_CELLS: usize = 8;
         // Inspect only a bounded candidate batch; stopping a live candidate can
         // use a slot without retaining a result. Stop all cells concurrently.
-        let mut slots = if retain
-            .as_ref()
-            .is_some_and(|scope| !has_additional_environment_grants(&scope.step))
-        {
-            MAX_RETAINED_CELLS
-        } else {
-            0
-        };
+        let mut slots = MAX_RETAINED_CELLS;
         let mut ids = self.dispatch_broker.active_cell_ids();
         ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         let mut pending = 0;
@@ -293,11 +300,16 @@ impl CodeModeService {
                         terminals.extend(waits.collectors.iter().filter_map(|(done, process)| {
                             process.filter(|_| !done.is_cancelled())
                         }));
-                        if slots == 0 {
+                        if slots == 0 || has_additional_environment_grants(&cell.step) {
                             return None;
                         }
                         slots -= 1;
-                        retain.clone()
+                        retain.as_ref().map(|bridge_stop| {
+                            Arc::new(ParkedCellScope {
+                                step: Arc::clone(&cell.step),
+                                bridge_stop: bridge_stop.clone(),
+                            })
+                        })
                     });
                 async move {
                     match scope {

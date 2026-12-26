@@ -42,6 +42,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::tools::code_mode::ParkedCellCleanup;
 use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
@@ -344,15 +345,11 @@ impl ExternalMessageBridge {
                     .upgrade()
                     .context("ASM thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
-                let had_grants =
-                    crate::tools::code_mode::has_additional_environment_grants(&turn.step);
                 let cells = if retain
                     && !turn.parent_cancel.is_cancelled()
                     && !turn.step.turn.reset_pending()
                 {
-                    code_mode
-                        .finish_native_cells(Arc::clone(&turn.step), self.stop.clone())
-                        .await
+                    code_mode.finish_native_cells(self.stop.clone()).await
                 } else {
                     code_mode.drain_active_cells().await.map(|()| None)
                 };
@@ -363,24 +360,20 @@ impl ExternalMessageBridge {
                     .await
                     .map_err(anyhow::Error::msg)?;
                 let warning = cells.map_err(anyhow::Error::msg)?;
-                if retain
-                    && (turn.parent_cancel.is_cancelled()
-                        || turn.step.turn.reset_pending()
-                        || (!had_grants
-                            && crate::tools::code_mode::has_additional_environment_grants(
-                                &turn.step,
-                            )))
-                {
+                if retain && (turn.parent_cancel.is_cancelled() || turn.step.turn.reset_pending()) {
                     code_mode
                         .drain_active_cells()
                         .await
                         .map_err(anyhow::Error::msg)?;
-                    if turn.parent_cancel.is_cancelled() || turn.step.turn.reset_pending() {
-                        return Ok(None);
-                    }
-                    // If permissions changed while callbacks drained, do not
-                    // advertise a result we just discarded.
-                    return Ok(warning.map(|_| "The native response ended with uncollected Code Mode cells. Additional permissions changed during cleanup, so results and unobserved partial output were discarded.".to_string()));
+                    return Ok(None);
+                }
+                if warning.is_some()
+                    && code_mode
+                        .discard_parked_cells(ParkedCellCleanup::AdditionalGrants)
+                        .await
+                        .map_err(anyhow::Error::msg)?
+                {
+                    return Ok(Some("The native response ended with uncollected Code Mode cells. Completions with newly granted permissions and unobserved partial output from stopped scripts were discarded.".to_string()));
                 }
                 Ok(warning)
             };
@@ -422,11 +415,11 @@ impl ExternalMessageBridge {
                 session
                     .services
                     .code_mode_service
-                    .discard_stopped_bridge_cells(),
+                    .discard_parked_cells(ParkedCellCleanup::StoppedBridge),
             )
             .await
             .context("Discarding closed bridge Code Mode cells exceeded 5 seconds")
-            .and_then(|result| result.map_err(anyhow::Error::msg))
+            .and_then(|result| result.map(|_| ()).map_err(anyhow::Error::msg))
         } else {
             Ok(())
         };
