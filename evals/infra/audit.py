@@ -8,11 +8,10 @@ import re
 from datetime import UTC, datetime
 
 from steps import (
-    SHELL_DENIED,
+    accumulate_event,
     collect_trace,
     command_kind,
     error_diagnostic,
-    events,
     record_diagnostic,
     token_usage,
 )
@@ -101,15 +100,10 @@ async def stream_events(environment, agent, command, meta):
                 if not isinstance(row, dict):
                     raise TypeError("Expected an event")
                 evidence = cli_event(row, key, agent.secrets)
-                summary = events([row], timestamp=timestamp)
+                diagnostic = accumulate_event(meta, row, received_at=timestamp)
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
                 return
-            meta["turns"] += summary.pop("turns")
-            if diagnostic := next(iter(summary.pop("diagnostics", ())), None):
-                record_diagnostic(meta, diagnostic)
-            summary.pop("permissions", None)
-            meta.update(summary)
             if evidence:
                 evidence["timestamp"] = timestamp
                 if diagnostic:
@@ -162,22 +156,8 @@ async def collect_stderr(environment, meta):
     timestamp = datetime.now(UTC).isoformat()
     for line in (result.stdout or "").splitlines():
         diagnostic = error_diagnostic(line)
-        if SHELL_DENIED.search(line):
-            diagnostic = {"classification": "permission", "permission": "shell"}
-        elif line.startswith("Codex cannot access session files at ") and (
-            " (permission denied)." in line
-        ):
-            diagnostic = {"classification": "permission", "permission": "file"}
         if diagnostic["classification"] not in ("unknown", "rerouted"):
-            record_diagnostic(
-                meta,
-                {
-                    "event": "stderr",
-                    "timestamp": timestamp,
-                    "timestamp_source": "collection",
-                    **diagnostic,
-                },
-            )
+            record_diagnostic(meta, "stderr", diagnostic, timestamp=timestamp)
 
 
 def tail_records(result):

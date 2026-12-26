@@ -86,6 +86,14 @@ def complexity(name, source):
     return sum(f.cyclomatic_complexity for f in analysis.function_list)
 
 
+def credential_values(values, login):
+    secrets = set(values)
+    if login:
+        tokens = login["tokens"]
+        secrets.update((tokens["access_token"], tokens["account_id"]))
+    return secrets
+
+
 class Sen(BaseAgent):
     @staticmethod
     def name():
@@ -130,11 +138,7 @@ class Sen(BaseAgent):
 
     @property
     def secrets(self):
-        values = set(self.env.values())
-        if self.login:
-            tokens = self.login["tokens"]
-            values.update((tokens["access_token"], tokens["account_id"]))
-        return values
+        return credential_values(self.env.values(), self.login)
 
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.

@@ -142,7 +142,7 @@ cycle. Only a serial run guarantees execution in that order.
 
 ## Reading results
 
-Open the printed `results/<run>/report.html`. SQLite stores each attempt
+Open the printed `results/<run>/report.html`. SQLite indexes the current attempt per slot
 in `results/evals.db` (table `attempts`, keyed by run, task, repeat and
 variant). Position is zero-based. Harbor keeps raw trials in the run directory.
 
@@ -152,8 +152,7 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   separate observations: a denied operation can be followed by a successful
   alternative. Absence of a reported denial does not prove access was available.
   Infrastructure errors, explicit model reroutes, measurement errors and
-  degraded selection
-  flag the comparison and give a nonzero exit. Raw grades remain visible.
+  degraded selection flag the comparison and give a nonzero exit. Raw grades remain visible.
   Do not interpret a clean subset as overall improvement.
 - For each candidate, pair by task and repeat against variant 0. Exclude a
   pair if either attempt is flagged. Compare pass rate in percentage points

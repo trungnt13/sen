@@ -150,7 +150,7 @@ def behavior_stats(records):
     ]
 
 
-def report(directory, rows):
+def report(directory, rows, previous=()):
     groups = defaultdict(dict)
     matched = set()
     invalid = set()
@@ -288,7 +288,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     if models:
         outcomes = defaultdict(Counter)
         for r in rows:
-            result = "invalid" if r["issue"] else r["status"]
+            result = "flagged" if r["issue"] else r["status"]
             outcomes[r["task"], r["variant"]][result] += 1
 
         task_results = []
@@ -296,9 +296,9 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             cells = [task]
             for i in models:
                 counts = outcomes[task, i]
-                valid = counts.total() - counts["invalid"]
+                valid = counts.total() - counts["flagged"]
                 cells.append(
-                    f"{counts['pass']}/{valid} · {counts['timeout']} timeout · {counts['invalid']} invalid"
+                    f"{counts['pass']}/{valid} · {counts['timeout']} timeout · {counts['flagged']} flagged"
                 )
             task_results.append(cells)
         coverage = ["Cost coverage (clean estimates / attempts)"]
@@ -309,7 +309,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             )
             coverage.append(f"{known}/{len(group)}")
         parts.append(
-            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts count only as invalid.</p>"
+            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts are excluded.</p>"
         )
         table(
             ["Task", *(f"{i} · {model}" for i, model in models.items())],
@@ -334,34 +334,27 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         )
         table("Variant|Logs / trials|" + selector_columns, selectors)
 
-    indexed = {r["trial"] for r in rows}
-    previous = []
-    for path in sorted((directory / "attempts").glob("*.json")):
-        if path.stem in indexed:
-            continue
-        receipt = json.loads(path.read_text())
-        task, repeat, _, variant = receipt["slot"]
-        status, elapsed, cost, _, meta = receipt.get(
-            "summary", ("interrupted", None, None, None, {})
-        )
-        previous.append(
-            [
-                task,
-                repeat,
-                variant,
-                path.stem,
-                meta.get("exception", status),
-                fmt(elapsed, 1),
-                fmt(cost, 5),
-            ]
-        )
     if previous:
         parts.append(
             "<h2>Earlier attempts in retried slots</h2>"
             "<p>Not included in the comparison or its cost totals. "
             "Reported costs may be partial; missing costs are not zero.</p>"
         )
-        table("Task|Repeat|Variant|Trial|Status|Seconds|Est. $", previous)
+        table(
+            "Task|Repeat|Variant|Trial|Status|Seconds|Est. $",
+            (
+                [
+                    r["task"],
+                    r["repeat"],
+                    r["variant"],
+                    r["trial"],
+                    r["metadata"].get("exception", r["status"]),
+                    fmt(r["seconds"], 1),
+                    fmt(r["cost"], 5),
+                ]
+                for r in previous
+            ),
+        )
 
     parts.append("<h2>Attempts</h2>")
     table(

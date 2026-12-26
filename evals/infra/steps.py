@@ -414,44 +414,59 @@ def trace(rows, meta):
     }, usage or totals
 
 
-def events(rows, *, timestamp=None):
+def events(rows):
     meta = {"turns": 0}
     for event in rows:
-        kind = event.get("type")
-        if kind == "thread.started" and isinstance(
-            thread := event.get("thread_id"), str
-        ):
-            try:
-                meta["thread"] = str(UUID(thread))
-            except ValueError:
-                continue
-        if kind == "turn.started":
-            meta["turns"] += 1
-        if kind == "turn.completed" and (usage := token_usage(event.get("usage"))):
-            meta["usage"] = usage
-        if diagnostic := cli_diagnostic(event):
-            if diagnostic["classification"] == "rerouted":
-                meta["rerouted"] = True
-            record_diagnostic(
-                meta,
-                {
-                    "event": kind,
-                    "timestamp": timestamp or datetime.now(UTC).isoformat(),
-                    "timestamp_source": "receipt" if timestamp else "collection",
-                    **diagnostic,
-                },
-            )
+        accumulate_event(meta, event)
     return meta
 
 
-def record_diagnostic(meta, diagnostic):
-    if category := diagnostic.get("permission"):
-        meta["permissions"] = sorted(set(meta.get("permissions", ())) | {category})
+def accumulate_event(meta, event, *, received_at=None):
+    kind = event.get("type")
+    if kind == "thread.started" and isinstance(thread := event.get("thread_id"), str):
+        try:
+            meta["thread"] = str(UUID(thread))
+        except ValueError:
+            pass
+    elif kind == "turn.started":
+        meta["turns"] += 1
+    elif kind == "turn.completed" and (usage := token_usage(event.get("usage"))):
+        meta["usage"] = usage
+    if diagnostic := cli_diagnostic(event):
+        if diagnostic["classification"] == "rerouted":
+            meta["rerouted"] = True
+        return record_diagnostic(
+            meta,
+            kind,
+            diagnostic,
+            timestamp=received_at,
+            timestamp_source="receipt" if received_at else "collection",
+        )
+    return None
+
+
+def record_diagnostic(
+    meta, event, classification, *, timestamp=None, timestamp_source="collection"
+):
+    if timestamp is None and timestamp_source == "collection":
+        timestamp = datetime.now(UTC).isoformat()
+    diagnostic = {
+        "event": event,
+        "timestamp": timestamp,
+        "timestamp_source": timestamp_source,
+        **classification,
+    }
+    if category := classification.get("permission"):
+        permissions = meta.setdefault("permissions", [])
+        if category not in permissions:
+            permissions.append(category)
+            permissions.sort()
     diagnostics = meta.setdefault("diagnostics", [])
     if len(diagnostics) >= 64:
         diagnostics.pop(0)
         meta["diagnostics_dropped"] = meta.get("diagnostics_dropped", 0) + 1
     diagnostics.append(diagnostic)
+    return diagnostic
 
 
 def cli_diagnostic(event):
@@ -499,6 +514,12 @@ def error_diagnostic(message, *, warning=False):
             result.update(retry_attempt=int(match[1]), retry_limit=int(match[2]))
     if GUARDRAIL.search(message):
         result.update(classification="guardrail", permission="guardrail")
+    elif SHELL_DENIED.search(message):
+        result.update(classification="permission", permission="shell")
+    elif message.startswith("Codex cannot access session files at ") and (
+        " (permission denied)." in message
+    ):
+        result.update(classification="permission", permission="file")
     elif lower.startswith("model rerouted:"):
         result["classification"] = "rerouted"
     elif status := PROVIDER_HTTP.search(message):
@@ -521,21 +542,15 @@ def record_patch_denial(meta, row, stderr):
         return
     try:
         timestamp = datetime.fromisoformat(row["timestamp"])
-    except (KeyError, ValueError, TypeError):
+        timestamp = timestamp.astimezone(UTC).isoformat() if timestamp.tzinfo else None
+    except (KeyError, ValueError, TypeError, OverflowError):
         timestamp = None
     record_diagnostic(
         meta,
-        {
-            "event": "patch.failed",
-            "timestamp": (
-                timestamp.astimezone(UTC).isoformat()
-                if timestamp is not None and timestamp.tzinfo is not None
-                else None
-            ),
-            "timestamp_source": "rollout",
-            "classification": "permission",
-            "permission": "file",
-        },
+        "patch.failed",
+        {"classification": "permission", "permission": "file"},
+        timestamp=timestamp,
+        timestamp_source="rollout",
     )
 
 
