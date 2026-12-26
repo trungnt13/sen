@@ -893,7 +893,7 @@ impl AsyncManagedClient {
 pub(crate) enum StartupRetry {
     Http(TokioInstant),
     #[cfg(unix)]
-    DesktopSocket(std::path::PathBuf),
+    DesktopSocket(crate::DesktopMcpLink),
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -943,8 +943,9 @@ impl From<anyhow::Error> for StartupOutcomeError {
         Self::Failed {
             error: format!("{error:#}"),
             http_status: startup_http_status(&error),
-            retryable_since: RmcpClient::is_transient_http_initialize_error(&error)
-                .then(|| StartupRetry::Http(TokioInstant::now())),
+            retryable_since: (RmcpClient::is_transient_http_initialize_error(&error)
+                || codex_rmcp_client::is_initialize_request_not_sent(&error))
+            .then(|| StartupRetry::Http(TokioInstant::now())),
             is_authentication_required,
             is_ema_authentication_required: is_authentication_required
                 && (error.downcast_ref::<EmaTokenSourceError>().is_some()
@@ -1181,7 +1182,7 @@ fn codex_apps_tool_info_from_listed_tool(
 
 /// Converts a regular MCP tool by removing reserved connector metadata, keeping its raw tool name,
 /// and using the MCP server name and instructions for the model-visible namespace.
-fn regular_mcp_tool_info_from_listed_tool(
+pub(crate) fn regular_mcp_tool_info_from_listed_tool(
     server_name: &str,
     server_instructions: Option<&str>,
     mut tool: RmcpTool,
@@ -1759,44 +1760,89 @@ pub(crate) async fn make_rmcp_client(
                 }
                 None => (None, runtime_context),
             };
-            let (url, http_client) = match url.strip_prefix("codex-desktop://") {
-                #[cfg(unix)]
-                Some(id) => {
-                    if server_name != "codex_app"
-                        || !is_local_environment
-                        || !has_explicit_http_authorization(server.config())
+            #[cfg(unix)]
+            if url.starts_with("codex-desktop://") {
+                if server_name != "codex_app"
+                    || !is_local_environment
+                    || resolved_environment
+                        .as_ref()
+                        .is_some_and(|env| env.is_remote())
+                {
+                    return Err(anyhow!(
+                        "Desktop MCP requires a local, authenticated codex_app server"
+                    )
+                    .into());
+                }
+                let link = match &runtime_context.desktop_link {
+                    Some(link)
+                        if url == crate::OFFLINE_DESKTOP_URL
+                            || crate::desktop_link::DesktopEndpoint::from_config(
+                                server.config(),
+                            )
+                            .is_some() =>
                     {
-                        return Err(anyhow!(
-                            "Desktop MCP requires a local, authenticated codex_app server"
-                        )
-                        .into());
+                        Some(link.clone())
                     }
-                    let id = uuid::Uuid::parse_str(id).map_err(anyhow::Error::from)?;
-                    let deadline = started_at.checked_add(
-                        server
-                            .config()
-                            .startup_timeout_sec
-                            .unwrap_or(DEFAULT_STARTUP_TIMEOUT),
-                    );
-                    let client = runtime_context.desktop_http_client(id, deadline).await?;
-                    // Only the HTTP path and Host go on the wire. The socket supplies the peer.
-                    let url = "http://127.0.0.1:0/mcp";
-                    let client = crate::runtime::apply_http_headers_helper_at(
+                    Some(_) => None,
+                    None => crate::DesktopMcpRegistry::default().link(server.config()),
+                }
+                .ok_or_else(|| {
+                    anyhow!("Desktop MCP requires a local, authenticated codex_app server")
+                })?;
+                let deadline = started_at.checked_add(
+                    server
+                        .config()
+                        .startup_timeout_sec
+                        .unwrap_or(DEFAULT_STARTUP_TIMEOUT),
+                );
+                runtime_context
+                    .wait_for_desktop_socket(&link, deadline)
+                    .await?;
+                // This URI only supplies the HTTP path and Host. The socket supplies the peer.
+                const WIRE_URL: &str = "http://127.0.0.1:0/mcp";
+                let make_peer = Arc::new(move || {
+                    let (endpoint, superseded) = link.snapshot();
+                    let endpoint =
+                        endpoint.ok_or_else(|| anyhow!(crate::desktop_link::DESKTOP_LINK_LOST))?;
+                    let path = crate::DesktopMcpLink::socket_path(endpoint.id)?;
+                    let client =
+                        Arc::new(codex_exec_server::RouteAwareHttpClient::for_unix_socket(
+                            runtime_context.http_client_factory(),
+                            path,
+                        ));
+                    let inner = crate::runtime::apply_http_headers_helper_at(
                         client,
                         server.config(),
                         runtime_context.local_process_cwd(),
-                        Some(url),
+                        Some(WIRE_URL),
                     )
                     .map_err(anyhow::Error::msg)?;
-                    (url.to_owned(), client)
-                }
-                _ => {
-                    let client = runtime_context
-                        .http_client_for_server(server.config(), resolved_environment.as_ref())
-                        .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?;
-                    (url, client)
-                }
-            };
+                    let headers = endpoint.headers.clone();
+                    Ok(codex_rmcp_client::HttpPeer {
+                        client: Arc::new(crate::desktop_link::DesktopHttpClient {
+                            inner,
+                            superseded: superseded.clone(),
+                            endpoint,
+                            link: link.clone(),
+                        }),
+                        headers,
+                        superseded,
+                    })
+                });
+                return RmcpClient::new_replaceable_http_client(
+                    server_name,
+                    WIRE_URL,
+                    make_peer,
+                    protocol_mode,
+                    store_mode,
+                    keyring_backend_kind,
+                )
+                .await
+                .map_err(StartupOutcomeError::from);
+            }
+            let http_client = runtime_context
+                .http_client_for_server(server.config(), resolved_environment.as_ref())
+                .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?;
             let http_client = maybe_with_openai_docs_source_attribution(&url, http_client);
             let executor_resolves_bearer_token = if !is_local_environment
                 && bearer_token_env_var.is_some()

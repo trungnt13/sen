@@ -695,9 +695,31 @@ pub(crate) struct ConnectionCapabilities {
     pub(crate) request_attestation: bool,
 }
 
+#[cfg(unix)]
+pub(crate) fn desktop_mcp_override(
+    config: &HashMap<String, serde_json::Value>,
+) -> Option<Result<codex_config::McpServerConfig, toml::de::Error>> {
+    let overrides = config
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                codex_utils_json_to_toml::json_to_toml(value.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let layer = codex_config::build_cli_overrides_layer(&overrides);
+    let desktop = layer.get("mcp_servers")?.get("codex_app")?;
+    Some(desktop.clone().try_into())
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ThreadStateManager {
     state: Arc<Mutex<ThreadStateManagerInner>>,
+    #[cfg(unix)]
+    desktop_mcp_registry: codex_mcp::DesktopMcpRegistry,
+    pub(crate) mcp_tool_dispatch:
+        Arc<std::sync::OnceLock<std::sync::Weak<codex_mcp::McpToolDispatchHook>>>,
     // Extension event sinks are synchronous, so they need an await-free way to
     // enqueue work on the active per-thread listener.
     listener_commands:
@@ -718,6 +740,110 @@ impl ListenerStateCandidate {
     }
 }
 
+#[cfg(unix)]
+static DESKTOP_FALLBACK_CONFIG: std::sync::LazyLock<Option<codex_config::McpServerConfig>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_value(serde_json::json!({"url": codex_mcp::OFFLINE_DESKTOP_URL}))
+            .inspect_err(
+                |error| error!(%error, "invalid built-in Desktop MCP fallback configuration"),
+            )
+            .ok()
+    });
+
+/// Marks a Desktop-origin root when the request names Desktop before its MCP
+/// registration exists. On recovery, the saved originator provides the same scope.
+#[cfg(unix)]
+pub(crate) enum DesktopThreadTools {
+    Enabled,
+    Disabled,
+}
+
+#[cfg(unix)]
+impl DesktopThreadTools {
+    pub(crate) fn record_origin(
+        init: &mut codex_extension_api::ExtensionDataInit,
+        client: Option<&str>,
+    ) {
+        let marker = match client {
+            Some("codex-tui") => Self::Disabled,
+            Some("Codex Desktop") => Self::Enabled,
+            _ => return,
+        };
+        init.insert(marker);
+    }
+
+    fn needs_fallback(
+        config: &Config,
+        store: Option<&codex_extension_api::ExtensionData>,
+        init: Option<&codex_extension_api::ExtensionDataInit>,
+        originator: Option<&str>,
+    ) -> bool {
+        use codex_protocol::dynamic_tools::DynamicToolSpec;
+
+        let servers = config.mcp_servers.get();
+        if servers.contains_key("codex_app") || servers.contains_key("codex_tui") {
+            return false;
+        }
+        let tools =
+            store.and_then(codex_extension_api::ExtensionData::get::<Arc<[DynamicToolSpec]>>);
+        let mut saved_marker = None;
+        for tool in tools.iter().flat_map(|tools| tools.iter()) {
+            if let DynamicToolSpec::Namespace(namespace) = tool {
+                match namespace.name.as_str() {
+                    "codex_tui" => return false,
+                    "codex_app" => saved_marker = Some(Self::Enabled),
+                    _ => {}
+                }
+            }
+        }
+        let client_marker = init
+            .and_then(codex_extension_api::ExtensionDataInit::get::<Self>)
+            .or_else(|| store.and_then(codex_extension_api::ExtensionData::get::<Self>));
+        match saved_marker.as_ref().or(client_marker.as_deref()) {
+            Some(Self::Enabled) => true,
+            Some(Self::Disabled) => false,
+            None => {
+                matches!(
+                    originator,
+                    Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
+                ) || store.is_some_and(|store| store.get::<codex_mcp::DesktopMcpLink>().is_some())
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl codex_extension_api::McpServerContributor<Config> for ThreadStateManager {
+    fn id(&self) -> &'static str {
+        "desktop_thread_tools"
+    }
+
+    fn contribute<'a>(
+        &'a self,
+        context: codex_extension_api::McpServerContributionContext<'a, Config>,
+    ) -> ExtensionFuture<'a, Vec<codex_extension_api::McpServerContribution>> {
+        Box::pin(async move {
+            if !DesktopThreadTools::needs_fallback(
+                context.config(),
+                context.thread_store(),
+                context.thread_init(),
+                context.originator(),
+            ) {
+                return Vec::new();
+            }
+            DESKTOP_FALLBACK_CONFIG
+                .iter()
+                .map(|config| {
+                    codex_extension_api::McpServerContribution::set(
+                        "codex_app".to_owned(),
+                        Box::new(config.clone()),
+                    )
+                })
+                .collect()
+        })
+    }
+}
+
 impl ThreadLifecycleContributor<Config> for ThreadStateManager {
     /// Restore attribution for raw-event subscriptions that outlive a Core runtime.
     fn on_thread_start<'a>(
@@ -725,6 +851,34 @@ impl ThreadLifecycleContributor<Config> for ThreadStateManager {
         input: ThreadStartInput<'a, Config>,
     ) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
+            #[cfg(unix)]
+            if input
+                .thread_store
+                .get::<codex_mcp::DesktopMcpLink>()
+                .is_none()
+            {
+                let config = input.config.mcp_servers.get();
+                let link = config
+                    .get("codex_app")
+                    .and_then(|config| self.desktop_mcp_registry.link(config));
+                if let Some(link) = link.or_else(|| {
+                    let originator = input
+                        .thread_store
+                        .get::<codex_extension_api::ThreadOriginator>();
+                    DesktopThreadTools::needs_fallback(
+                        input.config,
+                        Some(input.thread_store),
+                        /*init*/ None,
+                        originator.as_ref().map(|originator| originator.0.as_str()),
+                    )
+                    .then(|| self.desktop_mcp_registry.unregistered_link())
+                }) {
+                    input.thread_store.insert(link);
+                }
+            }
+            if let Some(hook) = self.mcp_tool_dispatch.get() {
+                input.thread_store.insert(hook.clone());
+            }
             let thread_id = ThreadId::from_string(input.thread_store.level_id()).ok();
             let parent_id = input.session_source.parent_thread_id();
             for id in [thread_id, parent_id].into_iter().flatten() {
@@ -738,6 +892,20 @@ impl ThreadLifecycleContributor<Config> for ThreadStateManager {
 }
 
 impl ThreadStateManager {
+    #[cfg(unix)]
+    pub(crate) fn publish_desktop_registration(
+        &self,
+        requested: Option<&codex_config::McpServerConfig>,
+        config: &Config,
+    ) {
+        if let Some(requested) = requested
+            && let Some(effective) = config.mcp_servers.get().get("codex_app")
+        {
+            self.desktop_mcp_registry
+                .publish_if_effective(requested, effective);
+        }
+    }
+
     /// Coordinates goal edits with cold/path-based resume for just this thread.
     pub(crate) async fn lock_goal_resume(
         &self,

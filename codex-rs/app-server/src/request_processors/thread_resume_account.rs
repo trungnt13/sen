@@ -15,8 +15,18 @@ pub(super) fn check(
     auth_manager: &AuthManager,
     thread: &StoredThread,
 ) -> Result<(), JSONRPCErrorError> {
+    if !matches!(client_name, Some("codex-tui" | "codex_exec")) {
+        return Ok(());
+    }
+    check_owner(features, auth_manager, thread)
+}
+
+pub(in crate::request_processors) fn check_owner(
+    features: &Features,
+    auth_manager: &AuthManager,
+    thread: &StoredThread,
+) -> Result<(), JSONRPCErrorError> {
     if !features.enabled(Feature::CliResumeAccountCheck)
-        || !matches!(client_name, Some("codex-tui" | "codex_exec"))
         || thread.rollout_path.is_none()
         || (thread.creator_user_id.is_none() && thread.creator_account_id.is_none())
     {

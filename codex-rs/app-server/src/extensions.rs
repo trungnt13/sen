@@ -74,7 +74,10 @@ pub(crate) fn thread_extensions(
     } = dependencies;
     let mut builder = ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::clone(&event_sink));
     builder.context_only_input_source("automation_run");
-    builder.thread_lifecycle_contributor(Arc::new(thread_state_manager));
+    let thread_state_manager = Arc::new(thread_state_manager);
+    builder.thread_lifecycle_contributor(thread_state_manager.clone());
+    #[cfg(unix)]
+    builder.mcp_server_contributor(thread_state_manager);
     if config
         .features
         .enabled(codex_features::Feature::MultiEnvCopyFile)

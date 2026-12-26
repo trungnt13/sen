@@ -122,7 +122,6 @@ Use the [Full Access workflow](#full-access-and-restricted-execution) to judge p
 - In each rebase report and sync PR, list changes to text, selection, assembly, and delivery. State if there are none.
 - For each change, link the source. State who receives the text, when it applies, and what SEN kept or changed.
 - Separate built-in text from user overrides and provider additions. Source review does not prove delivery.
-- Flag each new model-visible item that can exceed 1,000 tokens for P0 manual review.
 
 ### Shared compatibility gate
 
@@ -347,7 +346,7 @@ Give the selector the JSON-quoted model ID and description (up to 1,024 UTF-8 by
 - Prioritize this turn’s latest genuine user message and a distinct original task, then recent assistant, tool and user evidence, newest first. Do not duplicate prompts, borrow another turn’s task, treat assignments as corrections or include injected instructions, compaction output, encrypted reasoning or call arguments.
 - Treat model-requested `get_additional_context` results like other tool evidence, including content the model emits through Code Mode. The configured Decisions endpoint may receive excerpts. Do not separately inject the store, its index or eager client context.
 - Preserve both ends of long text and count truncation markers. Share space without shortening a fitting tool result. Use only a supplied name or the immediately preceding matching call. An invocation success flag is not an exit code or proof of completion.
-- **P0 review:** byte caps are not token limits. Rubric and individual descriptions can exceed 1,000 tokens. Bound them separately from the evidence and baseline prefix. Split evidence into ordered chunks of at most 8,192 UTF-8 bytes, preferring line breaks. Use OpenAI messages or TypeSafe state strings; keep a single string for one TypeSafe chunk. Keep individual items below 10K tokens.
+- Byte caps are not token limits. Bound them separately from the evidence and baseline prefix. Split evidence into ordered chunks of at most 8,192 UTF-8 bytes, preferring line breaks. Use OpenAI messages or TypeSafe state strings; keep a single string for one TypeSafe chunk. Keep individual items below 10K tokens.
 - Only a profile’s explicit `include_images` allows current-turn user attachments at that endpoint. Inspect a bounded 128–512 history/input items and 32–128 parts according to budget. Do not fetch remote URLs or send file IDs, prior attachments or tool images. Skip image-only decisions without an eligible image. Preserve main-model input.
 - Send only the first successfully sanitized inline PNG/JPEG, including resolved local images. Limit candidates to 8 MiB aggregate and the encoded URL to 4 MiB outside the text budget. Strip metadata, resize and pad JEV images without stretching (280–1568 px). Use OpenAI low detail or TypeSafe’s experimental multipart format. Keep the deadline; images can increase cost and timeouts.
 
@@ -367,7 +366,7 @@ On CLI updates, check actual request effort and cache reads in both directions. 
 
 #### Space decision calls by turn and step
 
-A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1 and uses interval 2 after three matching accepted choices (steps 1, 2, 3, 5, 7, ... while stable). A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. An unknown failure can delay reassessment by at most one adaptive skip. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
+A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1, uses interval 2 after three matching accepted choices, and uses interval 4 after four matching accepted choices of Medium or higher. At Low or below, the interval stays at 2 once the streak reaches three. With no other skips or resets, decisions occur at steps 1, 2, 3, 5, 9, ... at Medium or higher and 1, 2, 3, 5, 7, ... at Low or below. A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. Unknown results use normal spacing, so adaptive cadence can skip up to three steps before reassessment is due. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
 
 - After an accepted adaptive decision, keep the effort and streak when **all** direct results since that decision are quiet: empty Code Mode yields, silent running commands or empty terminal polls, agent timeouts, unchanged SEN thread timeouts, or uninterrupted sleeps. Count the outer cell, not its nested calls. Mixed or unknown results use normal cadence. Steering, failures, settings changes, and recovery take precedence. The main model still runs and counts as a step.
 - In selected turns, the first eligible step is due. After a current decision is accepted at step S, the next due step is S + N. This includes unchanged effort. With `decision_every_n_steps = 2`, decide before steps 1, 3, 5, ... when eligible and successful.
@@ -400,11 +399,11 @@ Default `features.additional_context_getter` to true in SEN. Keep upstream’s d
 - On SEN-managed threads, a delivered client map replaces the active submission. Omission or null preserves it across turns; `{}` clears it without rewriting recorded history. Keep original values, kinds and names in the thread’s local world-state checkpoint across compaction and resume, independently of eager or deferred delivery. Never promote legacy turn-scoped checkpoints to thread submissions. Extension inputs, including automatic goal continuations, do not replace the client map.
 - State the lifetime rule when client context becomes active. Announce client removals once, before replacement entries, in both eager and hybrid delivery. Compare submissions, not delivery routes. For a clear, changed output name or trust kind, ambiguous names or an oversized removal list, invalidate the previous client view and render any surviving entries and index anew. Keep the index stable across eager-only edits. Invalidate previous reads when a deferred value changes under the same key, even if the list of keys is unchanged. Retire a previously advertised index once when its last key becomes eager or disappears, unless reset already invalidated it. Do not pin the notice as active context or rewrite history.
 - Select against the effective turn route and model, including after switches. An index fallback affects only that submission. Record drained steers without waiting for tool discovery; reconcile the view before sampling. Give context-only openers the same first sample as text. When several maps reach one sample, render superseded maps eagerly beside their requests. Only the last map can be retrieved. When deferred keys differ from their eager output names, associate both in the index while keeping lookup by original key. Full-history agents independently select from the inherited submission; fresh agents start without it. Forks that inherit history without a submission retire the inherited active view and pins.
-- **P0 review:** the index and individual results can exceed 1,000 tokens. The byte allowance is a cost heuristic, not a token guarantee. Compare [aggregate eligible volume](../codex-rs/otel/README.md#additional-context-volume-diagnostics), task success, total tokens including cache and retrieval, latency, RSS and binary size before broadening eligibility.
+- The byte allowance is a cost heuristic, not a token guarantee. Compare [aggregate eligible volume](../codex-rs/otel/README.md#additional-context-volume-diagnostics), task success, total tokens including cache and retrieval, latency, RSS and binary size before broadening eligibility.
 
 ### Opt-in per-environment context
 
-Keep upstream `per_environment_context` disabled by default. When enabled, it groups permissions and workspace details by environment. It appends scoped changes instead of rewriting saved history. Preserve upstream formatting and limits. Review the aggregate item for P0: individual limits do not bound the total.
+Keep upstream `per_environment_context` disabled by default. When enabled, it groups permissions and workspace details by environment. It appends scoped changes instead of rewriting saved history. Preserve upstream formatting and limits.
 
 ### Desktop app-context filtering
 
@@ -592,6 +591,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 - In parent-owned child transcripts, display full plaintext assignments and messages in both directions, live and replayed. Never display ciphertext. Preserve main summaries. Use the known role in the header and dim `key: value` rows for supplied non-message arguments. Persist display metadata locally; do not infer missing values or parse assignment text.
 - After initialization, `asmTranscript/enable` version 1 opts this connection into display. TUI opts in before reading and after reconnect. Otherwise omit `interAgentMessage` from snapshots, pages and notifications. Preserve normal history, summaries and storage cursors. Skip filtered pages until a visible row or EOF. Never render communications as user messages.
+- Show messages delivered from other chats as `functionCallOutput` items on every runtime. Native runtimes convert them to labeled context only for the prompt and model history.
 - Check live and Desktop display separately from interoperability. A stock-reader pass is not rendering evidence.
 
 ### Derived history storage
@@ -694,7 +694,7 @@ Opt in with `[tui] click_to_quote = true` in owned fullscreen only. Preserve nat
 - Show a numbered optional comment per attachment. Submit literal numbered blockquotes and entered comments, not placeholders. Keep ordinary text unnumbered. Do not activate skills or apps from quotes. Resolve comments and explicit structured mentions normally.
 - Track generated prefixes separately from user lists. Escape comment numbers in Markdown. Empty generated rows are not sent. Plain Enter on an empty generated comment clears the number and leaves a blank line instead of sending. Preserve modified submit behavior.
 - Only × removes a reference. Renumber remaining references and comments; retain any removed comment as ordinary text. Preserve associations across switches and detach uncertain ones after external edits. Sending or queueing preserves reading position or live follow.
-- Reject references alone or the complete quoted submission over 10,000 UTF-8 bytes including numbering, quoting and expanded pastes. Preserve the draft. Never truncate or impose a count limit. Unquoted limits are separate. Manually review items that can exceed 1,000 tokens. No hidden instructions, wire extensions or history rewrites.
+- Reject references alone or the complete quoted submission over 10,000 UTF-8 bytes including numbering, quoting and expanded pastes. Preserve the draft. Never truncate or impose a count limit. Unquoted limits are separate. No hidden instructions, wire extensions or history rewrites.
 
 ### Compact Markdown links
 
@@ -741,6 +741,10 @@ Keep Markdown paragraphs, code blocks, and list items adjacent during streaming 
 Show all supported efforts, including Max/Ultra, in one list without “More reasoning…”. Keep persistence, Plan-mode scope, and explicit-picker requirements for shortcuts that raise effort to Ultra.
 
 ### Desktop agent-created worktrees
+
+After approval, app-server delivers `codex_app.send_message_to_thread` itself when the target is loaded on this host, or is saved here and the call omits `hostId`. For an explicit remote `hostId` and an unloaded target, try Desktop first and deliver locally only if the request definitely was not sent. Send `hostId: "local"` and unknown targets only to Desktop. Never deliver twice. Do not cap message length. When Desktop reconnects, update only the `codex_app` endpoint and headers of loaded chats.
+
+Always list `send_message_to_thread`, `create_thread` and `fork_thread` in Desktop chats, with or without a Desktop connection. App-server creates chats in directories and projects it can resolve on this host and forks chats saved here. Desktop keeps worktrees, other hosts and unresolved projects. Once a local create or fork may have started, never forward it, and return the chat ID with any error. Do not change provider attribution to decide which chats get these tools.
 
 On the thread host, app-server handles recognized `codex_app.create_worktree` and `attach_worktree` dynamic tools. Create or attach durable managed worktrees. Do not change chat cwd, workspace roots, or skills. Return paths for explicit execution. Do not call the Desktop handler that changes workspace. Keep explicit navigation.
 

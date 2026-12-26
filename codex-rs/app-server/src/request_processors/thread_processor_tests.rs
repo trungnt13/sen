@@ -1441,7 +1441,7 @@ mod thread_processor_behavior_tests {
                 turn_cost_worker: None,
             },
             thread_id,
-            connection_id,
+            &[connection_id],
             /*raw_events_enabled*/ false,
         )
         .await

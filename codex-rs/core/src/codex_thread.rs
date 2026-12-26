@@ -1154,6 +1154,11 @@ impl CodexThread {
         Ok(())
     }
 
+    /// Dynamic tool definitions currently supplied by this thread's host.
+    pub async fn dynamic_tools(&self) -> Arc<[codex_protocol::dynamic_tools::DynamicToolSpec]> {
+        self.session.dynamic_tools().await
+    }
+
     /// Replaces tools for subsequent model steps and future turns, preserving in-flight calls.
     /// An empty list removes all dynamic tools. Persistent threads require host opt-in
     /// so every reader can restore successful updates on resume.

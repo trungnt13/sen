@@ -1,7 +1,11 @@
 pub use auth::McpRequestAuth;
 pub use auth::McpRequestAuthProvider;
 pub use binding::McpBinding;
+pub use binding::McpDispatchPhase;
 pub use binding::McpPermissionSource;
+pub use binding::McpThreadCreationReceipt;
+pub use binding::McpToolDispatchAdmission;
+pub use binding::McpToolDispatchHook;
 pub use binding::PreparedMcpCall;
 pub use binding_clients::McpResourceListing;
 pub use client_capabilities::client_mcp_extensions;
@@ -137,7 +141,15 @@ mod client_tool_catalog;
 pub(crate) mod codex_apps;
 pub(crate) mod connection_manager;
 mod connection_pool;
+#[cfg(unix)]
+mod desktop_link;
+mod desktop_thread_tools;
+pub use desktop_thread_tools::OFFLINE_DESKTOP_URL;
 pub(crate) mod elicitation;
+#[cfg(unix)]
+pub use desktop_link::DesktopMcpLink;
+#[cfg(unix)]
+pub use desktop_link::DesktopMcpRegistry;
 mod ema_account;
 mod ema_auth;
 mod ema_token_source;
