@@ -7,6 +7,8 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
+use codex_features::Feature;
+use codex_history::ContextTransitionActor;
 use codex_model_provider::RemoteCompactionSupport;
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +43,15 @@ impl SessionTask for CompactTask {
         let step_context = session
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
+        if ctx.config.features.enabled(Feature::TokenBudget) {
+            crate::compact_token_budget::run_context_reset(
+                &session,
+                &step_context,
+                ContextTransitionActor::Manual,
+            )
+            .await?;
+            return Ok(None);
+        }
         let world_state = Arc::new(
             session
                 .build_world_state_for_step(&step_context, /*new_window*/ true)

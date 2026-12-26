@@ -705,18 +705,6 @@ impl ToolRegistry {
                 .await;
                 err
             };
-        let turn = &invocation.step_context.turn;
-        if let Some(pending) = turn
-            .extension_data
-            .get::<crate::session::context_window::PendingMementoRead>()
-            && invocation.tool_name != ToolName::namespaced("memo", "read_file")
-        {
-            let args = serde_json::json!({"path": pending.0});
-            let err = FunctionCallError::RespondToModel(format!(
-                "Read the Memento checkpoint first with memo.read_file using {args}."
-            ));
-            return Err(fail_before_execution(dispatch_trace, &invocation, err).await);
-        }
         let environments = match tool.live_environment_resolver() {
             Some(resolve) => resolve(&invocation).await,
             None => tool.environments_for_input(&invocation),
@@ -835,17 +823,6 @@ impl ToolRegistry {
             }
             Ok(result) => {
                 tool.on_tool_result_accepted(&invocation, result.result.as_ref());
-                if let Some(receipt) = result.result.memo_record() {
-                    invocation
-                        .session
-                        .observe_memento_receipt(
-                            &invocation.step_context.turn,
-                            &invocation.tool_name,
-                            &invocation.payload,
-                            receipt,
-                        )
-                        .await;
-                }
                 let status = if success {
                     ExecutionStatus::Completed
                 } else {

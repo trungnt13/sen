@@ -246,13 +246,8 @@ pub(super) async fn reset_if_requested(
     anyhow::ensure!(
         !cancellation.is_cancelled()
             && !runtime.checkpoint.in_flight
-            && matches!(runtime.linkage, super::Linkage::Saved)
-            && session
-                .services
-                .thread_extension_data
-                .get::<crate::HistoryNotesAvailable>()
-                .is_some(),
-        "Native context reset requires a confirmed, recoverable session"
+            && matches!(runtime.linkage, super::Linkage::Saved),
+        "Native context reset requires confirmed saved linkage to preserve the old window"
     );
     if let super::RuntimeProcess::Claude(process) = &runtime.runtime {
         anyhow::ensure!(
@@ -261,19 +256,18 @@ pub(super) async fn reset_if_requested(
         );
     }
     let window = session.current_window().await.2;
-    let checkpoint = turn
-        .extension_data
-        .remove::<crate::session::context_window::MementoCheckpoint>()
-        .filter(|checkpoint| checkpoint.window_id == window)
-        .context("No confirmed Memento checkpoint; keeping the current window")?;
     let mut runtime = lease.runtime.take().expect("checked above");
     runtime.runtime.shutdown().await?;
     runtime.bridge.shutdown().await?;
     runtime.checkpoint.reset_from = Some(window);
     runtime.checkpoint.save(&runtime.checkpoint_path)?;
     anyhow::ensure!(
-        crate::compact_token_budget::run_context_reset(session, step, Some(&checkpoint.path))
-            .await?,
+        crate::compact_token_budget::run_context_reset(
+            session,
+            step,
+            codex_history::ContextTransitionActor::Agent
+        )
+        .await?,
         "Could not install fresh context"
     );
     *session
@@ -292,10 +286,10 @@ impl Session {
     #[tracing::instrument(skip_all)]
     pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<TokenBudgetReminder> {
         let model = &step.settings.model_info;
-        if !step.turn.supports_context_action(model)
+        if step.turn.config.ephemeral
+            || step.token_budget.is_none()
             || !self.allows_auto_compaction()
             || step.turn.reset_pending()
-            || !step.turn.config.features.enabled(Feature::TokenBudget)
         {
             return None;
         }

@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use core_test_support::enable_optional_agent_tools;
 use core_test_support::test_codex::local_requests;
 use std::sync::Arc;
@@ -2885,7 +2886,7 @@ async fn terminal_compaction_error_does_not_retry_pending_input(
     let (server, _completions) = start_streaming_sse_server(streams).await;
     let config_server = responses::start_mock_server().await;
     let base_url = format!("{}/v1", server.uri());
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {

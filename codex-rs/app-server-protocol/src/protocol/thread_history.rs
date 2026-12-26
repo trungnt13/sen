@@ -1575,7 +1575,9 @@ impl ThreadHistoryBuilder {
     fn handle_compacted(&mut self, payload: &CompactedItem) {
         let turn = self.ensure_turn();
         turn.saw_compaction = true;
-        turn.pending_reset = payload.context_transition() == Some(ContextTransition::MEMENTO_RESET);
+        turn.pending_reset = payload
+            .context_transition()
+            .is_some_and(ContextTransition::is_reset);
     }
 
     fn handle_thread_rollback(&mut self, payload: &ThreadRolledBackEvent) {

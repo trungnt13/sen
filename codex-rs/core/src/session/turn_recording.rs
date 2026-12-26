@@ -287,14 +287,6 @@ pub(crate) async fn record_pending_input(
                 persist_context,
             )
             .await?;
-            // A new user input can replace the task. Do not apply a checkpoint
-            // requirement or retire the window based on the previous assignment.
-            turn_context
-                .extension_data
-                .remove::<super::context_window::PendingMementoRead>();
-            turn_context
-                .extension_data
-                .remove::<super::context_window::MementoCheckpoint>();
         }
         // Raw steers can imitate any context wrapper and have no verified source.
         TurnInput::ResponseItem(item) => {

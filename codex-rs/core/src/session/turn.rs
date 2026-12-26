@@ -252,6 +252,8 @@ pub(crate) async fn run_turn(
         };
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
+    let auto_summarization_enabled =
+        auto_compaction_enabled && !turn_context.config.features.enabled(Feature::TokenBudget);
     // A context-only opener needs the same first-sample boundary as text:
     // a queued replacement must not retire its getter before it can be read.
     let has_initial_input = !input.is_empty()
@@ -264,20 +266,14 @@ pub(crate) async fn run_turn(
         FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
-    // Reserve room for user text without preparing attachments or adding the input
-    // to the history being summarized.
-    // TODO(ccunningham): Also account for pending world-state changes and reinjection.
-    let pending_tokens = if auto_compaction_enabled
-        && turn_context.context_window_action(&model_info)
-            == super::token_budget::ContextWindowAction::Summarize
-    {
+    // Estimate pending user text before adding it to the old window.
+    let pending_tokens = if auto_summarization_enabled {
         let text_bytes = user_input_items(&input)
             .filter_map(ResolvedUserInput::as_text)
             .map(str::len)
             .sum();
         i64::try_from(approx_tokens_from_byte_count(text_bytes)).unwrap_or(i64::MAX)
     } else {
-        // Token-budget resets discard history, so keep using recorded usage alone.
         0
     };
     if auto_compaction_enabled
@@ -847,24 +843,7 @@ pub(crate) async fn run_turn(
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
                     && sess.take_new_context_window_request(&turn_context).await;
-                let context_action = if new_context_requested
-                    && sess
-                        .services
-                        .thread_extension_data
-                        .get::<crate::HistoryNotesAvailable>()
-                        .is_none()
-                {
-                    super::token_budget::ContextWindowAction::Summarize
-                } else {
-                    step_context
-                        .turn
-                        .context_window_action(&step_context.settings.model_info)
-                };
-                let reset_requested = new_context_requested
-                    && context_action == super::token_budget::ContextWindowAction::ResetWithNotes;
-                let below_async_threshold = new_context_requested
-                    && !super::async_compaction::threshold_reached(&step_context, &token_status);
-                if !reset_requested {
+                if !new_context_requested {
                     super::async_compaction::maybe_start(
                         &sess,
                         &step_context,
@@ -913,7 +892,7 @@ pub(crate) async fn run_turn(
                     );
                 }
 
-                // Summarize with the outgoing model before the next step drains pending input.
+                // Roll over before the next step drains pending input for a smaller model.
                 let next_model = (auto_compaction_enabled && needs_follow_up)
                     .then(|| turn_context.capture_current_model_info())
                     .filter(|next| {
@@ -938,38 +917,32 @@ pub(crate) async fn run_turn(
                         false
                     };
                 let rollover_limit_reached = token_limit_reached || downshift_requires_rollover;
-                let candidate = if needs_follow_up
-                    && !reset_requested
-                    && !below_async_threshold
-                    && !downshift_requires_rollover
-                {
-                    super::async_compaction::take_ready(
-                        &sess,
-                        &turn_context,
-                        &step_context.settings.model_info.slug,
-                    )
-                    .await
-                } else {
-                    None
-                };
+                let candidate =
+                    if needs_follow_up && !new_context_requested && !downshift_requires_rollover {
+                        super::async_compaction::take_ready(
+                            &sess,
+                            &turn_context,
+                            &step_context.settings.model_info.slug,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
                 let should_roll_over = new_context_requested
                     || (auto_compaction_enabled
                         && needs_follow_up
                         && (rollover_limit_reached || candidate.is_some()));
-                if auto_compaction_enabled
-                    && !should_roll_over
-                    && (needs_follow_up || !token_status.turn_end_compaction_threshold_reached)
-                {
+                if auto_compaction_enabled && !should_roll_over {
                     super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
                 // as long as compaction works well in getting us way below the token limit, we shouldn't worry about being in an infinite loop.
                 if should_roll_over {
-                    let compacted = if reset_requested {
+                    let compacted = if new_context_requested {
                         crate::compact_token_budget::run_context_reset(
                             &sess,
                             &step_context,
-                            /*checkpoint_path*/ None,
+                            codex_history::ContextTransitionActor::Agent,
                         )
                         .await
                     } else {
@@ -978,16 +951,12 @@ pub(crate) async fn run_turn(
                             Arc::clone(&step_context),
                             Arc::clone(&step_context),
                             client_session,
-                            if new_context_requested {
-                                CompactionReason::UserRequested
-                            } else {
-                                CompactionReason::ContextLimit
-                            },
+                            CompactionReason::ContextLimit,
                             CompactionPhase::MidTurn,
                             candidate,
-                            if below_async_threshold || downshift_requires_rollover {
+                            if downshift_requires_rollover {
                                 CompactionFallback::ForegroundOnly
-                            } else if new_context_requested || rollover_limit_reached {
+                            } else if rollover_limit_reached {
                                 CompactionFallback::Foreground
                             } else {
                                 CompactionFallback::Skip
@@ -1002,10 +971,7 @@ pub(crate) async fn run_turn(
                                 let result = message_from_parts(
                                     "developer",
                                     vec![AnnotatedContent::text(
-                                        format!(
-                                            "The {} call completed. Continue the task without repeating that call.",
-                                            context_action.tool_name()
-                                        ),
+                                        "The new_context call completed. Continue the task without repeating the call.".to_string(),
                                         ContentItemKind(
                                             "compaction.new_context_completed".to_string(),
                                         ),
@@ -1104,9 +1070,9 @@ pub(crate) async fn run_turn(
                         notify_messages,
                         last_agent_message.as_deref(),
                     );
-                    // Keep compaction in this task to serialize history updates.
+                    // This optional post-turn threshold triggers only summary compaction.
                     let config = &turn_context.config;
-                    if auto_compaction_enabled
+                    if auto_summarization_enabled
                         && config.model_post_turn_compact_threshold_percent > 0
                         && !sess.has_input_for_sampling(&turn_context).await?
                         && !cancellation_token.is_cancelled()
@@ -1827,6 +1793,19 @@ async fn run_auto_compact(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
+    if replacement_step_context
+        .turn
+        .config
+        .features
+        .enabled(Feature::TokenBudget)
+    {
+        return crate::compact_token_budget::run_context_reset(
+            sess,
+            &replacement_step_context,
+            codex_history::ContextTransitionActor::Auto,
+        )
+        .await;
+    }
     let turn_context = &step_context.turn;
     if !sess.inline_compaction_allowed(turn_context)? {
         return Ok(false);

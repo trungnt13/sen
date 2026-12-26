@@ -46,12 +46,10 @@ fn builder(incremental_tools: bool, token_budget: bool) -> TestCodexBuilder {
                     .disable(Feature::IncrementalTools)
                     .expect("disable incremental tools");
             }
-            if token_budget {
-                config
-                    .features
-                    .enable(Feature::TokenBudget)
-                    .expect("enable token budget");
-            }
+            config
+                .features
+                .set_enabled(Feature::TokenBudget, token_budget)
+                .expect("configure token budget");
             config.base_instructions =
                 Some("Use the available tools to help the user.".to_string());
             config.model_auto_compact_token_limit = Some(100_000);

@@ -1259,6 +1259,7 @@ async fn async_compaction_test(
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
             configure_scenario_catalog(config);
+            config.features.disable(Feature::TokenBudget).unwrap();
             config.model_provider.base_url = Some(base_url);
             config.model_context_window = Some(100_000);
             for feature in features {
@@ -1322,6 +1323,7 @@ async fn async_compaction_image_checks_do_not_block_turn_completion() -> Result<
             config.model_provider.base_url = Some(base_url);
             config.model_context_window = Some(100_000);
             config.features.enable(Feature::AsyncCompaction).unwrap();
+            config.features.disable(Feature::TokenBudget).unwrap();
             config
                 .features
                 .disable(Feature::EnableRequestCompression)

@@ -197,11 +197,11 @@ async fn remote_tool_mode_selector_overrides_feature_flags() -> Result<()> {
     assert_eq!(
         tool_names(&code_mode_only_body),
         vec![
-            // Summary compaction stays directly callable.
-            "summarize_context".to_string(),
             // Code-mode entrypoints.
             codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
             codex_code_mode::WAIT_TOOL_NAME.to_string(),
+            // Memento resets stay directly callable.
+            "new_context".to_string(),
             // Hosted Responses tool.
             "web_search".to_string(),
         ]

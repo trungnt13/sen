@@ -2,6 +2,7 @@
 
 use crate::suite::compact::REMOTE_V2_SUMMARY;
 use crate::suite::compact::remote_v2_compaction_response;
+use crate::suite::compact::summary_test_codex;
 use anyhow::Result;
 use codex_protocol::protocol::Op;
 use core_test_support::responses;
@@ -9,7 +10,6 @@ use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
-use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_successful_turn;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -93,7 +93,7 @@ async fn retry_transport(
         }
     });
 
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_thread_extension(super::fallback_metrics())
         .with_config(move |config| {
             config.model_provider.base_url = Some(base_url);

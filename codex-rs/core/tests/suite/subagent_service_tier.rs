@@ -1,6 +1,7 @@
 //! Verifies that root service-tier changes reach existing child turns and future work.
 
 use super::agent_control::HostRuntime;
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::ThreadEvictionOutcome;
@@ -227,7 +228,7 @@ async fn root_service_tier_change_updates_existing_subagent(
         updated_service_tier
             .filter(|service_tier| *service_tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
     });
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_config(enable_optional_agent_tools)
         .with_model(if configured_override {
             "gpt-6-sol"

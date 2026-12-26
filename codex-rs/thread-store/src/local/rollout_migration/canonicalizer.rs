@@ -319,8 +319,9 @@ impl LegacyRolloutCanonicalizer {
             }
             RolloutItem::Compacted(checkpoint) => {
                 if let Some(turn) = &mut self.active_turn {
-                    turn.pending_reset =
-                        checkpoint.context_transition() == Some(ContextTransition::MEMENTO_RESET);
+                    turn.pending_reset = checkpoint
+                        .context_transition()
+                        .is_some_and(ContextTransition::is_reset);
                 }
                 self.write_item(writer, &timestamp, RolloutItem::Compacted(checkpoint))
                     .await?;

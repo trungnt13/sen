@@ -53,6 +53,17 @@ pub(super) async fn record_assistant_frame(
             Some("compact_boundary") => {
                 // Claude changed the vendor context, not SEN's recoverable history window.
                 turn.extension_data.remove::<RequestContext>();
+                session
+                    .record_native_context_usage(
+                        turn,
+                        /*model*/ None,
+                        TokenUsage::default(),
+                        /*window*/ None,
+                    )
+                    .await;
+                session
+                    .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+                    .await;
                 session.rearm_native_token_budget_reminders().await;
                 Some(
                     "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.",

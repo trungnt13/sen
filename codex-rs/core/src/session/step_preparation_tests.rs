@@ -151,7 +151,9 @@ async fn step_preparation_for_token_budget_reset_is_visible_without_retention() 
     let id = step.extension_data.get::<PreparationId>().unwrap().0;
     assert!(
         crate::compact_token_budget::run_context_reset(
-            &session, &step, /*checkpoint_path*/ None
+            &session,
+            &step,
+            codex_history::ContextTransitionActor::Agent
         )
         .await?
     );
