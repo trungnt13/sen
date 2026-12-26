@@ -5,8 +5,16 @@ import json
 import mmap
 import os
 import re
+from datetime import UTC, datetime
 
-from steps import collect_trace, command_kind, events, token_usage
+from steps import (
+    accumulate_event,
+    collect_trace,
+    command_kind,
+    error_diagnostic,
+    record_diagnostic,
+    token_usage,
+)
 
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_TEXT_BYTES = 8192
@@ -60,10 +68,9 @@ TOOL_EVENTS = (
 )
 
 
-def scrub_payloads(directory, secrets):
-    """Discard text or opaque artifacts that still contain credentials."""
+def credential_artifacts(directory, secrets):
+    """Find artifacts to discard without exposing their contents."""
     secrets = [value.encode() for value in secrets]
-    discarded = False
     for path in directory.rglob("*"):
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             continue
@@ -72,10 +79,7 @@ def scrub_payloads(directory, secrets):
             mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data,
         ):
             if any(data.find(secret) != -1 for secret in secrets):
-                path.unlink()
-                discarded = True
-    if discarded:
-        raise RuntimeError("Credential in trial payload; discarded affected files")
+                yield path
 
 
 async def stream_events(environment, agent, command, meta):
@@ -86,18 +90,20 @@ async def stream_events(environment, agent, command, meta):
     with (agent.logs_dir / "sen-events.jsonl").open("x", buffering=1) as log:
 
         async def receive(line, _stream):
+            timestamp = datetime.now(UTC).isoformat()
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Expected an event")
                 evidence = cli_event(row, key, agent.secrets)
-                summary = events([row])
+                diagnostic = accumulate_event(meta, row, received_at=timestamp)
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
                 return
-            meta["turns"] += summary.pop("turns")
-            meta.update(summary)
             if evidence:
+                evidence["timestamp"] = timestamp
+                if diagnostic:
+                    evidence.update(diagnostic)
                 print(json.dumps(evidence), file=log)
                 state["records"] += 1
                 if (
@@ -137,6 +143,17 @@ async def collect_audit(environment, agent, summary):
                     summary["partial_usage"] = usage
     else:
         state["tools"] = {"missing_thread": True}
+
+
+async def collect_stderr(environment, meta):
+    result = await environment.exec("tail -c 65536 /tmp/sen/stderr")
+    if result.return_code:
+        return
+    timestamp = datetime.now(UTC).isoformat()
+    for line in (result.stdout or "").splitlines():
+        diagnostic = error_diagnostic(line)
+        if diagnostic["classification"] not in ("unknown", "rerouted"):
+            record_diagnostic(meta, "stderr", diagnostic, timestamp=timestamp)
 
 
 def tail_records(result):

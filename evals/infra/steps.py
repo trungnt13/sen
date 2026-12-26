@@ -3,6 +3,7 @@
 import json
 import re
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -37,6 +38,43 @@ TOKEN_FIELDS = (
     "output_tokens",
     "reasoning_output_tokens",
     "total_tokens",
+)
+FILE_DENIED = re.compile(
+    r"^(?:(?:PermissionError|OSError): \[Errno (?:1|13|30)\] "
+    r"(?:Permission denied|Operation not permitted|Read-only file system): ['\"]"
+    r"|(?:(?:cat|chmod|chown|cp|find|head|ln|ls|mkdir|mv|rm|sed|tail|tee|touch): [^\n]+: "
+    r"|(?:[\w/.-]*sh): [^\n]+: (?=Read-only file system))"
+    r"(?:Permission denied|Operation not permitted|Read-only file system)\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+SHELL_DENIED = re.compile(
+    r"^(?:(?:[\w/.-]*sh|timeout): [^\n]+: Permission denied\s*$"
+    r"|exec command rejected by user\s*$"
+    r"|approval policy is [\w:]+; reject command\b"
+    r"|approval required by policy(?: rule)?, but AskForApproval\b"
+    r"|`[^\n]+` rejected: blocked by policy\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+PATCH_DENIED = re.compile(
+    r"^(?:patch rejected by user\s*$|writing (?:outside of the project|"
+    r"is blocked by read-only sandbox); rejected by user approval settings\b"
+    r"|(?:error: )?failed to (?:read|write|delete|create) [^\n]+(?:: |\n *)"
+    r"(?:Permission denied|Operation not permitted|Read-only file system) \(os error (?:1|13|30)\))",
+    re.IGNORECASE | re.MULTILINE,
+)
+PROVIDER_HTTP = re.compile(
+    r"(?:\bunexpected status(?: code)? |\bHTTP(?:/\d(?:\.\d)?)? )([45]\d{2})\b",
+    re.IGNORECASE,
+)
+GUARDRAIL = re.compile(
+    r"^The input was rejected by the content policy\.|"
+    r"^This (?:request has been|content was) flagged for possible (?:cybersecurity|biological) risk\.|"
+    r"^This request was blocked due to a misalignment policy violation\.|"
+    r"^Your workspace inference hook blocked this request\.|"
+    r"\bincomplete response returned, reason: content_filter\b|"
+    r'"code"\s*:\s*"(?:content_policy_violation|cyber_policy|bio_policy|'
+    r'misalignment_policy_violation|inference_hook_denied)"',
+    re.IGNORECASE,
 )
 
 
@@ -205,7 +243,7 @@ def result_info(output, waiting):
     return flags, poll, hash((stable, body))
 
 
-def trace(rows):
+def trace(rows, meta):
     steps = []
     effort_changes = []
     calls = {}
@@ -235,6 +273,8 @@ def trace(rows):
         p = row["payload"]
         kind = p.get("type")
         if row["type"] == "event_msg":
+            if kind == "patch_apply_end" and p.get("success") is False:
+                record_patch_denial(meta, row, p.get("stderr"))
             if kind == "task_started":
                 window = p.get("model_context_window")
             if kind == "token_count" and p.get("info"):
@@ -244,6 +284,10 @@ def trace(rows):
                 for key, n in total.items():
                     totals[key] += max(0, n - prior.get(key, 0))
                 prior = total
+            if kind == "item_completed" and p["item"]["type"] == "FileChange":
+                item = p["item"]
+                if item.get("status") in ("failed", "declined"):
+                    record_patch_denial(meta, row, item.get("stderr"))
             if kind == "item_completed" and p["item"]["type"] == "CommandExecution":
                 item = p["item"]
                 # Attribute nested completions only within one open invocation.
@@ -373,31 +417,145 @@ def trace(rows):
 def events(rows):
     meta = {"turns": 0}
     for event in rows:
-        kind = event.get("type")
-        if kind == "thread.started" and isinstance(
-            thread := event.get("thread_id"), str
-        ):
-            try:
-                meta["thread"] = str(UUID(thread))
-            except ValueError:
-                continue
-        if kind == "turn.started":
-            meta["turns"] += 1
-        if kind == "turn.completed" and (usage := token_usage(event.get("usage"))):
-            meta["usage"] = usage
-        item = event.get("item")
-        if (
-            isinstance(item, dict)
-            and item.get("type") == "error"
-            and isinstance(message := item.get("message"), str)
-            and message.startswith("model rerouted:")
-        ):
-            meta["rerouted"] = True
+        accumulate_event(meta, event)
     return meta
 
 
+def accumulate_event(meta, event, *, received_at=None):
+    kind = event.get("type")
+    if kind == "thread.started" and isinstance(thread := event.get("thread_id"), str):
+        try:
+            meta["thread"] = str(UUID(thread))
+        except ValueError:
+            pass
+    elif kind == "turn.started":
+        meta["turns"] += 1
+    elif kind == "turn.completed" and (usage := token_usage(event.get("usage"))):
+        meta["usage"] = usage
+    if diagnostic := cli_diagnostic(event):
+        if diagnostic["classification"] == "rerouted":
+            meta["rerouted"] = True
+        return record_diagnostic(
+            meta,
+            kind,
+            diagnostic,
+            timestamp=received_at,
+            timestamp_source="receipt" if received_at else "collection",
+        )
+    return None
+
+
+def record_diagnostic(
+    meta, event, classification, *, timestamp=None, timestamp_source="collection"
+):
+    if timestamp is None and timestamp_source == "collection":
+        timestamp = datetime.now(UTC).isoformat()
+    diagnostic = {
+        "event": event,
+        "timestamp": timestamp,
+        "timestamp_source": timestamp_source,
+        **classification,
+    }
+    if category := classification.get("permission"):
+        permissions = meta.setdefault("permissions", [])
+        if category not in permissions:
+            permissions.append(category)
+            permissions.sort()
+    diagnostics = meta.setdefault("diagnostics", [])
+    if len(diagnostics) >= 64:
+        diagnostics.pop(0)
+        meta["diagnostics_dropped"] = meta.get("diagnostics_dropped", 0) + 1
+    diagnostics.append(diagnostic)
+    return diagnostic
+
+
+def cli_diagnostic(event):
+    kind = event.get("type")
+    item = event.get("item")
+    if kind == "error":
+        return error_diagnostic(event.get("message"))
+    if kind == "turn.failed":
+        error = event.get("error")
+        return error_diagnostic(
+            error.get("message") if isinstance(error, dict) else None
+        )
+    if kind != "item.completed" or not isinstance(item, dict):
+        return None
+    item_type = item.get("type")
+    if item_type == "error":
+        return error_diagnostic(
+            item.get("message"), warning=item.get("severity") == "warning"
+        )
+    if item_type != "command_execution" or not (
+        item.get("status") in ("failed", "declined")
+        or (type(item.get("exit_code")) is int and item["exit_code"] != 0)
+    ):
+        return None
+    output = item.get("aggregated_output")
+    if isinstance(output, str):
+        if FILE_DENIED.search(output):
+            return {"classification": "permission", "permission": "file"}
+        if SHELL_DENIED.search(output):
+            return {"classification": "permission", "permission": "shell"}
+    # The runtime also uses Declined for operational failures before launch.
+    if item.get("status") == "declined":
+        return {"classification": "command_declined"}
+    return None
+
+
+def error_diagnostic(message, *, warning=False):
+    result = {"classification": "warning" if warning else "unknown"}
+    if not isinstance(message, str):
+        return result
+    lower = message.lower()
+    if lower.startswith(("reconnecting...", "model at capacity; retrying in ")):
+        result.update(classification="transport", retry=True)
+        if match := re.match(r"Reconnecting\.\.\. (\d{1,4})/(\d{1,4})\b", message):
+            result.update(retry_attempt=int(match[1]), retry_limit=int(match[2]))
+    if GUARDRAIL.search(message):
+        result.update(classification="guardrail", permission="guardrail")
+    elif SHELL_DENIED.search(message):
+        result.update(classification="permission", permission="shell")
+    elif message.startswith("Codex cannot access session files at ") and (
+        " (permission denied)." in message
+    ):
+        result.update(classification="permission", permission="file")
+    elif lower.startswith("model rerouted:"):
+        result["classification"] = "rerouted"
+    elif status := PROVIDER_HTTP.search(message):
+        result.update(classification="provider_http", http_status=int(status[1]))
+    elif lower.startswith(("model at capacity;", "selected model is at capacity.")):
+        result["classification"] = "provider_capacity"
+    elif lower.startswith("rate limit exceeded:"):
+        result["classification"] = "provider_rate_limit"
+    elif lower.startswith(
+        ("stream disconnected before completion:", "request timed out")
+    ):
+        result["classification"] = "transport"
+    return result
+
+
+def record_patch_denial(meta, row, stderr):
+    if not isinstance(stderr, str) or not (
+        PATCH_DENIED.search(stderr) or FILE_DENIED.search(stderr)
+    ):
+        return
+    try:
+        timestamp = datetime.fromisoformat(row["timestamp"])
+        timestamp = timestamp.astimezone(UTC).isoformat() if timestamp.tzinfo else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        timestamp = None
+    record_diagnostic(
+        meta,
+        "patch.failed",
+        {"classification": "permission", "permission": "file"},
+        timestamp=timestamp,
+        timestamp_source="rollout",
+    )
+
+
 def collect_trace(meta, rows):
-    summary, usage = trace(rows)
+    summary, usage = trace(rows, meta)
     if summary["steps"]:
         meta["behavior"] = summary
     if usage and "usage" not in meta:
