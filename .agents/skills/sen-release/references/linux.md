@@ -144,8 +144,8 @@ backtraces are gone. For the CLI, the executor and the Code Mode host it also
 applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 
 - LLD places the listed functions first, which keeps rarely used code out of memory.
-- LLVM shares repeated instruction sequences in all other functions. The list
-  protects frequent code, which this would slow down.
+- LLVM shares repeated instruction sequences in the rest of the code. This would
+  slow down frequent code, so the first 22,197 listed functions are protected.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
 
@@ -215,6 +215,19 @@ Set `PGO_TRAINING_DIR` to an empty, private directory outside tracked sources.
 Run `python3 scripts/pgo/train.py` for one scripted multi-turn workflow against a
 loopback Responses server. Tool calls and JavaScript execution are real. No
 sign-in or source home is needed. Keep this profile separate from release data.
+
+The v3 CLI has its own profile, pinned in
+[`agent-linux-musl-v3-cli.json`](../../../../scripts/pgo/agent-linux-musl-v3-cli.json).
+The other v3 executables and the standard build keep `agent-linux-musl.json`. Train it
+from a v3 build with `-Cllvm-args=-preinline-threshold=20` added to the flags above;
+`setup.py` applies the recorded `preinline_threshold` again when the profile is used.
+Without it the CLI grows by about 3 MB. Link the training build without
+`codex-v3.order.gz`: sharing instrumented code needs more than 30 GB of memory.
+Run the [footprint scenarios](../../../../evals/footprint/README.md) offline: `app-idle`
+once, `turns` three times, `children` twice, `history` once and `exec` twice. Leave
+the terminal UI out of the merge, because its counters made the CLI 0.8 MB larger. Keep
+it in the function list. The owner rarely uses the terminal UI and accepted 4% more CPU
+and 1.3 MB more memory there. Then refresh the CLI function list on the new build.
 
 For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
 the authorized source home. Do not run it in release CI.
