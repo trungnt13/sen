@@ -1,5 +1,6 @@
 //! Locally authorized create and fork calls on the Desktop MCP surface.
 
+use super::desktop_thread_message::DelegationSource;
 use super::desktop_thread_message::delegation_input;
 use super::desktop_thread_message::delegation_owner_mismatch;
 use super::desktop_thread_message::desktop_required;
@@ -407,7 +408,9 @@ pub(super) async fn fork(
     if target.archived_at.is_some() || target.rollout_path.is_none() {
         return desktop_required(phase, "`threadId` is archived or unsaved");
     }
-    if let Some(reason) = delegation_owner_mismatch(processor, &source, &target).await? {
+    if let Some(reason) =
+        delegation_owner_mismatch(processor, &DelegationSource::new(&source), &target).await?
+    {
         return desktop_required(phase, reason);
     }
     let owner = processor.clone();

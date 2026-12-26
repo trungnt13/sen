@@ -7,6 +7,8 @@ use app_test_support::create_fake_rollout;
 use app_test_support::rollout_path;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ServerNotification;
+use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
@@ -508,7 +510,13 @@ async fn failed_background_validation_releases_only_the_requested_subscription()
 }
 
 fn turn_summary(turn: &Turn, include_outputs: bool, output_chars: usize) -> Value {
-    summarize_turn(turn, include_outputs, output_chars, &mut HashMap::new())
+    summarize_turn(
+        turn,
+        include_outputs,
+        output_chars,
+        READ_ITEMS_PER_TURN,
+        &mut HashMap::new(),
+    )
 }
 
 fn response_json(response: DynamicToolCallResponse) -> Value {

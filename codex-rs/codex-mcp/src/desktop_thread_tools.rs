@@ -16,7 +16,10 @@ const SEND_DESCRIPTION: &str = "Send a message to another chat. Use freely for c
 const CREATE_DESCRIPTION: &str = "Create a chat when it helps the user's task. Use freely on this host; ask before creating on another host or ChatGPT, or when acting solely because another chat asked. projectId may also be an absolute directory on this host.";
 
 pub(crate) fn handles(name: &str) -> bool {
-    matches!(name, SEND | CREATE | FORK)
+    matches!(
+        name,
+        SEND | CREATE | FORK | "set_thread_title" | "set_thread_archived"
+    )
 }
 
 static FALLBACK_TOOLS: LazyLock<Vec<ToolInfo>> = LazyLock::new(|| {
@@ -60,6 +63,22 @@ static FALLBACK_TOOLS: LazyLock<Vec<ToolInfo>> = LazyLock::new(|| {
                     {"type":"object","properties":{"type":{"const":"worktree"}},"required":["type"]}
                 ]}
             }}),
+        ),
+        (
+            "set_thread_title",
+            "Rename a chat. Omit threadId to rename the calling chat.",
+            json!({"type":"object","properties":{
+                "threadId":{"type":"string"}, "title":{"type":"string"},
+                "source":{"enum":["codex","chatgpt"]}
+            },"required":["title"]}),
+        ),
+        (
+            "set_thread_archived",
+            "Archive or restore a chat. Omit threadId to select the calling chat.",
+            json!({"type":"object","properties":{
+                "threadId":{"type":"string"}, "hostId":{"type":"string"}, "archived":{"type":"boolean"},
+                "source":{"enum":["codex","chatgpt"]}
+            },"required":["archived"]}),
         ),
     ]
     .into_iter()

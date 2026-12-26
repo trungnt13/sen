@@ -64,7 +64,9 @@ async fn verification_is_delivered_to_one_owner_and_other_connections_cannot_res
             .await
             .contains_key(&id)
     );
-    outgoing.connection_initialized(ConnectionId(2)).await;
+    outgoing
+        .connection_initialized(ConnectionId(2), /*desktop_tools*/ false)
+        .await;
     outgoing
         .replay_requests_to_connection(
             ConnectionId(2),

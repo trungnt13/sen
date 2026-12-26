@@ -6,8 +6,15 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ResumeClaim;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
+use codex_app_server_client::thread_tool_output::READ_ITEMS_PER_TURN;
+pub(crate) use codex_app_server_client::thread_tool_output::marked_delegation_text;
+pub(crate) use codex_app_server_client::thread_tool_output::parse_delegated_tool_output;
+use codex_app_server_client::thread_tool_output::requests;
+use codex_app_server_client::thread_tool_output::summarize_turn;
+use codex_app_server_client::thread_tool_output::thread_summary;
+use codex_app_server_client::thread_tool_output::truncate;
+use codex_app_server_client::thread_tool_output::wait_snapshot;
 use codex_app_server_protocol::Account;
-use codex_app_server_protocol::AudioReference;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::DynamicToolCallOutputContentItem;
 use codex_app_server_protocol::DynamicToolCallParams;
@@ -17,17 +24,13 @@ use codex_app_server_protocol::DynamicToolNamespaceSpec;
 use codex_app_server_protocol::DynamicToolNamespaceTool;
 use codex_app_server_protocol::DynamicToolSpec;
 use codex_app_server_protocol::FunctionCallOutputKind;
-use codex_app_server_protocol::GeneratedImageRef;
 use codex_app_server_protocol::GetAccountParams;
 use codex_app_server_protocol::GetAccountResponse;
-use codex_app_server_protocol::ImageReference;
-use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::ProjectListParams;
 use codex_app_server_protocol::ProjectListResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::SandboxPolicy;
-use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadArchiveParams;
 use codex_app_server_protocol::ThreadArchiveResponse;
@@ -35,10 +38,7 @@ use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemEntry;
-use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ThreadItemsListParams;
 use codex_app_server_protocol::ThreadItemsListResponse;
-use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
@@ -46,11 +46,9 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSetNameParams;
 use codex_app_server_protocol::ThreadSetNameResponse;
-use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
-use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadUnarchiveParams;
 use codex_app_server_protocol::ThreadUnarchiveResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
@@ -61,7 +59,6 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnToolOutput;
 use codex_app_server_protocol::TurnsPage;
-use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
 use codex_features::Features;
 use codex_protocol::ThreadId;
@@ -69,14 +66,12 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::turn_input::delegated_prompt;
 use codex_utils_absolute_path::canonicalize_existing_preserving_symlinks;
-use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
 use itertools::Itertools;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -97,7 +92,6 @@ const DEFAULT_LIST_LIMIT: u32 = 10;
 const MAX_LIST_LIMIT: u32 = 50;
 const DEFAULT_READ_TURN_LIMIT: u32 = 1;
 const MAX_READ_TURN_LIMIT: u32 = 10;
-const READ_ITEMS_PER_TURN: u32 = 20;
 const DEFAULT_OUTPUT_CHARS: usize = 2_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 248;
@@ -369,28 +363,7 @@ async fn execute_inner(
             let response: ThreadListResponse =
                 request(&handle, |request_id| ClientRequest::ThreadList {
                     request_id,
-                    params: ThreadListParams {
-                        include_attached_threads: false,
-                        current_account_only: true,
-                        included_thread_ids: None,
-                        excluded_thread_ids: None,
-                        attached_to_thread_id: None,
-                        originators: None,
-                        cursor: arguments.cursor.clone(),
-                        limit: Some(limit),
-                        sort_key: Some(ThreadSortKey::UpdatedAt),
-                        sort_direction: Some(SortDirection::Desc),
-                        model_providers: Some(Vec::new()),
-                        source_kinds: None,
-                        archived: Some(archived),
-                        section_id: None,
-                        project_id: None,
-                        cwd: None,
-                        use_state_db_only: true,
-                        search_term: None,
-                        parent_thread_id: None,
-                        ancestor_thread_id: None,
-                    },
+                    params: requests::list(arguments.cursor, limit, archived),
                 })
                 .await?;
             let threads = response.data.iter().map(thread_summary).collect::<Vec<_>>();
@@ -433,18 +406,16 @@ async fn execute_inner(
             let page: Result<TurnsPage, TypedRequestError> = handle
                 .request_typed(ClientRequest::ThreadTurnsList {
                     request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
-                    params: ThreadTurnsListParams {
-                        thread_id: arguments.thread_id.clone(),
-                        defer_images: false,
-                        cursor: arguments.cursor.clone(),
-                        limit: Some(turn_limit),
-                        sort_direction: Some(SortDirection::Desc),
-                        items_view: Some(if paginated {
+                    params: requests::turns(
+                        arguments.thread_id.clone(),
+                        arguments.cursor.clone(),
+                        turn_limit,
+                        if paginated {
                             TurnItemsView::NotLoaded
                         } else {
                             TurnItemsView::Full
-                        }),
-                    },
+                        },
+                    ),
                 })
                 .await;
             let (turns, next_cursor) = match page {
@@ -526,7 +497,7 @@ async fn execute_inner(
                     "hasMore": next_cursor.is_some(),
                     "nextCursor": next_cursor
                 },
-                "turns": turns.iter().map(|turn| summarize_turn(turn, arguments.include_outputs == Some(true), output_chars, &mut owners)).collect::<Vec<_>>(),
+                "turns": turns.iter().map(|turn| summarize_turn(turn, arguments.include_outputs == Some(true), output_chars, READ_ITEMS_PER_TURN, &mut owners)).collect::<Vec<_>>(),
             }))
         }
         "create_thread" => {
@@ -697,14 +668,12 @@ async fn execute_inner(
                 let page: Result<TurnsPage, TypedRequestError> = handle
                     .request_typed(ClientRequest::ThreadTurnsList {
                         request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
-                        params: ThreadTurnsListParams {
-                            thread_id: thread_id.clone(),
-                            defer_images: false,
-                            cursor: None,
-                            limit: Some(1),
-                            sort_direction: Some(SortDirection::Desc),
-                            items_view: Some(TurnItemsView::NotLoaded),
-                        },
+                        params: requests::turns(
+                            thread_id.clone(),
+                            /*cursor*/ None,
+                            /*limit*/ 1,
+                            TurnItemsView::NotLoaded,
+                        ),
                     })
                     .await;
                 let turns = match page {
@@ -963,14 +932,12 @@ async fn execute_inner(
                                         "tui-dynamic-{}",
                                         Uuid::new_v4()
                                     )),
-                                    params: ThreadTurnsListParams {
-                                        thread_id: thread.id.clone(),
-                                        defer_images: false,
-                                        cursor: None,
-                                        limit: Some(1),
-                                        sort_direction: Some(SortDirection::Desc),
-                                        items_view: Some(TurnItemsView::Summary),
-                                    },
+                                    params: requests::turns(
+                                        thread.id.clone(),
+                                        /*cursor*/ None,
+                                        /*limit*/ 1,
+                                        TurnItemsView::Summary,
+                                    ),
                                 }),
                             )
                             .await;
@@ -1031,145 +998,14 @@ async fn execute_inner(
                             } else {
                                 None
                             };
-                            let cursor = serde_json::to_string(&json!({
-                                "updatedAt": thread.updated_at,
-                                "status": thread.status,
-                                "turnId": latest_turn.as_ref().map(|turn| &turn.id),
-                                "turnStatus": latest_turn.as_ref().map(|turn| &turn.status),
-                                "latestItemId": latest_items
-                                    .as_ref()
-                                    .and_then(|items| items.first())
-                                    .map(|entry| entry.item.id())
-                            }))
-                            .map_err(|error| error.to_string())?;
-                            let changed = target.after_cursor.as_deref() != Some(cursor.as_str());
-                            if wake.is_none() {
-                                wake = match (&thread.status, &latest_turn) {
-                                    (ThreadStatus::Idle, Some(turn))
-                                        if changed
-                                            && turn.status
-                                                != codex_app_server_protocol::TurnStatus::InProgress =>
-                                    {
-                                        Some(json!({
-                                            "threadId": thread.id,
-                                            "reason": "turnCompleted",
-                                            "turnId": turn.id
-                                        }))
-                                    }
-                                    (ThreadStatus::Idle, Some(_)) => None,
-                                    (ThreadStatus::Idle, None)
-                                    | (ThreadStatus::NotLoaded | ThreadStatus::SystemError, _) => {
-                                        Some(json!({
-                                            "threadId": thread.id,
-                                            "reason": "inactiveStatus"
-                                        }))
-                                    }
-                                    (ThreadStatus::Active { active_flags }, _)
-                                        if !active_flags.is_empty() =>
-                                    {
-                                        Some(json!({
-                                            "threadId": thread.id,
-                                            "reason": "actionableStatus"
-                                        }))
-                                    }
-                                    (ThreadStatus::Active { .. }, _) => None,
-                                };
-                            }
-                            let latest_assistant_message = latest_turn.as_ref().and_then(|turn| {
-                                turn.item_payloads().rev().find_map(|item| match item {
-                                    ThreadItemPayload::AgentMessage {
-                                        id, text, phase, ..
-                                    } => Some(json!({
-                                        "id": id,
-                                        "turnId": turn.id,
-                                        "phase": phase,
-                                        "text": text
-                                    })),
-                                    _ => None,
-                                })
-                            });
-                            let latest_tool_marker = latest_turn
-                                .as_ref()
-                                .zip(latest_items.as_ref())
-                                .and_then(|(turn, items)| {
-                                    items.iter().find_map(|entry| match &entry.item.payload {
-                                    ThreadItemPayload::CommandExecution { id, status, .. } => {
-                                        Some(json!({
-                                            "id": id, "turnId": turn.id, "type": "commandExecution",
-                                            "name": "commandExecution", "status": status
-                                        }))
-                                    }
-                                    ThreadItemPayload::FileChange { id, status, .. } => Some(json!({
-                                        "id": id, "turnId": turn.id, "type": "fileChange",
-                                        "name": "fileChange", "status": status
-                                    })),
-                                    ThreadItemPayload::ImageGeneration(item) => Some(json!({
-                                        "id": item.id, "turnId": turn.id, "type": "imageGeneration",
-                                        "name": "imageGeneration", "status": item.status
-                                    })),
-                                    ThreadItemPayload::McpToolCall {
-                                        id, tool, status, ..
-                                    } => Some(json!({
-                                        "id": id, "turnId": turn.id, "type": "mcpToolCall",
-                                        "name": tool, "status": status
-                                    })),
-                                    ThreadItemPayload::DynamicToolCall {
-                                        id, tool, status, ..
-                                    } => Some(json!({
-                                        "id": id, "turnId": turn.id, "type": "dynamicToolCall",
-                                        "name": tool, "status": status
-                                    })),
-                                    ThreadItemPayload::CollabAgentToolCall {
-                                        id, tool, status, ..
-                                    } => Some(json!({
-                                        "id": id, "turnId": turn.id, "type": "collabAgentToolCall",
-                                        "name": tool, "status": status
-                                    })),
-                                    ThreadItemPayload::Sleep(item) => Some(json!({
-                                        "id": item.id, "turnId": turn.id, "type": "sleep",
-                                        "name": "sleep", "status": null
-                                    })),
-                                    ThreadItemPayload::WebSearch(item) => Some(json!({
-                                        "id": item.id, "turnId": turn.id, "type": "webSearch",
-                                        "name": "webSearch", "status": null
-                                    })),
-                                    ThreadItemPayload::InterAgentMessage { .. }
-                                    | ThreadItemPayload::UserMessage { .. }
-                                    | ThreadItemPayload::FunctionCallOutput { .. }
-                                    | ThreadItemPayload::HookPrompt { .. }
-                                    | ThreadItemPayload::AgentMessage { .. }
-                                    | ThreadItemPayload::Plan { .. }
-                                    | ThreadItemPayload::Reasoning { .. }
-                                    | ThreadItemPayload::SubAgentActivity { .. }
-                                    | ThreadItemPayload::ImageView { .. }
-                                    | ThreadItemPayload::EnteredReviewMode { .. }
-                                    | ThreadItemPayload::ExitedReviewMode { .. }
-                                    | ThreadItemPayload::ContextCompaction { .. } => None,
-                                })
-                                });
-                            polls.push(json!({
-                                "schemaVersion": 1,
-                                "thread": {"id": thread.id, "status": thread.status},
-                                "cursor": cursor,
-                                "revision": thread.updated_at,
-                                "changed": changed,
-                                "latestTurn": latest_turn.as_ref().map(|turn| json!({
-                                    "id": turn.id,
-                                    "status": turn.status,
-                                    "error": turn.error.as_ref().map(|error| json!({"message": error.message})),
-                                    "startedAt": turn.started_at,
-                                    "completedAt": turn.completed_at,
-                                    "durationMs": turn.duration_ms
-                                })),
-                                "latestAssistantMessageId": latest_assistant_message.as_ref().map(|message| &message["id"]),
-                                "latestAssistantMessage": if changed {
-                                    latest_assistant_message
-                                } else {
-                                    None
-                                },
-                                "latestToolMarkerId": latest_tool_marker.as_ref().map(|marker| &marker["id"]),
-                                "latestToolMarker": if changed { latest_tool_marker } else { None }
-                            }));
+                            let (poll, target_wake) = wait_snapshot(
+                                &thread,
+                                latest_turn.as_ref(),
+                                latest_items.as_deref(),
+                                target.after_cursor.as_deref(),
+                            )?;
+                            polls.push(poll);
+                            wake = wake.or(target_wake);
                             if wake.is_some() {
                                 break;
                             }
@@ -1283,62 +1119,6 @@ async fn project_for_cwd(
 
 fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|error| format!("Invalid tool arguments: {error}"))
-}
-
-fn parse_delegated_prompt(prompt: &str) -> Option<(String, String)> {
-    let delegation = prompt.strip_prefix("<codex_delegation>\n  <source_thread_id>")?;
-    let (source, delegated) = delegation.split_once("</source_thread_id>\n  <input>")?;
-    let delegated = delegated.strip_suffix("</input>\n</codex_delegation>")?;
-    let unescape = |value: &str| {
-        value
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-    };
-    Some((unescape(source), unescape(delegated)))
-}
-
-pub(crate) fn parse_delegated_tool_output(item: &ThreadItemPayload) -> Option<(String, String)> {
-    let ThreadItemPayload::FunctionCallOutput {
-        name,
-        namespace,
-        output,
-        kind,
-        ..
-    } = item
-    else {
-        return None;
-    };
-    if !matches!(namespace.as_deref(), Some(NAMESPACE | "codex_app"))
-        || !matches!(name.as_str(), "create_thread" | "send_message_to_thread")
-    {
-        return None;
-    }
-    match (kind, output) {
-        (Some(FunctionCallOutputKind::Delegation), FunctionCallOutputBody::Text(text)) => {
-            parse_delegated_prompt(text)
-        }
-        (None, _) => parse_delegated_prompt(output.to_text().as_deref()?),
-        (Some(FunctionCallOutputKind::Delegation), FunctionCallOutputBody::ContentItems(_))
-        | (Some(FunctionCallOutputKind::Automation | FunctionCallOutputKind::ToolResult), _) => {
-            None
-        }
-    }
-}
-
-pub(crate) fn marked_delegation_text(item: &ThreadItemPayload) -> Option<Cow<'_, str>> {
-    let ThreadItemPayload::FunctionCallOutput {
-        kind: Some(FunctionCallOutputKind::Delegation),
-        output: FunctionCallOutputBody::Text(text),
-        ..
-    } = item
-    else {
-        return None;
-    };
-    let prompt = codex_state::delegation_input(text)
-        .map(Cow::Owned)
-        .unwrap_or(Cow::Borrowed(text.as_str()));
-    (!prompt.trim().is_empty()).then_some(prompt)
 }
 
 fn same_thread_id(first: &str, second: &str) -> bool {
@@ -1723,24 +1503,6 @@ async fn background_turn_program(
         .map(|program| program.map(Into::into))
 }
 
-fn thread_summary(thread: &Thread) -> Value {
-    json!({
-        "id": thread.id,
-        "kind": "codex",
-        "projectId": thread.project_id,
-        "title": thread.name.as_deref().map(|title| truncate(title, DEFAULT_OUTPUT_CHARS)),
-        "summary": truncate(&thread.preview, /*limit*/ 300),
-        "status": match &thread.status {
-            ThreadStatus::Idle => "idle",
-            ThreadStatus::NotLoaded => "notLoaded",
-            ThreadStatus::SystemError => "systemError",
-            ThreadStatus::Active { .. } => "active",
-        },
-        "cwd": thread.cwd,
-        "updatedAt": thread.updated_at
-    })
-}
-
 /// Load a turn's newest items for model output, newest first, without display-only rows.
 async fn newest_items(
     handle: &AppServerRequestHandle,
@@ -1750,323 +1512,17 @@ async fn newest_items(
     let mut page: ThreadItemsListResponse =
         request(handle, |request_id| ClientRequest::ThreadItemsList {
             request_id,
-            params: ThreadItemsListParams {
-                thread_id: thread_id.to_owned(),
-                defer_images: false,
-                turn_id: Some(turn_id.to_owned()),
-                cursor: None,
-                limit: Some(READ_ITEMS_PER_TURN),
-                sort_direction: Some(SortDirection::Desc),
-                defer_output: None,
-            },
+            params: requests::items(
+                thread_id.to_owned(),
+                turn_id,
+                /*cursor*/ None,
+                READ_ITEMS_PER_TURN,
+            ),
         })
         .await?;
     page.data
         .retain(|entry| entry.item.payload.as_context_activity().is_none());
     Ok(page.data)
-}
-
-fn summarize_turn(
-    turn: &Turn,
-    include_outputs: bool,
-    output_chars: usize,
-    owners: &mut HashMap<String, usize>,
-) -> Value {
-    // Compare owners within this response without exporting another chat's selectors.
-    let mut note_owner = |item: &mut Value, file: Option<&EnvironmentPathUri>| {
-        if let Some(file) = file {
-            let next = owners.len() + 1;
-            let owner = file.environment_id().to_owned();
-            item["ownerGroup"] = json!(owners.entry(owner).or_insert(next));
-        }
-    };
-    let mut items: Vec<Value> = turn
-        .item_payloads()
-        .rev()
-        // This output goes to a model. Context activity is for display only.
-        .filter(|item| item.as_context_activity().is_none())
-        .map(|item| match item {
-            ThreadItemPayload::UserMessage { id, content, .. } => json!({
-                "type": "userMessage",
-                "id": id,
-                "content": content.iter().map(|input| match input {
-                    UserInput::Text { text, .. } => {
-                        let mut input = json!({"type": "text", "text": truncate(text, DEFAULT_OUTPUT_CHARS)});
-                        if let Some((source_thread_id, delegated)) = parse_delegated_prompt(text)
-                        {
-                            input["codexDelegation"] = json!({
-                                "sourceThreadId": source_thread_id,
-                                "input": truncate(&delegated, DEFAULT_OUTPUT_CHARS)
-                            });
-                        }
-                        input
-                    }
-                    UserInput::Image {
-                        image: ImageReference::Inline { url },
-                        ..
-                    } => json!({"type": "image", "url": url}),
-                    UserInput::Image {
-                        image: ImageReference::File { file_id },
-                        ..
-                    } => json!({"type": "image", "fileId": file_id}),
-                    UserInput::LocalImage { path, .. } => json!({"type": "localImage", "path": path}),
-                    UserInput::Audio { audio: AudioReference::Inline { url } } => json!({"type": "audio", "url": url}),
-                    UserInput::Audio {
-                        audio: AudioReference::File { file_id, .. },
-                    } => json!({"type": "audio", "fileId": file_id}),
-                    UserInput::LocalAudio { path } => json!({"type": "localAudio", "path": path}),
-                    UserInput::Skill { name, path } => json!({"type": "skill", "name": name, "path": path}),
-                    UserInput::Mention { name, path } => json!({"type": "mention", "name": name, "path": path}),
-                }).collect::<Vec<_>>()
-            }),
-            ThreadItemPayload::HookPrompt { id, fragments } => json!({
-                "type": "hookPrompt", "id": id, "fragmentCount": fragments.len()
-            }),
-            ThreadItemPayload::FunctionCallOutput {
-                id,
-                name,
-                namespace,
-                output,
-                ..
-            } => {
-                let mut summary = json!({
-                    "type": "functionCallOutput", "id": id, "name": name, "namespace": namespace
-                });
-                if let Some((source_thread_id, delegated)) = parse_delegated_tool_output(item)
-                {
-                    summary["codexDelegation"] = json!({
-                        "sourceThreadId": source_thread_id,
-                        "input": truncate(&delegated, DEFAULT_OUTPUT_CHARS)
-                    });
-                } else if let Some(prompt) = marked_delegation_text(item) {
-                    summary["prompt"] = json!(truncate(&prompt, DEFAULT_OUTPUT_CHARS));
-                }
-                if include_outputs {
-                    summary["output"] = output_summary(
-                        output.to_text().as_deref().unwrap_or("[non-text output]"),
-                        output_chars,
-                    );
-                }
-                summary
-            }
-            ThreadItemPayload::AgentMessage { id, text, phase, .. } => json!({
-                "type": "agentMessage", "id": id, "text": text, "phase": phase
-            }),
-            ThreadItemPayload::Plan { id, text } => json!({
-                "type": "plan", "id": id, "text": truncate(text, DEFAULT_OUTPUT_CHARS)
-            }),
-            ThreadItemPayload::Reasoning {
-                id,
-                summary,
-                content,
-            } => {
-                let mut item = json!({
-                    "type": "reasoning",
-                    "id": id,
-                    "summary": summary.iter().map(|text| truncate(text, DEFAULT_OUTPUT_CHARS)).collect::<Vec<_>>()
-                });
-                if include_outputs {
-                    item["content"] = json!(
-                        content.iter().map(|text| output_summary(text, output_chars)).collect::<Vec<_>>()
-                    );
-                }
-                item
-            }
-            ThreadItemPayload::CommandExecution {
-                id,
-                command,
-                cwd,
-                aggregated_output,
-                exit_code,
-                status,
-                duration_ms,
-                ..
-            } => {
-                let mut item = json!({
-                    "type": "commandExecution",
-                    "id": id,
-                    "command": truncate(command, DEFAULT_OUTPUT_CHARS),
-                    "cwd": cwd,
-                    "exitCode": exit_code,
-                    "status": status,
-                    "durationMs": duration_ms
-                });
-                if include_outputs && let Some(output) = aggregated_output {
-                    item["output"] = output_summary(output, output_chars);
-                }
-                item
-            }
-            ThreadItemPayload::FileChange {
-                id,
-                changes,
-                status,
-            } => json!({
-                "type": "fileChange",
-                "id": id,
-                "status": status,
-                "changes": changes.iter().map(|change| {
-                    // Link the two sides of a rename without exporting the source chat's selector.
-                    let kind = match &change.kind {
-                        PatchChangeKind::Update { move_path, .. } => json!({"type": "update", "move_path": move_path}),
-                        kind => json!(kind),
-                    };
-                    let mut item = json!({"path": change.path, "kind": kind});
-                    let owner = change.path_uri.as_ref().or(change.move_path_uri());
-                    note_owner(&mut item, owner);
-                    if include_outputs {
-                        item["diff"] = output_summary(&change.diff, output_chars);
-                    }
-                    item
-                }).collect::<Vec<_>>()
-            }),
-            ThreadItemPayload::McpToolCall {
-                id,
-                server,
-                tool,
-                status,
-                arguments,
-                duration_ms,
-                ..
-            } => json!({
-                "type": "mcpToolCall", "id": id, "server": server, "tool": tool,
-                "arguments": arguments, "status": status, "durationMs": duration_ms
-            }),
-            ThreadItemPayload::DynamicToolCall {
-                id,
-                namespace,
-                tool,
-                arguments,
-                status,
-                success,
-                duration_ms,
-                ..
-            } => json!({
-                "type": "dynamicToolCall", "id": id, "namespace": namespace,
-                "tool": tool, "arguments": arguments, "status": status,
-                "success": success, "durationMs": duration_ms
-            }),
-            ThreadItemPayload::CollabAgentToolCall {
-                id,
-                tool,
-                status,
-                sender_thread_id,
-                receiver_thread_ids,
-                prompt,
-                model,
-                reasoning_effort,
-                ..
-            } => json!({
-                "type": "collabAgentToolCall", "id": id, "tool": tool,
-                "status": status, "senderThreadId": sender_thread_id,
-                "receiverThreadIds": receiver_thread_ids, "prompt": prompt,
-                "model": model, "reasoningEffort": reasoning_effort
-            }),
-            ThreadItemPayload::InterAgentMessage { id, .. } => json!({
-                "type": "interAgentMessage", "id": id
-            }),
-            ThreadItemPayload::SubAgentActivity {
-                id,
-                kind,
-                agent_thread_id,
-                agent_path,
-                ..
-            } => json!({
-                "type": "subAgentActivity", "id": id, "kind": kind,
-                "agentThreadId": agent_thread_id, "agentPath": agent_path
-            }),
-            ThreadItemPayload::WebSearch(item) => json!({
-                "type": "webSearch", "id": item.id,
-                "query": truncate(&item.query, DEFAULT_OUTPUT_CHARS), "action": item.action
-            }),
-            ThreadItemPayload::ImageView { id, path, path_uri } => {
-                let mut image = json!({"type": "imageView", "id": id});
-                // A display label or byte-escaped URL is not a native tool argument.
-                if path.infer_absolute_path_convention().is_some() {
-                    image["path"] = json!(path);
-                } else {
-                    image["displayPath"] = json!(path);
-                }
-                note_owner(&mut image, path_uri.as_ref());
-                image
-            }
-            ThreadItemPayload::Sleep(item) => json!({
-                "type": "sleep", "id": item.id, "durationMs": item.duration_ms
-            }),
-            ThreadItemPayload::ImageGeneration(item) => {
-                let mut image = json!({
-                    "type": "imageGeneration", "id": item.id, "status": item.status,
-                    "revisedPrompt": item.revised_prompt.as_deref().map(|prompt| truncate(prompt, DEFAULT_OUTPUT_CHARS)),
-                    "savedPath": item.saved_path
-                });
-                // Keep native spellings, not a different chat's registered owner label.
-                if let Some(display) = item.saved_path_display.as_deref()
-                    && LegacyAppPathString::from_string(display).infer_absolute_path_convention().is_some()
-                {
-                    image["savedPathDisplay"] = json!(display);
-                } else if item.saved_path.is_none() && let Some(uri) = &item.saved_path_uri {
-                    image["savedPathDisplay"] = json!(uri.path());
-                }
-                note_owner(&mut image, item.saved_path_uri.as_deref());
-                if include_outputs {
-                    match &item.image {
-                        GeneratedImageRef::Inline { result } => {
-                            image["result"] = output_summary(result, output_chars);
-                        }
-                        GeneratedImageRef::File { file_id } => {
-                            image["fileId"] = Value::String(file_id.clone());
-                        }
-                    }
-                }
-                image
-            }
-            ThreadItemPayload::EnteredReviewMode { id, review } => json!({
-                "type": "enteredReviewMode", "id": id, "review": truncate(review, DEFAULT_OUTPUT_CHARS)
-            }),
-            ThreadItemPayload::ExitedReviewMode { id, review } => json!({
-                "type": "exitedReviewMode", "id": id, "review": truncate(review, DEFAULT_OUTPUT_CHARS)
-            }),
-            ThreadItemPayload::ContextCompaction { id } => json!({
-                "type": "contextCompaction", "id": id
-            }),
-        })
-        .take(READ_ITEMS_PER_TURN as usize)
-        .collect();
-    items.reverse();
-    json!({
-        "id": turn.id,
-        "status": turn.status,
-        "error": turn.error.as_ref().map(|error| json!({
-            "message": error.message,
-            "additionalDetails": error.additional_details
-        })),
-        "startedAt": turn.started_at,
-        "completedAt": turn.completed_at,
-        "durationMs": turn.duration_ms,
-        "items": items
-    })
-}
-
-fn output_summary(text: &str, limit: usize) -> Value {
-    let original_chars = text.chars().count();
-    if original_chars <= limit {
-        json!({"text": text, "truncated": false})
-    } else {
-        json!({
-            "text": text.chars().take(limit).collect::<String>(),
-            "truncated": true,
-            "originalChars": original_chars
-        })
-    }
-}
-
-fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    if limit == 0 {
-        return String::new();
-    }
-    format!("{}…", text.chars().take(limit - 1).collect::<String>())
 }
 
 #[cfg(test)]

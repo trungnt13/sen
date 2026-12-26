@@ -536,8 +536,16 @@ mod config_reload_tests;
 mod context_activity;
 mod desktop_side;
 #[cfg(unix)]
+mod desktop_thread_catalog;
+#[cfg(unix)]
 mod desktop_thread_lifecycle;
 pub(crate) mod desktop_thread_message;
+#[cfg(unix)]
+pub(crate) mod desktop_thread_reads;
+#[cfg(unix)]
+pub(crate) mod desktop_thread_updates;
+#[cfg(unix)]
+mod desktop_thread_wait;
 mod diagnostics;
 mod environment_processor;
 mod feedback_doctor_report;
