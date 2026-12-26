@@ -4,11 +4,13 @@ use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::Prompt;
 use crate::claude_batch::BATCH_HOOK;
+use crate::claude_batch::BatchDecision;
 use crate::claude_batch::BatchHook;
 use crate::claude_batch::BatchStage;
 use crate::claude_batch::EffortChange;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
+use crate::claude_batch::stop_at_batch_hook;
 use crate::frames;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
@@ -72,6 +74,8 @@ pub struct ClaudeOptions {
     pub model: String,
     pub effort: Option<String>,
     pub enable_step_effort: bool,
+    /// Let SEN manage rollover for a recoverable native conversation.
+    pub enable_context_rollover: bool,
     /// Native compaction window, not the model's maximum context capacity.
     pub auto_compact_window: Option<i64>,
     pub system_prompt: String,
@@ -100,6 +104,7 @@ pub(crate) struct ClaudeDriver {
     pub(super) per_turn_effort_active: Option<bool>,
     initialized: bool,
     pub(super) step_effort_enabled: bool,
+    pub(super) context_rollover_enabled: bool,
 }
 
 fn execution_abort_reason(result: &Value) -> Option<&str> {
@@ -310,6 +315,12 @@ impl ClaudeDriver {
             flag_env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), json!(window));
             command.arg("--autocompact").arg(window);
         }
+        let context_rollover_enabled = options.enable_context_rollover && !temporary;
+        if context_rollover_enabled {
+            // Also forbid reactive summaries after an API context-limit error.
+            command.env("DISABLE_COMPACT", "1");
+            flag_env.insert("DISABLE_COMPACT".to_owned(), json!("1"));
+        }
         flag_settings["env"] = json!(flag_env);
         let plugin_path = directory
             .to_str()
@@ -343,6 +354,7 @@ impl ClaudeDriver {
             per_turn_effort_active: None,
             initialized: false,
             step_effort_enabled: options.enable_step_effort,
+            context_rollover_enabled,
         };
         // Initialization runs bridge registration without submitting user input for inference.
         let initialized = timeout(Duration::from_secs(/*secs*/ 60), async {
@@ -355,7 +367,7 @@ impl ClaudeDriver {
                 "hooks": {"SessionStart": [{"matcher": "compact",
                     "hookCallbackIds": [crate::claude_compaction::COMPACTION_HOOK], "timeout": 10}]},
             });
-            if driver.step_effort_enabled {
+            if driver.tool_batch_hook_enabled() {
                 request["hooks"]["PostToolBatch"] = json!([{"hookCallbackIds": [BATCH_HOOK], "timeout": 10}]);
             }
             driver
@@ -585,6 +597,8 @@ impl ClaudeDriver {
         let mut tool_work_observed = false;
         let mut pending_failure = None;
         let mut failure_deadline = None;
+        let mut context_stop_deadline = None;
+        let mut stopped_for_context_reset = false;
         let mut idle = false;
         let mut batch_hook: Option<BatchHook> = None;
         // Keep UUIDs for echo suppression after a notice leaves the native queue.
@@ -619,6 +633,7 @@ impl ClaudeDriver {
                 return Ok(ExternalTurnOutcome {
                     result: pending_result.take(),
                     interrupted: false,
+                    stopped_for_context_reset,
                     submitted_steering_count: steering_order.len(),
                     failure: pending_failure,
                 });
@@ -626,6 +641,7 @@ impl ClaudeDriver {
 
             let deadline = interrupt_deadline
                 .or(failure_deadline)
+                .or(context_stop_deadline)
                 .or(batch_hook.as_ref().map(|hook| hook.deadline));
             let frame = tokio::select! {
                 biased;
@@ -671,7 +687,10 @@ impl ClaudeDriver {
                         bail!("Claude provider failure did not reach a confirmed idle boundary");
                     }
                     if batch_hook.is_some() {
-                        bail!("Claude did not finish its step effort update before the hook deadline");
+                        bail!("Claude did not finish its tool-batch decision before the hook deadline");
+                    }
+                    if context_stop_deadline.is_some() && interrupt_id.is_none() {
+                        bail!("Claude did not confirm an idle context reset boundary");
                     }
                     bail!("Claude interrupt acknowledgement and idle timed out");
                 },
@@ -680,7 +699,7 @@ impl ClaudeDriver {
                         Some(receiver) => receiver.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if interrupt_id.is_none() && pending_failure.is_none() && !self.transcript_uncertain => {
+                }, if interrupt_id.is_none() && pending_failure.is_none() && context_stop_deadline.is_none() && !self.transcript_uncertain => {
                     let prompt = match prompt {
                         crate::steering::SteeringInput::Prompt(prompt) => prompt,
                         crate::steering::SteeringInput::Cancelled => continue,
@@ -729,19 +748,29 @@ impl ClaudeDriver {
                     }
                     Err(error) => return Err(error),
                 },
-                effort = async {
+                decision = async {
                     match batch_hook.as_mut().map(|hook| &mut hook.stage) {
-                        Some(BatchStage::Decide(reply)) => reply.await.ok().flatten(),
+                        Some(BatchStage::Decide(reply)) => reply.await.unwrap_or(BatchDecision::Continue),
                         _ => std::future::pending().await,
                     }
                 } => {
                     let hook = batch_hook.as_mut().context("missing Claude tool-batch hook")?;
-                    if let Some(effort) = effort && self.can_change_step_effort() {
-                        hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
-                        hook.send(&mut self.process).await?;
-                    } else {
-                        release_batch_hook(&mut self.process, &hook.id).await?;
-                        batch_hook = None;
+                    match decision {
+                        BatchDecision::ChangeEffort(effort) if self.can_change_step_effort() => {
+                            hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
+                            hook.send(&mut self.process).await?;
+                        }
+                        BatchDecision::StopForContextReset if self.can_stop_for_context_reset()
+                            && queued_steering.is_empty() && !status_queued.values().any(|queued| *queued)
+                            && steering.as_mut().is_none_or(crate::SteeringReceiver::close_at_idle) => {
+                            context_stop_deadline = Some(Instant::now() + STOP_TIMEOUT);
+                            stop_at_batch_hook(&mut self.process, &hook.id).await?;
+                            batch_hook = None;
+                        }
+                        BatchDecision::Continue | BatchDecision::ChangeEffort(_) | BatchDecision::StopForContextReset => {
+                            release_batch_hook(&mut self.process, &hook.id).await?;
+                            batch_hook = None;
+                        }
                     }
                     continue;
                 }
@@ -756,10 +785,14 @@ impl ClaudeDriver {
                 Some(None) => continue,
                 None => frame,
             };
-            if self.step_effort_enabled
+            if self.tool_batch_hook_enabled()
                 && let Some((id, input)) = post_tool_batch(&frame)
             {
                 let tool_count = input["tool_calls"].as_array().map_or(0, Vec::len);
+                let can_change_effort = self.can_change_step_effort();
+                let can_stop_for_context_reset = self.can_stop_for_context_reset()
+                    && queued_steering.is_empty()
+                    && !status_queued.values().any(|queued| *queued);
                 if tool_count != 0
                     && !idle
                     && !user_message_uuid.is_empty()
@@ -767,16 +800,19 @@ impl ClaudeDriver {
                     && pending_result.is_none()
                     && pending_failure.is_none()
                     && interrupt_id.is_none()
+                    && context_stop_deadline.is_none()
                     && batch_hook.is_none()
                     && input["agent_id"].is_null()
                     && frame["parent_tool_use_id"].is_null()
-                    && self.can_change_step_effort()
+                    && (can_change_effort || can_stop_for_context_reset)
                     && let Some(slot) = batches.as_ref().and_then(|tx| tx.try_reserve().ok())
                 {
                     let (reply, decision) = oneshot::channel();
                     let (applied, acknowledgement) = oneshot::channel();
                     slot.send(ClaudeToolBatch {
                         tool_count,
+                        can_change_effort,
+                        can_stop_for_context_reset,
                         reply,
                         applied: acknowledgement,
                     });
@@ -1072,6 +1108,13 @@ impl ClaudeDriver {
                 let matched_input = result_commands
                     .iter()
                     .any(|id| submitted_commands.contains(*id));
+                if context_stop_deadline.is_some() && interrupt_id.is_none() && matched_input {
+                    anyhow::ensure!(
+                        frame["terminal_reason"] == "hook_stopped",
+                        "Claude did not confirm stopping at the tool-batch hook"
+                    );
+                    stopped_for_context_reset = true;
+                }
                 let interrupted_execution = interrupt_id.is_some()
                     && matches!(abort_reason, Some("aborted_streaming" | "aborted_tools"))
                     && (result_commands
@@ -1112,6 +1155,15 @@ impl ClaudeDriver {
                     && (frame.get("is_error").and_then(Value::as_bool) != Some(false)
                         || frame.get("subtype").and_then(Value::as_str) != Some("success"))
                 {
+                    if self.context_rollover_enabled
+                        && matched_input
+                        && frame["api_error"] == "prompt_too_long"
+                    {
+                        self.failure_result = Some(frame);
+                        bail!(
+                            "Claude's context limit was exceeded. SEN did not summarize or retry the prompt. Start a fresh chat and send a smaller input."
+                        );
+                    }
                     // Only known categories enter the user error. Arbitrary provider prose can
                     // contain prompts or credentials and remains in opt-in private diagnostics.
                     let category = match frame.get("subtype").and_then(Value::as_str) {
@@ -1139,6 +1191,7 @@ impl ClaudeDriver {
                 let legacy_foreground_result = !user_message_uuid.is_empty()
                     && steering_order.is_empty()
                     && !notification
+                    && context_stop_deadline.is_none()
                     && result_commands.is_empty();
                 if !interrupted_execution {
                     latest_command_succeeded |= result_commands.contains(&latest_command.as_str());
@@ -1188,6 +1241,7 @@ impl ClaudeDriver {
                     return Ok(ExternalTurnOutcome {
                         result: pending_result,
                         interrupted: true,
+                        stopped_for_context_reset: false,
                         submitted_steering_count: delivered,
                         failure: None,
                     });
@@ -1197,7 +1251,8 @@ impl ClaudeDriver {
     }
 
     fn can_change_step_effort(&self) -> bool {
-        !self.transcript_uncertain
+        self.step_effort_enabled
+            && !self.transcript_uncertain
             && !self.background_work
             && self.active_agents.is_empty()
             && self.per_turn_effort_active == Some(true)
@@ -1334,6 +1389,21 @@ impl ClaudeDriver {
         let cleanup = self.process.terminate().await;
         self.process.wait_for_stderr().await;
         drain.and(cleanup)
+    }
+
+    fn can_stop_for_context_reset(&self) -> bool {
+        self.context_rollover_enabled
+            && !self.transcript_uncertain
+            && !self.background_work
+            && self.active_agents.is_empty()
+            && self
+                .queued_input_count
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+    }
+
+    pub(super) fn tool_batch_hook_enabled(&self) -> bool {
+        self.step_effort_enabled || self.context_rollover_enabled
     }
 }
 

@@ -2915,9 +2915,7 @@ impl Session {
             return Some(info);
         }
         let model = turn_context.model_info().slug.as_str();
-        if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
-            NativeRuntime::for_model(model)
-        {
+        if let Some((runtime, _)) = NativeRuntime::for_model(model) {
             let sample = items.find_map(|item| match item {
                 RolloutItem::TurnContext(context) => Some(context),
                 _ => None,
@@ -2932,7 +2930,10 @@ impl Session {
                 return Some(info);
             }
             if self.is_resumed
-                && info.model_context_window == turn_context.model_info().resolved_context_window()
+                // Claude resumes the pinned launch target, not the current catalog setting.
+                // Its saved effective window already accounts for the reported capacity.
+                && (runtime == NativeRuntime::ClaudeCode
+                    || info.model_context_window == turn_context.model_info().resolved_context_window())
                 && info.last_token_usage.input_tokens > 0
                 && let Some(EventMsg::TurnComplete(done)) = rollout_items
                     .iter()

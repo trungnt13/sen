@@ -842,7 +842,10 @@ pub(crate) async fn run_turn(
 
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
-                    && sess.take_new_context_window_request(&turn_context).await;
+                    && sess
+                        .take_new_context_window_request(&turn_context)
+                        .await
+                        .is_some();
                 if !new_context_requested {
                     super::async_compaction::maybe_start(
                         &sess,

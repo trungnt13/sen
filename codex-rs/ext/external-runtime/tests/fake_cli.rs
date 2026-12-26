@@ -56,6 +56,7 @@ async fn claude(mut rules: Value) -> anyhow::Result<(TempDir, ClaudeRuntime)> {
         model: "fake".to_owned(),
         effort: None,
         enable_step_effort: false,
+        enable_context_rollover: false,
         auto_compact_window: None,
         system_prompt: "Use ASM tools.".to_owned(),
         session_kind: ClaudeSessionKind::Chat,

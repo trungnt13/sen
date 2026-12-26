@@ -97,6 +97,7 @@ pub struct ClaudeRuntime {
     continuations: Option<mpsc::Receiver<ClaudeContinuation>>,
     snapshot: watch::Receiver<Snapshot>,
     mid_turn_delivery: watch::Receiver<bool>,
+    context_rollover_enabled: bool,
     compaction_instructions: watch::Sender<String>,
     generation: Arc<AtomicU64>,
     checkpoint: Arc<Mutex<Option<CheckpointInvalidator>>>,
@@ -115,6 +116,7 @@ impl ClaudeRuntime {
         );
         let mut driver = ClaudeDriver::spawn(options).await?;
         let mid_turn_delivery = driver.subscribe_mid_turn_delivery();
+        let context_rollover_enabled = driver.context_rollover_enabled;
         let compaction_instructions = driver.compaction_instructions.clone();
         let (requests, mut receiver) = mpsc::channel(/*buffer*/ 1);
         let (continuation_tx, continuations) = mpsc::channel(/*buffer*/ 1);
@@ -145,7 +147,7 @@ impl ClaudeRuntime {
                             publish_snapshot(&driver, &snapshot_tx, &publication);
                             continue;
                         }
-                        if driver.step_effort_enabled && let Some((id, _)) = post_tool_batch(&frame) {
+                        if driver.tool_batch_hook_enabled() && let Some((id, _)) = post_tool_batch(&frame) {
                             if driver.observe_session_frame(&frame).is_err()
                                 || release_batch_hook(&mut driver.process, id).await.is_err()
                             {
@@ -328,6 +330,7 @@ impl ClaudeRuntime {
             continuations: Some(continuations),
             snapshot,
             mid_turn_delivery,
+            context_rollover_enabled,
             compaction_instructions,
             generation,
             checkpoint,
@@ -336,6 +339,10 @@ impl ClaudeRuntime {
             active_cancel,
             owner,
         })
+    }
+
+    pub fn context_rollover_enabled(&self) -> bool {
+        self.context_rollover_enabled
     }
 
     /// Keep the latest admitted SEN instructions, not text from Claude's summary.

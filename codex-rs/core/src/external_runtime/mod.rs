@@ -483,6 +483,7 @@ async fn run_conversation(
                 .await
                 .map_err(NativePromptRejected)?;
         }
+        context::before_prompt(session, turn, &mut lease, cancellation).await?;
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.
         if let Some(runtime) = &lease.runtime
@@ -850,6 +851,7 @@ async fn run_conversation(
                 ));
             }
             let saved_path = matches!(linkage, Linkage::Saved).then(|| checkpoint_path.clone());
+            let owns_checkpoint = lock.is_some();
             let bind = move |runtime, bridge, checkpoint, initial_context| ExternalSession {
                 initial_context,
                 foreground_idle: true,
@@ -926,6 +928,7 @@ async fn run_conversation(
                     &checkpoint,
                     session_start,
                     saved_path.as_deref(),
+                    owns_checkpoint,
                 )
                 .await?;
                 (bridge, runtime)
@@ -1330,8 +1333,8 @@ async fn run_conversation(
                 .await;
             let result = {
                 let (steering, receiver) = SteeringSender::channel();
-                let (batches, mut batch_rx) = (native_runtime == NativeRuntime::ClaudeCode
-                    && decision_eligible)
+                let (batches, mut batch_rx) = matches!(&runtime.runtime,
+                    RuntimeProcess::Claude(process) if decision_eligible || process.context_rollover_enabled())
                     .then(|| tokio::sync::mpsc::channel(/*buffer*/ 1))
                     .unzip();
                 let cancel = cancellation.clone();
@@ -1396,7 +1399,7 @@ async fn run_conversation(
                         Some(batch) = async { batch_rx.as_mut()?.recv().await }, if batch_rx.is_some() => {
                             context::after_claude_tools(
                                 session, &prepared_step, &mut runtime.checkpoint, &mut runtime.reconfirm_effort,
-                                batch, cancellation,
+                                batch, decision_eligible, cancellation,
                             ).await;
                         }
                     }
@@ -1421,6 +1424,15 @@ async fn run_conversation(
                 {
                     last_message = Some(text);
                 }
+            }
+            if result
+                .as_ref()
+                .is_ok_and(|outcome| outcome.stopped_for_context_reset && outcome.failure.is_none())
+                && !turn.reset_pending()
+            {
+                session
+                    .request_new_context_window(turn, codex_history::ContextTransitionActor::Auto)
+                    .await;
             }
             let cleanup = runtime.bridge.clear_turn(result.as_ref().ok()).await;
             match result {

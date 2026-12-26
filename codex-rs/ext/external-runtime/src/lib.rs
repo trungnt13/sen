@@ -117,6 +117,8 @@ impl std::error::Error for NativeRunFailed {}
 pub struct ExternalTurnOutcome {
     pub result: Option<Value>,
     pub interrupted: bool,
+    /// The provider confirmed SEN's requested tool-batch stop and returned to idle.
+    pub stopped_for_context_reset: bool,
     /// Number of steering submissions retained by the runtime, excluding confirmed withdrawals.
     pub submitted_steering_count: usize,
     pub failure: Option<ExternalTurnFailure>,

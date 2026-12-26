@@ -5,7 +5,9 @@ use anyhow::Context;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
+use codex_history::ContextTransitionActor;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::NativeRuntime;
 use tokio_util::sync::CancellationToken;
 
 use crate::context::ContextualUserFragment;
@@ -178,9 +180,28 @@ pub(super) async fn after_claude_tools(
     checkpoint: &mut super::Checkpoint,
     reconfirm_effort: &mut bool,
     batch: ClaudeToolBatch,
+    decision_eligible: bool,
     cancellation: &CancellationToken,
 ) {
     let turn = &step.turn;
+    if batch.can_stop_for_context_reset()
+        && !cancellation.is_cancelled()
+        && (turn.reset_pending()
+            || (turn
+                .extension_data
+                .get::<super::events::RequestContext>()
+                .is_some()
+                && session.native_rollover_due(turn).await
+                && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
+    {
+        // The driver can still decline if native activity raced this decision.
+        batch.stop_for_context_reset();
+        return;
+    }
+    if !decision_eligible || !batch.can_change_effort() {
+        batch.continue_turn();
+        return;
+    }
     turn.finish_system1_tool_batch(batch.tool_count);
     let selected = session
         .adapt_reasoning(
@@ -198,11 +219,15 @@ pub(super) async fn after_claude_tools(
         selected.as_ref().map(ToString::to_string)
     };
     let change = requested.filter(|level| Some(level.as_str()) != checkpoint.native_effort());
-    if batch.reply.send(change.clone()).is_err() {
-        return;
-    }
+    let applied = match &change {
+        Some(level) => batch.change_effort(level.clone()).await,
+        None => {
+            batch.continue_turn();
+            false
+        }
+    };
     if let Some(level) = change
-        && batch.applied.await.is_ok()
+        && applied
     {
         if selected.is_some() {
             session.record_native_system1_effort_change();
@@ -238,13 +263,14 @@ pub(super) async fn reset_if_requested(
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
     let turn = &step.turn;
-    if !session.take_new_context_window_request(turn).await {
+    let Some(actor) = session.take_new_context_window_request(turn).await else {
         return Ok(false);
-    }
+    };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     super::cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation).await?;
     anyhow::ensure!(
         !cancellation.is_cancelled()
+            && runtime._lock.is_some()
             && !runtime.checkpoint.in_flight
             && matches!(runtime.linkage, super::Linkage::Saved),
         "Native context reset requires confirmed saved linkage to preserve the old window"
@@ -255,19 +281,33 @@ pub(super) async fn reset_if_requested(
             "Claude still has pending work; keeping the current window"
         );
     }
-    let window = session.current_window().await.2;
+
     let mut runtime = lease.runtime.take().expect("checked above");
     runtime.runtime.shutdown().await?;
     runtime.bridge.shutdown().await?;
-    runtime.checkpoint.reset_from = Some(window);
-    runtime.checkpoint.save(&runtime.checkpoint_path)?;
+    install_reset(
+        session,
+        step,
+        &mut runtime.checkpoint,
+        &runtime.checkpoint_path,
+        actor,
+    )
+    .await?;
+    Ok(true)
+}
+
+#[tracing::instrument(skip_all, err)]
+async fn install_reset(
+    session: &Arc<Session>,
+    step: &StepContext,
+    checkpoint: &mut super::Checkpoint,
+    path: &std::path::Path,
+    actor: ContextTransitionActor,
+) -> anyhow::Result<()> {
+    checkpoint.reset_from = Some(session.current_window().await.2);
+    checkpoint.save(path)?;
     anyhow::ensure!(
-        crate::compact_token_budget::run_context_reset(
-            session,
-            step,
-            codex_history::ContextTransitionActor::Agent
-        )
-        .await?,
+        crate::compact_token_budget::run_context_reset(session, step, actor).await?,
         "Could not install fresh context"
     );
     *session
@@ -275,17 +315,121 @@ pub(super) async fn reset_if_requested(
         .additional_context_baseline
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
-    Ok(true)
+    session.set_native_context_model(&step.turn, /*reported*/ None);
+    step.turn.extension_data.insert(FreshWindow);
+    Ok(())
 }
 
-/// The pinned Claude launch target is useful for advisory reminders before the
+// An oversized fixed prefix must not cause a reset loop within the same turn.
+// Rearm after seeing a request below threshold in the new conversation.
+struct FreshWindow;
+
+#[tracing::instrument(skip_all, err)]
+pub(super) async fn before_prompt(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    lease: &mut super::RuntimeLease<'_>,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<()> {
+    if !session.native_rollover_due(turn).await {
+        return Ok(());
+    }
+    let count = session.native_input_after(usize::MAX).await?.0;
+    let ready = |saved: &super::Checkpoint| {
+        !saved.in_flight
+            && saved.reset_from.is_none()
+            && saved.model == turn.model_info().slug
+            && saved.input_count == count
+    };
+    if let Some(runtime) = &lease.runtime {
+        if !runtime.foreground_idle
+            || runtime._lock.is_none()
+            || !ready(&runtime.checkpoint)
+            || matches!(&runtime.runtime, super::RuntimeProcess::Claude(process) if process.has_background_work() || process.has_unprojected_activity())
+        {
+            return Ok(());
+        }
+        let step = session
+            .capture_speculative_step_context(Arc::clone(turn), cancellation)
+            .await?;
+        session
+            .request_new_context_window(turn, ContextTransitionActor::Auto)
+            .await;
+        reset_if_requested(session, &step, lease, cancellation).await?;
+    } else {
+        // Cold resume: retire the saved conversation without launching it first.
+        drop(session.external_runtime.take_agy_prewarm().await);
+        let path = super::Checkpoint::path(session, turn);
+        if let Some(_lock) = super::Checkpoint::lock(&path)?
+            && let Some(mut saved) = super::Checkpoint::read(&path)?.filter(ready)
+            && !saved.is_retired(&session.current_window().await.2)
+        {
+            saved.validate_version()?;
+            let step = session
+                .capture_speculative_step_context(Arc::clone(turn), cancellation)
+                .await?;
+            install_reset(
+                session,
+                &step,
+                &mut saved,
+                &path,
+                ContextTransitionActor::Auto,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Use the pinned Claude launch target for budget decisions before the
 /// first result reports actual capacity. Do not expose it as verified headroom.
 pub(super) struct ClaudeReminderWindow(pub(super) i64);
 
 impl Session {
     #[tracing::instrument(skip_all)]
+    async fn native_budget_usage(&self, turn: &TurnContext) -> Option<(i64, i64)> {
+        let model = turn.model_info();
+        let (runtime, _) = NativeRuntime::for_model(&model.slug)?;
+        let verified = self.native_context_usage(turn, runtime, &model.slug).await;
+        verified.or_else(|| {
+            let window = turn.extension_data.get::<ClaudeReminderWindow>()?.0;
+            let input = turn
+                .extension_data
+                .get::<super::events::RequestContext>()?
+                .usage
+                .input_tokens;
+            (window > 0 && input > 0).then_some((input, window))
+        })
+    }
+
+    #[tracing::instrument(skip_all)]
+    async fn native_rollover_due(&self, turn: &TurnContext) -> bool {
+        if turn.config.ephemeral
+            || !turn.config.features.enabled(Feature::TokenBudget)
+            || !self.allows_auto_compaction()
+        {
+            return false;
+        }
+        let Some((input, window)) = self.native_budget_usage(turn).await else {
+            return false;
+        };
+        // Reserve headroom for output, tools and vendor-owned steps between safe boundaries.
+        let limit = window - window / 5;
+        let limit = turn
+            .config
+            .model_auto_compact_token_limit
+            .filter(|n| *n > 0)
+            .map_or(limit, |n| n.min(limit));
+        if input < limit {
+            turn.extension_data.remove::<FreshWindow>();
+            return false;
+        }
+        turn.extension_data.get::<FreshWindow>().is_none()
+            && !self.services.code_mode_service.has_active_cells()
+    }
+
+    #[tracing::instrument(skip_all)]
     pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<TokenBudgetReminder> {
-        let model = &step.settings.model_info;
         if step.turn.config.ephemeral
             || step.token_budget.is_none()
             || !self.allows_auto_compaction()
@@ -293,20 +437,7 @@ impl Session {
         {
             return None;
         }
-        let (runtime, _) = codex_protocol::openai_models::NativeRuntime::for_model(&model.slug)?;
-        let verified = self
-            .native_context_usage(&step.turn, runtime, &model.slug)
-            .await;
-        let (input, window) = verified.or_else(|| {
-            let window = step.turn.extension_data.get::<ClaudeReminderWindow>()?.0;
-            let input = step
-                .turn
-                .extension_data
-                .get::<super::events::RequestContext>()?
-                .usage
-                .input_tokens;
-            (window > 0 && input > 0).then_some((input, window))
-        })?;
+        let (input, window) = self.native_budget_usage(&step.turn).await?;
         crate::session::token_budget::claim_reminder(
             self,
             step,

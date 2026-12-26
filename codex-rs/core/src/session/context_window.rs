@@ -2,13 +2,14 @@ use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::TokenBudgetConfig;
 use codex_features::Feature;
+use codex_history::ContextTransitionActor;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 
 // Do not carry a request from a cancelled execution into its replacement.
-struct RequestedReset(ContextWindowId);
+struct RequestedReset(ContextWindowId, ContextTransitionActor);
 
 impl TurnContext {
     pub(crate) fn reset_pending(&self) -> bool {
@@ -22,10 +23,14 @@ impl Session {
         self.state.lock().await.rearm_token_budget_reminders();
     }
 
-    pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
+    pub(crate) async fn request_new_context_window(
+        &self,
+        turn: &TurnContext,
+        actor: ContextTransitionActor,
+    ) {
         let state = self.state.lock().await;
         let window = state.auto_compact_window_ids().window_id.clone();
-        turn.extension_data.insert(RequestedReset(window));
+        turn.extension_data.insert(RequestedReset(window, actor));
     }
 
     pub(crate) async fn previous_window_id(&self) -> Option<ContextWindowId> {
@@ -37,12 +42,14 @@ impl Session {
             .clone()
     }
 
-    pub(crate) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
-        let Some(request) = turn.extension_data.remove::<RequestedReset>() else {
-            return false;
-        };
+    pub(crate) async fn take_new_context_window_request(
+        &self,
+        turn: &TurnContext,
+    ) -> Option<ContextTransitionActor> {
+        let request = turn.extension_data.remove::<RequestedReset>()?;
         // Compaction may already have opened a new window.
-        self.state.lock().await.auto_compact_window_ids().window_id == request.0
+        (self.state.lock().await.auto_compact_window_ids().window_id == request.0)
+            .then_some(request.1)
     }
 }
 
