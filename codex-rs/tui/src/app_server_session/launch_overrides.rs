@@ -118,6 +118,24 @@ impl LaunchOverrides {
         }
     }
 
+    // Prewarmed starts bypass catalog resolution. Never promote a profile or
+    // server default to a native override, but let core validate explicit -c flags.
+    pub(super) fn take_service_tier(
+        &mut self,
+        model: Option<&str>,
+        layers: &ConfigLayerStack,
+    ) -> Option<Option<String>> {
+        if model.is_some_and(codex_protocol::openai_models::is_native_runtime_model) {
+            return layers
+                .layers_high_to_low()
+                .find(|layer| layer.config.get("service_tier").is_some())
+                .filter(|layer| matches!(layer.name, ConfigLayerSource::SessionFlags))
+                .and_then(|layer| layer.config["service_tier"].as_str())
+                .map(|tier| Some(crate::service_tier_resolution::normalize_tier(tier)));
+        }
+        self.service_tier.take()
+    }
+
     pub(super) fn into_request(mut self) -> Option<HashMap<String, serde_json::Value>> {
         if let Some(effort) = self.effort {
             self.overrides

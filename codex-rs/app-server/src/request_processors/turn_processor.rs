@@ -761,6 +761,15 @@ impl TurnRequestProcessor {
             .inspect_err(|error| {
                 self.track_error_response(&request_id, error, /*error_type*/ None);
             })?;
+        if super::desktop_speed_selection(
+            app_server_client_name.as_deref(),
+            params.service_tier.as_ref().and_then(Option::as_deref),
+        ) {
+            let (_, model) = thread.config_and_model().await;
+            if NativeRuntime::for_model(&model).is_some() {
+                params.service_tier = None;
+            }
+        }
         // TUI composer prompts carry a client message ID. Helper requests omit it.
         let inferred_workspace_kind = if app_server_client_name.as_deref() == Some("codex-tui")
             && params.client_user_message_id.is_some()
