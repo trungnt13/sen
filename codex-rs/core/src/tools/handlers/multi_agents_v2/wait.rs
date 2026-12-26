@@ -120,15 +120,21 @@ impl Handler {
             && let Some((mut reported, delay)) = reported.flatten()
         {
             let until = deadline.min(Instant::now() + delay);
-            if tokio::time::timeout_at(until, reported.changed())
-                .await
-                .is_err()
+            let news = match tokio::time::timeout_at(until, reported.changed()).await {
+                Ok(changed) => changed.ok().map(|()| *reported.borrow_and_update()),
+                Err(_) => {
+                    repeat_delay = (delay * 2).min(MAX_REPEAT_DELAY);
+                    None
+                }
+            };
+            // The old input may have been taken. Keep news even if it was taken too.
+            if let Ok((activity, pending)) =
+                tokio::time::timeout_at(deadline, subscribe_input_activity(&session, &turn.sub_id))
+                    .await
             {
-                repeat_delay = (delay * 2).min(MAX_REPEAT_DELAY);
+                (activity_rx, pending_activity) = (activity, pending);
             }
-            // The input may have been taken, or a steer may have arrived.
-            (activity_rx, pending_activity) =
-                subscribe_input_activity(&session, &turn.sub_id).await;
+            pending_activity = pending_activity.max(news);
         }
         let outcome = tokio::time::timeout_at(
             deadline,
