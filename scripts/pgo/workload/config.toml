@@ -1,0 +1,139 @@
+# SEN defaults plus the owner settings that change what the CLI runs. run.py fills in @NAMES@.
+# Differences for offline use: a local provider, no sign-in, no plugins and no sleep inhibitor.
+model = "gpt-6.3-astra"
+# Local Responses route instead of first-party login. No external_models bindings.
+model_provider = "fixture"
+# Bundled model catalog with the owner's context windows.
+model_catalog_json = "@HOME@/models.json"
+model_reasoning_effort = "low"
+model_reasoning_summary = "none"
+model_verbosity = "low"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+approvals_reviewer = "user"
+web_search = "live" # Declaration only: do not issue outbound searches.
+service_tier = "priority"
+check_for_update_on_startup = false
+suppress_unstable_features_warning = true
+include_collaboration_mode_instructions = false
+include_permissions_instructions = false
+include_web_search_copyright_compliance = false
+continue_when_model_at_capacity = true
+max_child_fork_percent = 45
+subagent_model_list = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"]
+chatgpt_base_url = "@LOCAL@"
+analytics.enabled = false
+feedback.enabled = false
+cloud.skills.enabled = false
+tools.experimental_request_user_input.enabled = false
+handoff.max_history_bytes = 64000
+
+[model_providers.fixture]
+# Match OpenAI name-sensitive request projection; not authenticated routes.
+name = "OpenAI"
+wire_api = "responses"
+base_url = "@PROVIDER@/v1"
+supports_websockets = @WEBSOCKETS@
+requires_openai_auth = false
+# Fail fast on fixture mistakes; use normal retries only in a fallback arm.
+request_max_retries = 0
+stream_max_retries = 0
+
+[features]
+app_server_websocket_compression = true
+model_catalog_in_context = true
+api_key_model_discovery = false
+guardian_approval = false
+# Avoid taking a host sleep inhibitor or contacting remote plugin services.
+prevent_idle_sleep = false
+remote_plugin = false
+hooks = false
+memories = true
+step_model_switching = true
+image_generation_animation = true
+tool_suggest = false
+token_budget = { enabled = true, use_history_notes_extension = true }
+context_management = { experimental_mode = true }
+send_message_to_user_async = { root_agent = false, subagents = false }
+multi_agent_v2 = { enabled = true, max_concurrent_threads_per_session = 3 }
+
+[system1]
+enabled = true
+profile = "fixture"
+min_effort = "medium"
+max_effort = "xhigh"
+decision_timeout_ms = 3000
+max_context_bytes = 8192
+update_on = ["turn_start","tool_result"]
+
+[system1.profiles.fixture]
+protocol = "typesafe"
+model = "jev-latest"
+endpoint = "@LOCAL@/v1/systemone"
+# Harness sets this to a fixed non-secret dummy string. No credentials.
+api_key_env = "PGO_DUMMY"
+
+[memories]
+disable_on_external_context = false
+use_memories = true
+generate_memories = true
+dedicated_tools = true
+max_raw_memories_for_consolidation = 256
+max_unused_days = 30
+max_rollout_age_days = 30
+max_rollouts_per_startup = 2
+min_rollout_idle_hours = 6
+min_rate_limit_remaining_percent = 5
+extract_model = "gpt-6.1-terra"
+extract_reasoning_effort = "high"
+consolidation_model = "gpt-6.1-terra"
+consolidation_reasoning_effort = "xhigh"
+
+[subagent_default_reasoning]
+"gpt-6.3-astra" = "low"
+"gpt-6.2-sol" = "high"
+"gpt-6.1-terra" = "xhigh"
+
+[subagent_service_tiers]
+"gpt-6.3-astra" = {low="default", medium="default", high="default", xhigh="default", max="default"}
+"gpt-6.2-sol" = {low="default", medium="default", high="default", xhigh="default", max="default"}
+"gpt-6.1-terra" = {xhigh="default", max="default"}
+
+[subagent_model_context_windows]
+"gpt-6.3-astra" = 272000
+"gpt-6.2-sol" = 272000
+"gpt-6.1-terra" = 272000
+
+[subagent_tools]
+disable_mcp = false
+apps = false
+plugins = false
+remote_plugin = false
+plugin_sharing = false
+browser_use = false
+browser_use_external = false
+computer_use = false
+image_generation = false
+in_app_browser = false
+skill_mcp_dependency_install = false
+web_search = false
+request_permissions_tool = false
+goals = false
+dynamic_tools = false
+memory_tool = false
+
+[agents.default]
+description = "Handle a synthetic assignment."
+[agents.worker]
+description = "Process a fixture batch."
+[agents.reviewer]
+description = "Review fixture output."
+config_file = "reviewer.toml"
+fork_turns = "none"
+
+[projects."@WORK@"]
+trust_level = "trusted"
+
+[mcp_servers.fixture]
+command = "@PYTHON@"
+args = ["@HERE@/mcp_server.py"]
