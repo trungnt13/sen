@@ -507,6 +507,7 @@ async fn cancellation_before_wait_admission_is_preserved() {
         session_id,
         cell_id,
         max_output_tokens: Some(0),
+        preserve_completed: false,
     }))
     .await
     .unwrap();
@@ -685,6 +686,7 @@ async fn server_output_budgets_follow_exec_wait_and_terminate_over_grpc() {
                 session_id: opened.session_id,
                 cell_id: cell_id.clone(),
                 max_output_tokens: Some(7),
+                preserve_completed: false,
             }))
             .await
             .expect("terminate with an independent output budget")

@@ -143,10 +143,35 @@ pub(crate) fn is_native_model(model: &str) -> bool {
 #[tracing::instrument(skip_all)]
 pub(crate) async fn abort(session: &Session) {
     let preserve = match RuntimeLease::take(&session.external_runtime) {
-        Ok(lease) => lease
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.foreground_idle),
+        Ok(lease)
+            if lease
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.foreground_idle) =>
+        {
+            // The provider can be idle even if a hard stop arrived after cells
+            // were parked. Revoke those observations without tearing down the bridge.
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(/*secs*/ 5),
+                session
+                    .services
+                    .code_mode_service
+                    .discard_parked_cells(crate::tools::code_mode::ParkedCellCleanup::Abort),
+            )
+            .await
+            {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Native abort could not discard buffered Code Mode results");
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Native abort timed out discarding buffered Code Mode results");
+                    false
+                }
+            }
+        }
+        Ok(_) => false,
         Err(error) => {
             tracing::warn!(%error, "Native abort could not inspect runtime");
             false
@@ -181,7 +206,7 @@ pub(crate) async fn shutdown(session: &Session) {
         }
     };
     if let Some(mut runtime) = runtime {
-        if let Err(error) = runtime.bridge.clear_turn().await {
+        if let Err(error) = runtime.bridge.clear_turn(/*outcome*/ None).await {
             tracing::warn!(%error, "Native tool bridge drain failed");
         } else if runtime.foreground_idle
             && runtime.checkpoint.in_flight
@@ -1106,7 +1131,7 @@ async fn run_conversation(
                                     Ok(false) => return admitted(&runtime.checkpoint),
                                     Err(error) => {
                                         if !needs_binding && error.is::<EffortRejected>() {
-                                            runtime.bridge.clear_turn().await?;
+                                            runtime.bridge.clear_turn(/*outcome*/ None).await?;
                                         }
                                         return Err(error);
                                     }
@@ -1376,7 +1401,7 @@ async fn run_conversation(
                     last_message = Some(text);
                 }
             }
-            let cleanup = runtime.bridge.clear_turn().await;
+            let cleanup = runtime.bridge.clear_turn(result.as_ref().ok()).await;
             match result {
                 Ok(result) => {
                     cleanup?;

@@ -57,6 +57,7 @@ pub(super) struct YieldedCell {
     session: Weak<Session>,
     call_id: String,
     cell_id: CellId,
+    pub(super) step: Arc<StepContext>,
     pub(super) collected: AtomicBool,
     pub(super) waits: Arc<Mutex<CellWaits>>,
 }
@@ -94,11 +95,17 @@ pub(super) struct StartingCell<'a> {
 }
 
 impl StartingCell<'_> {
-    pub(super) fn record_yield(mut self, session: &Arc<Session>, call_id: &str) {
+    pub(super) fn record_yield(
+        mut self,
+        session: &Arc<Session>,
+        call_id: &str,
+        step: Arc<StepContext>,
+    ) {
         let cell = Arc::new(YieldedCell {
             session: Arc::downgrade(session),
             call_id: call_id.into(),
             cell_id: self.cell_id.clone(),
+            step,
             collected: AtomicBool::new(false),
             waits: Arc::clone(&self.waits),
         });
@@ -110,7 +117,7 @@ impl StartingCell<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(gate) = gates.get_mut(self.cell_id)
-            && *gate.ready.borrow()
+            && gate.ready().is_some_and(|ready| *ready.borrow())
         {
             gate.yielded = Some(cell);
             self.handed_off = true;
@@ -130,11 +137,31 @@ struct CellDispatchGate {
     // Exec and wait can receive the last response after the gate closes.
     waits: Arc<Mutex<CellWaits>>,
     yielded: Option<Arc<YieldedCell>>,
-    ready: watch::Sender<bool>,
+    state: CellDispatchState,
     // Callbacks may create the gate before exec attaches its origin. None means
     // no origin is attached; Some retains the original item and window across
     // waits, even if the best-effort item lookup found no ID.
     originating_call: Option<ToolCallOrigin>,
+}
+
+enum CellDispatchState {
+    Active(watch::Sender<bool>),
+    // The host owns the completion. This gate keeps only its observation scope.
+    Parked(Arc<ParkedCellScope>),
+}
+
+pub(super) struct ParkedCellScope {
+    pub(super) step: Arc<StepContext>,
+    pub(super) bridge_stop: CancellationToken,
+}
+
+impl CellDispatchGate {
+    fn ready(&self) -> Option<&watch::Sender<bool>> {
+        match &self.state {
+            CellDispatchState::Active(ready) => Some(ready),
+            CellDispatchState::Parked(_) => None,
+        }
+    }
 }
 
 impl super::CodeModeService {
@@ -173,12 +200,14 @@ impl CodeModeDispatchBroker {
             .entry(cell_id.clone())
             .or_insert_with(|| CellDispatchGate {
                 waits: Arc::default(),
-                ready: watch::channel(false).0,
+                state: CellDispatchState::Active(watch::channel(false).0),
                 yielded: None,
                 originating_call: None,
             });
         gate.originating_call = originating_call;
-        gate.ready.send_replace(true);
+        if let Some(ready) = gate.ready() {
+            ready.send_replace(true);
+        }
         StartingCell {
             broker: self,
             cell_id,
@@ -213,6 +242,30 @@ impl CodeModeDispatchBroker {
         self.executed_tool_calls.finish_cell_recording(cell_id);
         drop(dispatch_gates);
         drop(gate);
+    }
+
+    pub(super) fn park_cell(&self, cell_id: &CellId, scope: Arc<ParkedCellScope>) -> bool {
+        let mut gates = self
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(gate) = gates.get_mut(cell_id) else {
+            return false;
+        };
+        gate.state = CellDispatchState::Parked(scope);
+        self.executed_tool_calls.finish_cell_recording(cell_id);
+        true
+    }
+
+    pub(super) fn parked_cell_scope(&self, cell_id: &CellId) -> Option<Arc<ParkedCellScope>> {
+        let gates = self
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &gates.get(cell_id)?.state {
+            CellDispatchState::Parked(scope) => Some(Arc::clone(scope)),
+            CellDispatchState::Active(_) => None,
+        }
     }
 
     pub(super) fn active_cell_ids(&self) -> Vec<CellId> {
@@ -325,7 +378,10 @@ impl CodeModeDispatchBroker {
                                 });
                                 if dispatch_gate.as_ref().is_some_and(|gates| {
                                     cancellation_token.is_cancelled()
-                                        || !gates.contains_key(&cell_id)
+                                        || gates
+                                            .get(&cell_id)
+                                            .and_then(CellDispatchGate::ready)
+                                            .is_none()
                                 }) {
                                     let outcome = if cancellation_token.is_cancelled() {
                                         DispatchInterruption::Cancelled
@@ -375,7 +431,7 @@ impl CodeModeDispatchBroker {
 fn dispatch_gate(
     dispatch_gates: &Mutex<HashMap<CellId, CellDispatchGate>>,
     cell_id: &CellId,
-) -> watch::Sender<bool> {
+) -> Option<watch::Receiver<bool>> {
     let mut dispatch_gates = match dispatch_gates.lock() {
         Ok(dispatch_gates) => dispatch_gates,
         Err(poisoned) => poisoned.into_inner(),
@@ -384,12 +440,12 @@ fn dispatch_gate(
         .entry(cell_id.clone())
         .or_insert_with(|| CellDispatchGate {
             waits: Arc::default(),
-            ready: watch::channel(false).0,
+            state: CellDispatchState::Active(watch::channel(false).0),
             yielded: None,
             originating_call: None,
         })
-        .ready
-        .clone()
+        .ready()
+        .map(watch::Sender::subscribe)
 }
 
 fn remove_dispatch_gate(
@@ -402,7 +458,8 @@ fn remove_dispatch_gate(
     };
     if dispatch_gates
         .get(cell_id)
-        .is_some_and(|gate| !*gate.ready.borrow())
+        .and_then(CellDispatchGate::ready)
+        .is_some_and(|ready| !*ready.borrow())
     {
         dispatch_gates.remove(cell_id);
     }
@@ -416,7 +473,9 @@ async fn wait_until_cell_ready_for_dispatch(
     if cancellation_token.is_cancelled() {
         return false;
     }
-    let mut ready_rx = dispatch_gate(dispatch_gates, cell_id).subscribe();
+    let Some(mut ready_rx) = dispatch_gate(dispatch_gates, cell_id) else {
+        return false;
+    };
     loop {
         if *ready_rx.borrow_and_update() {
             return true;

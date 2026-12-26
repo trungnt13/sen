@@ -404,9 +404,23 @@ impl GrpcCodeModeHost {
             request.max_output_tokens,
             session.runtime.output_truncation(),
         )?;
+        let cell_id = CellId::new(request.cell_id);
+        if request.preserve_completed {
+            let completion_retained = tokio::select! {
+                biased;
+                _ = session.closed.cancelled() => return Err(Status::cancelled("code-mode session is closed")),
+                result = session.runtime.stop_if_running(&cell_id) => result.map_err(Status::failed_precondition)?,
+            };
+            return Ok(Response::new(proto::WaitResponse {
+                state: Some(proto::wait_response::State::Cleanup(proto::CellCleanup {
+                    cell_id: cell_id.to_string(),
+                    completion_retained,
+                })),
+            }));
+        }
         let outcome = session
             .terminate(TerminateRequest {
-                cell_id: CellId::new(request.cell_id),
+                cell_id,
                 max_output_tokens,
             })
             .await?;

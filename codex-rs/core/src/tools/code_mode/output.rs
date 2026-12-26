@@ -17,9 +17,51 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::session::InputQueueActivity;
+use crate::session::step_context::StepContext;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
+
+/// Generated guidance carried to AGY's callback, separate from the script's output.
+pub(crate) struct AgySteerReminder(pub(crate) String);
+
+pub(super) fn observation_reminder(
+    waits: Option<&Mutex<CellWaits>>,
+    response: &RuntimeResponse,
+    step: &StepContext,
+    reason: Option<&WaitReason>,
+) -> Option<String> {
+    let thread_reminder = waits.and_then(|waits| {
+        CellWaits::reminder(waits, response, super::thread_wait_preempt(step), reason)
+    });
+    if let RuntimeResponse::Yielded { cell_id, .. } = response
+        && step
+            .preempt
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+    {
+        let id = json!(cell_id.as_str());
+        let mut message = format!(
+            "New input arrived while observing Code Mode cell {id}. If the task should continue, give any  update as commentary, then call wait with cell_id {id} and a reason. Do not start the script again or finish the turn before collecting the result. Respect requests to stop, pause, or change the task."
+        );
+        if let Some(thread_reminder) = thread_reminder {
+            message.push_str("\n\n");
+            message.push_str(&thread_reminder);
+        } else if let Some(reason) = reason {
+            reason.append_context(&mut message, "\n\nReason for waiting (quoted context)");
+        }
+        if super::is_agy(&step.settings.model_info) {
+            // AGY can only receive the input through the tool callback. Render
+            // this guidance there if the mailbox actually attaches the input.
+            step.extension_data.insert(AgySteerReminder(message));
+            None
+        } else {
+            Some(message)
+        }
+    } else {
+        thread_reminder
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct CellWaits {
@@ -64,7 +106,7 @@ impl CellWaits {
         (entry, signal)
     }
 
-    pub(super) fn reminder(
+    fn reminder(
         waits: &Mutex<Self>,
         response: &RuntimeResponse,
         preempt: Option<&CancellationToken>,
