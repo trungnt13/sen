@@ -403,6 +403,14 @@ impl HttpClientBuilder {
             builder = builder
                 .tls_built_in_root_certs(false)
                 .add_root_certificate(certificate.reqwest);
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Some(roots) = crate::native_roots::certificates() {
+                builder = builder.tls_built_in_native_certs(false);
+                for root in roots.iter() {
+                    builder = builder.add_root_certificate(root.clone());
+                }
+            }
         }
         if let Some(identity) = self.tls.client_identity {
             builder = builder.identity(identity.reqwest).https_only(true);

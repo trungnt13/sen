@@ -20,6 +20,7 @@ use codex_network_proxy::is_managed_mitm_ca_trust_bundle_path;
 use codex_network_proxy::strip_managed_proxy_env;
 use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
 use codex_protocol::shell_environment;
+use codex_protocol::shell_environment::CODEX_PERMISSION_PROFILE_ENV_VAR;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_protocol::shell_environment::CODEX_TOOL_CALL_ID_ENV_VAR;
 use codex_sandboxing::WrappedSandboxCommand;
@@ -40,6 +41,7 @@ use crate::local_process::apply_exec_metadata;
 use crate::local_process::shell_environment_policy;
 use crate::protocol::ExecEnvPolicy;
 use crate::protocol::ExecParams;
+use crate::protocol::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use crate::protocol::ShellSnapshotRequest;
 use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
@@ -476,6 +478,18 @@ done
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if proxy.is_none()
+        && params.shell_snapshot.as_ref().is_some_and(|request| {
+            request
+                .scope_id
+                .starts_with(SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX)
+        })
+    {
+        // Startup files must not derive shared state from one thread.
+        command
+            .env_remove(CODEX_THREAD_ID_ENV_VAR)
+            .env_remove(CODEX_PERMISSION_PROFILE_ENV_VAR);
+    }
     if let Some(probe) = &probe {
         let fd = probe.as_raw_fd();
         // SAFETY: the caller owns the CLOEXEC reader through spawn. This only

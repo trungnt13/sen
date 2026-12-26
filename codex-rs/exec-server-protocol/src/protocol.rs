@@ -534,6 +534,10 @@ pub struct ExecEnvPolicy {
     pub include_only: Vec<String>,
 }
 
+/// Marks a snapshot scope that several threads share. Its startup files do not see
+/// the thread ID or permission profile of the thread that captured it.
+pub const SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX: &str = "shared:";
+
 /// Identifies shell state owned by one attachment within an executor session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

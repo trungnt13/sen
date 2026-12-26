@@ -3056,6 +3056,7 @@ dependencies = [
  "http",
  "http-body",
  "httpdate",
+ "openssl-probe 0.2.1",
  "opentelemetry",
  "opentelemetry_sdk",
  "pretty_assertions",
