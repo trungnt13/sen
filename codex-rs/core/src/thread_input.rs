@@ -22,8 +22,8 @@ pub(crate) async fn wait_for_input_activity(
     timeout: Duration,
 ) -> InputWaitOutcome {
     tokio::time::timeout(timeout, async {
-        let (activity, pending) = subscribe_input_activity(session, turn_id).await;
-        wait_for_activity(activity, pending).await
+        let (mut activity, pending) = subscribe_input_activity(session, turn_id).await;
+        wait_for_activity(&mut activity, pending).await
     })
     .await
     .unwrap_or(InputWaitOutcome::TimedOut)
@@ -52,7 +52,7 @@ pub(crate) async fn subscribe_input_activity(
 }
 
 pub(crate) async fn wait_for_activity(
-    mut activity: watch::Receiver<InputQueueActivity>,
+    activity: &mut watch::Receiver<InputQueueActivity>,
     pending: Option<InputQueueActivity>,
 ) -> InputWaitOutcome {
     let activity = match pending {
