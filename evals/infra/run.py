@@ -26,6 +26,7 @@ ROOT = Path.cwd()
 RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
 LOCAL = SUITE.get("local", [])
+ENGINEERING = SUITE.get("engineering", {})
 DEFAULT_CONFIG = SUITE.get("config", "sen-optimized.toml")
 
 
@@ -181,14 +182,17 @@ def credentials(cfg, args, parser):
 def tasks_for_run(selection, directory, parser):
     public = SUITE.get("public", {})
     private = SUITE.get("private", {}).get("tasks", [])
-    groups = dict(public=public, private=private, **SUITE.get("groups", {}))
+    groups = dict(
+        public=public, private=private, engineering=ENGINEERING, **SUITE.get("groups", {})
+    )
+    packages = public | ENGINEERING
     names = dict.fromkeys(name for key in selection for name in groups.get(key, [key]))
     tasks = {}
     for name in names:
         if name in LOCAL:
             tasks[name] = TaskConfig(path=ROOT / "tasks" / name)
-        elif name in public:
-            package, rev = public[name].split("@")
+        elif name in packages:
+            package, rev = packages[name].split("@")
             tasks[name] = TaskConfig(name=package, ref=rev)
         elif name in private:
             # Freeze one standalone Harbor task for all variants and repeats.
@@ -235,6 +239,13 @@ def outcome(result):
 
     agent = result.agent_result
     meta = agent.metadata if agent and agent.metadata else {}
+    if status == "timeout":
+        reward = (
+            result.verifier_result.rewards.get("reward")
+            if result.reward_valid
+            else None
+        )
+        meta = meta | {"timeout_full_reward": None if reward is None else reward == 1}
     elapsed = meta.get("seconds", meta.get("timeout_seconds"))
     timing = result.agent_execution
     if elapsed is None and timing and timing.finished_at:
@@ -388,12 +399,20 @@ async def main():
                         scrub_payloads(trial.paths.trial_dir, trial.agent.secrets)
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
-                if result.reward_valid and (
-                    checks := verifier_checks(
+                if result.reward_valid:
+                    checks = verifier_checks(
                         name, trial.paths.verifier_dir, result.verifier_result.rewards
                     )
-                ):
-                    meta = meta | {"checks": checks}
+                    if checks:
+                        meta = meta | {"checks": checks}
+                    elif name in ENGINEERING:
+                        # Some upstream scripts write zero even if pytest never started.
+                        if status == "timeout":
+                            # The missed deadline is known even if the artifact grade is not.
+                            meta["timeout_full_reward"] = None
+                        else:
+                            status = "error"
+                            meta["measurement_error"] = "missing or invalid verifier checks"
                 if error := result.exception_info:
                     print(name, i, error.exception_type, flush=True)
             except Exception as exc:  # noqa: BLE001 - record the error without losing the batch

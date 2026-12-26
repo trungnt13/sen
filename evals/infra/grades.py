@@ -37,13 +37,14 @@ def verifier_checks(task, directory, rewards):
     except (KeyError, TypeError):
         return {}
 
-    # Do not infer missing checks or treat a single startup gate as partial credit.
+    # regex-log has one substantive check. Other single checks can be startup gates.
     if (
         not isinstance(tool, str)
         or not isinstance(tests, list)
         or type(passed) is not int
         or type(total) is not int
-        or not 1 < total == len(tests)
+        or not 0 < total == len(tests)
+        or (total == 1 and task != "regex-log")
         or not 0 <= passed <= total
     ):
         return {}

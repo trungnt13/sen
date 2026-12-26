@@ -6,7 +6,7 @@ syncs the shared Python 3.14.11 `.venv` from the [hash-locked requirements](../i
 Harbor starts fresh containers. First use downloads tasks and images.
 
 ```sh
-# Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
+# Check the ten original graders without SEN or a provider. Expect nop to fail and oracle to pass.
 ./run --check
 
 # Use your Codex login and set JEV_API_KEY outside the command.
@@ -84,13 +84,62 @@ and `tests/check.py`. Override shared files only where needed.
 | [Job pool](tasks/concurrent-job-scheduler/instruction.md) | Find a minimum deadlock witness when a job can wait for any of several alternatives. |
 | [Transactions](tasks/transactional-config/instruction.md) | Page through 64 concurrent snapshots and detect range conflicts within 8 MiB of extra memory. |
 
-Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
+Omit `--tasks` for the original ten. Select `public` for Terminal-Bench, `private` for the
 five SEN tasks, individual names or `quick` (session windows, IR, transactions).
 Here `private` means custom, not confidential. No separate task download is
 needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 180`.
 The timeout covers agent execution. Setup, measurement (separate 60 s limit)
 and verification are outside it. Use one job for timing. Parallel jobs can
 compete for resources and provider limits. One attempt is a regression screen.
+
+## Engineering comparison
+
+Use `--tasks engineering` to measure whether a policy can save work on routine
+tasks without losing correctness on repairs. These 12 additional tasks are a
+balanced **coverage** sample, not a measured distribution of SEN usage.
+Each group has four tasks and can also run separately:
+
+| Group | Work sampled |
+| --- | --- |
+| `routine` | Recover Git changes, aggregate logs by date, match log entries, schedule from calendars |
+| `implementation` | Cancel async work, merge heterogeneous data, implement a gRPC service, port COBOL behavior |
+| `repair` | Optimize SQL without changing results, diagnose embedding drift, restore batch parity, fix write-ahead log recovery |
+
+The [manifest](tasks.toml) pins Harbor package digests. The first nine come from
+[Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1/blob/d49e28f1e4ddd13d289e85a5f312a66750951932/tasks/dataset.toml);
+the last three use Terminal-Bench revision 5 packages with separate verifiers.
+These are **not** the offline [harness](../harness/README.md). Some upstream
+images use mutable tags and download grader dependencies at runtime. Use
+a dedicated Docker host and a compatible static Linux binary pair. Recheck
+controls on that host. Without a valid check report, a zero reward is not
+evidence of an incorrect solution. Flag the trial unless the agent already
+timed out; then keep the deadline failure but mark the artifact grade missing.
+
+```sh
+# No model calls: require a genuine no-op failure and full oracle reward per task.
+./run --check --tasks engineering --timeout 900 --jobs 2
+# One model, one binary, one worker. Two variants × four rounds × 12 tasks.
+./run --tasks engineering --models gpt-6.2-sol --configs fixed-medium.toml sen-optimized.toml \
+  --jobs 1 --repeats 4 --timeout 900
+```
+
+- Freeze the tasks, build, selector version and budget **before** comparing
+  profiles. Use a separate pilot to size the deadline. The 900 seconds above
+  is a starting point, not a calibrated limit. Keep the 180-second screen and
+  the long harness separate. If timeouts dominate, repeat the whole comparison
+  at a longer common deadline; never extend only a losing arm.
+- Use complete rotations (for three profiles, at least three repeats).
+  Hold delegation and tool access fixed except for the mechanism being measured.
+  Use repeated runs of the same control to estimate ordinary run-to-run variation.
+  Report each group, paired wins and losses, and repeat variation. Do not select
+  tasks after seeing which policy wins. Do not treat repeats as new tasks.
+- Check **recorded effort** before attributing a gain to adaptation. A policy
+  that stays at Medium measures the effect of offering the policy, not the
+  benefit of changing effort. A changed tool prompt can also change the work.
+  Use fixed High as a separate calibration arm to assess effort sensitivity.
+- Count on-time full passes first. Report full-reward timeout artifacts and
+  missing grades separately. Compare time and token use on shared passes,
+  with the denominator; these exclude failures and are not total costs.
 
 ## Calibrate difficulty
 
@@ -168,6 +217,9 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   Native selection alone does not confirm application. Completed native turns count for outcomes.
   Unpaired records or a lack of accepted or native decisions flag a completed trial.
   Agent timeouts stay in pass rates even if no selector log was collected.
+  The SQLite metadata field `timeout_full_reward` records full reward, less
+  than full reward or null (no usable grade). Older rows without this field
+  show as unrecorded, not failed artifacts.
   An immediate return undoes a raise on the next logged decision; cadence
   skips are invisible. Step latency includes unsuccessful decisions, excludes
   warmups and is already part of agent time. HTTP attempts are not invoices.
@@ -192,9 +244,12 @@ early failure can look cheap.
 
 - **Verifier checks** show passed / reported checks (including skips and errors
   in the denominator) from multi-check pytest or RewardKit CTRF reports.
-  DeepSWE separates feature (f2p) from regression (p2p) counts. A no-op can
+  The single regex-log check is binary. DeepSWE separates feature (f2p) from regression (p2p) counts. A no-op can
   pass some checks. Do not pool counts across tasks or infer progress from
   binary-only graders.
+- **Recorded effort** counts root responses by their last recorded level.
+  Changes count transitions within an attempt, not the opening level, duplicate
+  settings or updates after the final recorded response.
 - **Turns** count CLI turn starts. A **step** is a distinct root response
   with recorded usage, not a tool event. This can include incomplete responses
   and compaction, and misses requests without usage. Cache hit rate weights
