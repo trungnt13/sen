@@ -3566,7 +3566,10 @@ fn thread_start_params_with_reviewer(
     }
     let (permissions, sandbox) = launch_permissions(config, thread_params_mode);
     let model = launch.model.take();
-    let service_tier = launch.service_tier.take();
+    let service_tier = launch.take_service_tier(
+        model.as_deref().or(config.model.as_deref()),
+        &config.config_layer_stack,
+    );
     let overrides = launch.into_request();
     ThreadStartParams {
         model,
@@ -3662,7 +3665,7 @@ fn thread_resume_params_from_config(
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
     };
     launch.effort = effort;
-    let service_tier = launch.service_tier.take();
+    let service_tier = launch.take_service_tier(model.as_deref(), &config.config_layer_stack);
     let config_overrides = launch.into_request();
     let mut params = ThreadResumeParams {
         thread_id: thread_id.to_string(),
