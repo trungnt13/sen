@@ -765,7 +765,14 @@ fn clear_native_desktop_speed(config: &mut codex_core::config::Config, client: O
             .as_deref()
             .is_some_and(codex_protocol::openai_models::is_native_runtime_model)
     {
-        config.service_tier = None;
+        // Desktop's serviceTier can mask a deliberate -c service_tier.
+        // Restore the session flag so core still validates it.
+        config.service_tier = config
+            .config_layer_stack
+            .layers_high_to_low()
+            .find(|layer| layer.name == codex_config::ConfigLayerSource::SessionFlags)
+            .and_then(|layer| layer.config.get("service_tier")?.as_str())
+            .map(str::to_owned);
     }
 }
 
