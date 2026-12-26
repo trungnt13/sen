@@ -107,6 +107,8 @@ Advance this marker only in a full sync PR after verifying commit metadata and a
 
 Before opening or updating a sync or port PR, add every meaningful skipped or partially ported improvement to [the shared checklist](https://github.com/trungnt13/sen/issues/464). Update existing entries rather than duplicating them. Link the upstream change, explain the remaining impact and blocker, and state how to verify completion. Reference the checklist in the PR and report any failed update as a blocker.
 
+In the final report for every sync or port, name each improvement deferred in that run, link its upstream change, and explain what remains unavailable and why. Verify and link the matching entries in #464 before reporting completion. A count alone is not enough. If nothing was deferred, say so.
+
 Keep only outstanding work relevant to supported SEN workflows. Exclude intentional product differences and equivalent implementations. After each sync or follow-up merges, check affected entries against `main` and remove resolved or superseded items. Upstream ancestry alone does not prove a port landed.
 
 Use the [Full Access workflow](#full-access-and-restricted-execution) to judge performance ports. Keep security, correctness and compatibility fixes for restricted execution. Do not expand sandbox features or track sandbox-only optimizations without a demonstrated need in a supported workflow.
