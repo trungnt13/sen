@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from html import escape
 from statistics import mean, median
 
-from steps import ACTIVITIES, FLAGS
+from steps import ACTIVITIES, EFFORTS, FLAGS
 
 
 def fmt(x, digits=0):
@@ -128,8 +128,17 @@ def behavior_stats(records):
     cached = sum(u.get("cached_input_tokens", 0) for u in usage)
     turns = [m["turns"] for m in records if "turns" in m]
     counts = Counter()
+    levels = Counter()
+    transitions = 0
     for trace in traces:
-        for step in trace["steps"]:
+        # Last record wins at each boundary. Never count an update without a response.
+        changes = {n: effort for n, _, effort in trace.get("effort_changes", [])}
+        previous = None
+        for n, step in enumerate(trace["steps"]):
+            current = changes.get(n, previous)
+            levels[current or "unknown"] += 1
+            transitions += previous is not None and current != previous
+            previous = current
             counts.update({k: step[k] for k in ("calls", "returned", "failed")})
             counts[step["activity"]] += 1
             counts.update(step["flags"])
@@ -140,6 +149,8 @@ def behavior_stats(records):
     return counts, [
         sum(turns) if turns else "—",
         counts["steps"] or "—",
+        ", ".join(f"{e}: {levels[e]}" for e in [*EFFORTS, "unknown"] if levels[e]) or "—",
+        transitions if levels.total() > levels["unknown"] else "—",
         counts["calls"] if traces else "—",
         fraction(counts["failed"], counts["returned"]),
         f"{cached / inputs:.1%}" if inputs else "—",
@@ -159,6 +170,14 @@ def report(directory, rows):
         groups[r["variant"]][key] = r
         r["issue"] = validity(r)
         r["success"] = 100 * (r["status"] == "pass")
+        if r["status"] == "timeout":
+            r["timeout_grade"] = {
+                True: "Full reward",
+                False: "Below full reward",
+                None: "Missing reward",
+            }.get(
+                r["metadata"].get("timeout_full_reward", "unrecorded"), "Not recorded"
+            )
         # Exec also emits zero when the provider omitted the counter.
         r["reasoning"] = (
             r["metadata"].get("usage", {}).get("reasoning_output_tokens") or None
@@ -213,6 +232,11 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             f"<details><summary>{title}</summary><pre>{escape(json.dumps(config, indent=2))}</pre></details>"
         )
         wins = sum(r["status"] == "pass" for r in group.values())
+        timeout_grades = Counter(
+            r["timeout_grade"] for r in group.values() if r["status"] == "timeout"
+        )
+        full = timeout_grades["Full reward"]
+        graded = full + timeout_grades["Below full reward"]
         issues = sum(bool(r["issue"]) for r in group.values())
         costs = [r["cost"] for r in group.values()]
         total = None if issues or None in costs else sum(costs)
@@ -222,6 +246,9 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             [
                 i,
                 f"{wins}/{len(group)}",
+                timeout_grades.total(),
+                f"{graded} / {timeout_grades['Missing reward']} / {timeout_grades['Not recorded']}",
+                fraction(full, graded),
                 issues,
                 fmt(total, 4),
                 fmt(total / wins if total is not None and wins else None, 4),
@@ -243,16 +270,21 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     incomplete = sum(bool(r["issue"]) for r in rows)
     if incomplete:
         parts.append(
-            f'<p class="error">Incomplete comparison: {incomplete} flagged attempts. Raw passes include flagged results; paired estimates exclude affected pairs.</p>'
+            f'<p class="error">Incomplete comparison: {incomplete} flagged attempts. Summary counts include flagged results; paired estimates exclude affected pairs.</p>'
         )
     table(
-        "Variant|Raw passes|Flagged|Est. $|$/pass|Shared median s|Shared median reasoning tokens",
+        "Variant|On-time passes|Timeouts|Timeout grades: graded / missing / unrecorded|"
+        "Full-reward artifacts / graded timeouts|Flagged|Est. $|$/pass|Shared median s|Shared median reasoning tokens",
         summary,
+    )
+    parts.append(
+        "<p>A timeout never counts as an on-time pass, even if its saved artifact earned full verifier reward. "
+        "Missing means no valid verifier reward was available; unrecorded means the saved attempt lacks this field.</p>"
     )
     parts.append(
         "<p>Estimates cover reported main usage only. Unknown costs and flagged attempts suppress totals. Seconds exclude setup, measurement and grading. Zero reasoning counts may mean missing data; shown as — and not used for comparisons.</p>"
     )
-    if len(set(models.values())) > 1:
+    if len(models) > 1:
         outcomes = defaultdict(Counter)
         for r in rows:
             result = "invalid" if r["issue"] else r["status"]
@@ -276,7 +308,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             )
             coverage.append(f"{known}/{len(group)}")
         parts.append(
-            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts count only as invalid.</p>"
+            "<h2>Passes by task and variant</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts count only as invalid.</p>"
         )
         table(
             ["Task", *(f"{i} · {model}" for i, model in models.items())],
@@ -303,13 +335,14 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
 
     parts.append("<h2>Attempts</h2>")
     table(
-        "Task|Repeat|Variant|Result|Issues|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
+        "Task|Repeat|Variant|Result|Timeout artifact grade|Issues|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
         (
             [
                 r["task"],
                 r["repeat"],
                 r["variant"],
                 r["status"],
+                r.get("timeout_grade", "—"),
                 r["issue"] or "—",
                 fmt(r["seconds"], 1),
                 fmt(r["reasoning"]),
@@ -366,12 +399,14 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     ):
         parts.append(
             "<h2>Root behavior</h2><p>Totals over available, unflagged attempts, including timeout prefixes. "
-            "Step = distinct response with usage. Calls count model-visible invocations, not nested commands. "
+            "Step = distinct response with usage. Effort is the last recorded runtime setting, not proof of provider use. "
+            "Changes count transitions between steps in the same attempt, not initial choices. "
+            "Calls count model-visible invocations, not nested commands. "
             "Failures are detected errors among returned calls. Cache = cached / input tokens. "
             "Peak = largest response input + output as a share of the context window. "
             "Quiet spend covers steps that only polled with no new output or completion.</p>"
         )
-        columns = "Turns|Steps|Calls|Failed / returned|Cache|Peak|Max quiet streak|Quiet in / out|Quiet est. $"
+        columns = "Turns|Steps|Recorded effort|Changes|Calls|Failed / returned|Cache|Peak|Max quiet streak|Quiet in / out|Quiet est. $"
         totals, distributions = [], {}
         for i, group in sorted(groups.items()):
             records = [r["metadata"] for r in group.values() if not r["issue"]]

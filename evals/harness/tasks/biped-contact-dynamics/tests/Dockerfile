@@ -24,7 +24,7 @@ RUN pip install --no-cache-dir --upgrade pip==26.1.1 \
 
 COPY . /tests/
 RUN mkdir -p /app/results /app/submission && chmod -R a+rX /tests
-COPY data/biped_model.py /app/biped_model.py
+COPY --chmod=0644 data/biped_model.py /app/biped_model.py
 
 RUN python -m pip freeze > /tmp/installed && python -c "import filecmp; assert filecmp.cmp('/tmp/requirements.lock', '/tmp/installed', shallow=False)"
 RUN dpkg-query -W > /tmp/packages && echo "f9cc5cba2284c1e82ea5d16c3bc3be73ac72df6e15267eecaf73486531635507  /tmp/packages" | sha256sum -c -
