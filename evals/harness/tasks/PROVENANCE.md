@@ -1,7 +1,7 @@
 # Harness task provenance
 
 All tasks use the Harbor task format. The links pin the original version of each
-task. Use them to compare our copy with the original.
+external task. Use them to compare our copy with the original.
 
 | Task | Original | License and authors | SEN changes |
 | --- | --- | --- | --- |
@@ -12,6 +12,7 @@ task. Use them to compare our copy with the original.
 | [participle-grammar-conflict-analysis](participle-grammar-conflict-analysis/) | [DeepSWE `0b9fabb`][ds-participle] | [Apache-2.0][ds-license], Datacurve. Starter: [Participle][participle], [MIT][participle-license] | Starter fetched at preparation |
 | [csstree-shorthand-expansion-compression](csstree-shorthand-expansion-compression/) | [DeepSWE `0b9fabb`][ds-csstree] | [Apache-2.0][ds-license], Datacurve. Starter: [CSSTree][csstree], [MIT][csstree-license] | Most files fetched at preparation. Starter from the upstream image, pinned by digest |
 | [biped-contact-dynamics](biped-contact-dynamics/) | [Terminal-Bench 4.0 `452bf30`][tb4-biped] | [Apache-2.0][tb4-license], Qingquan Bao. [2DBiped model notice][biped-notice] | Most files fetched at preparation. Python and apt packages locked |
+| [mxfp16-block-matrix-inverse](mxfp16-block-matrix-inverse/) | SEN-authored | [Apache-2.0][sen-license]. [Microsoft microxcaling][microxcaling] is a format reference; no code or weights are bundled from it | Deterministic generated fixtures, AVX2/FMA oracle and offline Cachegrind grader |
 
 ## Changes
 
@@ -50,3 +51,5 @@ not receive the verifier and oracle files stored here.
 [participle-license]: https://github.com/alecthomas/participle/blob/1051d4767b5a469936daf5f1cebb63da6c9fb776/COPYING
 [csstree]: https://github.com/csstree/csstree/tree/88e3d965c0b1628642a30a841745b410d6835052
 [csstree-license]: https://github.com/csstree/csstree/blob/88e3d965c0b1628642a30a841745b410d6835052/LICENSE
+[sen-license]: ../../../LICENSE
+[microxcaling]: https://github.com/microsoft/microxcaling/tree/7bc41952de394f5cc5e782baf132e7c7542eb4e4
