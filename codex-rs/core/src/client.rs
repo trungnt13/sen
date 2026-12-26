@@ -31,6 +31,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
 mod billing;
+mod delivered_input;
 mod fireworks;
 mod http_transport;
 mod response_delivery;
@@ -937,17 +938,11 @@ impl ModelClient {
     }
 
     pub(crate) fn reasoning_effort_override_enabled(&self, model_info: &ModelInfo) -> bool {
-        let provider = self.state.provider.info();
         // The public API accepts the same append-only updates. Do not grant the
         // standalone API provider OpenAI login or private replay privileges.
         self.state.reasoning_effort_override_enabled
             && model_info.supports_reasoning_effort_updates
-            && provider.wire_api == WireApi::Responses
-            && (provider.is_openai()
-                || provider
-                    .base_url
-                    .as_deref()
-                    .is_some_and(|url| url.trim_end_matches('/') == "https://api.openai.com/v1"))
+            && self.state.provider.info().is_openai_responses()
     }
 
     fn uses_fireworks_function_exec(&self, model: &ModelInfo) -> bool {
@@ -1629,7 +1624,12 @@ impl ModelClient {
         // Edit only request copies; unchanged items stay shared with the prompt and retries.
         let captures_result_bodies = self.captures_result_bodies();
         let replay_private = is_openai && !self.api_billing;
+        let project_delivered_input = !self.state.provider.info().is_openai_responses();
         for item in &mut input {
+            if project_delivered_input && let Some(message) = delivered_input::project(item) {
+                *item = Arc::new(message);
+                continue;
+            }
             if !request_copy_needs_edit(
                 item,
                 replay_private,
