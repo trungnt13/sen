@@ -1,6 +1,7 @@
 use super::super::decision_log::DecisionApiOutcome;
 use super::super::decision_log::DecisionDisposition;
 use super::super::decision_log::DecisionPurpose;
+use super::SelfReasoningOverride;
 use super::System1Session;
 use super::System1State;
 use crate::config::Config;
@@ -179,7 +180,20 @@ impl Session {
             configuration.original_config_do_not_use.system1.enabled,
             /*initial_revision*/ 0,
         );
-        if !mode.enabled
+        let self_directed = turn.config.system1.is_self_directed();
+        if self_directed {
+            if !turn
+                .extension_data
+                .get::<SelfReasoningOverride>()
+                .is_some_and(|selected| {
+                    !selected.0.revision.matches(self, turn)
+                        || selected.0.expected.model_info.slug != settings.model_info.slug
+                })
+            {
+                return settings;
+            }
+            turn.extension_data.remove::<SelfReasoningOverride>();
+        } else if !mode.enabled
             || mode.error.is_none()
             || !self
                 .services
@@ -224,14 +238,16 @@ impl Session {
         let effective = effort
             .as_ref()
             .or(settings.model_info.default_reasoning_level.as_ref());
-        if effective.is_none_or(|effort| {
-            !super::ORDINARY_EFFORTS.contains(effort)
-                || !settings
-                    .model_info
-                    .supported_reasoning_levels
-                    .iter()
-                    .any(|preset| &preset.effort == effort)
-        }) {
+        if !self_directed
+            && effective.is_none_or(|effort| {
+                !super::ORDINARY_EFFORTS.contains(effort)
+                    || !settings
+                        .model_info
+                        .supported_reasoning_levels
+                        .iter()
+                        .any(|preset| &preset.effort == effort)
+            })
+        {
             return settings;
         }
         if settings.reasoning_effort() == effort.as_ref() {

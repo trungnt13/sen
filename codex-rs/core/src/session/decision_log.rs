@@ -33,9 +33,11 @@ const WRITER_POLL: Duration = Duration::from_millis(/*millis*/ 25);
 pub(super) enum DecisionPurpose {
     Warmup,
     Step,
+    SelfDirected,
 }
 
 pub(super) enum DecisionApiOutcome {
+    NotUsed,
     Success,
     Error(DecisionsError),
     InvalidImage,
@@ -242,6 +244,7 @@ impl DecisionAttempt {
         self.record.disposition = Some(disposition);
         self.record.selected_effort = selected;
         self.record.api = Some(match api {
+            DecisionApiOutcome::NotUsed => "not_used",
             DecisionApiOutcome::Success => "success",
             DecisionApiOutcome::Timeout => "timeout",
             DecisionApiOutcome::Cancelled => "cancelled",

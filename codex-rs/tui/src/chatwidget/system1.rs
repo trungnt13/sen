@@ -66,7 +66,13 @@ impl ChatWidget {
             "System1 status ({source})\nMode: {mode}\nSelected effort: {selected}\nLast captured step effort: {captured}\nHealth: {health}\nRevision: {revision}; failure episode: {failure_episode}"
         );
         if let Some(response) = response {
-            if let Some(connection) = response.decision_connection {
+            if response
+                .decision_connection
+                .as_ref()
+                .is_some_and(|connection| connection.backend == "self")
+            {
+                message.push_str("\nDecision profile: self (main model via Code Mode)");
+            } else if let Some(connection) = response.decision_connection {
                 let profile = connection.profile.as_deref().unwrap_or("not reported");
                 let client = if connection.client_initialized {
                     "client initialized"
