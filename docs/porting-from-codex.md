@@ -339,8 +339,8 @@ Use [one family table](../codex-rs/core/src/session/system1_tier.rs) across vers
 
 | Tier | Families | Minimum |
 | --- | --- | --- |
-| Frontier | Astra, Opus, Fable, Neon | Low |
-| Workhorse | Sol, Sonnet, all unlisted families | Medium |
+| Frontier | Astra, Sol, Opus, Fable, Neon | Low |
+| Workhorse | Sonnet, all unlisted families | Medium |
 | Cost-effective | Terra, Haiku, Luna | High |
 
 Use one rubric with tier-specific effort descriptions. Use custom descriptions first and general descriptions below the tier minimum. Keep `none` and `minimal` fixed. Use `rubric_instructions` verbatim instead of the built-in rubric if set.
