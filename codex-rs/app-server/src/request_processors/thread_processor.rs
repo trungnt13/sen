@@ -758,6 +758,17 @@ enum RunningThreadResumeResult {
     NeedsExclusive,
 }
 
+fn clear_native_desktop_speed(config: &mut codex_core::config::Config, client: Option<&str>) {
+    if super::desktop_speed_selection(client, config.service_tier.as_deref())
+        && config
+            .model
+            .as_deref()
+            .is_some_and(codex_protocol::openai_models::is_native_runtime_model)
+    {
+        config.service_tier = None;
+    }
+}
+
 impl ThreadRequestProcessor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -1943,6 +1954,7 @@ impl ThreadRequestProcessor {
                 .map_err(|err| config_load_error(&err))?;
         }
 
+        clear_native_desktop_speed(&mut config, app_server_client_name.as_deref());
         // Thread config can include project-local warnings absent at initialization.
         let mut config_warnings = config
             .startup_warnings
@@ -5005,6 +5017,7 @@ impl ThreadRequestProcessor {
         if restore_service_tier && let Some(settings) = provider_window_settings {
             config.service_tier.clone_from(&settings.service_tier);
         }
+        clear_native_desktop_speed(&mut config, app_server_client_name.as_deref());
         // Desktop can resend its original developer block on a cold resume.
         if thread_history
             .get_resumed_thread_source()
