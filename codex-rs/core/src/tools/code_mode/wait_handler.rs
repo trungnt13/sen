@@ -7,6 +7,7 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_code_mode::CodeModeOutputTruncation;
 use codex_code_mode::RuntimeResponse;
 use codex_extension_api::CodeModeCellTiming;
 use codex_tools::ToolName;
@@ -15,7 +16,8 @@ use codex_tools::ToolSpec;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
-use super::output::CellWaits;
+use super::native_cells::NativeCellObservations;
+use super::output::observation_reminder;
 use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -128,6 +130,34 @@ impl CodeModeWaitHandler {
                 telemetry.cell_id = Some(args.cell_id.clone());
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
+                let native = exec.turn.extension_data.get::<NativeCellObservations>();
+                if let Some(retained) = native
+                    .as_ref()
+                    .and_then(|native| native.take_retained(&cell_id))
+                {
+                    let mut reminder = format!(
+                        "This is the terminal result for Code Mode cell {cell_id}, retained when the native response ended. The script is no longer active."
+                    );
+                    if !retained.terminal_ids.is_empty() {
+                        reminder.push_str(&format!(" Terminal session IDs observed during cleanup (current status unverified): {:?}. Check them before rerunning commands.", retained.terminal_ids));
+                    }
+                    let truncation = code_mode.output_truncation();
+                    let mut output = handle_runtime_response(
+                        &step_context.settings.model_info,
+                        retained.response,
+                        args.max_tokens,
+                        truncation,
+                        started_at.elapsed(),
+                        &exec.turn,
+                        /*reminder*/ None,
+                    );
+                    if truncation == CodeModeOutputTruncation::Server && args.max_tokens.is_some() {
+                        output.cap_retained_content(args.max_tokens);
+                    }
+                    output.append_wait_reminder(reminder);
+                    telemetry.finish(output.success_for_logging());
+                    return Ok(boxed_tool_output(output));
+                }
                 let yielded = code_mode.dispatch_broker.yielded_cell(&cell_id);
                 // The script may not have received these session IDs, so a native model
                 // could not stop the commands itself. Leave its other commands running.
@@ -198,6 +228,15 @@ impl CodeModeWaitHandler {
                 } else {
                     wait_response
                 };
+                if let Some(native) = native {
+                    native.observe(
+                        &cell_id,
+                        matches!(
+                            &wait_response,
+                            codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
+                        ),
+                    );
+                }
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
                     // replay used to abort the whole trace, and even a valid string can name
@@ -260,15 +299,14 @@ impl CodeModeWaitHandler {
                     )
                 );
                 let reminder = match &wait_response {
-                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
-                        .and_then(|cell| {
-                            CellWaits::reminder(
-                                &cell.waits,
-                                response,
-                                super::thread_wait_preempt(&step_context),
-                                Some(&reason),
-                            )
-                        }),
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => {
+                        observation_reminder(
+                            yielded.as_ref().map(|cell| cell.waits.as_ref()),
+                            response,
+                            &step_context,
+                            Some(&reason),
+                        )
+                    }
                     _ => None,
                 };
                 let ordinary_wait = reminder.is_none() && !args.terminate && completed_or_yielded;

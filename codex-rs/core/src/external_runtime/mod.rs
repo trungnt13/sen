@@ -181,7 +181,7 @@ pub(crate) async fn shutdown(session: &Session) {
         }
     };
     if let Some(mut runtime) = runtime {
-        if let Err(error) = runtime.bridge.clear_turn().await {
+        if let Err(error) = runtime.bridge.clear_turn(/*outcome*/ None).await {
             tracing::warn!(%error, "Native tool bridge drain failed");
         } else if runtime.foreground_idle
             && runtime.checkpoint.in_flight
@@ -1106,7 +1106,7 @@ async fn run_conversation(
                                     Ok(false) => return admitted(&runtime.checkpoint),
                                     Err(error) => {
                                         if !needs_binding && error.is::<EffortRejected>() {
-                                            runtime.bridge.clear_turn().await?;
+                                            runtime.bridge.clear_turn(/*outcome*/ None).await?;
                                         }
                                         return Err(error);
                                     }
@@ -1376,7 +1376,7 @@ async fn run_conversation(
                     last_message = Some(text);
                 }
             }
-            let cleanup = runtime.bridge.clear_turn().await;
+            let cleanup = runtime.bridge.clear_turn(result.as_ref().ok()).await;
             match result {
                 Ok(result) => {
                     cleanup?;

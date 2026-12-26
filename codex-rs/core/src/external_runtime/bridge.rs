@@ -22,6 +22,8 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -39,6 +41,8 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::tools::code_mode::native_cells::NativeCellObservations;
+use crate::tools::code_mode::native_cells::NativeCellScope;
 use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
@@ -77,6 +81,7 @@ struct BridgeState {
     requests: Semaphore,
     stop: CancellationToken,
     message_tools: Mutex<Option<Vec<MessageTool>>>,
+    code_mode_observations: Mutex<Option<Arc<NativeCellObservations>>>,
 }
 
 struct BridgeTurn {
@@ -87,6 +92,7 @@ struct BridgeTurn {
     execution: Arc<Semaphore>,
     tracker: crate::tools::context::SharedTurnDiffTracker,
     worker: Option<Mutex<crate::tools::code_mode::CodeModeDispatchWorker>>,
+    code_mode_observations: Arc<NativeCellObservations>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -129,6 +135,7 @@ impl ExternalMessageBridge {
             requests: Semaphore::new(ADMITTED_REQUESTS as usize),
             stop: stop.clone(),
             message_tools: Mutex::new(/*t*/ None),
+            code_mode_observations: Mutex::new(/*t*/ None),
         });
         let app = if runtime == NativeRuntime::Agy {
             Router::new().route("/mcp", post(serve_json))
@@ -257,6 +264,23 @@ impl ExternalMessageBridge {
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
         }
+        let scope = NativeCellScope::capture(&session, &step).await;
+        let code_mode_observations = {
+            let mut slot = self.state.code_mode_observations.lock().await;
+            if slot
+                .as_ref()
+                .is_none_or(|observations| observations.scope != scope)
+            {
+                *slot = Some(Arc::new(NativeCellObservations::new(scope)));
+            }
+            Arc::clone(
+                slot.as_ref()
+                    .expect("native Code Mode observations initialized"),
+            )
+        };
+        step.turn
+            .extension_data
+            .insert_arc(Arc::clone(&code_mode_observations));
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let worker = session.services.code_mode_service.start_turn_worker(
             &session,
@@ -271,6 +295,7 @@ impl ExternalMessageBridge {
             execution: Arc::new(Semaphore::new(/*permits*/ 1)),
             tracker,
             worker: worker.map(Mutex::new),
+            code_mode_observations,
         }));
         Ok(())
     }
@@ -301,7 +326,10 @@ impl ExternalMessageBridge {
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
-    pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
+    pub(super) async fn clear_turn(
+        &self,
+        outcome: Option<&codex_external_runtime::ExternalTurnOutcome>,
+    ) -> anyhow::Result<()> {
         let retry_requires_drain = matches!(
             self.state.runtime,
             NativeRuntime::CursorAgent | NativeRuntime::Agy
@@ -316,23 +344,29 @@ impl ExternalMessageBridge {
             }
         };
         if let Some(turn) = turn {
+            let retain_results = outcome
+                .is_some_and(|outcome| !outcome.interrupted && outcome.failure.is_none())
+                && !turn.cancel.is_cancelled()
+                && !turn.step.turn.reset_pending();
             turn.cancel.cancel();
             // Yielded cells outlive exec: revoke them and drain callbacks before a clean checkpoint.
             let cleanup = async {
                 let _permit = turn.execution.acquire().await?;
-                if let Some(worker) = &turn.worker {
-                    let cells = turn
-                        .session
-                        .upgrade()
-                        .context("ASM thread stopped during cleanup")?
-                        .services
-                        .code_mode_service
-                        .drain_active_cells()
-                        .await;
-                    let worker = worker.lock().await.drain().await;
-                    cells.and(worker).map_err(anyhow::Error::msg)?;
-                }
-                Ok::<_, anyhow::Error>(())
+                let Some(worker) = &turn.worker else {
+                    return Ok(None);
+                };
+                let session = turn
+                    .session
+                    .upgrade()
+                    .context("ASM thread stopped during cleanup")?;
+                let code_mode = &session.services.code_mode_service;
+                let observed = turn
+                    .code_mode_observations
+                    .close(code_mode, retain_results)
+                    .await;
+                let worker = worker.lock().await.drain().await;
+                worker.map_err(anyhow::Error::msg)?;
+                observed.map_err(anyhow::Error::msg)
             };
             // A retry must not start while the previous callbacks still own the turn.
             let result = if retry_requires_drain {
@@ -346,15 +380,17 @@ impl ExternalMessageBridge {
             if let Some(mut slot) = retained_slot {
                 *slot = None;
             }
-            if let Err(error) = result {
-                self.stop.cancel();
-                return Err(error);
-            }
+            let warning = result.inspect_err(|_| self.stop.cancel())?;
             if let Some(session) = turn.session.upgrade() {
                 session
                     .external_runtime
                     .queued_input_count
                     .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
+                if let Some(message) = warning {
+                    session
+                        .send_event(&turn.step.turn, EventMsg::Warning(WarningEvent { message }))
+                        .await;
+                }
             }
         }
         Ok(())
@@ -362,7 +398,7 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn shutdown(&mut self) -> anyhow::Result<()> {
-        let drained = self.clear_turn().await;
+        let drained = self.clear_turn(/*outcome*/ None).await;
         self.stop.cancel();
         if let Some(mut server) = self.server.take() {
             match tokio::time::timeout(Duration::from_secs(/*secs*/ 5), &mut server).await {
