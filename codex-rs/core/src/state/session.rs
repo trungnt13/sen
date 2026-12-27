@@ -366,10 +366,6 @@ impl SessionState {
         self.auto_compact_window.claim_token_budget_reminder()
     }
 
-    pub(crate) fn save_turns(&mut self) -> &mut usize {
-        &mut self.auto_compact_window.save_turns
-    }
-
     pub(crate) fn claim_context_cost_reminder(&mut self) -> bool {
         self.auto_compact_window.claim_context_cost_reminder()
     }

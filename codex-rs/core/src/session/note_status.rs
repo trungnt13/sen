@@ -9,9 +9,13 @@ use codex_history::ResponseItemEnvelope;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
 use codex_protocol::items::MemoDetail;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 use std::collections::HashSet;
+
+const SAVE_REQUEST: &str =
+    "This context has reached its limit and must be replaced by a fresh window.";
 
 /// Room for the save request, the note and the model's reply.
 const SAVE_ROOM_TOKENS: i64 = 8_000;
@@ -126,6 +130,24 @@ impl NoteStatus {
     }
 }
 
+/// Turns in this window that asked for a note since the last save. Counting them from
+/// history keeps the count across a cold resume.
+fn unanswered_save_turns(owner: ThreadId, items: &[ResponseItemEnvelope]) -> usize {
+    items
+        .iter()
+        .rev()
+        .take_while(|item| !saves_note(item, owner))
+        .filter(|item| {
+            matches!(item.item.as_ref(), ResponseItem::Message { role, content, .. }
+                if role == "developer" && content.iter().any(|part| {
+                    matches!(part, ContentItem::InputText { text } if text.starts_with(SAVE_REQUEST))
+                }))
+        })
+        .filter_map(|item| item.item.turn_id())
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 pub(crate) enum SaveRequest {
     Ask(TokenBudgetReminder),
     /// Already asked; the model has not responded yet.
@@ -169,9 +191,9 @@ impl Session {
     /// Whether an automatic reset still has to wait for a note.
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn awaiting_note(&self, turn: &TurnContext) -> bool {
-        let mut state = self.state.lock().await;
-        let save_turns = *state.save_turns();
+        let state = self.state.lock().await;
         let items = state.history.annotated_items();
+        let save_turns = unanswered_save_turns(self.thread_id(), items);
         turn.local_notes_available
             && NoteStatus::of(self.thread_id(), items).needs_save()
             && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
@@ -179,9 +201,10 @@ impl Session {
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn request_note(&self, turn: &TurnContext) -> SaveRequest {
-        let mut state = self.state.lock().await;
-        let status = NoteStatus::of(self.thread_id(), state.history.annotated_items());
-        let save_turns = *state.save_turns();
+        let state = self.state.lock().await;
+        let items = state.history.annotated_items();
+        let status = NoteStatus::of(self.thread_id(), items);
+        let save_turns = unanswered_save_turns(self.thread_id(), items);
         let mut requests = SaveRequests::of(turn);
         if !turn.local_notes_available
             || !status.needs_save()
@@ -193,14 +216,11 @@ impl Session {
         if requests.0.last() == Some(&state.model_responses) {
             return SaveRequest::Asked;
         }
-        if requests.0.is_empty() {
-            *state.save_turns() += 1;
-        }
         requests.0.push(state.model_responses);
         turn.extension_data.insert(requests);
         turn.extension_data.insert(SavingNote);
         SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(format!(
-            "This context has reached its limit and must be replaced by a fresh window. {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
+            "{SAVE_REQUEST} {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
             status.describe()
         ))))
     }

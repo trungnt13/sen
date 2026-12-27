@@ -44,8 +44,6 @@ pub(super) struct AutoCompactWindow {
     /// Number of task-boundary intervals already covered by a reminder.
     task_boundary_intervals_reminded: i64,
     auto_compact_fallback_delivered: bool,
-    /// Turns that asked for a note before a reset. A turn that ends without one counts too.
-    pub(super) save_turns: usize,
 }
 
 impl AutoCompactWindow {
@@ -58,7 +56,6 @@ impl AutoCompactWindow {
             context_cost_reminder_delivered: false,
             task_boundary_intervals_reminded: 0,
             auto_compact_fallback_delivered: false,
-            save_turns: 0,
         }
     }
 
@@ -91,7 +88,6 @@ impl AutoCompactWindow {
         self.context_cost_reminder_delivered = false;
         self.task_boundary_intervals_reminded = 0;
         self.auto_compact_fallback_delivered = false;
-        self.save_turns = 0;
     }
 
     pub(super) fn claim_token_budget_reminder(&mut self) -> bool {
