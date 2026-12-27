@@ -367,6 +367,15 @@ impl SessionState {
         self.auto_compact_window.claim_context_cost_reminder()
     }
 
+    pub(crate) fn claim_task_boundary_reminder(
+        &mut self,
+        active_context_tokens: i64,
+        interval_tokens: u32,
+    ) -> bool {
+        self.auto_compact_window
+            .claim_task_boundary_reminder(active_context_tokens, interval_tokens)
+    }
+
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {
         self.auto_compact_window.claim_auto_compact_fallback()
     }
