@@ -81,6 +81,7 @@ use wiremock::MockServer;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
+use super::compact::summary_test_codex;
 use super::direct_tool_metadata::tool_call_metadata;
 
 #[path = "code_mode_agent_message_tests.rs"]
@@ -704,7 +705,12 @@ async fn grandchild_full_fork_preserves_context_baseline(
         .with_priority(/*p*/ 6)
         .mount(&server)
         .await;
-    let test = test_codex()
+    let builder = if compact_parent {
+        summary_test_codex()
+    } else {
+        test_codex()
+    };
+    let test = builder
         .with_config(enable_optional_agent_tools)
         .with_history_mode(history_mode)
         .with_config(move |config| {

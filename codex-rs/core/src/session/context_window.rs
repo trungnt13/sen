@@ -2,25 +2,53 @@ use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::TokenBudgetConfig;
 use codex_features::Feature;
+use codex_history::ContextTransitionActor;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 
 // Do not carry a request from a cancelled execution into its replacement.
-struct RequestedReset(ContextWindowId);
+struct RequestedReset(ContextWindowId, ContextTransitionActor);
+
+/// A controller wake has no submission ID. Its first ordinary mail starts the turn.
+pub(crate) struct FirstMailboxWake;
+
+/// Local history identities, never inferred from a message's text.
+#[derive(Clone, Default)]
+pub(crate) struct TaskMail(pub(crate) std::collections::BTreeSet<u64>);
 
 impl TurnContext {
+    // Writers are serialized by turn admission or the history lock.
+    pub(crate) fn record_task_mail(&self, sequence: u64) {
+        let mut mail = self
+            .extension_data
+            .remove::<TaskMail>()
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default();
+        mail.0.insert(sequence);
+        self.extension_data.insert(mail);
+    }
+
     pub(crate) fn reset_pending(&self) -> bool {
         self.extension_data.get::<RequestedReset>().is_some()
     }
 }
 
 impl Session {
-    pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn rearm_native_token_budget_reminders(&self) {
+        self.state.lock().await.rearm_token_budget_reminders();
+    }
+
+    pub(crate) async fn request_new_context_window(
+        &self,
+        turn: &TurnContext,
+        actor: ContextTransitionActor,
+    ) {
         let state = self.state.lock().await;
         let window = state.auto_compact_window_ids().window_id.clone();
-        turn.extension_data.insert(RequestedReset(window));
+        turn.extension_data.insert(RequestedReset(window, actor));
     }
 
     pub(crate) async fn previous_window_id(&self) -> Option<ContextWindowId> {
@@ -32,12 +60,14 @@ impl Session {
             .clone()
     }
 
-    pub(crate) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
-        let Some(request) = turn.extension_data.remove::<RequestedReset>() else {
-            return false;
-        };
+    pub(crate) async fn take_new_context_window_request(
+        &self,
+        turn: &TurnContext,
+    ) -> Option<ContextTransitionActor> {
+        let request = turn.extension_data.remove::<RequestedReset>()?;
         // Compaction may already have opened a new window.
-        self.state.lock().await.auto_compact_window_ids().window_id == request.0
+        (self.state.lock().await.auto_compact_window_ids().window_id == request.0)
+            .then_some(request.1)
     }
 }
 
@@ -73,7 +103,7 @@ impl ContextWindowTokenStatus {
             PendingInputPolicy::Ignore => false,
             PendingInputPolicy::FullWindowOnly => full_window_reached,
             PendingInputPolicy::FullWindowAndScope { buffered_limit } => {
-                // A second summary cannot make the pending text itself smaller.
+                // A second compaction cannot make the pending text itself smaller.
                 let skip_scope = already_compacted
                     && self
                         .auto_compact_scope_limit
@@ -159,10 +189,19 @@ pub(crate) async fn context_window_token_status(
                     >= i128::from(limit) * i128::from(post_turn_percent)
             }));
 
-    // Instructions injected just before the prompt belong to this turn. Don't let
-    // the prompt estimate trigger a summary before the model sees them together.
+    // Keep unsampled instructions with their prompt. A budget reminder only
+    // describes the old window: it may delay a soft reset, never a hard one.
+    let mut input_scope_limit = buffered_auto_compact_limit;
     let can_compact_for_input = !state.history.annotated_items().is_empty()
         && !state.history.items_since_last_usage().any(|item| {
+            if token_budget.is_some()
+                && matches!(item, ResponseItem::Message { role, internal_chat_message_metadata_passthrough: Some(meta), .. }
+                    if role == "developer" && matches!(meta.content_item_kinds.as_deref(), Some([kind])
+                        if matches!(kind.as_str(), crate::context::TokenBudgetReminder::KIND | "compaction.auto_fallback_prompt")))
+            {
+                input_scope_limit = None;
+                return false;
+            }
             matches!(item, ResponseItem::Message { role, .. } if role == "developer")
                 || matches!(
                     item,
@@ -170,8 +209,6 @@ pub(crate) async fn context_window_token_status(
                         if name == "proposed_plan"
                 )
         });
-    let input_scope_limit = buffered_auto_compact_limit;
-
     let pending_input_policy = match (can_compact_for_input, input_scope_limit) {
         (false, _) => PendingInputPolicy::Ignore,
         (true, None) => PendingInputPolicy::FullWindowOnly,

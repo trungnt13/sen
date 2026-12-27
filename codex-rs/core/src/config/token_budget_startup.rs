@@ -28,11 +28,6 @@ impl HistoryNotesConfig {
     pub fn enabled(&self) -> bool {
         self.history || self.notes || self.recent_notes != RecentNotes::None
     }
-
-    /// A reset without a summary needs notes to save a checkpoint and history to recover the rest.
-    pub(crate) fn supports_reset(&self) -> bool {
-        self.history && self.notes
-    }
 }
 
 impl Config {

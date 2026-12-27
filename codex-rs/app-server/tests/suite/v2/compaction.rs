@@ -196,7 +196,7 @@ async fn prediction_context_failure_does_not_compact(reset_context: bool) -> Res
         )]),
         if reset_context {
             responses::sse(vec![
-                responses::ev_function_call("reset", "summarize_context", "{}"),
+                responses::ev_function_call("reset", "new_context", "{}"),
                 responses::ev_completed("prediction"),
             ])
         } else {
@@ -250,7 +250,10 @@ async fn prediction_context_failure_does_not_compact(reset_context: bool) -> Res
     if reset_context {
         assert_eq!(completed.turn.status, TurnStatus::Completed);
         assert_eq!(requests.len(), 3);
-        assert!(requests[2].body_contains_text("Context resets are disabled for this thread."));
+        assert_eq!(
+            requests[2].function_call_output_text("reset").as_deref(),
+            Some("Context changes are disabled for this thread.")
+        );
         assert!(requests[2].body_contains_text("Seed"));
     } else {
         assert_eq!(completed.turn.status, TurnStatus::Failed);
@@ -666,4 +669,5 @@ fn compaction_config(server_uri: &str, auto_compact_limit: i64) -> MockResponses
             "compact_prompt = \"{COMPACT_PROMPT}\"\nmodel_auto_compact_token_limit = {auto_compact_limit}"
         ))
         .with_provider_config("supports_websockets = false")
+        .disable_feature(Feature::TokenBudget)
 }

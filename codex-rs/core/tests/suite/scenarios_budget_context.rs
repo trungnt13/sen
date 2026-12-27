@@ -127,6 +127,7 @@ async fn host_budget_context_refreshes_after_remote_compaction() -> Result<()> {
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
+            config.features.disable(Feature::TokenBudget).unwrap();
             configure_scenario_catalog(config);
             config.workspace_roots = vec![config.cwd.clone()];
             config.rollout_budget = Some(rollout_budget());

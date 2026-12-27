@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -672,7 +673,7 @@ async fn current_time_reminder_is_refreshed_after_compaction() -> Result<()> {
     model_provider.name = "OpenAI-compatible test provider".to_string();
     model_provider.base_url = Some(format!("{}/v1", server.uri()));
     model_provider.supports_websockets = false;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_config(move |config| {
             config.model_provider = model_provider;
             enable_current_time_reminder(

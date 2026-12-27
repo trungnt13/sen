@@ -713,10 +713,9 @@ pub enum ContextTransitionActor {
 }
 
 impl ContextTransition {
-    pub const MEMENTO_RESET: Self = Self {
-        kind: ContextTransitionKind::Reset,
-        actor: ContextTransitionActor::Agent,
-    };
+    pub fn is_reset(self) -> bool {
+        self.kind == ContextTransitionKind::Reset
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]

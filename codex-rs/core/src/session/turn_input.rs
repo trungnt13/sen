@@ -14,6 +14,7 @@
 
 use super::TurnInput;
 use super::UserInputMetadata;
+use super::context_window::TaskMail;
 use super::input_queue::InputQueueEntry;
 use super::input_queue::SubmittedAdditionalContext;
 use super::session::Session;
@@ -64,6 +65,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Weak;
 
+pub(super) struct ResumedTask(pub(super) Option<String>);
+
 #[path = "turn_input_agent.rs"]
 mod agent;
 
@@ -76,6 +79,7 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
+    pub(crate) mailbox_wake: bool,
 }
 
 /// Why input is starting a turn; shared by admission and input delivery.
@@ -651,22 +655,42 @@ impl TurnOffer {
         if !matches!(&self.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
         {
             task_input.push(pending_turn_input(session, self.input, self.metadata).await);
-        } else if crate::external_runtime::is_native_model(&turn_context.model_info().slug)
-            && turn_context
-                .turn_metadata_state
-                .current_turn_trigger()
-                .as_deref()
-                == Some("resume_interrupted_task")
+        } else if turn_context
+            .turn_metadata_state
+            .current_turn_trigger()
+            .as_deref()
+            == Some("resume_interrupted_task")
         {
-            // Desktop resumes interrupted work with an empty turn. Responses samples saved history,
-            // but a native runtime owns its transcript and needs a prompt to continue.
-            let resume: ResponseItem = ContextualUserFragment::into(
-                InternalModelContextFragment::new(
-                    InternalContextSource::from_static("resume_interrupted_task"),
-                    "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
-                ),
-            );
-            task_input.push(TurnInput::ResponseItem(resume.into()));
+            // Keep the interrupted task as the causal parent across empty retries, including
+            // cold resumes. Never search backwards for an unrelated user prompt.
+            let task_id = {
+                let state = session.state.lock().await;
+                state
+                    .turn_attribution
+                    .as_ref()
+                    .filter(|turn| {
+                        Some(&turn.turn_id) == state.last_started_turn_id.as_ref()
+                            && turn.turn_trigger.as_deref() == Some("resume_interrupted_task")
+                    })
+                    .and_then(|turn| turn.parent_turn_id.clone())
+                    .or_else(|| state.last_started_turn_id.clone())
+            };
+            if let Some(id) = &task_id {
+                turn_context
+                    .turn_metadata_state
+                    .set_parent_turn_id(id.clone());
+            }
+            turn_context.extension_data.insert(ResumedTask(task_id));
+            if crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
+                // A native runtime owns its transcript and needs a prompt to continue.
+                let resume: ResponseItem = ContextualUserFragment::into(
+                    InternalModelContextFragment::new(
+                        InternalContextSource::from_static("resume_interrupted_task"),
+                        "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
+                    ),
+                );
+                task_input.push(TurnInput::ResponseItem(resume.into()));
+            }
         }
         Ok(session
             .spawn_task(turn_context, task_input, RegularTask::new())
@@ -979,13 +1003,27 @@ impl Session {
         &self,
         turn_id: &str,
         attribution: Option<codex_history::TurnAttribution>,
-    ) {
+    ) -> TaskMail {
         let mut state = self.state.lock().await;
         state.last_started_turn_id = Some(turn_id.to_owned());
+        let mut mail = TaskMail::default();
         if let Some(attribution) = attribution {
-            state.pending_recorded_mail_sequence = 0;
             state.turn_attribution = Some(attribution);
+            // Capture at registration, not reservation: hosted mail can arrive during setup.
+            let through = std::mem::take(&mut state.pending_recorded_mail_sequence);
+            if through > 0 {
+                let items = state.history.annotated_items();
+                let sampled = crate::context_manager::sampled_through(items);
+                mail.0.extend(items.iter().filter_map(|item| {
+                    let seq = item.metadata.as_ref()?.history_sequence?;
+                    (seq > sampled
+                        && seq <= through
+                        && matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }))
+                    .then_some(seq)
+                }));
+            }
         }
+        mail
     }
 
     #[expect(
@@ -1044,6 +1082,7 @@ impl Session {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
             admission,
+            mailbox_wake: !from_recorded_mail && !has_trigger_turn,
         })
     }
 
@@ -1190,6 +1229,15 @@ impl Session {
                 } else if let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) {
                     if let Err(reason) = offer.check_steer(task, expected_turn_id) {
                         return reject(reason);
+                    }
+                    if let SubmittedTurnInput::UserInput { content, .. } = &offer.input
+                        && matches!(
+                            NativeRuntime::for_model(&task.turn_context.model_info().slug),
+                            Some((NativeRuntime::Agy, _))
+                        )
+                    {
+                        crate::external_runtime::validate_agy_attachments(content)
+                            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
                     }
                     let slot = Arc::downgrade(&task.turn_context);
                     if let Some((_, input)) = prepared

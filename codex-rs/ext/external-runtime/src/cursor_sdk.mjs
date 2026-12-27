@@ -125,7 +125,9 @@ async function toolDefinitions(activeTurn) {
           throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
         }
         try {
-          const result = await request("/call", { name, arguments: args, sample: activeTurn.sample },
+          const sample = activeTurn.summaryThrough === undefined ? activeTurn.sample :
+            { ...activeTurn.sample, summaryThrough: activeTurn.summaryThrough };
+          const result = await request("/call", { name, arguments: args, sample },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
           if (result.mailBatch === true) activeTurn.receivedMailBatches++;
@@ -218,6 +220,19 @@ async function openDurableSession(sdk, root, resume) {
     session.store[name] = Object.fromEntries(methods.map((method) => {
       if (typeof substore?.[method] !== "function") throw new Rejection("sdk_version");
       return [method, async (input) => {
+        // Cursor awaits this append in its ordered update path. Run.stream()
+        // can drain the same summary after later onDelta usage or turn-ended.
+        if (name === "runEvents" && method === "append" && input.eventType === sdk.LOCAL_RUN_STREAM_EVENT_TYPE) {
+          const event = input.payload;
+          const turn = active;
+          if (turn && event?.schemaVersion === sdk.LOCAL_RUN_STREAM_SCHEMA_VERSION &&
+              event.type === "sdk_message" && event.runId === input.runId &&
+              event.agentId === agent?.agentId && (!turn.run || turn.run.id === event.runId) &&
+              event.message?.type === "summary" && event.message.status === "completed") {
+            turn.summaryThrough = turn.sample?.index ?? 0;
+            emit({ type: "cursor_context_summary", through_sample: turn.summaryThrough, fallback: event.message.fallback === true });
+          }
+        }
         try {
           return await substore[method](input);
         } catch (error) {

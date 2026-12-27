@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::TurnInputRequest;
 use codex_model_provider_info::WireApi;
@@ -321,7 +322,7 @@ async fn websocket_fallback_retries_on_a_later_turn_after_cooldown(compact: bool
     )
     .await;
 
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_config(|config| {
             config.model_provider.name = "OpenAI-compatible test provider".to_string();
             config.model_provider.supports_websockets = true;

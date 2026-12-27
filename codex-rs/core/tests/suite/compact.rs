@@ -1,3 +1,4 @@
+use self::summary_test_codex as test_codex;
 use anyhow::Result;
 use anyhow::anyhow;
 use codex_config::LoaderOverrides;
@@ -57,8 +58,9 @@ use core_test_support::responses::strip_response_item_ids_from_json;
 use core_test_support::skip_if_no_network;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::local_requests;
-use core_test_support::test_codex::test_codex;
+use core_test_support::test_codex::test_codex as base_test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::test_path_buf;
 use core_test_support::wait_for_event;
@@ -87,6 +89,16 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use wiremock::MockServer;
 // --- Test helpers -----------------------------------------------------------
+
+pub(super) fn summary_test_codex() -> TestCodexBuilder {
+    base_test_codex().with_pre_build_hook(|home| {
+        fs::write(
+            home.join("config.toml"),
+            "[features]\ntoken_budget = false\n",
+        )
+        .expect("configure ordinary summary compaction");
+    })
+}
 
 pub(super) const FIRST_REPLY: &str = "FIRST_REPLY";
 pub(super) const SUMMARY_TEXT: &str = "SUMMARY_ONLY_CONTEXT";
@@ -436,7 +448,7 @@ fn format_history_snapshot(
 #[test_case::test_case(false, true; "custom instructions with checklist disabled")]
 #[test_case::test_case(true, true; "custom instructions with checklist enabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn summarize_context_three_requests_and_instructions(
+async fn manual_summary_compaction_preserves_instructions(
     enable_plan: bool,
     custom_instructions: bool,
 ) -> Result<()> {
@@ -709,10 +721,7 @@ async fn guardian_rejected_compaction_leaves_the_active_turn_running() -> Result
         body: sse(vec![ev_completed("active-turn")]),
     }]])
     .await;
-    let test = test_codex()
-        .with_config(|config| config.features.disable(Feature::TokenBudget).unwrap())
-        .build_with_streaming_server(&server)
-        .await?;
+    let test = test_codex().build_with_streaming_server(&server).await?;
     let codex = &test.codex;
     codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {

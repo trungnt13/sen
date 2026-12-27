@@ -222,6 +222,7 @@ impl AgyRuntime {
         Ok(ExternalTurnOutcome {
             result: Some(result?),
             interrupted: false,
+            stopped_for_context_reset: false,
             submitted_steering_count: 0,
             failure: None,
         })
@@ -376,6 +377,10 @@ async fn read_turn(
                 }
                 streamed.push_str(text);
                 send(json!({"type": "assistant_delta", "text": text})).await?;
+            }
+            Some("step_update") if step["step_type"] == "checkpoint" && step["state"] == "DONE" => {
+                last_request_usage = Value::Null;
+                send(json!({"type": "agy_context_summary"})).await?;
             }
             // Save a note before the tool call it introduces, and before any steer that follows.
             Some("step_update") if step["step_type"] == "tool" && step["state"] == "ACTIVE" => {

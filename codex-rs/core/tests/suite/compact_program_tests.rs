@@ -114,7 +114,7 @@ async fn model_switch_program_pair(
     } else {
         openai_model_provider(&server)
     };
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model(previous_model)
         .with_config(move |config| {
@@ -404,7 +404,7 @@ async fn api_key_resume_compaction_retries_current_program(
     };
     let mut provider = openai_model_provider(&server);
     provider.stream_max_retries = Some(0);
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model(previous_model)
         .with_config(move |config| {

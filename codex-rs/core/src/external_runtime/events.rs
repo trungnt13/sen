@@ -48,6 +48,16 @@ pub(super) async fn record_assistant_frame(
     frame: &Value,
     stream: &mut MessageStream,
 ) -> anyhow::Result<Option<String>> {
+    if frame["type"] == "system"
+        && frame["subtype"] == "compact_boundary"
+        && frame["parent_tool_use_id"].is_null()
+    {
+        clear_native_context_usage(session, turn).await;
+        session.rearm_native_token_budget_reminders().await;
+        session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+            message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
+        })).await;
+    }
     if frame["parent_tool_use_id"].is_null() && frame["type"] == "stream_event" {
         let event = &frame["event"];
         match event["type"].as_str() {
@@ -206,6 +216,22 @@ pub(super) async fn record_assistant_frame(
         return Ok(None);
     }
     complete_message(session, turn, stream).await
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn clear_native_context_usage(session: &Session, turn: &TurnContext) {
+    turn.extension_data.remove::<RequestContext>();
+    session
+        .record_native_context_usage(
+            turn,
+            /*model*/ None,
+            TokenUsage::default(),
+            /*window*/ None,
+        )
+        .await;
+    session
+        .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+        .await;
 }
 
 /// Records the streamed assistant message, if any, as one completed transcript item.

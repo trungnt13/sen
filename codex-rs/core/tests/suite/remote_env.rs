@@ -3799,6 +3799,7 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
         .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
+            config.features.disable(Feature::TokenBudget).unwrap();
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
             assert!(
                 config

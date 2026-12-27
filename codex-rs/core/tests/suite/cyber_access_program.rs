@@ -462,7 +462,7 @@ async fn cyber_access_program_survives_mid_turn_remote_compaction_v2(
         ],
     )
     .await;
-    let test = test_codex()
+    let test = super::compact::summary_test_codex()
         .with_auth(auth)
         .with_config(move |config| {
             config.model_provider_id = provider_id.to_owned();
@@ -1234,7 +1234,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     )
     .await;
     let version = MultiAgentVersion::V2;
-    let test = test_codex()
+    let test = super::compact::summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override(parent_model, move |model| {
             model.available_access_programs = Some(ModelAccessPrograms {

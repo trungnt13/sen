@@ -2915,9 +2915,7 @@ impl Session {
             return Some(info);
         }
         let model = turn_context.model_info().slug.as_str();
-        if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
-            NativeRuntime::for_model(model)
-        {
+        if let Some((runtime, _)) = NativeRuntime::for_model(model) {
             let sample = items.find_map(|item| match item {
                 RolloutItem::TurnContext(context) => Some(context),
                 _ => None,
@@ -2932,7 +2930,10 @@ impl Session {
                 return Some(info);
             }
             if self.is_resumed
-                && info.model_context_window == turn_context.model_info().resolved_context_window()
+                // Claude resumes the pinned launch target, not the current catalog setting.
+                // Its saved effective window already accounts for the reported capacity.
+                && (runtime == NativeRuntime::ClaudeCode
+                    || info.model_context_window == turn_context.model_info().resolved_context_window())
                 && info.last_token_usage.input_tokens > 0
                 && let Some(EventMsg::TurnComplete(done)) = rollout_items
                     .iter()
@@ -6110,6 +6111,21 @@ impl Session {
                 std::slice::from_mut(&mut response_item),
                 model_info.truncation_policy.into(),
             );
+            // V3 send_message can start work without a NEW_TASK header.
+            if (communication.trigger_turn
+                || communication.wake_submission_id.as_deref()
+                    == Some(turn_context.sub_id.as_str())
+                || turn_context
+                    .extension_data
+                    .remove::<context_window::FirstMailboxWake>()
+                    .is_some())
+                && let Some(sequence) = response_item
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.history_sequence)
+            {
+                turn_context.record_task_mail(sequence);
+            }
             // Both queued and batched agent mail can add instructions to a voice turn.
             InputOrigin::UNKNOWN.record(turn_context);
             // Record the item and its sender at the history write, before shutdown can cancel persistence.
@@ -7020,7 +7036,12 @@ impl Session {
         &self,
         step_context: &StepContext,
         world_state: Arc<WorldState>,
+        actor: ContextTransitionActor,
     ) -> std::io::Result<()> {
+        let transition = ContextTransition {
+            kind: ContextTransitionKind::Reset,
+            actor,
+        };
         let turn_context = step_context.turn.as_ref();
         let boundary = codex_protocol::items::ContextCompactionItem::memento_reset();
         let trace = self.services.rollout_thread_trace.compaction_trace_context(
@@ -7042,6 +7063,40 @@ impl Session {
             ResponseItemEnvelope::is_always_retained,
             Some(&turn_context.config.features),
         );
+        // A pre-turn reset runs before admitting new input. A deferred mail wake
+        // can already be in history, but the previous turn's task must not be replayed.
+        // Never turn a manual or agent reset into a replay.
+        let mut continuation = None;
+        if actor == ContextTransitionActor::Auto {
+            let task_mail = turn_context
+                .extension_data
+                .get::<context_window::TaskMail>();
+            let resumed = turn_context.extension_data.get::<turn_input::ResumedTask>();
+            let (inputs, retained_task) = crate::compact_remote_v2::retained_turn_inputs(
+                history.annotated_items(),
+                &history.file_audio_durations,
+                &turn_context.sub_id,
+                resumed.as_ref().and_then(|task| task.0.as_deref()),
+                task_mail.as_deref().map(|mail| &mail.0),
+                &step_context.settings.model_info,
+            );
+            for (position, input) in inputs {
+                retained_client_items.entry(position).or_insert(input);
+            }
+            if retained_task || task_mail.is_some() || resumed.is_some() {
+                let message = if !retained_task && resumed.is_some() {
+                    "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else if !retained_task {
+                    "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else {
+                    "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                };
+                let mut notice: ResponseItem =
+                    ContextualUserFragment::into(DeveloperInstructions::new(message));
+                notice.set_turn_id_if_missing(&turn_context.sub_id);
+                continuation = Some(ResponseItemEnvelope::new(notice));
+            }
+        }
         crate::context::world_state::ActiveInputContext::from_history(&history)
             .retain(history.annotated_items(), &mut retained_client_items);
         // Resolve the roster before allocating a new context window.
@@ -7055,12 +7110,13 @@ impl Session {
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
                 .chain(retained_client_items.into_values())
+                .chain(continuation)
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
         let completed = self
             .item_completion(
                 turn_context,
-                item.with_installed_transition(ContextTransition::MEMENTO_RESET),
+                item.with_installed_transition(transition),
                 /*content_token_count*/ None,
             )
             .await;
@@ -7079,7 +7135,7 @@ impl Session {
                         input_goal_ids,
                         message: String::new(),
                         window: CompactionWindow::Planned(window_ids),
-                        transition: ContextTransition::MEMENTO_RESET,
+                        transition,
                         compaction_response_id: None,
                         compaction_model_hash: None,
                         reviewer_compaction_hash: None,
@@ -7095,15 +7151,7 @@ impl Session {
         }
         drop(history);
         if crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {
-            self.record_native_context_usage(
-                turn_context,
-                /*model*/ None,
-                TokenUsage::default(),
-                /*window*/ None,
-            )
-            .await;
-            self.send_token_count_event(turn_context, /*output_tokens_per_second*/ None)
-                .await;
+            crate::external_runtime::clear_native_context_usage(self, turn_context).await;
         } else {
             self.recompute_token_usage(
                 turn_context,

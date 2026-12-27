@@ -1,5 +1,6 @@
 use super::agent_control::HostRuntime;
 use super::agent_control::install_host_runtime;
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentUsageAccounting;
@@ -713,7 +714,7 @@ async fn compaction_accounting_errors_fail_without_retry(
     if host_failure {
         extensions.thread_lifecycle_contributor(accounting.clone());
     }
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             config.model_provider.stream_max_retries = Some(2);
@@ -794,7 +795,7 @@ async fn restates_the_current_remainder_after_compaction() -> Result<()> {
     model_provider.name = "OpenAI-compatible test provider".to_string();
     model_provider.base_url = Some(format!("{}/v1", server.uri()));
     model_provider.supports_websockets = false;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_config(move |config| {
             config.model_provider = model_provider;
             config.rollout_budget = Some(RolloutBudgetConfig {

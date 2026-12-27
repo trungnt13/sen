@@ -97,6 +97,11 @@ async fn widget_reads_survive_history_modes_compaction_restarts_and_app_only_vis
             .start_thread(ThreadStartParams {
                 history_mode: Some(history_mode),
                 ephemeral: ephemeral.then_some(true),
+                config: Some(
+                    [("features.token_budget".to_string(), json!(false))]
+                        .into_iter()
+                        .collect(),
+                ),
                 ..Default::default()
             })
             .await?;

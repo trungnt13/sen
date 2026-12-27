@@ -1501,6 +1501,7 @@ async fn reasoning_effort_override_unavailable_recovers_saved_history(
         .builder()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
+            config.features.disable(Feature::TokenBudget).unwrap();
             config.model_reasoning_effort = Some(ReasoningEffort::High);
             config.chatgpt_base_url = chatgpt_base_url;
         });
@@ -1879,6 +1880,7 @@ async fn reasoning_effort_override_compaction_fallback_uses_each_models_effort()
         .with_model("gpt-5.4")
         .with_config(move |config| {
             config.chatgpt_base_url = chatgpt_base_url;
+            config.features.disable(Feature::TokenBudget).unwrap();
             config.model_provider.stream_max_retries = Some(0);
         })
         .build_with_auto_env(&server)

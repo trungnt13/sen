@@ -3,7 +3,6 @@ use super::CompactedHistoryInstallation;
 use super::session::Session;
 use super::session::SessionSettingsCommit;
 use super::step_settings::StepSettingsUpdate;
-use super::token_budget::ContextWindowAction;
 use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionWindow;
 use codex_protocol::error::CodexErr;
@@ -152,8 +151,9 @@ impl Session {
             || !self.allows_auto_compaction()
             || turn.model_info().origin == ModelOrigin::Synthetic
             || (!side
-                && turn.context_window_action(turn.model_info())
-                    != ContextWindowAction::ResetWithNotes)
+                && (!turn.local_notes_available
+                    || (turn.model_info().resolved_context_window().is_none()
+                        && !crate::external_runtime::is_native_model(&turn.model_info().slug))))
         {
             let message = if side {
                 "Switching providers requires an idle Side chat and a model from the model list"

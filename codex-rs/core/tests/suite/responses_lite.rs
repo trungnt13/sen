@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -550,7 +551,7 @@ async fn responses_lite_compact_request_uses_lite_transport_contract() -> Result
     )
     .await;
 
-    let mut builder = test_codex().with_model_info_override("gpt-5.4", |model_info| {
+    let mut builder = summary_test_codex().with_model_info_override("gpt-5.4", |model_info| {
         model_info.use_responses_lite = true;
     });
     let test = builder.build(&server).await?;

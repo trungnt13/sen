@@ -562,7 +562,7 @@ async fn read_result(
         let frame = tokio::select! {
             biased;
             frame = process.frames.recv() => frame.context("Cursor SDK stream reader stopped")??,
-            SteeringInput::Prompt(Prompt::Text(text)) = async { steering.as_mut().expect("steering enabled").recv().await }, if foreground && run.id.is_some() && !run.steer_pending => {
+            Some(SteeringInput::Prompt(Prompt::Text(text))) = async { Some(steering.as_mut()?.recv().await) }, if run.id.is_some() && !run.steer_pending => {
                 run.steer_id += 1;
                 run.steer_pending = true;
                 timeout(SETUP_TIMEOUT, process.write_frame(json!({"type": "steer", "runId": run.id,
@@ -606,7 +606,13 @@ async fn read_result(
                 run.steer_pending = false;
                 continue;
             }
-            Some("request_usage" | "connection" | "assistant_end" | "thinking_end") => {}
+            Some(
+                "request_usage"
+                | "cursor_context_summary"
+                | "connection"
+                | "assistant_end"
+                | "thinking_end",
+            ) => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
@@ -642,8 +648,14 @@ async fn read_result(
             Some("error") => return Err(anyhow!(response_error_message(&frame))),
             _ => bail!("Cursor SDK returned an unexpected turn event"),
         }
-        // Stop suppresses further text, not completed model calls.
-        if let Some(events) = events.filter(|_| foreground || frame["type"] == "request_usage") {
+        // Stop suppresses further text, not accounting or native context changes.
+        if let Some(events) = events.filter(|_| {
+            foreground
+                || matches!(
+                    frame["type"].as_str(),
+                    Some("request_usage" | "cursor_context_summary")
+                )
+        }) {
             events
                 .send(frame)
                 .await
@@ -681,6 +693,7 @@ fn turn_outcome(result: Value, interrupted: bool) -> ExternalTurnOutcome {
     ExternalTurnOutcome {
         result: Some(result),
         interrupted,
+        stopped_for_context_reset: false,
         submitted_steering_count: 0,
         failure: None,
     }
