@@ -398,6 +398,10 @@ pub struct ConfigToml {
     #[serde(default)]
     pub developer_instructions: Option<String>,
 
+    /// Every this many tokens of active context, remind the agent to save a checkpoint
+    /// and start a fresh window at the next task boundary. Defaults to 128000. Use 0 to disable.
+    pub task_boundary_reminder_tokens: Option<u32>,
+
     /// Exact section headings to remove from Desktop `<app-context>` instructions.
     #[serde(default)]
     pub app_context_filter: Vec<String>,
