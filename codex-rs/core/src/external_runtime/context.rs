@@ -21,6 +21,7 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn;
@@ -463,6 +464,15 @@ pub(super) async fn before_prompt(
     Ok(())
 }
 
+/// The same reset point and setting as HTTP routes.
+fn native_reset_limit(turn: &TurnContext, window: i64) -> i64 {
+    let limit = window * 9 / 10;
+    turn.config
+        .model_auto_compact_token_limit
+        .filter(|n| *n > 0)
+        .map_or(limit, |n| n.min(limit))
+}
+
 /// Use the pinned Claude launch target for budget decisions before the
 /// first result reports actual capacity. Do not expose it as verified headroom.
 pub(super) struct ClaudeReminderWindow(pub(super) i64);
@@ -506,19 +516,13 @@ impl Session {
         let Some((input, window)) = usage else {
             return false;
         };
-        // Reserve headroom for output, tools and vendor-owned steps between safe boundaries.
-        let limit = window - window / 5;
-        let limit = turn
-            .config
-            .model_auto_compact_token_limit
-            .filter(|n| *n > 0)
-            .map_or(limit, |n| n.min(limit));
-        if input < limit {
+        if input < native_reset_limit(turn, window) {
             turn.extension_data.remove::<FreshWindow>();
             return false;
         }
         turn.extension_data.get::<FreshWindow>().is_none()
             && !self.services.code_mode_service.has_active_cells()
+            && !self.awaiting_note(turn, input).await
     }
 
     #[tracing::instrument(skip_all)]
@@ -531,11 +535,18 @@ impl Session {
             return None;
         }
         let (input, window) = self.native_budget_usage(&step.turn).await?;
+        let limit = native_reset_limit(&step.turn, window);
+        if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
+            return match self.request_note(step, input).await {
+                SaveRequest::Ask(request) => Some(request),
+                SaveRequest::Asked | SaveRequest::Proceed => None,
+            };
+        }
         crate::session::token_budget::claim_reminder(
             self,
             step,
             input,
-            window.saturating_sub(input).max(0),
+            limit.saturating_sub(input).max(0),
             /*fallback_due*/ false,
         )
         .await

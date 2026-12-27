@@ -260,6 +260,12 @@ impl PendingMailboxCommunication {
     }
 }
 
+/// Queued text that does not fit in the current window.
+pub(super) struct OversizedInput {
+    pub(super) active: i64,
+    pub(super) pending: i64,
+}
+
 impl Session {
     /// Check and publish against one live turn. Never wait for the second lock
     /// with the turn locked, so cancellation and teardown can still proceed.
@@ -622,7 +628,7 @@ impl Session {
     pub(super) async fn take_fitting_input(
         &self,
         context: &TurnContext,
-    ) -> CodexResult<Option<Vec<InputQueueEntry>>> {
+    ) -> CodexResult<Result<Vec<InputQueueEntry>, OversizedInput>> {
         let (mut active, state) = self.lock_active_with(&self.state).await;
         let task = active
             .as_mut()
@@ -635,22 +641,20 @@ impl Session {
         {
             let tokens =
                 super::turn::pending_text_tokens(queue.items.iter().map(|entry| &entry.input));
-            if tokens > 0
-                && state
-                    .history
-                    .total_token_usage_for_compaction(
-                        context
-                            .config
-                            .features
-                            .enabled(codex_features::Feature::FileImageTokenAccounting),
-                    )
-                    .saturating_add(tokens)
-                    >= limit
-            {
-                return Ok(None);
+            let active = state.history.total_token_usage_for_compaction(
+                context
+                    .config
+                    .features
+                    .enabled(codex_features::Feature::FileImageTokenAccounting),
+            );
+            if tokens > 0 && active.saturating_add(tokens) >= limit {
+                return Ok(Err(OversizedInput {
+                    active,
+                    pending: tokens,
+                }));
             }
         }
-        Ok(Some(self.input_queue.take_eligible(task)))
+        Ok(Ok(self.input_queue.take_eligible(task)))
     }
 
     /// A replaced worker can still reach the next sampling step during cancellation.

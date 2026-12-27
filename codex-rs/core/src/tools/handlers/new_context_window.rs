@@ -45,6 +45,14 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
+            let status = invocation.session.note_status().await;
+            if invocation.step_context.turn.local_notes_available && status.needs_save() {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "Context was not reset. {} Then call new_context as the next action.",
+                    status.describe()
+                )));
+            }
+
             let message = if crate::external_runtime::is_native_model(
                 &invocation.step_context.settings.model_info.slug,
             ) {

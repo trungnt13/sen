@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::note_status::SavingNote;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -575,18 +576,31 @@ pub(crate) async fn run_turn(
             Vec::new()
         } else if !auto_reset_enabled {
             sess.take_for_sampling(&turn_context).await?
-        } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
-            batch
         } else {
-            let step = sess
-                .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
-                .await?;
-            after_auto_reset =
-                run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
-            defer_soft_reset = after_auto_reset;
-            sess.take_fitting_input(&turn_context)
-                .await?
-                .ok_or(CodexErr::ContextWindowExceeded)?
+            match sess.take_fitting_input(&turn_context).await? {
+                Ok(batch) => batch,
+                Err(tokens) => {
+                    let step = sess
+                        .capture_speculative_step_context(
+                            Arc::clone(&turn_context),
+                            &cancellation_token,
+                        )
+                        .await?;
+                    if sess
+                        .hold_reset_for_note(&step, tokens.active, tokens.pending)
+                        .await
+                    {
+                        sess.take_for_sampling(&turn_context).await?
+                    } else {
+                        after_auto_reset =
+                            run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
+                        defer_soft_reset = after_auto_reset;
+                        sess.take_fitting_input(&turn_context)
+                            .await?
+                            .map_err(|_| CodexErr::ContextWindowExceeded)?
+                    }
+                }
+            }
         };
 
         // Preserve drained steers before any blocking tool discovery.
@@ -954,7 +968,22 @@ pub(crate) async fn run_turn(
                 let should_roll_over = new_context_requested
                     || (can_roll_over
                         && (fallback != CompactionFallback::Skip || candidate.is_some()));
-                if auto_compaction_enabled && !should_roll_over {
+                // Save first. The active request survives the reset either way.
+                let should_roll_over = should_roll_over
+                    && !(auto_reset_enabled
+                        && !new_context_requested
+                        && !after_auto_reset
+                        && sess
+                            .hold_reset_for_note(
+                                &step_context,
+                                token_status.active_context_tokens,
+                                /*pending_tokens*/ 0,
+                            )
+                            .await);
+                if auto_compaction_enabled
+                    && !should_roll_over
+                    && turn_context.extension_data.get::<SavingNote>().is_none()
+                {
                     super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
@@ -1706,6 +1735,16 @@ async fn run_pre_sampling_compact(
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
+            if sess
+                .hold_reset_for_note(
+                    &step_context,
+                    token_status.active_context_tokens,
+                    pending_tokens,
+                )
+                .await
+            {
+                return Ok(false);
+            }
             return run_context_reset(sess, &step_context, ContextTransitionActor::Auto).await;
         }
         return run_auto_compact(

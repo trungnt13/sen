@@ -678,7 +678,6 @@ async fn run_conversation(
                 .filter(|saved| !saved.is_retired(&current_window));
             let mut fresh_window = false;
             let mut adaptive_effort = None;
-            let mut launch_window = auto_compact_window;
             if let Some(saved) = &mut saved
                 && let Some(previous) = saved.reset_from.take()
             {
@@ -692,9 +691,6 @@ async fn run_conversation(
                     fresh_window = true;
                     if session.system1_enabled(turn.config.system1.enabled) {
                         adaptive_effort = saved.retained_effort(&settings.model_info.slug, &effort);
-                    }
-                    if native_runtime == NativeRuntime::ClaudeCode {
-                        launch_window = saved.auto_compact_window;
                     }
                 }
             }
@@ -770,7 +766,7 @@ async fn run_conversation(
                             retired_in: None,
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
-                            auto_compact_window: launch_window,
+                            auto_compact_window,
                             cwd: cwd.clone(),
                             session_id: id.clone(),
                             in_flight: false,

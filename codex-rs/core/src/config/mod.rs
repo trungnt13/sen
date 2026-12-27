@@ -873,6 +873,9 @@ pub struct Config {
     /// Overall Guardian review budget. None means unlimited; cancellation still applies.
     pub guardian_review_timeout: Option<Duration>,
 
+    /// Active context that triggers the once-per-window cost reminder. Zero disables it.
+    pub context_cost_reminder_tokens: u32,
+
     /// Active-context interval between task-boundary reminders. Zero disables them.
     pub task_boundary_reminder_tokens: u32,
 
@@ -1452,6 +1455,7 @@ impl Default for CodeModeConfig {
     }
 }
 
+const DEFAULT_CONTEXT_COST_REMINDER_TOKENS: u32 = 250_000;
 const DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS: u32 = 128_000;
 const TOKEN_BUDGET_REMINDER_MESSAGE_TEMPLATE_MAX_BYTES: usize = 2000;
 const TOKEN_BUDGET_GUIDANCE_MESSAGE_MAX_BYTES: usize = 2000;
@@ -5196,6 +5200,9 @@ impl Config {
             base_instructions_provenance,
             personality,
             developer_instructions,
+            context_cost_reminder_tokens: cfg
+                .context_cost_reminder_tokens
+                .unwrap_or(DEFAULT_CONTEXT_COST_REMINDER_TOKENS),
             task_boundary_reminder_tokens: cfg
                 .task_boundary_reminder_tokens
                 .unwrap_or(DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS),

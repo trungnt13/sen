@@ -5,13 +5,13 @@ use crate::config::Config;
 use crate::config::TokenBudgetConfig;
 use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
+use codex_protocol::num_format::format_with_separators;
 use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolName;
 use std::borrow::Cow;
 
-const CONTEXT_COST_THRESHOLD_TOKENS: i64 = 250_000;
-const CONTEXT_COST_REMINDER: &str = "This context has passed 250,000 tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When a good opportunity comes between parts of the work, save a checkpoint and call `new_context`, but only if it will not degrade the quality of the current work.";
-const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. If this window has no checkpoint, or the checkpoint is out of date, save one with memo.write_file. When you switch focus or finish a part of the work and more remains, call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
+const CONTEXT_COST_REMINDER: &str = "This context has passed {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When a good opportunity comes between parts of the work, save a checkpoint and call `new_context`, but only if it will not degrade the quality of the current work.";
+const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
 
 /// Marks a thread with the native notes tools installed.
 pub struct HistoryNotesAvailable;
@@ -59,32 +59,20 @@ pub(super) fn resolve_token_budget(
     }
     if budget.reminder_message_template == TokenBudgetConfig::default().reminder_message_template {
         budget.reminder_message_template = if local_notes_available {
-            "Estimated remaining context: {n_remaining} tokens. If the task is not close to completion, finish the current short step, consider saving a checkpoint with memo.write_file, then call new_context before the next long step. Saving notes alone does not start a fresh window."
+            "Estimated remaining context: {n_remaining} tokens. If the task is not close to completion, finish the current short step, save a checkpoint with memo.write_file, then call new_context before the next long step. Saving notes alone does not start a fresh window."
         } else {
             "Estimated remaining context: {n_remaining} tokens. If your remaining work and answer do not fit, finish the current short step and call new_context before the next long step."
         }.into();
     }
     if crate::external_runtime::is_native_model(&model_info.slug) {
-        // Leave time for the checkpoint before the CLI's own automatic compaction.
         budget.context_window_as_tool_output = false;
-        if let Some(window) = model_info.resolved_context_window() {
-            budget.reminder_threshold_tokens.get_or_insert_with(|| {
-                // Native Claude reserves output and compaction space within the
-                // launch window. Leave room for both checkpoint and reset calls.
-                defaults.map_or(window / 3, |settings| settings.reminder_threshold_tokens)
-            });
-        }
+        budget
+            .reminder_threshold_tokens
+            .get_or_insert(defaults.map_or(6144, |settings| settings.reminder_threshold_tokens));
         return budget;
     }
     if let Some(defaults) = defaults {
         budget.reminder_threshold_tokens = Some(defaults.reminder_threshold_tokens);
-        budget.auto_compact_fallback_buffer_tokens =
-            Some(defaults.auto_compact_fallback_buffer_tokens);
-        budget.auto_compact_fallback_prompt = Some(if local_notes_available {
-                "Consider saving a concise checkpoint with memo.write_file, then call new_context before the next long step."
-            } else {
-                "Call new_context before the next long step."
-            }.into());
     } else {
         budget.reminder_threshold_tokens.get_or_insert(6144);
     }
@@ -161,10 +149,14 @@ pub(crate) async fn claim_reminder(
         )
     {
         return Some(TokenBudgetReminder::from_message(
-            TASK_BOUNDARY_REMINDER.replace("{n_used}", &active_context_tokens.to_string()),
+            TASK_BOUNDARY_REMINDER
+                .replace("{n_used}", &active_context_tokens.to_string())
+                .replace("{note_status}", sess.note_status().await.describe()),
         ));
     }
-    if active_context_tokens > CONTEXT_COST_THRESHOLD_TOKENS
+    let cost_threshold = i64::from(step.turn.config.context_cost_reminder_tokens);
+    if cost_threshold > 0
+        && active_context_tokens > cost_threshold
         && step.turn.local_notes_available
         && !fallback_due
         && step
@@ -173,7 +165,7 @@ pub(crate) async fn claim_reminder(
         && sess.state.lock().await.claim_context_cost_reminder()
     {
         return Some(TokenBudgetReminder::from_message(
-            CONTEXT_COST_REMINDER.to_string(),
+            CONTEXT_COST_REMINDER.replace("{n_threshold}", &format_with_separators(cost_threshold)),
         ));
     }
     None

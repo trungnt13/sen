@@ -312,6 +312,7 @@ mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
+pub(crate) mod note_status;
 mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
@@ -7065,9 +7066,9 @@ impl Session {
         );
         // A pre-turn reset runs before admitting new input. A deferred mail wake
         // can already be in history, but the previous turn's task must not be replayed.
-        // Never turn a manual or agent reset into a replay.
+        // Never turn a manual reset into a replay.
         let mut continuation = None;
-        if actor == ContextTransitionActor::Auto {
+        if actor != ContextTransitionActor::Manual {
             let task_mail = turn_context
                 .extension_data
                 .get::<context_window::TaskMail>();
@@ -7088,8 +7089,10 @@ impl Session {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if !retained_task {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else if actor == ContextTransitionActor::Agent {
+                    "You opened this fresh window. Read your latest note, then continue the retained task, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
                 } else {
-                    "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                    "The context limit interrupted this turn. If a recent note is listed, read it first. Then continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
                 let mut notice: ResponseItem =
                     ContextualUserFragment::into(DeveloperInstructions::new(message));

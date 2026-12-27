@@ -7,9 +7,11 @@ use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
+use crate::session::note_status::SavingNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::AbortedToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolCallState;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
@@ -573,6 +575,16 @@ impl ToolRegistry {
         mut invocation: ToolInvocation,
         call_state: Option<Arc<ToolCallState>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
+        let turn = &invocation.step_context.turn;
+        if matches!(invocation.source, ToolCallSource::Direct)
+            && turn.extension_data.get::<SavingNote>().is_some()
+            && invocation.tool_name.namespace.as_deref() != Some("memo")
+            && invocation.tool_name != ToolName::plain("new_context")
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),
+            ));
+        }
         // Standalone dispatch has no outer task to reserve the ID for it.
         let standalone;
         let reservation = if let Some(state) = &call_state {
