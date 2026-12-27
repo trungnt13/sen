@@ -398,8 +398,8 @@ pub struct ConfigToml {
     #[serde(default)]
     pub developer_instructions: Option<String>,
 
-    /// Once active context passes this many tokens, advise the agent once per window to work
-    /// more efficiently. Defaults to 250000. Use 0 to disable.
+    /// Once active context reaches this many tokens, advise the agent once per window to work
+    /// more efficiently. Defaults to 256000. Use 0 to disable.
     pub context_cost_reminder_tokens: Option<u32>,
 
     /// When the user returns to a main chat after this many idle seconds, start a fresh window

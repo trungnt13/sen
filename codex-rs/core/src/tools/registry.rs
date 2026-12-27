@@ -7,6 +7,7 @@ use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
+use crate::session::note_status::ReadNoteFirst;
 use crate::session::note_status::SavingNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -578,12 +579,17 @@ impl ToolRegistry {
         let turn = &invocation.step_context.turn;
         if matches!(invocation.source, ToolCallSource::Direct)
             && turn.extension_data.get::<SavingNote>().is_some()
-            && invocation.tool_name.namespace.as_deref() != Some("memo")
-            && invocation.tool_name.name != "new_context"
         {
-            return Err(FunctionCallError::RespondToModel(
-                "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),
-            ));
+            let name = invocation.tool_name.name.as_str();
+            if invocation.tool_name.namespace.as_deref() != Some("memo") {
+                if name != "new_context" {
+                    return Err(FunctionCallError::RespondToModel(
+                        "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),
+                    ));
+                }
+            } else if !matches!(name, "write_file" | "append_to_file") {
+                turn.extension_data.insert(ReadNoteFirst);
+            }
         }
         // Standalone dispatch has no outer task to reserve the ID for it.
         let standalone;

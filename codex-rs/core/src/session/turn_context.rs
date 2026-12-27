@@ -1102,7 +1102,6 @@ impl Session {
         }
         let local_notes_available = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
-            && per_turn_config.features.enabled(Feature::ContextManagement)
             && history_notes.history
             && history_notes.notes
             && thread_store.get::<HistoryNotesAvailable>().is_some();

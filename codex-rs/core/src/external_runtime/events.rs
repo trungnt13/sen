@@ -17,6 +17,8 @@ pub(super) struct MessageStream {
     pub(super) results: Vec<Value>,
     pub(super) activity: super::activity::ActivityStream,
     pub(super) id: Option<String>,
+    /// Latest main response counted, because Claude sends several frames for each.
+    counted_response: Option<String>,
     pub(super) text: String,
     pub(super) submitted_steering_count: usize,
     pub(super) claude_steering_starts: Vec<usize>,
@@ -122,6 +124,12 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
+        if let Some(id) = message["id"].as_str()
+            && stream.counted_response.as_deref() != Some(id)
+        {
+            stream.counted_response = Some(id.to_owned());
+            session.record_model_response().await;
+        }
         let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];

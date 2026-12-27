@@ -528,8 +528,8 @@ async fn run_conversation(
             session,
             turn,
             &mut lease,
-            crate::session::turn::pending_text_tokens(input.iter())
-                .saturating_add(session.queued_text_tokens(turn).await),
+            crate::session::turn::pending_input_tokens(input.iter())
+                .saturating_add(session.queued_input_tokens(turn).await),
             cancellation,
         )
         .await?;
@@ -1574,7 +1574,9 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
-        if context::reset_if_requested(session, &prepared_step, &mut lease, cancellation).await? {
+        if context::reset_if_requested(session, &prepared_step, &mut lease, input, cancellation)
+            .await?
+        {
             last_message = None;
             continue;
         }

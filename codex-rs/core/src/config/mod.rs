@@ -1461,9 +1461,9 @@ impl Default for CodeModeConfig {
     }
 }
 
-const DEFAULT_CONTEXT_COST_REMINDER_TOKENS: u32 = 250_000;
 const DEFAULT_IDLE_RESET_SECS: u32 = 2 * 60 * 60;
 const DEFAULT_IDLE_RESET_MIN_TOKENS: u32 = 250_000;
+const DEFAULT_CONTEXT_COST_REMINDER_TOKENS: u32 = 256_000;
 const DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS: u32 = 128_000;
 const TOKEN_BUDGET_REMINDER_MESSAGE_TEMPLATE_MAX_BYTES: usize = 2000;
 const TOKEN_BUDGET_GUIDANCE_MESSAGE_MAX_BYTES: usize = 2000;
@@ -3343,9 +3343,6 @@ pub(crate) fn resolve_token_budget_config(
     }
 
     let token_budget_config = token_budget_toml_config(config_toml.features.as_ref());
-    let use_history_notes_extension = token_budget_config
-        .and_then(|config| config.use_history_notes_extension)
-        .unwrap_or(true);
     let reminder_threshold_tokens =
         token_budget_config.and_then(|config| config.reminder_threshold_tokens);
     let reminder_message_template = token_budget_config
@@ -3367,7 +3364,7 @@ pub(crate) fn resolve_token_budget_config(
         token_budget_config.and_then(|config| config.auto_compact_fallback_buffer_tokens);
 
     let token_budget = TokenBudgetConfig {
-        use_history_notes_extension,
+        use_history_notes_extension: true,
         context_window_as_tool_output: token_budget_config
             .and_then(|config| config.context_window_as_tool_output)
             .unwrap_or_default(),
@@ -4480,7 +4477,7 @@ impl Config {
             .unwrap_or_default();
         let response_process_mode = cfg.responses.as_ref().and_then(|responses| responses.process_mode);
         let response_process_mode = response_process_mode.unwrap_or_default();
-        let tool_registry = ToolRegistryConfig {
+        let mut tool_registry = ToolRegistryConfig {
             history: cfg.tools.as_ref().and_then(|tools| tools.history),
             notes: cfg
                 .tools
@@ -4500,6 +4497,24 @@ impl Config {
                 .and_then(|config| config.turn_metadata_includes_tool_info)
                 .unwrap_or_default(),
         };
+        if features.enabled(Feature::TokenBudget) {
+            // Resets depend on saved notes, so a chat cannot turn its notes tools off.
+            let budget = token_budget_toml_config(cfg.features.as_ref());
+            for (key, value) in [
+                ("tools.history", tool_registry.history.take()),
+                ("tools.notes.enabled", tool_registry.notes.enabled.take()),
+                (
+                    "features.token_budget.use_history_notes_extension",
+                    budget.and_then(|budget| budget.use_history_notes_extension),
+                ),
+            ] {
+                if value == Some(false) {
+                    startup_warnings.push(format!(
+                        "Ignoring `{key} = false`. SEN chats always keep local notes and history."
+                    ));
+                }
+            }
+        }
         let code_mode = resolve_code_mode_config(&cfg);
         let explicit_multi_agent_v2 = cfg.features.as_ref()
             .and_then(|features| features.multi_agent_v2.as_ref())

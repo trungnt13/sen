@@ -384,6 +384,7 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
     if !requests.seen.insert(index) {
         return;
     }
+    session.record_model_response().await;
     let usage = reported_usage(&sample["usage"]);
     if let Some(usage) = usage.as_ref() {
         requests.counted.add_assign(usage);
