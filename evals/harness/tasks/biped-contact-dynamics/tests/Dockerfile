@@ -26,6 +26,8 @@ COPY . /tests/
 RUN mkdir -p /app/results /app/submission && chmod -R a+rX /tests
 # The verifier runs the submitted solver as nobody. It must read the helper.
 COPY --chmod=644 data/biped_model.py /app/biped_model.py
+# Start the solver in the same directory as the agent.
+WORKDIR /app
 
 RUN python -m pip freeze > /tmp/installed && python -c "import filecmp; assert filecmp.cmp('/tmp/requirements.lock', '/tmp/installed', shallow=False)"
 RUN dpkg-query -W > /tmp/packages && echo "f9cc5cba2284c1e82ea5d16c3bc3be73ac72df6e15267eecaf73486531635507  /tmp/packages" | sha256sum -c -

@@ -325,9 +325,10 @@ async def main():
     if args.check and "repeats" in SUITE:
         args.repeats = 1
     # An explicit deadline replaces the per-task deadlines of the suite.
-    explicit = args.timeout
-    args.timeouts = {} if explicit else SUITE.get("timeouts", {})
-    args.timeout = explicit or SUITE.get("timeout", 180)
+    args.timeouts = {}
+    if args.timeout is None:
+        args.timeouts = SUITE.get("timeouts", {})
+        args.timeout = SUITE.get("timeout", 180)
     if min(args.timeout, args.jobs, args.repeats, *args.timeouts.values()) < 1:
         parser.error("timeout, jobs and repeats must be positive")
     if args.rates and len(args.models) > 1:
@@ -340,7 +341,8 @@ async def main():
             **({"preparation": preparation} if LOCAL else {}),
             "suite": SUITE,
             # Do not mix earlier prompts with deadline-aware attempts on resume.
-            "prompt_timeout_seconds": None if args.check else explicit,
+            "prompt_timeout_seconds": None if args.check else args.timeout,
+            **({"timeouts": args.timeouts} if args.timeouts else {}),
             "oauth": args.oauth,
             "tasks": args.tasks,
             "jobs": args.jobs,

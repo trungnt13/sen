@@ -189,9 +189,13 @@ class OfflineDocker(DockerEnvironment):
 
     async def upload_dir(self, source_dir, target_dir):
         if self.role == "tests":
-            # Harbor stages submissions without directory modes, so the runner's umask makes them private.
-            for root, _, _ in os.walk(source_dir):
+            # Verifiers may test as nobody. Harbor's staged copy has private directories under the
+            # runner's umask, and keeps files that the agent left private.
+            for root, _, files in os.walk(source_dir):
                 os.chmod(root, 0o755)
+                for path in (Path(root) / name for name in files):
+                    if not path.is_symlink():
+                        path.chmod(path.stat().st_mode | 0o444)
         await super().upload_dir(source_dir, target_dir)
 
     async def start(self, force_build):
