@@ -15,6 +15,8 @@ use crate::requests::HistoryListWindows;
 use crate::requests::HistoryReadItem;
 use crate::requests::HistoryRole;
 use crate::requests::HistorySearchContents;
+use crate::requests::MAX_BROWSE_BYTES;
+use crate::requests::MAX_READ_BYTES;
 
 mod index;
 
@@ -27,7 +29,7 @@ use index::Item;
 use index::ItemId;
 use index::Selection;
 
-const MAX_OUTPUT_BYTES: usize = 4_000;
+const MAX_QUERY_BYTES: usize = 4_000;
 const MAX_PAGE_ITEMS: usize = 40;
 const MAX_PREVIEW_CHARS: usize = 1_000;
 const MAX_DEFERRED_ITEM_BYTES: usize = 1_024 * 1_024;
@@ -97,7 +99,7 @@ impl Handle<HistorySearchContents> for LocalBackend {
         budget: TruncationPolicy,
         input: HistorySearchContents,
     ) -> Result<Value, String> {
-        if input.query.is_empty() || input.query.len() > MAX_OUTPUT_BYTES {
+        if input.query.is_empty() || input.query.len() > MAX_QUERY_BYTES {
             return Err("Search requires a nonempty query of at most 4000 bytes".into());
         }
         let thread = self.history_target(input.agent_name.as_deref()).await?;
@@ -166,10 +168,8 @@ impl Handle<HistoryReadItem> for LocalBackend {
             .char_indices()
             .nth(offset)
             .map_or(text.len(), |(byte, _)| byte);
-        let max = limit_chars
-            .unwrap_or(MAX_OUTPUT_BYTES)
-            .min(n_chars - offset);
-        fit_chars(max, budget.byte_budget(), |count| {
+        let max = limit_chars.unwrap_or(MAX_READ_BYTES).min(n_chars - offset);
+        fit_chars(max, budget.byte_budget().min(MAX_READ_BYTES), |count| {
             let content = text[start..].chars().take(count).collect::<String>();
             json!({"content": content, "n_chars": n_chars, "next_offset_chars": offset + count})
         })
@@ -180,7 +180,6 @@ impl Handle<HistoryReadItem> for LocalBackend {
 // Measure serialized JSON, including escapes and changing offset widths. Try the
 // requested range first, then find the longest prefix that fits without stalling.
 fn fit_chars(max: usize, budget: usize, render: impl Fn(usize) -> Value) -> Option<Value> {
-    let budget = budget.min(MAX_OUTPUT_BYTES);
     let mut high = max.min(budget);
     let mut low = usize::from(max > 0);
     let mut count = high;
@@ -494,7 +493,7 @@ impl Page {
                 .len();
             let available = budget
                 .byte_budget()
-                .min(MAX_OUTPUT_BYTES)
+                .min(MAX_BROWSE_BYTES)
                 .saturating_sub(overhead);
             let render = |count: usize| {
                 let before = hit.min(count.saturating_sub(width) / 2);
@@ -540,7 +539,7 @@ impl Page {
             self.rows.make_contiguous().reverse();
         }
         let mut count = self.limit.min(self.rows.len());
-        let budget = budget.byte_budget().min(MAX_OUTPUT_BYTES);
+        let budget = budget.byte_budget().min(MAX_BROWSE_BYTES);
         loop {
             let mut page = json!({(key): self.rows.iter().take(count).map(|(_, row)| row).collect::<Vec<_>>()});
             if count > 0 && count < self.rows.len() {

@@ -208,7 +208,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "max_chars_per_item": {
               "type": "integer",
-              "description": "Preview chars per hit (default 320; 4,000-byte response cap)."
+              "description": "Preview chars per hit (default 320; 8,000-byte response cap)."
             },
             "query": {
               "type": "string"
