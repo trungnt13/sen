@@ -578,7 +578,10 @@ impl ToolRegistry {
         call_state: Option<Arc<ToolCallState>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
         let turn = &invocation.step_context.turn;
-        if matches!(invocation.source, ToolCallSource::Direct)
+        // A refused tool search would look like a search without matches.
+        let gated = !matches!(invocation.source, ToolCallSource::CodeMode { .. })
+            && !matches!(invocation.payload, ToolPayload::ToolSearch { .. });
+        if gated
             && turn.extension_data.get::<SavingNote>().is_some()
         {
             let name = invocation.tool_name.name.as_str();
@@ -594,7 +597,7 @@ impl ToolRegistry {
         }
         // Models often restart finished work instead of opening their note. Refuse only once,
         // so a turn without a readable note can continue.
-        if matches!(invocation.source, ToolCallSource::Direct)
+        if gated
             && turn.extension_data.remove::<UnreadNote>().is_some()
             && invocation.tool_name.namespace.as_deref() != Some("memo")
         {
