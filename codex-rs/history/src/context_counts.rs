@@ -5,6 +5,7 @@ use crate::ResponseItemEnvelope;
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use schemars::JsonSchema;
@@ -36,13 +37,17 @@ fn unknown_note_total() -> bool {
 }
 
 impl ResponseItemEnvelope {
-    pub fn memo_activity(&self, owner: ThreadId) -> Option<MemoActivity> {
+    pub fn memo_record(&self, owner: ThreadId) -> Option<MemoRecord> {
         self.metadata
             .as_ref()?
             .memo
-            .as_ref()
+            .as_deref()
             .filter(|record| record.thread_id == owner)
-            .map(|record| record.activity)
+            .copied()
+    }
+
+    pub fn memo_activity(&self, owner: ThreadId) -> Option<MemoActivity> {
+        self.memo_record(owner).map(|record| record.activity)
     }
 
     pub fn is_memo_write_request(&self) -> bool {
