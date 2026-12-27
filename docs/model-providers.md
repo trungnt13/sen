@@ -272,7 +272,29 @@ Use validated input and supported efforts. Skip Decisions warmup. Save the confi
 
 - Claude Code can adapt at [foreground tool batches](porting-from-codex.md#claude-code-step-activation) and turn start. Confirm effort before submission.
 - Cursor must advertise and confirm effort. Select before the first prompt only. Later overrides do not prove cache reuse.
-- Antigravity accepts `--effort` only at launch. Validate the first prompt, including unread shell output and mail, before selection. Reuse a matching prewarm. Report the launch option, not server telemetry.
+- Antigravity does not support System1. Manual effort applies at launch, so a change reopens the saved conversation. Reuse a matching prewarm. Report the launch option, not server telemetry.
+
+#### Why System1 is disabled on Antigravity
+
+Changing effort costs too many uncached input tokens. In our tests, each effort level behaved as if it had its own prompt cache. Google does not expose the cache key, so this is an inference from token counts. We found no AGY control that avoids the miss.
+
+Measured on December 27, 2026 with AGY 1.6.4 and Gemini 4 Neon:
+
+- **The miss follows the effort change, not the restart.** After reopening a conversation at the same effort, the next step read about 9,800 tokens from cache in 3 of 3 runs. After a change to a level not yet used, it read none in 7 of 7. Changing effort without a restart also missed.
+- **We found no prompt change that explains it.** Captured requests on both sides of a change had the same existing conversation, instructions and tools. AGY changed the model variant (such as `gemini-4-neon-low` to `gemini-4-neon-high`), `thinkingLevel`, request IDs and labels, and appended the new messages. We do not know which difference separates the caches.
+- **Returning to a level is cheaper, not free.** Its earlier cache still worked, including after 7 idle minutes, but content added since then was uncached. One return read 17,074 uncached and 17,308 cached tokens.
+
+One ACP turn, stopped and continued through a hook at each change:
+
+| Step | Cached tokens | Uncached tokens |
+| --- | ---: | ---: |
+| First switch to High | 0 | 23,052 |
+| Return to Low | 17,308 | 17,074 |
+| Return to High | 28,656 | 17,140 |
+
+AGY also cannot change effort inside its running loop. ACP accepts `thought_level` during a turn and reports the new value, but AGY's saved generation records kept the old effort, even with a steer. Hooks cannot set effort. A `PreInvocation` hook can stop the loop after a tool so SEN can continue at another effort. That worked in a prototype, but the cache cost remains.
+
+Reconsider only if a first switch to an unused level reads the existing conversation from cache. Compare it with a same-effort control, and check AGY's saved generation records, not its settings receipt.
 
 ### Claude Code thread runtime
 
