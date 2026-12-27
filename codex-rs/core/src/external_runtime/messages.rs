@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use anyhow::Context;
 use anyhow::bail;
+use codex_history::NativeContextOrigin;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
@@ -73,13 +74,13 @@ fn is_bootstrap_message(envelope: &ResponseItemEnvelope) -> bool {
             | ContentItemProvenance::AgentsMd => true,
             ContentItemProvenance::Tool { namespace } if role == "developer" => {
                 // Initial tool instructions can change independently of the runtime.
-                // Only the context publisher can set this flag, not thread/inject_items.
+                // The harness records the origin separately from client-supplied part kinds.
                 if let Some(meta) = &envelope.metadata {
                     if meta.client_authored {
                         return false;
                     }
-                    if meta.native_initial_context {
-                        return true;
+                    if let Some(origin) = meta.native_context_origin {
+                        return origin == NativeContextOrigin::Initial;
                     }
                 }
                 // Unmarked history must still have a recognized instruction kind.

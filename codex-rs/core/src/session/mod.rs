@@ -416,6 +416,7 @@ use codex_history::ContextTransitionActor;
 use codex_history::ContextTransitionKind;
 use codex_history::DynamicToolsSnapshot;
 use codex_history::InitialHistory;
+use codex_history::NativeContextOrigin;
 pub(crate) use codex_history::PreviousTurnSettings;
 use codex_history::ResponseItemEnvelope;
 use codex_mcp::McpConfig;
@@ -7390,7 +7391,7 @@ impl Session {
                         && role == "developer"
                     {
                         let metadata = envelope.metadata.get_or_insert_default();
-                        metadata.native_initial_context = true;
+                        metadata.native_context_origin = Some(NativeContextOrigin::Initial);
                     }
                     envelope
                 })
