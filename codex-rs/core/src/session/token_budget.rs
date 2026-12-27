@@ -10,7 +10,7 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolName;
 use std::borrow::Cow;
 
-const CONTEXT_COST_REMINDER: &str = "This context has passed {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When a good opportunity comes between parts of the work, save a checkpoint and call `new_context`, but only if it will not degrade the quality of the current work.";
+const CONTEXT_COST_REMINDER: &str = "This context has reached {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. Do not reset in the middle of a step.";
 const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
 
 /// Marks a thread with the native notes tools installed.
@@ -138,37 +138,40 @@ pub(crate) async fn claim_reminder(
             .claim_token_budget_reminder()
             .then(|| TokenBudgetReminder::new(&config.reminder_message_template, remaining));
     }
-    if step.turn.local_notes_available
-        && !fallback_due
-        && step
+    let config = &step.turn.config;
+    if fallback_due
+        || !step.turn.local_notes_available
+        || !step
             .tool_router
             .exposes_tool(&ToolName::plain("new_context"))
-        && sess.state.lock().await.claim_task_boundary_reminder(
-            active_context_tokens,
-            step.turn.config.task_boundary_reminder_tokens,
+    {
+        return None;
+    }
+    let cost_threshold = i64::from(config.context_cost_reminder_tokens);
+    let (cost_due, boundary_due) = {
+        let mut state = sess.state.lock().await;
+        (
+            cost_threshold > 0
+                && active_context_tokens >= cost_threshold
+                && state.claim_context_cost_reminder(),
+            state.claim_task_boundary_reminder(
+                active_context_tokens,
+                config.task_boundary_reminder_tokens,
+            ),
         )
-    {
-        return Some(TokenBudgetReminder::from_message(
-            TASK_BOUNDARY_REMINDER
-                .replace("{n_used}", &active_context_tokens.to_string())
-                .replace("{note_status}", sess.note_status().await.describe()),
-        ));
-    }
-    let cost_threshold = i64::from(step.turn.config.context_cost_reminder_tokens);
-    if cost_threshold > 0
-        && active_context_tokens > cost_threshold
-        && step.turn.local_notes_available
-        && !fallback_due
-        && step
-            .tool_router
-            .exposes_tool(&ToolName::plain("new_context"))
-        && sess.state.lock().await.claim_context_cost_reminder()
-    {
-        return Some(TokenBudgetReminder::from_message(
-            CONTEXT_COST_REMINDER.replace("{n_threshold}", &format_with_separators(cost_threshold)),
-        ));
-    }
-    None
+    };
+    // The cost reminder repeats the boundary advice, so send only one of them.
+    let message = if cost_due {
+        CONTEXT_COST_REMINDER.replace("{n_threshold}", &format_with_separators(cost_threshold))
+    } else if boundary_due {
+        TASK_BOUNDARY_REMINDER.replace("{n_used}", &active_context_tokens.to_string())
+    } else {
+        return None;
+    };
+    let status = sess.note_status().await.describe();
+    Some(TokenBudgetReminder::from_message(
+        message.replace("{note_status}", status),
+    ))
 }
 
 pub(super) async fn maybe_record(

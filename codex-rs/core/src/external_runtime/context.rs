@@ -8,6 +8,7 @@ use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
 use codex_history::ContextTransitionActor;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
@@ -21,6 +22,7 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::context_window::ResetRequest;
 use crate::session::note_status;
 use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
@@ -202,7 +204,7 @@ pub(super) async fn after_claude_tools(
     let turn = &step.turn;
     if batch.can_stop_for_context_reset
         && !cancellation.is_cancelled()
-        && (turn.reset_pending()
+        && ((turn.reset_pending() && !session.reset_request_is_stale(turn).await)
             || (turn
                 .extension_data
                 .get::<super::events::RequestContext>()
@@ -271,16 +273,26 @@ pub(super) async fn after_claude_tools(
 /// Retire the vendor conversation only at a drained and accounted native boundary.
 /// Keep its ownership lock across the durable SEN rollover. A crash must never bind
 /// a replacement history to the old provider session.
+/// Returns whether the task needs another prompt.
 #[tracing::instrument(skip_all)]
 pub(super) async fn reset_if_requested(
     session: &Arc<Session>,
     step: &StepContext,
     lease: &mut super::RuntimeLease<'_>,
+    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
     let turn = &step.turn;
-    let Some(actor) = session.take_new_context_window_request(turn).await else {
-        return Ok(false);
+    let actor = match session.take_new_context_window_request(turn).await {
+        Some(ResetRequest::Run(actor)) => actor,
+        Some(ResetRequest::Stale(message)) => {
+            // The agent already ended its response, so it needs a prompt to continue.
+            input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
+                ContextualUserFragment::into(message),
+            )));
+            return Ok(true);
+        }
+        None => return Ok(false),
     };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     anyhow::ensure!(
@@ -420,7 +432,7 @@ pub(super) async fn before_prompt(
         session
             .request_new_context_window(turn, ContextTransitionActor::Auto)
             .await;
-        reset_if_requested(session, &step, lease, cancellation).await?;
+        reset_if_requested(session, &step, lease, &mut Vec::new(), cancellation).await?;
     } else {
         // Cold resume: retire the saved conversation without launching it first.
         // Aborting a warmup is not confirmation that its process and bridge stopped.

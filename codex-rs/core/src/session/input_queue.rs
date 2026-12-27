@@ -617,13 +617,13 @@ impl Session {
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
-    pub(crate) async fn queued_text_tokens(&self, context: &TurnContext) -> i64 {
+    pub(crate) async fn queued_input_tokens(&self, context: &TurnContext) -> i64 {
         let mut active = self.active_turn.lock().await;
         active
             .as_mut()
             .and_then(|turn| turn.task_for_mut(context))
             .map_or(0, |task| {
-                super::turn::pending_text_tokens(
+                super::turn::pending_input_tokens(
                     task.pending_input.items.iter().map(|entry| &entry.input),
                 )
             })
@@ -647,7 +647,7 @@ impl Session {
             && let Some(limit) = context.capture_current_model_info().usable_context_window()
         {
             let tokens =
-                super::turn::pending_text_tokens(queue.items.iter().map(|entry| &entry.input));
+                super::turn::pending_input_tokens(queue.items.iter().map(|entry| &entry.input));
             if tokens > 0
                 && state
                     .history

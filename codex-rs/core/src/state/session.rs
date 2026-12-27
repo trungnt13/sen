@@ -103,6 +103,8 @@ pub(crate) struct SessionState {
     /// model/realtime handling on subsequent regular turns (including full-context
     /// reinjection after resume or `/compact`).
     previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Main-model responses in this runtime. One response can make several tool calls.
+    pub(crate) model_responses: u64,
     /// Latest task admitted in this runtime, retained across completion and history edits.
     /// Cleared by standalone settings changes to invalidate pending continuation.
     pub(crate) last_started_turn_id: Option<String>,
@@ -162,6 +164,7 @@ impl SessionState {
             last_sampling_cot_removed: None,
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
+            model_responses: 0,
             last_started_turn_id: None,
             turn_attribution: None,
             restored_turn_routing: None,
@@ -376,12 +379,14 @@ impl SessionState {
             .claim_task_boundary_reminder(active_context_tokens, interval_tokens)
     }
 
-    pub(crate) fn claim_save_request(&mut self, responses: usize) -> Option<bool> {
-        self.auto_compact_window.claim_save_request(responses)
+    pub(crate) fn claim_save_request(&mut self, read_note: bool) -> Option<bool> {
+        self.auto_compact_window
+            .claim_save_request(self.model_responses, read_note)
     }
 
-    pub(crate) fn save_requests_exhausted(&self, responses: usize) -> bool {
-        self.auto_compact_window.save_requests_exhausted(responses)
+    pub(crate) fn save_requests_exhausted(&self, read_note: bool) -> bool {
+        self.auto_compact_window
+            .save_requests_exhausted(self.model_responses, read_note)
     }
 
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {

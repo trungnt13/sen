@@ -19,6 +19,9 @@ const SAVE_ROOM_TOKENS: i64 = 8_000;
 /// Present while an automatic reset waits for a note. Other direct tools wait too.
 pub(crate) struct SavingNote;
 
+/// Present once the agent reads its notes while a reset waits.
+pub(crate) struct ReadNoteFirst;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteStatus {
     /// The window holds no work that a reset could lose.
@@ -107,6 +110,11 @@ pub(crate) fn fits_save(tokens: i64, max: i64) -> bool {
 
 impl Session {
     #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn record_model_response(&self) {
+        self.state.lock().await.model_responses += 1;
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn note_status(&self) -> NoteStatus {
         let state = self.state.lock().await;
         NoteStatus::of(self.thread_id(), state.history.annotated_items())
@@ -119,7 +127,7 @@ impl Session {
         let items = state.history.annotated_items();
         turn.local_notes_available
             && NoteStatus::of(self.thread_id(), items).needs_save()
-            && !state.save_requests_exhausted(model_responses(items))
+            && !state.save_requests_exhausted(turn.extension_data.get::<ReadNoteFirst>().is_some())
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -127,9 +135,8 @@ impl Session {
         let mut state = self.state.lock().await;
         let items = state.history.annotated_items();
         let status = NoteStatus::of(self.thread_id(), items);
-        let responses = model_responses(items);
         let claim = (turn.local_notes_available && status.needs_save())
-            .then(|| state.claim_save_request(responses))
+            .then(|| state.claim_save_request(turn.extension_data.get::<ReadNoteFirst>().is_some()))
             .flatten();
         match claim {
             Some(true) => {}
@@ -199,20 +206,4 @@ impl Session {
             SaveRequest::Proceed => false,
         }
     }
-}
-
-/// Counts model output, so repeated checks before the next response are not new requests.
-/// Reading a note before updating it does not count as ignoring the request.
-fn model_responses(items: &[ResponseItemEnvelope]) -> usize {
-    items
-        .iter()
-        .filter(|item| match item.item.as_ref() {
-            ResponseItem::Message { role, .. } => role == "assistant",
-            ResponseItem::FunctionCall { namespace, .. } => {
-                namespace.as_deref() != Some("memo") || item.is_memo_write_request()
-            }
-            ResponseItem::CustomToolCall { .. } => true,
-            _ => false,
-        })
-        .count()
 }

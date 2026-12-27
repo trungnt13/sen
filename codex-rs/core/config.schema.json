@@ -8917,7 +8917,7 @@
       "$ref": "#/definitions/ComputerUseConfigToml"
     },
     "context_cost_reminder_tokens": {
-      "description": "Once active context passes this many tokens, advise the agent once per window to work more efficiently. Defaults to 250000. Use 0 to disable.",
+      "description": "Once active context reaches this many tokens, advise the agent once per window to work more efficiently. Defaults to 256000. Use 0 to disable.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"
