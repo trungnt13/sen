@@ -20,6 +20,7 @@ pub use claude::ClaudeOptions;
 pub use claude::ClaudeSession;
 pub use claude::ClaudeSessionKind;
 pub use claude::validate_prompt as validate_claude_prompt;
+pub use claude_batch::ClaudeBatchDecision;
 pub use claude_batch::ClaudeToolBatch;
 pub use claude_owner::ClaudeContinuation;
 pub use claude_owner::ClaudeEffortUpdate;

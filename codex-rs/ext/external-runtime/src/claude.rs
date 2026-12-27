@@ -4,13 +4,13 @@ use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::Prompt;
 use crate::claude_batch::BATCH_HOOK;
-use crate::claude_batch::BatchDecision;
 use crate::claude_batch::BatchHook;
 use crate::claude_batch::BatchStage;
+use crate::claude_batch::ClaudeBatchDecision;
 use crate::claude_batch::EffortChange;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
-use crate::claude_batch::stop_at_batch_hook;
+use crate::claude_batch::reply_to_hook;
 use crate::frames;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
@@ -761,24 +761,26 @@ impl ClaudeDriver {
                 },
                 decision = async {
                     match batch_hook.as_mut().map(|hook| &mut hook.stage) {
-                        Some(BatchStage::Decide(reply)) => reply.await.unwrap_or(BatchDecision::Continue),
+                        Some(BatchStage::Decide(reply)) => reply.await.unwrap_or(ClaudeBatchDecision::Continue),
                         _ => std::future::pending().await,
                     }
                 } => {
                     let hook = batch_hook.as_mut().context("missing Claude tool-batch hook")?;
                     match decision {
-                        BatchDecision::ChangeEffort(effort) if self.can_change_step_effort() => {
+                        ClaudeBatchDecision::ChangeEffort(effort) if self.can_change_step_effort() => {
                             hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
                             hook.send(&mut self.process).await?;
                         }
-                        BatchDecision::StopForContextReset if self.can_stop_for_context_reset()
+                        ClaudeBatchDecision::StopForContextReset if self.can_stop_for_context_reset()
                             && queued_steering.is_empty() && !status_queued.values().any(|queued| *queued)
                             && steering.as_mut().is_none_or(crate::SteeringReceiver::close_at_idle) => {
                             context_stop_deadline = Some(Instant::now() + STOP_TIMEOUT);
-                            stop_at_batch_hook(&mut self.process, &hook.id).await?;
+                            reply_to_hook(&mut self.process, &hook.id, json!({
+                                "continue": false, "stopReason": "SEN is starting a fresh context window."
+                            })).await?;
                             batch_hook = None;
                         }
-                        BatchDecision::Continue | BatchDecision::ChangeEffort(_) | BatchDecision::StopForContextReset => {
+                        ClaudeBatchDecision::Continue | ClaudeBatchDecision::ChangeEffort(_) | ClaudeBatchDecision::StopForContextReset => {
                             release_batch_hook(&mut self.process, &hook.id).await?;
                             batch_hook = None;
                         }
@@ -787,15 +789,11 @@ impl ClaudeDriver {
                 }
             };
             self.observe_session_frame(&frame)?;
+            let handled = self.compaction_hook(&frame).await?;
             self.process.send_warnings(events).await?;
-            if is_session_writes_lost(&frame) {
+            if handled || is_session_writes_lost(&frame) {
                 continue;
             }
-            let frame = match self.compaction_hook(&frame).await? {
-                Some(Some(notice)) => notice,
-                Some(None) => continue,
-                None => frame,
-            };
             if self.tool_batch_hook_enabled()
                 && let Some((id, input)) = post_tool_batch(&frame)
             {

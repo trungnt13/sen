@@ -48,35 +48,16 @@ pub(super) async fn record_assistant_frame(
     frame: &Value,
     stream: &mut MessageStream,
 ) -> anyhow::Result<Option<String>> {
-    if frame["type"] == "system" && frame["parent_tool_use_id"].is_null() {
-        let notice = match frame["subtype"].as_str() {
-            Some("compact_boundary") => {
-                // Claude changed the vendor context, not SEN's recoverable history window.
-                turn.extension_data.remove::<RequestContext>();
-                clear_native_context_usage(session, turn).await;
-                session.rearm_native_token_budget_reminders().await;
-                Some(
-                    "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.",
-                )
-            }
-            Some("sen_compaction_instructions") => {
-                Some("SEN returned the active AGENTS.md snapshot to Claude's compaction hook.")
-            }
-            Some("sen_compaction_instructions_empty") => Some(
-                "SEN told Claude's compaction hook that previously provided AGENTS.md instructions no longer apply.",
-            ),
-            _ => None,
-        };
-        if let Some(message) = notice {
-            session
-                .send_event(
-                    turn,
-                    EventMsg::Warning(codex_protocol::protocol::WarningEvent {
-                        message: message.to_owned(),
-                    }),
-                )
-                .await;
-        }
+    if frame["type"] == "system"
+        && frame["subtype"] == "compact_boundary"
+        && frame["parent_tool_use_id"].is_null()
+    {
+        turn.extension_data.remove::<RequestContext>();
+        clear_native_context_usage(session, turn).await;
+        session.rearm_native_token_budget_reminders().await;
+        session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+            message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
+        })).await;
     }
     if frame["parent_tool_use_id"].is_null() && frame["type"] == "stream_event" {
         let event = &frame["event"];
@@ -239,7 +220,7 @@ pub(super) async fn record_assistant_frame(
 }
 
 #[tracing::instrument(skip_all)]
-pub(super) async fn clear_native_context_usage(session: &Session, turn: &TurnContext) {
+pub(crate) async fn clear_native_context_usage(session: &Session, turn: &TurnContext) {
     session
         .record_native_context_usage(
             turn,

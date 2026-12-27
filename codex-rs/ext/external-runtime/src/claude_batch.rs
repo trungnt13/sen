@@ -16,39 +16,14 @@ const BATCH_STATUS: &str =
 /// A pause after a foreground tool batch, before the next native model request.
 pub struct ClaudeToolBatch {
     pub tool_count: usize,
-    pub(super) can_change_effort: bool,
-    pub(super) can_stop_for_context_reset: bool,
-    pub(super) reply: oneshot::Sender<BatchDecision>,
-    pub(super) applied: oneshot::Receiver<()>,
+    pub can_change_effort: bool,
+    pub can_stop_for_context_reset: bool,
+    pub reply: oneshot::Sender<ClaudeBatchDecision>,
+    /// Resolves after Claude confirms the effort and accepts the wake input.
+    pub applied: oneshot::Receiver<()>,
 }
 
-impl ClaudeToolBatch {
-    pub fn can_change_effort(&self) -> bool {
-        self.can_change_effort
-    }
-
-    /// False while there are native background tasks or unconsumed steering inputs.
-    pub fn can_stop_for_context_reset(&self) -> bool {
-        self.can_stop_for_context_reset
-    }
-
-    pub fn continue_turn(self) {
-        let _ = self.reply.send(BatchDecision::Continue);
-    }
-
-    /// Request a normal hook stop. The caller still needs a matched result and native idle.
-    pub fn stop_for_context_reset(self) {
-        let _ = self.reply.send(BatchDecision::StopForContextReset);
-    }
-
-    /// Wait for both the confirmed setting and the accepted wake input.
-    #[tracing::instrument(skip_all)]
-    pub async fn change_effort(self, effort: String) -> bool {
-        self.reply.send(BatchDecision::ChangeEffort(effort)).is_ok() && self.applied.await.is_ok()
-    }
-}
-
-pub(super) enum BatchDecision {
+pub enum ClaudeBatchDecision {
     Continue,
     ChangeEffort(String),
     StopForContextReset,
@@ -62,7 +37,7 @@ pub(super) struct BatchHook {
 }
 
 pub(super) enum BatchStage {
-    Decide(oneshot::Receiver<BatchDecision>),
+    Decide(oneshot::Receiver<ClaudeBatchDecision>),
     Change(EffortChange),
     Queue(String),
 }
@@ -144,22 +119,15 @@ impl BatchHook {
 
 #[tracing::instrument(skip_all)]
 pub(super) async fn release_batch_hook(process: &mut ExternalProcess, id: &str) -> Result<()> {
-    reply_to_batch_hook(process, id, json!({})).await
-}
-
-/// End the foreground agentic loop without a second inference request on the old window.
-#[tracing::instrument(skip_all)]
-pub(super) async fn stop_at_batch_hook(process: &mut ExternalProcess, id: &str) -> Result<()> {
-    reply_to_batch_hook(
-        process,
-        id,
-        json!({"continue": false, "stopReason": "SEN is starting a fresh context window."}),
-    )
-    .await
+    reply_to_hook(process, id, json!({})).await
 }
 
 #[tracing::instrument(skip_all)]
-async fn reply_to_batch_hook(process: &mut ExternalProcess, id: &str, output: Value) -> Result<()> {
+pub(super) async fn reply_to_hook(
+    process: &mut ExternalProcess,
+    id: &str,
+    output: Value,
+) -> Result<()> {
     tokio::time::timeout(
         STOP_TIMEOUT,
         process.write_frame(json!({
@@ -168,5 +136,5 @@ async fn reply_to_batch_hook(process: &mut ExternalProcess, id: &str, output: Va
         })),
     )
     .await
-    .context("releasing the Claude tool-batch hook timed out")?
+    .context("releasing the Claude hook timed out")?
 }

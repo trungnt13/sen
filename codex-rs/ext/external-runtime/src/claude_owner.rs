@@ -163,10 +163,9 @@ impl ClaudeRuntime {
                             }
                             continue;
                         }
-                        let frame = match driver.compaction_hook(&frame).await {
-                            Ok(Some(Some(notice))) => notice,
-                            Ok(Some(None)) => continue,
-                            Ok(None) => frame,
+                        match driver.compaction_hook(&frame).await {
+                            Ok(true) => continue,
+                            Ok(false) => {},
                             Err(error) => {
                                 tracing::warn!(%error, "Claude compaction hook failed");
                                 driver.transcript_uncertain = true;

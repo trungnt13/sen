@@ -1,5 +1,5 @@
 use crate::claude::ClaudeDriver;
-use crate::process::STOP_TIMEOUT;
+use crate::claude_batch::reply_to_hook;
 use anyhow::Context;
 use serde_json::Value;
 use serde_json::json;
@@ -10,17 +10,14 @@ impl ClaudeDriver {
     /// A native SessionStart(compact) hook adds context before Claude's next
     /// request without replaying any user message or adding one to SEN history.
     #[tracing::instrument(skip_all)]
-    pub(super) async fn compaction_hook(
-        &mut self,
-        frame: &Value,
-    ) -> anyhow::Result<Option<Option<Value>>> {
+    pub(super) async fn compaction_hook(&mut self, frame: &Value) -> anyhow::Result<bool> {
         let request = &frame["request"];
         let input = &request["input"];
         if frame["type"] != "control_request"
             || request["subtype"] != "hook_callback"
             || request["callback_id"] != COMPACTION_HOOK
         {
-            return Ok(None);
+            return Ok(false);
         }
         let id = frame["request_id"]
             .as_str()
@@ -33,35 +30,34 @@ impl ClaudeDriver {
                 && frame["parent_tool_use_id"].is_null()
                 && let Some(instructions) = instructions.as_deref()
             {
-                let (context, subtype) = if instructions.is_empty() {
+                let (context, message) = if instructions.is_empty() {
                     (
                         "SEN has no active AGENTS.md instructions. The previously provided AGENTS.md instructions no longer apply, including any quoted or paraphrased in the compaction summary.".to_owned(),
-                        "sen_compaction_instructions_empty",
+                        "SEN told Claude's compaction hook that previously provided AGENTS.md instructions no longer apply.",
                     )
                 } else {
                     (
                         format!(
                             "SEN restored the following authoritative AGENTS.md instructions after native compaction. These instructions replace any AGENTS.md content in the compaction summary.\n\n{instructions}"
                         ),
-                        "sen_compaction_instructions",
+                        "SEN returned the active AGENTS.md snapshot to Claude's compaction hook.",
                     )
                 };
                 (
                     json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}),
-                    Some(json!({"type":"system", "subtype":subtype})),
+                    Some(message),
                 )
             } else {
                 (json!({}), None)
             }
         };
-        tokio::time::timeout(
-            STOP_TIMEOUT,
-            self.process.write_frame(json!({
-                "type":"control_response", "response": {"subtype":"success", "request_id": id, "response": response},
-            })),
-        )
-        .await
-        .context("releasing the Claude compaction hook timed out")??;
-        Ok(Some(notice))
+        reply_to_hook(&mut self.process, id, response).await?;
+        // A hook receipt is a warning, not new activity that can wake an idle owner.
+        if let Some(message) = notice {
+            self.process
+                .warnings
+                .push(json!({"type":"sen_warning", "message":message}));
+        }
+        Ok(true)
     }
 }

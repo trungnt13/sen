@@ -293,8 +293,6 @@ pub struct TurnContext {
     pub config: Arc<Config>,
     /// Thread defaults displaced by an explicit routing override for this turn.
     pub(crate) overridden_direct_only_tool_namespaces: Option<Vec<String>>,
-    /// Preferences captured before token-budget defaults from the turn's initial model.
-    pub(crate) configured_token_budget: Option<TokenBudgetConfig>,
     /// Captured once so later steps do not re-read config layers to detect user preferences.
     pub(crate) use_model_token_budget_defaults: bool,
     pub(crate) local_notes_available: bool,
@@ -382,7 +380,7 @@ impl TurnContext {
             return None;
         }
         Some(resolve_token_budget(
-            self.configured_token_budget.as_ref(),
+            self.config.token_budget.as_ref(),
             self.use_model_token_budget_defaults,
             model_info,
             self.local_notes_available,
@@ -431,7 +429,6 @@ impl TurnContext {
             realtime_active: self.realtime_active,
             code_mode_available: self.code_mode_available,
             overridden_direct_only_tool_namespaces: None,
-            configured_token_budget: config.token_budget.clone(),
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
             local_notes_available: self.local_notes_available,
@@ -853,7 +850,6 @@ impl TurnContext {
             overridden_direct_only_tool_namespaces: self
                 .overridden_direct_only_tool_namespaces
                 .clone(),
-            configured_token_budget: self.configured_token_budget.clone(),
             use_model_token_budget_defaults: self.use_model_token_budget_defaults,
             local_notes_available: self.local_notes_available,
             auth_manager: self.auth_manager.clone(),
@@ -1094,10 +1090,9 @@ impl Session {
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
         let history_notes = per_turn_config.history_notes();
-        let mut configured_token_budget = per_turn_config.token_budget.clone();
         // A caller that requests isolation must not inherit user-written prompts.
         if self.isolation == SessionIsolation::Explicit
-            && let Some(budget) = &mut configured_token_budget
+            && let Some(budget) = &mut per_turn_config.token_budget
         {
             budget.guidance_message = None;
             budget.reminder_message_template =
@@ -1177,7 +1172,6 @@ impl Session {
             code_mode_available: true,
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
-            configured_token_budget,
             use_model_token_budget_defaults,
             local_notes_available,
             auth_manager,

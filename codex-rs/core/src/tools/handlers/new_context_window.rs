@@ -5,7 +5,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
-use codex_features::Feature;
 use codex_protocol::openai_models::ToolMessage;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -46,17 +45,6 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
-            if !invocation
-                .step_context
-                .turn
-                .config
-                .features
-                .enabled(Feature::TokenBudget)
-            {
-                return Err(FunctionCallError::RespondToModel(
-                    "The token budget is disabled for this thread.".to_string(),
-                ));
-            }
             let message = if crate::external_runtime::is_native_model(
                 &invocation.step_context.settings.model_info.slug,
             ) {

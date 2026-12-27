@@ -14,6 +14,7 @@ use crate::compact::run_inline_auto_compact_task;
 use crate::compact_remote_v2::BackgroundCompactionCandidate;
 use crate::compact_remote_v2::CompactionFallback;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
+use crate::compact_token_budget::run_context_reset;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
 use crate::context::UserVerificationNotice;
@@ -92,6 +93,7 @@ use codex_features::Feature;
 use codex_file_system::EnvironmentAccess;
 use codex_file_system::FindUpErrorPolicy;
 use codex_file_system::find_nearest_ancestor_with_markers;
+use codex_history::ContextTransitionActor;
 use codex_history::ResponseItemEnvelope;
 use codex_login::CodexAuth;
 use codex_model_provider::RemoteCompactionSupport;
@@ -578,12 +580,8 @@ pub(crate) async fn run_turn(
             let step = sess
                 .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
                 .await?;
-            defer_soft_reset = crate::compact_token_budget::run_context_reset(
-                &sess,
-                &step,
-                codex_history::ContextTransitionActor::Auto,
-            )
-            .await?;
+            defer_soft_reset =
+                run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
             sess.take_for_sampling(&turn_context).await?
         };
 
@@ -956,27 +954,27 @@ pub(crate) async fn run_turn(
                 }
 
                 if should_roll_over {
-                    let replacement = if smaller_model.is_some() {
-                        sess.capture_speculative_step_context(
-                            Arc::clone(&turn_context),
-                            &cancellation_token,
-                        )
-                        .await?
-                    } else {
-                        Arc::clone(&step_context)
-                    };
-                    let compacted = if new_context_requested {
-                        crate::compact_token_budget::run_context_reset(
-                            &sess,
-                            &replacement,
-                            codex_history::ContextTransitionActor::Agent,
-                        )
-                        .await
+                    let compacted = if auto_reset_enabled {
+                        let replacement = if smaller_model.is_some() {
+                            sess.capture_speculative_step_context(
+                                Arc::clone(&turn_context),
+                                &cancellation_token,
+                            )
+                            .await?
+                        } else {
+                            Arc::clone(&step_context)
+                        };
+                        let actor = if new_context_requested {
+                            ContextTransitionActor::Agent
+                        } else {
+                            ContextTransitionActor::Auto
+                        };
+                        run_context_reset(&sess, &replacement, actor).await
                     } else {
                         run_auto_compact(
                             &sess,
                             Arc::clone(&step_context),
-                            replacement,
+                            Arc::clone(&step_context),
                             client_session,
                             CompactionReason::ContextLimit,
                             CompactionPhase::MidTurn,
@@ -1697,6 +1695,9 @@ async fn run_pre_sampling_compact(
         let step_context = sess
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
             .await?;
+        if step_context.token_budget.is_some() {
+            return run_context_reset(sess, &step_context, ContextTransitionActor::Auto).await;
+        }
         return run_auto_compact(
             sess,
             Arc::clone(&step_context),
@@ -1793,6 +1794,13 @@ async fn maybe_run_previous_model_inline_compact(
         CompactionReason::ModelDownshift
     };
 
+    // A local reset needs only the destination, not the outgoing model or its client.
+    if turn_context.config.features.enabled(Feature::TokenBudget) {
+        let step = sess
+            .capture_speculative_step_context(Arc::clone(turn_context), cancellation_token)
+            .await?;
+        return run_context_reset(sess, &step, ContextTransitionActor::Auto).await;
+    }
     let step_context = sess
         .capture_step_context(previous_model_turn_context, cancellation_token)
         .await?;
@@ -1831,19 +1839,6 @@ async fn run_auto_compact(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
-    if replacement_step_context
-        .turn
-        .config
-        .features
-        .enabled(Feature::TokenBudget)
-    {
-        return crate::compact_token_budget::run_context_reset(
-            sess,
-            &replacement_step_context,
-            codex_history::ContextTransitionActor::Auto,
-        )
-        .await;
-    }
     let turn_context = &step_context.turn;
     if !sess.inline_compaction_allowed(turn_context)? {
         return Ok(false);

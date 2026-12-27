@@ -635,7 +635,18 @@ impl Session {
         {
             let tokens =
                 super::turn::pending_text_tokens(queue.items.iter().map(|entry| &entry.input));
-            if tokens > 0 && state.get_total_token_usage().saturating_add(tokens) >= limit {
+            if tokens > 0
+                && state
+                    .history
+                    .total_token_usage_for_compaction(
+                        context
+                            .config
+                            .features
+                            .enabled(codex_features::Feature::FileImageTokenAccounting),
+                    )
+                    .saturating_add(tokens)
+                    >= limit
+            {
                 return Ok(None);
             }
         }

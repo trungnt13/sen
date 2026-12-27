@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::ClaudeBatchDecision;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
@@ -197,7 +198,7 @@ pub(super) async fn after_claude_tools(
     cancellation: &CancellationToken,
 ) {
     let turn = &step.turn;
-    if batch.can_stop_for_context_reset()
+    if batch.can_stop_for_context_reset
         && !cancellation.is_cancelled()
         && (turn.reset_pending()
             || (turn
@@ -208,11 +209,10 @@ pub(super) async fn after_claude_tools(
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
     {
         // The driver can still decline if native activity raced this decision.
-        batch.stop_for_context_reset();
+        let _ = batch.reply.send(ClaudeBatchDecision::StopForContextReset);
         return;
     }
-    if !decision_eligible || !batch.can_change_effort() {
-        batch.continue_turn();
+    if !decision_eligible || !batch.can_change_effort {
         return;
     }
     turn.finish_system1_tool_batch(batch.tool_count);
@@ -232,15 +232,14 @@ pub(super) async fn after_claude_tools(
         selected.as_ref().map(ToString::to_string)
     };
     let change = requested.filter(|level| Some(level.as_str()) != checkpoint.native_effort());
-    let applied = match &change {
-        Some(level) => batch.change_effort(level.clone()).await,
-        None => {
-            batch.continue_turn();
-            false
-        }
-    };
+    let decision = change.clone().map_or(
+        ClaudeBatchDecision::Continue,
+        ClaudeBatchDecision::ChangeEffort,
+    );
+    let sent = batch.reply.send(decision).is_ok();
     if let Some(level) = change
-        && applied
+        && sent
+        && batch.applied.await.is_ok()
     {
         if selected.is_some() {
             session.record_native_system1_effort_change();
@@ -280,7 +279,10 @@ pub(super) async fn reset_if_requested(
         return Ok(false);
     };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
-    super::cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation).await?;
+    anyhow::ensure!(
+        super::cursor::finalize(runtime, cancellation).await?,
+        "Cursor did not confirm the previous turn was saved; keeping the current window"
+    );
     anyhow::ensure!(
         runtime._lock.is_some() && matches!(runtime.linkage, super::Linkage::Saved),
         "Native context reset requires confirmed saved linkage to preserve the old window"
@@ -353,7 +355,6 @@ async fn install_reset(
         .additional_context_baseline
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
-    session.set_native_context_model(&step.turn, /*reported*/ None);
     step.turn.extension_data.insert(FreshWindow);
     Ok(())
 }
