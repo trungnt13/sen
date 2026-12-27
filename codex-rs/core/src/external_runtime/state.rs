@@ -4,7 +4,9 @@ use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
 use super::events::RequestContext;
 use super::native_runtime_directory;
+use crate::context::world_state::WorldStateHash;
 use crate::context::world_state::WorldStateSnapshot;
+use crate::session::SubmittedAdditionalContext;
 use anyhow::Context;
 use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
@@ -427,8 +429,30 @@ pub(crate) struct RuntimeSlot {
 
 #[derive(Default)]
 pub(super) struct AdditionalContextBaseline {
-    pub(super) rendered: Option<std::sync::Arc<WorldStateSnapshot>>,
-    pub(super) submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
+    pub(super) rendered: Option<std::sync::Arc<RenderedAdditionalContext>>,
+    pub(super) submitted: Option<std::sync::Arc<RenderedAdditionalContext>>,
+}
+
+pub(super) struct RenderedAdditionalContext {
+    pub(super) snapshot: WorldStateSnapshot,
+    // A tool extension has no complete client map. In that case, require a prompt.
+    pub(super) source: Option<WorldStateHash>,
+}
+
+pub(super) fn context_fingerprint(context: &SubmittedAdditionalContext) -> WorldStateHash {
+    WorldStateHash::from_json(&serde_json::json!(context.entries))
+}
+
+impl AdditionalContextBaseline {
+    pub(super) fn matches(&self, context: &SubmittedAdditionalContext) -> bool {
+        match &self.rendered {
+            None => context.entries.is_empty(),
+            Some(state) => state
+                .source
+                .as_ref()
+                .is_some_and(|source| *source == context_fingerprint(context)),
+        }
+    }
 }
 
 impl Default for RuntimeSlot {

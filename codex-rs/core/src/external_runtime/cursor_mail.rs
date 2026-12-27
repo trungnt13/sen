@@ -283,7 +283,16 @@ impl NativeMailbox {
                         let queue = &mut task.pending_input;
                         let mut loaded = selection.as_ref();
                         let steers = queue.take_user_steer_prefix(|entry, text| match text {
-                            Some(text) => push(STEER_LABEL, text),
+                            Some(text) => {
+                                entry.additional_context.as_ref().is_none_or(|context| {
+                                    session
+                                        .external_runtime
+                                        .additional_context_baseline
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .matches(context)
+                                }) && push(STEER_LABEL, text)
+                            }
                             None => loaded.take().is_some_and(|load| {
                                 load.input == entry.input && push("", &load.text)
                             }),
