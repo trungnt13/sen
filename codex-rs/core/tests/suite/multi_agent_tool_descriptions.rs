@@ -91,6 +91,7 @@ async fn multi_agent_catalog_messages_change_only_selected_tool_fields(
                         config_file: None,
                         nickname_candidates: None,
                         fork_turns: None,
+                        include_parent_user_messages: None,
                     },
                 );
             })
