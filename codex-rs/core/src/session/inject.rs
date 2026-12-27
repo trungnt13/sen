@@ -8,6 +8,7 @@ use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use crate::state::ActiveTurn;
 use codex_features::Feature;
+use codex_history::NativeContextOrigin;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
@@ -212,10 +213,21 @@ impl Session {
         turn_context: &TurnContext,
     ) -> CodexResult<u64> {
         let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
+        let native = crate::external_runtime::is_native_model(&turn_context.model_info().slug);
         let mut items = items
             .into_iter()
             .map(Into::into)
-            .map(|item| self.annotate_client_response_item(item))
+            .map(|item| {
+                let mut envelope = self.annotate_client_response_item(item);
+                if native
+                    && let ResponseItem::Message { role, .. } = envelope.item.as_ref()
+                    && role == "developer"
+                {
+                    let metadata = envelope.metadata.get_or_insert_default();
+                    metadata.native_context_origin = Some(NativeContextOrigin::Injected);
+                }
+                envelope
+            })
             .collect::<Vec<_>>();
         let finishing = {
             let (mut active, state) = if hosted {
