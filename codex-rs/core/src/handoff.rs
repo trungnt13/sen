@@ -607,3 +607,81 @@ fn is_legacy_realtime_wrapper(text: &str) -> bool {
                     && tail.ends_with("</transcript_delta>\n"))
         })
 }
+
+/// User-role messages also carry generated context. Apply the same part-level
+/// provenance checks as portable handoffs, without copying assistant messages.
+pub(crate) fn append_parent_user_messages(
+    history: &ContextManager,
+    output: &mut String,
+) -> Option<&'static str> {
+    const SEPARATOR: &str = "\n--- Parent user message ---\n";
+    let mut remaining = 32 * 1024_usize;
+    let mut messages = Vec::new();
+    let mut incomplete = history.history_version() != 0;
+    for envelope in history.annotated_items().iter().rev() {
+        let ResponseItem::Message {
+            role,
+            content,
+            internal_chat_message_metadata_passthrough: metadata,
+            ..
+        } = envelope.item.as_ref()
+        else {
+            continue;
+        };
+        if role != "user"
+            || envelope
+                .metadata
+                .as_ref()
+                .is_some_and(|meta| meta.inherited_user_message || !is_transferable(meta))
+        {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for (index, part) in crate::event_mapping::user_input_parts(content) {
+            if !is_authored(metadata.as_ref(), index) {
+                // A compaction marker can separate two fragments of one input.
+                if metadata
+                    .as_ref()
+                    .and_then(|meta| meta.content_item_kinds.as_ref()?.get(index))
+                    .is_some_and(|kind| kind.as_str() == "unknown")
+                {
+                    parts.clear();
+                    break;
+                }
+                continue;
+            }
+            if let ContentItem::InputText { text } = part
+                && !is_legacy_realtime_wrapper(text)
+            {
+                parts.push(text.as_str());
+            } else {
+                incomplete = true;
+            }
+        }
+        if parts.is_empty() {
+            incomplete |= crate::context::is_user_authorization_message(&envelope.item);
+            continue;
+        }
+        // Keep recent corrections and omit whole messages rather than clipping text.
+        let bytes =
+            SEPARATOR.len() + parts.iter().map(|text| text.len()).sum::<usize>() + parts.len() - 1;
+        if bytes > remaining {
+            incomplete = true;
+            continue;
+        }
+        remaining -= bytes;
+        messages.push(parts);
+    }
+    let warning = (incomplete || messages.is_empty()).then_some(
+        "Parent user history may be incomplete. Some messages may be unavailable, non-text, or too large to include verbatim.",
+    );
+    if let Some(message) = warning {
+        output.push_str("\nWARNING: ");
+        output.push_str(message);
+    }
+    for parts in messages.into_iter().rev() {
+        output.push_str(SEPARATOR);
+        output.push_str(&parts.join("\n"));
+    }
+    warning
+}

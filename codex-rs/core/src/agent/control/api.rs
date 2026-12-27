@@ -98,6 +98,15 @@ impl AgentControl for LocalAgentControl {
                             CodexErr::InvalidRequest("spawn input needs a child path".to_string())
                         })?;
                     let mut communication = message.into_communication(author, recipient, mode);
+                    if options.fork_mode.is_none() {
+                        self.attach_parent_user_messages(
+                            caller,
+                            &config,
+                            source.get_agent_role().as_deref(),
+                            &mut communication,
+                        )
+                        .await;
+                    }
                     communication.spawn_arguments = options.spawn_arguments.clone();
                     SpawnInitialInput::InterAgentCommunication(
                         communication,
@@ -180,6 +189,15 @@ impl AgentControl for LocalAgentControl {
                     };
                     let mut communication =
                         message.into_communication(author, receiver_path, delivery_mode);
+                    if mode == MessageDeliveryMode::TriggerTurn {
+                        self.attach_parent_user_messages(
+                            caller,
+                            &resume_config,
+                            receiver.agent_role.as_deref(),
+                            &mut communication,
+                        )
+                        .await;
+                    }
                     // Cold-restored children still reload lazily on any message. Only
                     // locally evicted recipients can retain mail without reloading.
                     // Loaded recipients go straight to delivery, which rejects sends

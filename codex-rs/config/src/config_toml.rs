@@ -1081,6 +1081,9 @@ pub struct AgentRoleToml {
 
     /// Force fresh history at spawn instead of forking the parent's turns.
     pub fork_turns: Option<AgentRoleForkTurns>,
+
+    /// Attach the parent's user text to fresh tasks and follow-ups.
+    pub include_parent_user_messages: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]

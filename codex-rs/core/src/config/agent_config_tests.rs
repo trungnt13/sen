@@ -52,6 +52,7 @@ async fn load_config_rejects_missing_agent_role_config_file() -> std::io::Result
                     config_file: Some(missing_path.abs()),
                     nickname_candidates: None,
                     fork_turns: None,
+                    include_parent_user_messages: None,
                 },
             )]),
         }),
@@ -209,6 +210,7 @@ nickname_candidates = ["Noether"]
             config_file: Some(role_config_path),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
 
@@ -488,6 +490,7 @@ nickname_candidates = ["Atlas"]
             config_file: Some(researcher_path),
             nickname_candidates: Some(vec!["Hypatia".to_string(), "Noether".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
     assert_eq!(
@@ -497,6 +500,7 @@ nickname_candidates = ["Atlas"]
             config_file: Some(reviewer_path),
             nickname_candidates: Some(vec!["Atlas".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
 
@@ -688,6 +692,7 @@ model = "gpt-5.2"
             config_file: Some(standalone_agents_dir.join("researcher.toml")),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
     assert_eq!(
@@ -697,6 +702,7 @@ model = "gpt-5.2"
             config_file: Some(home_agents_dir.join("critic.toml")),
             nickname_candidates: Some(vec!["Ada".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
     assert_eq!(
@@ -766,6 +772,7 @@ model = "gpt-5-mini"
             config_file: Some(standalone_agents_dir.join("researcher.toml")),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         }
     );
 

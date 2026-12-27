@@ -41,6 +41,10 @@
           ],
           "description": "Force fresh history at spawn instead of forking the parent's turns."
         },
+        "include_parent_user_messages": {
+          "description": "Attach the parent's user text to fresh tasks and follow-ups.",
+          "type": "boolean"
+        },
         "nickname_candidates": {
           "description": "Candidate nicknames for agents spawned with this role.",
           "items": {
