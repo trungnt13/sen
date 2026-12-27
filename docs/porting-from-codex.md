@@ -307,7 +307,7 @@ Save the sampled effort and baseline separately from preferences. A manual selec
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Nonblank when specified |
 | `profiles.<name>.include_images` | `false` | Allow current-turn user images at this endpoint |
 | `min_effort` / `max_effort` | `"low"` / `"max"` | Ordinary levels; `min_effort <= max_effort` |
-| `decision_timeout_ms` | `200` | 1–5000 ms |
+| `decision_timeout_ms` | `1000` | 1–5000 ms |
 | `max_context_bytes` | `8192` | 128–32768 UTF-8 bytes across all Decisions input items |
 | `update_on` | `["turn_start", "tool_result"]` | Only these triggers |
 | `decision_every_n_turns` / `decision_every_n_steps` | `1` / `"adaptive"` | Positive integers; the step interval also accepts `"adaptive"`. See [cadence rules](#space-decision-calls-by-turn-and-step). |

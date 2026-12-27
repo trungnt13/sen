@@ -168,7 +168,7 @@ impl Default for System1Config {
             role_base_bounds: (None, None),
             min_effort: ReasoningEffort::Low,
             max_effort: ReasoningEffort::Max,
-            decision_timeout_ms: 200,
+            decision_timeout_ms: 1000,
             max_context_bytes: 8192,
             update_on: vec![System1Trigger::TurnStart, System1Trigger::ToolResult],
             low_effort_description: "Direct execution or reporting a verified result when no judgment remains.".to_string(),
