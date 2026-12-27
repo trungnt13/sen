@@ -12,7 +12,7 @@ swap; verify it is active. Swap is not free RAM.
 - Reclaim memory only by gracefully stopping confirmed orphaned release helpers
   or containers from finished work. Never stop active builds, editors, servers
   or other tasks. Do not drop system caches, cycle swap or change host settings.
-- Follow the [fork cleanup rules](../../../../docs/porting-from-codex.md#build-the-binary-first).
+- Follow the [cleanup rules](../../../../AGENTS.md#post-merge-cleanup).
   Remove only verified disposable, inactive release files and volumes. Preserve
   evidence, recovery assets, warm caches and anything with uncertain ownership.
   Never prune Docker or Cargo globally. Record removals and recheck headroom.
