@@ -5728,7 +5728,7 @@
           "type": "integer"
         },
         "decision_timeout_ms": {
-          "default": 200,
+          "default": 1000,
           "format": "uint64",
           "maximum": 5000.0,
           "minimum": 1.0,
