@@ -9,6 +9,7 @@ use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
 use crate::session::note_status::ReadNoteFirst;
 use crate::session::note_status::SavingNote;
+use crate::session::note_status::UnreadNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::AbortedToolOutput;
@@ -584,12 +585,22 @@ impl ToolRegistry {
             if invocation.tool_name.namespace.as_deref() != Some("memo") {
                 if name != "new_context" {
                     return Err(FunctionCallError::RespondToModel(
-                        "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),
+                        "Not run, and retrying will not help: the context limit was reached. Save your note with memo.write_file now, then call new_context.".to_string(),
                     ));
                 }
             } else if name == "read_file" {
                 turn.extension_data.insert(ReadNoteFirst);
             }
+        }
+        // Models often restart finished work instead of opening their note. Refuse only once,
+        // so a turn without a readable note can continue.
+        if matches!(invocation.source, ToolCallSource::Direct)
+            && turn.extension_data.remove::<UnreadNote>().is_some()
+            && invocation.tool_name.namespace.as_deref() != Some("memo")
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with memo.read_file first. Then continue from where it stops.".to_string(),
+            ));
         }
         // Standalone dispatch has no outer task to reserve the ID for it.
         let standalone;

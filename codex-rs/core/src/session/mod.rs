@@ -7098,6 +7098,9 @@ impl Session {
                     ContextualUserFragment::into(DeveloperInstructions::new(message));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
+                if turn_context.local_notes_available {
+                    turn_context.extension_data.insert(note_status::UnreadNote);
+                }
             }
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)

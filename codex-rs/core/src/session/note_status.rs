@@ -22,6 +22,9 @@ pub(crate) struct SavingNote;
 /// Present once the agent reads its notes while a reset waits.
 pub(crate) struct ReadNoteFirst;
 
+/// Present in a fresh window until the agent reads its note or one other tool call is refused.
+pub(crate) struct UnreadNote;
+
 /// Reset without a note after this many ignored requests, so a turn cannot get stuck.
 /// Reading a note before updating it earns one more, however many reads there are.
 const MAX_SAVE_REQUESTS: usize = 2;
