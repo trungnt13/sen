@@ -29,23 +29,6 @@ Check disk space before Cargo. For heavy builds on `tn`, verify both target and 
 - Serialize build, check, Clippy and nextest within a checkout only. Keep paths stable, preserve `CARGO_LOG`, and inspect main’s `.agents/dev-build-cache/<date>/` inputs and fingerprint reasons before diagnosing a rebuild. Preserve interactive I/O without holding the build lock through execution. Let Cargo finish before switching or releasing a checkout. Do not kill Rust commands by PID.
 - On Linux, each managed build removes other checkouts’ caches after two idle days, or after one idle hour, oldest first, while free space is below 200 GiB. It also removes its own incremental state after two days. Skip caches whose wrapper or Cargo lock is held or that contain a running executable. Never prune explicit targets. Log removals.
 
-### Choose the next validation step
-
-Use the local wrapper, normally through `just`, for development builds, checks, Clippy and nextest. In a leased checkout, the lease owner runs these commands. Other agents send the owner the exact scope they need and work on independent review or live-check preparation. Use a separate leased checkout for independent work.
-
-On local Unix builds, the wrapper rejects a known agent ID that does not match the lease. For an explicit `--owner`, set `SEN_VALIDATION_OWNER` to that ID instead of the default `CODEX_THREAD_ID`. Never borrow another agent's ID. This is coordination, not access control: direct Cargo, unidentified shells, CI and Windows are outside the guard.
-
-Use `just build-status` on Unix with the same target settings instead of polling process names. It shows the active wrapper command or the last completed invocation, when available. Inspect its log for queue, cleanup, Cargo and total seconds. A successful check immediately before a build within five minutes triggers a scope review, not a skipped command.
-
-| Evidence needed next | First command |
-| --- | --- |
-| CLI and Code Mode host for a live check or handoff | `just build-dev` directly. After a compile error, fix it and retry the build. |
-| Fast diagnostics during exploration, or targets or features outside that build | `just check -p <crate>` with the required options. |
-| Required focused test | Run the focused test directly. Do not prepend a check for the same scope. |
-| Prose only | No Cargo. Follow the prose row below. |
-
-Skip only a preliminary check whose scope the required command covers. For example, `just build-dev` compiles the TUI library, not the standalone `codex-tui` and `md-events` binaries. Check those separately when affected. Match targets, features, profile and platform. Preserve explicit requests, generators, lint, test, compatibility and live-check requirements. Never treat a busy lock, matching command line or previous success on the same commit as validation of new edits.
-
 ### Validate narrowly
 
 **Run all development checks locally.** Do not start, retry or wait for GitHub CI during PR iteration. If no local Apple Silicon Mac is available, skip macOS checks and record the gap. Do not block PR readiness on a hosted runner.
@@ -94,7 +77,7 @@ Follow [sen-desktop-ssh-test](../.agents/skills/sen-desktop-ssh-test/SKILL.md) a
 
 Use PRs against `main` for code, documentation and syncs. Refresh the base before updating the branch and again before merge. Reconcile concurrent edits without loss. Inspect all exposed conflicts before asking for a decision; give a recommendation.
 
-- The lead owns validation, delegated changes and delivery. For Rust validation, retain the wrapper logs locally. Report commands, outcomes, missing coverage and why any check before a build was necessary. Stage only completed work and inspect the staged diff. Use `Trung Ngo <1390402+trungnt13@users.noreply.github.com>`; check both `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Ask before rewriting published history solely for attribution.
+- The lead owns validation, delegated changes and delivery. Stage only completed work and inspect the staged diff. Use `Trung Ngo <1390402+trungnt13@users.noreply.github.com>`; check both `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Ask before rewriting published history solely for attribution.
 - Disable automatic attribution. Verify authored commits and published PR/MR text contain no AI credits, co-author trailers, generated-by lines or session links, including delegated output. Preserve required third-party notices. Discuss attribution only on request.
 - Commit, push the task branch and open a review-ready PR. If blocked, commit finished work and distinguish blockers from outstanding work. Report the branch, commit, push status, PR URL, checks, omissions and gaps in one current record. Readiness is not merge authorization. Finish authorized merges and cleanup before reporting integration.
 

@@ -31,6 +31,25 @@ Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
 - For MCP tool mutation and calls, prefer existing abstractions in `codex-rs/codex-mcp/src/connection_manager.rs` rather than plumbing changes through unrelated layers.
 - Let incremental request checks decide whether to reuse a session. Avoid unnecessary resets.
 
+### Choose the next validation step
+
+Use the local wrapper, normally through `just`, for development builds, checks, Clippy and nextest. In a leased checkout, the lease owner runs these commands. Other agents send the owner the exact scope they need and work on independent review or live-check preparation. Use a separate leased checkout for independent work.
+
+On local Unix builds, the wrapper rejects a known agent ID that does not match the lease. For an explicit `--owner`, set `SEN_VALIDATION_OWNER` to that ID instead of the default `CODEX_THREAD_ID`. Never borrow another agent's ID. This is coordination, not access control: direct Cargo, unidentified shells, CI and Windows are outside the guard.
+
+Use `just build-status` on Unix with the same target settings instead of polling process names. It shows the active wrapper command or the last completed invocation, when available. Inspect its log for queue, cleanup, Cargo and total seconds. A successful check immediately before a build within five minutes triggers a scope review, not a skipped command.
+
+| Evidence needed next | First command |
+| --- | --- |
+| CLI and Code Mode host for a live check or handoff | `just build-dev` directly. After a compile error, fix it and retry the build. |
+| Fast diagnostics during exploration, or targets or features outside that build | `just check -p <crate>` with the required options. |
+| Required focused test | Run the focused test directly. Do not prepend a check for the same scope. |
+| Prose only | No Cargo. Follow the prose row below. |
+
+Skip only a preliminary check whose scope the required command covers. For example, `just build-dev` compiles the TUI library, not the standalone `codex-tui` and `md-events` binaries. Check those separately when affected. Match targets, features, profile and platform. Preserve explicit requests, generators, lint, test, compatibility and live-check requirements. Never treat a busy lock, matching command line or previous success on the same commit as validation of new edits.
+
+For Rust validation, retain the wrapper logs locally. Report commands, outcomes, missing coverage and why any check before a build was necessary.
+
 ### Structure and change size
 
 - Resist adding new concepts to `codex-core`; consider an existing suitable crate or a new crate first.
