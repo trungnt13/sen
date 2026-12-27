@@ -123,6 +123,9 @@ def main():
         # Inlining before instrumentation must match, or the counters do not apply.
         if threshold := manifest["training"].get("preinline_threshold"):
             flags.append(f"-Cllvm-args=-preinline-threshold={threshold}")
+        # Broad training marks more code as hot. Limit that, or the binary grows.
+        if hot_count := manifest.get("hot_count"):
+            flags.append(f"-Cllvm-args=-profile-summary-hot-count={hot_count}")
         with args.env_file.open("a") as output:
             output.write(f"CARGO_ENCODED_RUSTFLAGS={separator.join(flags)}\n")
             # cc forwards Rust PGO flags, but Zig cannot read this LLVM profile.

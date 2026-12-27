@@ -1,13 +1,14 @@
 {
   "schema_version": 1,
-  "id": "agent-offline-musl-v3-cli-20261226",
+  "id": "agent-session-musl-v3-cli-20261227",
   "target": "x86_64-unknown-linux-musl",
-  "url": "https://github.com/trungnt13/sen/releases/download/pgo-agent-musl-v3-cli-20261226-eb744146/agent-linux-musl-v3-cli.profdata.gz",
-  "archive_sha256": "d769582ce59cd64e52d0f0e5da88a8847cc1eb15d1f481c3598989e6f2c805b3",
-  "profile_sha256": "eb7441469acc9b35cf318de578a4d9c0a1fdea5eacac828394c9eb91d12a4516",
-  "profile_bytes": 201163120,
+  "url": "https://github.com/trungnt13/sen/releases/download/pgo-agent-musl-v3-cli-20261227-3a37b16f/agent-linux-musl-v3-cli.profdata.gz",
+  "archive_sha256": "f9a61a4846a958be2ed638e49923465dd0c2c16a3a5aef1d9d1a04a8184484da",
+  "profile_sha256": "3a37b16fa262d0f0c3389df277d8872aee081177923c9b9fff2b180bdf197022",
+  "profile_bytes": 201610736,
+  "hot_count": 27834,
   "training": {
-    "commit": "9abef6c8e34cf8708844535b539a3077dc944d66",
+    "commit": "6de60d8d51c4b5d82010638ce547e52b90890f42",
     "rust": "1.99.1",
     "llvm": "23.1.1",
     "lto": "fat",
@@ -15,13 +16,14 @@
     "opt_level": "z (same package exceptions as release CLI)",
     "preinline_threshold": 20,
     "workloads": {
-      "app-idle": 1,
-      "turns": 3,
-      "children": 2,
-      "history": 1,
-      "exec": 2
+      "long": 31,
+      "team": 30,
+      "multi": 19,
+      "store": 9,
+      "fallback": 7,
+      "exec": 4
     },
     "live": false
   },
-  "compatibility": "The training commit is local; its product code equals 06942de836 except for one comment. Trained on offline footprint scenarios without terminal UI counters. Validate the format with the consuming LLVM, compiler diagnostics, packaged smoke and a live check of the candidate."
+  "compatibility": "The training commit is local; its product code equals a6302458be. Trained offline with scripts/pgo/workload, without the terminal UI. Validate the format with the consuming LLVM, compiler diagnostics, packaged smoke and a live check of the candidate."
 }

@@ -223,11 +223,14 @@ from a v3 build with `-Cllvm-args=-preinline-threshold=20` added to the flags ab
 `setup.py` applies the recorded `preinline_threshold` again when the profile is used.
 Without it the CLI grows by about 3 MB. Link the training build without
 `codex-v3.order.gz`: sharing instrumented code needs more than 30 GB of memory.
-Run the [footprint scenarios](../../../../evals/footprint/README.md) offline: `app-idle`
-once, `turns` three times, `children` twice, `history` once and `exec` twice. Leave
-the terminal UI out of the merge, because its counters made the CLI 0.8 MB larger. Keep
-it in the function list. The owner rarely uses the terminal UI and accepted 4% more CPU
-and 1.3 MB more memory there. Then refresh the CLI function list on the new build.
+Run and merge the [offline workload](../../../../scripts/pgo/workload/README.md), which is
+shaped like real SEN sessions. It leaves out the terminal UI. Broad training makes the
+compiler treat more code as hot: with LLVM's default limit the CLI grew by 3%. Set the
+top-level `hot_count` in the pin to the count that marks about 12,000 blocks as hot. Find it with
+`llvm-profdata show --detailed-summary --detailed-summary-cutoffs=970000,972000,974000`.
+Compare builds on other inputs than the training ones, with a second copy of the reference
+as a control. Always refresh the CLI function list on the new build before
+measuring memory: with the old list this profile used 7 to 11 MB more, with a new one less.
 
 For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
 the authorized source home. Do not run it in release CI.
