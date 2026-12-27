@@ -528,7 +528,8 @@ async fn run_conversation(
             session,
             turn,
             &mut lease,
-            crate::session::turn::pending_text_tokens(input.iter()),
+            crate::session::turn::pending_text_tokens(input.iter())
+                .saturating_add(session.queued_text_tokens(turn).await),
             cancellation,
         )
         .await?;

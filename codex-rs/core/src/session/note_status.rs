@@ -202,12 +202,16 @@ impl Session {
 }
 
 /// Counts model output, so repeated checks before the next response are not new requests.
+/// Reading a note before updating it does not count as ignoring the request.
 fn model_responses(items: &[ResponseItemEnvelope]) -> usize {
     items
         .iter()
         .filter(|item| match item.item.as_ref() {
             ResponseItem::Message { role, .. } => role == "assistant",
-            ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => true,
+            ResponseItem::FunctionCall { namespace, .. } => {
+                namespace.as_deref() != Some("memo") || item.is_memo_write_request()
+            }
+            ResponseItem::CustomToolCall { .. } => true,
             _ => false,
         })
         .count()

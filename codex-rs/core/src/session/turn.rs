@@ -661,7 +661,10 @@ pub(crate) async fn run_turn(
         }
 
         // Capture once so context, advertised tools, and tool calls share one request view.
+        // A queued steer waits for the save. It must not cancel the request for it.
+        let saving_note = turn_context.extension_data.get::<SavingNote>().is_some();
         let check_late_steer = attempted_sampling
+            && !saving_note
             && can_take_input
             && next_step_context.is_none()
             && pending_input.is_empty()
@@ -745,7 +748,9 @@ pub(crate) async fn run_turn(
                 step
             }
         };
-        let input_watch = if let Some(preempt) = &step_context.preempt {
+        let input_watch = if let Some(preempt) = &step_context.preempt
+            && !saving_note
+        {
             let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
             if check_late_steer && preempt.is_cancelled() {
                 // The continuation's empty drain raced a steer. Do not retain or send this step.
