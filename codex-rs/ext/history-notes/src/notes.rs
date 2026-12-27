@@ -16,6 +16,7 @@ use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoDetail;
 use codex_protocol::items::MemoRecord;
 use codex_state::SqliteConfig;
 use codex_state::SqlitePoolWriteExt;
@@ -339,11 +340,17 @@ impl LocalBackend {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
         tx.commit().await.map_err(storage_error)?;
+        let (lines, bytes) = (text.lines().count(), text.len());
         Ok((
             output,
             Some(MemoRecord {
                 thread_id: self.thread,
                 activity: MemoActivity::NoteUpdated,
+                detail: Some(if append {
+                    MemoDetail::Append { lines, bytes }
+                } else {
+                    MemoDetail::Write { lines, bytes }
+                }),
             }),
         ))
     }
@@ -454,6 +461,9 @@ impl Handle<NotesReadFile> for LocalBackend {
         let memo = (!text.is_empty()).then(|| MemoRecord {
             thread_id: self.thread,
             activity: MemoActivity::NoteRead,
+            detail: Some(MemoDetail::Read {
+                offset_chars: input.offset_chars.unwrap_or_default(),
+            }),
         });
         result["text"] = json!(text);
         Ok((fit(result, budget)?, memo))

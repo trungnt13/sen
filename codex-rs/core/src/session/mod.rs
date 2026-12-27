@@ -5179,7 +5179,7 @@ impl Session {
             .map(|envelope| {
                 (
                     envelope.item.clone(),
-                    envelope.memo_activity(self.thread_id()),
+                    envelope.memo_record(self.thread_id()),
                 )
             })
             .collect::<Vec<_>>();
@@ -5202,6 +5202,7 @@ impl Session {
                         Some(Box::new(codex_protocol::items::MemoRecord {
                             thread_id: self.thread_id(),
                             activity: codex_protocol::items::MemoActivity::Requested,
+                            detail: None,
                         }));
                 }
                 state.context_counts.record(self.thread_id(), envelope);
@@ -6145,7 +6146,7 @@ impl Session {
         self.send_event(
             turn_context,
             EventMsg::RawResponseItem(RawResponseItemEvent {
-                memo_activity: None,
+                memo: None,
                 item: item.as_ref().clone(),
                 spawn_arguments: communication.spawn_arguments.clone(),
             }),
@@ -6631,12 +6632,9 @@ impl Session {
     async fn send_raw_response_items(
         &self,
         sub_id: &str,
-        items: &[(
-            Arc<ResponseItem>,
-            Option<codex_protocol::items::MemoActivity>,
-        )],
+        items: &[(Arc<ResponseItem>, Option<codex_protocol::items::MemoRecord>)],
     ) {
-        for (item, memo_activity) in items {
+        for (item, memo) in items {
             self.services
                 .rollout_thread_trace
                 .record_history_item_accepted(sub_id, item, /*source_tool_call_id*/ None);
@@ -6645,7 +6643,7 @@ impl Session {
                 msg: EventMsg::RawResponseItem(RawResponseItemEvent {
                     item: item.as_ref().clone(),
                     spawn_arguments: None,
-                    memo_activity: *memo_activity,
+                    memo: *memo,
                 }),
             })
             .await;
