@@ -1,6 +1,5 @@
 import os
 import subprocess
-from functools import cache
 
 FORK_REPOSITORY_ID = 1311776648
 MACOS_ARM64 = "aarch64-apple-darwin"
@@ -20,16 +19,16 @@ SINGLE_BINARIES = {
 }
 
 
-def archive_names(target: str, prefix: str = "sen") -> tuple[str, ...]:
+def archive_names(target: str) -> tuple[str, ...]:
     return tuple(
-        f"{prefix}{stem.removeprefix('sen')}-{target}.tar.gz"
+        f"{stem}-{target}.tar.gz"
         for stem in (*PACKAGE_PREFIXES.values(), *SINGLE_BINARIES)
     )
 
 
 def fork_repository() -> str:
     repository = os.environ["GITHUB_REPOSITORY"]
-    if repository not in {"trungnt13/asm", "trungnt13/sen"}:
+    if repository != "trungnt13/sen":
         raise ValueError("GITHUB_REPOSITORY must identify the SEN fork")
     canonical = subprocess.check_output(
         ["gh", "api", f"repositories/{FORK_REPOSITORY_ID}", "--jq", ".full_name"],
@@ -40,18 +39,3 @@ def fork_repository() -> str:
             f"GITHUB_REPOSITORY must use the current SEN fork slug: {canonical}"
         )
     return repository
-
-
-@cache
-def candidate_archive_prefix(revision: str, *, cwd=None) -> str:
-    # The packaging script in the immutable candidate identifies its archive contract.
-    scripts = {
-        f".github/scripts/package-{prefix}-release.py": prefix
-        for prefix in ("sen", "asm")
-    }
-    paths = subprocess.check_output(
-        ["git", "ls-tree", "--name-only", revision, "--", *scripts], cwd=cwd, text=True
-    ).splitlines()
-    if len(paths) != 1:
-        raise ValueError("Release source must have exactly one fork archive contract")
-    return scripts[paths[0]]

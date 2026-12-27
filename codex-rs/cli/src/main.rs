@@ -121,7 +121,7 @@ use codex_protocol::user_input::UserInput;
 #[clap(
     author,
     name = "sen",
-    display_name = match option_env!("ASM_BUILD_VARIANT") {
+    display_name = match option_env!("SEN_BUILD_VARIANT") {
         Some("pgo") => "sen (PGO)",
         Some("x86-64-v3-pgo") => "sen (x86-64-v3, PGO)",
         _ => "sen",
@@ -998,7 +998,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     if std::env::args_os().nth(/*n*/ 1).as_deref()
-        == Some(std::ffi::OsStr::new("--asm-native-tools"))
+        == Some(std::ffi::OsStr::new("--sen-native-tools"))
     {
         return codex_core::run_native_tool_cli();
     }

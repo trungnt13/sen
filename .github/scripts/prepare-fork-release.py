@@ -15,7 +15,6 @@ from sen_release_archives import (
     LINUX_MUSL_V3,
     MACOS_ARM64,
     archive_names,
-    candidate_archive_prefix,
     fork_repository,
 )
 
@@ -25,13 +24,8 @@ REPOSITORY = fork_repository()
 AUTHOR = "Trung Ngo"
 EMAIL = "1390402+trungnt13@users.noreply.github.com"
 RELEASE_WORKFLOW = ".github/workflows/fork-rust-release.yml"
-CANDIDATE_SUBJECT = "Prepare {brand} {version} release"
-LAST_PRE_MUSL_RELEASE = "v0.174.1-alpha.8"
-HISTORICAL_MUSL_SOURCES = {
-    "v0.174.1-alpha.9": "886817f5ba22abf1b6861ce31b269b07557af96a",
-    "v0.174.1-alpha.9.1": "0e567dac28678796a21d0f231f290841631fa293",
-    "v0.174.1-alpha.10": "50e1d7837f1d05cd7537c4397b78150dde3cc6fe",
-}
+CANDIDATE_SUBJECT = "Prepare SEN {version} release"
+LAST_PRE_SEN_RELEASE = "v0.176.1-alpha.5"
 HISTORICAL_LINUX_ONLY_TAG = "v0.181.1-alpha.22"
 PUBLICATION_JOB = "Complete and verify immutable release"
 SYNC_JOB = "Advance main only after release verification"
@@ -43,13 +37,6 @@ def git(*arguments):
 
 def git_file(revision, path):
     return subprocess.check_output(["git", "show", f"{revision}:{path}"], text=True)
-
-
-def require_musl_source(revision):
-    if not git(
-        "ls-tree", "--name-only", revision, ".github/scripts/package-asm-linux-voice.sh"
-    ):
-        raise ValueError("Release source predates the musl package contract")
 
 
 def api(path, *arguments, allow_missing=False):
@@ -197,32 +184,24 @@ def complete_candidate(tag, revision):
     if release and not release["draft"]:
         if not tag_sha:
             raise ValueError("Published release has no matching remote tag")
-        return published_assets_complete(release, candidate_archive_prefix(revision))
+        return published_assets_complete(release)
     return False
 
 
-def published_assets_complete(release, prefix, *, require_v3=False):
+def published_assets_complete(release, *, require_v3=False):
     required = (
         {"install.sh"}
-        | target_release_assets(MACOS_ARM64, prefix)
-        | target_release_assets(LINUX_MUSL, prefix)
+        | target_release_assets(MACOS_ARM64)
+        | target_release_assets(LINUX_MUSL)
     )
-    v3 = target_release_assets(LINUX_MUSL_V3, prefix)
+    v3 = target_release_assets(LINUX_MUSL_V3)
     if require_v3:
         return matching_uploaded_assets(release, required | v3)
     return matching_uploaded_assets(release, required, optional=v3)
 
 
-def target_release_assets(target, prefix):
-    return {*archive_names(target, prefix), f"SHA256SUMS-{target}"}
-
-
-def historical_musl_assets_complete(release):
-    # These three frozen releases all published their legacy v3 archive and manifest.
-    required = {"install.sh", "SHA256SUMS"}
-    for target in (MACOS_ARM64, LINUX_MUSL, LINUX_MUSL_V3):
-        required |= {f"codex-{target}.tar.gz", f"SHA256SUMS-{target}"}
-    return matching_uploaded_assets(release, required)
+def target_release_assets(target):
+    return {*archive_names(target), f"SHA256SUMS-{target}"}
 
 
 def matching_uploaded_assets(release, required, *, optional=frozenset()):
@@ -303,7 +282,6 @@ def sync_job_matches(sync_job, candidate, tag, ref_pattern):
 def verify_base_release(run_id, tag, revision):
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("Release run ID must be a positive decimal integer")
-    candidate_archive_prefix(revision)
     path = f"repos/{REPOSITORY}/actions/runs/{run_id}"
     run = api(path)
     if not publication_run_succeeded(run) or str(run["id"]) != run_id:
@@ -415,51 +393,43 @@ def next_release_version(upstream):
         if f"v{base}" in occupied or counter
         else base
     )
-    cutover = semver_precedence(LAST_PRE_MUSL_RELEASE.removeprefix("v"))
+    cutover = semver_precedence(LAST_PRE_SEN_RELEASE.removeprefix("v"))
     highest = max(cutover, max(versions.values(), default=cutover))
     if semver_precedence(selected) <= highest:
         raise ValueError(
             f"Proposed version {selected} does not exceed existing fork versions; ask the owner"
         )
-    # Historical versions still occupy SemVer space, but only musl releases can resume.
-    musl_tags = {tag for tag, order in versions.items() if order > cutover}
+    # Historical versions still occupy SemVer space, but only SEN releases can resume.
+    sen_tags = {tag for tag, order in versions.items() if order > cutover}
     # A failed initialization can leave a candidate before its tag or draft exists.
     for reference, sha in candidates.items():
         if not any(tags.get(tag) == sha for tag in versions):
             raise ValueError(
                 f"Unfinished candidate {reference}; resume its original run"
             )
-    active_musl_tags = sorted(
-        musl_tags - superseded - {HISTORICAL_LINUX_ONLY_TAG}, key=versions.__getitem__
+    active_tags = sorted(
+        sen_tags - superseded - {HISTORICAL_LINUX_ONLY_TAG}, key=versions.__getitem__
     )
-    highest_active = versions[active_musl_tags[-1]] if active_musl_tags else None
+    highest_active = versions[active_tags[-1]] if active_tags else None
     completed = set()
     resume_runs = None
-    for tag in active_musl_tags:
+    for tag in active_tags:
         release = releases.get(tag)
         source = tags.get(tag)
         if not source or not release:
             raise ValueError(f"Incomplete release {tag}; resume its original run")
-        historical_source = HISTORICAL_MUSL_SOURCES.get(tag)
-        if historical_source:
-            if source != historical_source or not historical_musl_assets_complete(
-                release
-            ):
-                raise ValueError(f"Historical release {tag} changed; ask the owner")
-        else:
-            if subprocess.run(
-                ["git", "cat-file", "-e", f"{source}^{{commit}}"],
-                stderr=subprocess.DEVNULL,
-                check=False,
-            ).returncode:
-                git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
-                if git("rev-parse", "FETCH_HEAD^{commit}") != source:
-                    raise ValueError(f"Tag {tag} changed during lookup")
-            prefix = candidate_archive_prefix(source)
-            if not published_assets_complete(release, prefix, require_v3=True):
-                raise ValueError(
-                    f"Incomplete release {tag}; finish its base and Linux v3 publication"
-                )
+        if subprocess.run(
+            ["git", "cat-file", "-e", f"{source}^{{commit}}"],
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode:
+            git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
+            if git("rev-parse", "FETCH_HEAD^{commit}") != source:
+                raise ValueError(f"Tag {tag} changed during lookup")
+        if not published_assets_complete(release, require_v3=True):
+            raise ValueError(
+                f"Incomplete release {tag}; finish its base and Linux v3 publication"
+            )
         # Older complete releases need not depend on retained Actions logs forever.
         if versions[tag] != highest_active:
             continue
@@ -473,7 +443,6 @@ def next_release_version(upstream):
             git("fetch", "--no-tags", "origin", reference)
             if git("rev-parse", "FETCH_HEAD^{commit}") != tags[tag]:
                 raise ValueError(f"Candidate {reference} changed during lookup")
-            require_musl_source(tags[tag])
             run_id = reference.rsplit("-", 1)[1]
             run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
             if completed_publication(run, tags[tag], tag, reference):
@@ -509,8 +478,8 @@ def verify_historical_linux_only_release(tags, releases):
     release = releases.get(tag)
     required = (
         {"install.sh"}
-        | target_release_assets(LINUX_MUSL, "sen")
-        | target_release_assets(LINUX_MUSL_V3, "sen")
+        | target_release_assets(LINUX_MUSL)
+        | target_release_assets(LINUX_MUSL_V3)
     )
     # Pin the checked bytes and asset IDs without downloading archives on each pin.
     verified_assets = json.loads(
@@ -537,17 +506,13 @@ def verify_historical_linux_only_release(tags, releases):
 
 def has_release_candidate_subject(revision, tag):
     subject = git("show", "-s", "--format=%s", revision)
-    return any(
-        subject == CANDIDATE_SUBJECT.format(version=tag.removeprefix("v"), brand=brand)
-        for brand in ("SEN", "ASM")
-    )
+    return subject == CANDIDATE_SUBJECT.format(version=tag.removeprefix("v"))
 
 
 def verify_completed_tag_release(tag, revision):
     git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
     if git("rev-parse", "FETCH_HEAD^{commit}") != revision:
         raise ValueError(f"Tag {tag} changed during lookup")
-    require_musl_source(revision)
     if has_release_candidate_subject(revision, tag):
         raise ValueError(f"{tag} requires its completed candidate run with main sync")
     page = 1
@@ -643,7 +608,6 @@ def output(revision, tag="", candidate_ref="", complete=False, publish=False):
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         for key, value in {
             "sha": revision,
-            "archive_prefix": candidate_archive_prefix(revision),
             "tag": tag,
             "candidate_ref": candidate_ref,
             "complete": str(complete).lower(),
@@ -663,16 +627,23 @@ def pin():
     base = git("rev-parse", "HEAD")
     if base != remote_ref("refs/heads/main") or git("status", "--porcelain"):
         raise ValueError("Pin from a clean checkout of current origin/main")
-    candidate_archive_prefix(base)
     new_version = select_release_version()
     git("checkout", "--detach", base)
     for path, contents in rewritten_files(base, new_version).items():
         Path(path).write_text(contents)
     git("add", "--", MANIFEST, LOCKFILE)
-    git("commit", "-m", CANDIDATE_SUBJECT.format(version=new_version, brand="SEN"))
+    git("commit", "-m", CANDIDATE_SUBJECT.format(version=new_version))
     revision = git("rev-parse", "HEAD")
     validate_candidate(revision)
     print(f"Pinned {revision} for v{new_version}")
+
+
+def require_sen_version(value):
+    order = semver_precedence(value)
+    if order is None or order <= semver_precedence(
+        LAST_PRE_SEN_RELEASE.removeprefix("v")
+    ):
+        raise ValueError(f"Release version must follow {LAST_PRE_SEN_RELEASE}")
 
 
 def prepare():
@@ -702,12 +673,7 @@ def prepare():
         revision = git("rev-parse", f"{revision}^{{commit}}")
         if tag != f"v{version(revision)}":
             raise ValueError("Tag does not agree with Cargo version")
-        candidate_archive_prefix(revision)
-        order = semver_precedence(tag.removeprefix("v"))
-        if order is None or order <= semver_precedence(
-            LAST_PRE_MUSL_RELEASE.removeprefix("v")
-        ):
-            raise ValueError("Tag version must follow the musl cutover")
+        require_sen_version(version(revision))
         output(revision, tag, complete=complete_candidate(tag, revision), publish=True)
         return
     if reference != "refs/heads/main":
@@ -724,8 +690,8 @@ def prepare():
             raise ValueError(
                 "Candidate changed during lookup or does not match the pin"
             )
+        require_sen_version(version(revision))
         base = validate_candidate(revision)
-        candidate_archive_prefix(revision)
         if not resume_run_id and base != os.environ["GITHUB_SHA"]:
             raise ValueError("Candidate belongs to a different source commit")
     else:
@@ -742,7 +708,6 @@ def prepare():
             or validate_candidate(revision) != os.environ["GITHUB_SHA"]
         ):
             raise ValueError("Pinned candidate does not match this source commit")
-        candidate_archive_prefix(revision)
         if version(revision) != select_release_version():
             raise ValueError(
                 "Pinned version no longer matches the next available release"
@@ -766,7 +731,6 @@ def sync_main():
     if git("rev-parse", "FETCH_HEAD^{commit}") != revision:
         raise ValueError("Candidate branch no longer matches published commit")
     base = validate_candidate(revision)
-    candidate_archive_prefix(revision)
     if tag != f"v{version(revision)}" or not complete_candidate(tag, revision):
         raise ValueError("Candidate release is not complete")
     for _ in range(3):

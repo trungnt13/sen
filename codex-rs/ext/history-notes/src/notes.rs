@@ -27,7 +27,6 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use std::time::UNIX_EPOCH;
 
-const FILENAME: &str = "asm_notes/asm_notes_1.sqlite";
 const MAX_FILE_BYTES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 512;
 /// Matches upstream's limit for a window hint that includes note text.
@@ -86,10 +85,12 @@ impl Notes {
             tokio::fs::create_dir_all(sqlite.home())
                 .await
                 .map_err(storage_error)?;
-            let (pool, path) =
-                codex_state::PrivateDbPath::create(sqlite, sqlite.home().join(FILENAME))
-                    .await
-                    .map_err(storage_error)?;
+            let location = crate::location::locate(sqlite)
+                .await
+                .map_err(storage_error)?;
+            let (pool, path) = codex_state::PrivateDbPath::create(sqlite, location.path)
+                .await
+                .map_err(storage_error)?;
             (pool, Some(path))
         };
         let mut tx = pool.begin_immediate().await.map_err(storage_error)?;
@@ -170,11 +171,7 @@ impl Notes {
 }
 
 pub(crate) async fn delete(sqlite: &SqliteConfig, threads: &[ThreadId]) -> Result<(), String> {
-    if threads.is_empty()
-        || !tokio::fs::try_exists(sqlite.home().join(FILENAME))
-            .await
-            .map_err(storage_error)?
-    {
+    if threads.is_empty() || !crate::location::exists(sqlite).map_err(storage_error)? {
         return Ok(());
     }
     let notes = Notes::open(sqlite, /*ephemeral*/ false).await?;

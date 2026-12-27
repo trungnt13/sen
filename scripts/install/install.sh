@@ -13,14 +13,14 @@ voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreame
 voice_files="bin/codex-voice-host manifest.json runtime.json NOTICE.md sources.json \
 licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt \
 licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
-package_layout_receipt=".asm-package-layout"
+package_layout_receipt=".sen-package-layout"
 
 component=cli
 update_current=""
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
-INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
-LOCK_FILE="$INSTALL_ROOT/install.lock"
-LOCK_DIR="$INSTALL_ROOT/install.lock.d"
+INSTALL_ROOT="$CODEX_HOME_DIR/packages/sen-standalone"
+# Releases before the SEN root installed here.
+OLD_INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
 LOCK_STALE_AFTER_SECS=600
 
 path_action="already"
@@ -262,7 +262,7 @@ parse_release_metadata() {
 }
 
 release_url_for_asset() {
-  printf 'https://github.com/trungnt13/%s/releases/download/v%s/%s\n' "$release_repo" "$2" "$1"
+  printf 'https://github.com/trungnt13/sen/releases/download/v%s/%s\n' "$2" "$1"
 }
 
 parse_downloaded_release_metadata() {
@@ -305,8 +305,7 @@ resolve_release_metadata() {
   parse_downloaded_release_metadata "$requested_release" "GitHub"
   release_url="$(printf '%s\n' "$release_metadata" | awk -F '\t' '$1 == "url" { print $2; exit }')"
   case "$release_url" in
-    https://api.github.com/repos/trungnt13/sen/releases/[0-9]*) release_repo=sen ;;
-    https://api.github.com/repos/trungnt13/asm/releases/[0-9]*) release_repo=asm ;;
+    https://api.github.com/repos/trungnt13/sen/releases/[0-9]*) ;;
     *) echo "GitHub metadata did not identify the SEN release repository." >&2; return 1 ;;
   esac
 
@@ -365,20 +364,12 @@ release_asset_digest() {
 
 select_release_assets() {
   asset_target="$vendor_target"
-  if ! archive_prefix="$(printf '%s\n' "$release_metadata" | LC_ALL=C awk -F '\t' '
-    $1 == "asset" && $2 ~ /^asm-.*\.tar\.gz$/ { asm = 1 }
-    $1 == "asset" && $2 ~ /^sen-.*\.tar\.gz$/ { sen = 1 }
-    END { if (asm && sen) exit 1; print asm ? "asm" : "sen" }
-  ')"; then
-    echo "GitHub release $resolved_version mixes ASM and SEN archives." >&2
-    return 1
-  fi
   if [ "$os" = linux ] && release_asset_exists "SHA256SUMS-$vendor_target-v3" uploaded &&
     linux_x86_64_v3_supported; then
     asset_target="$vendor_target-v3"
   fi
 
-  package_asset="$archive_prefix-$archive_kind-$asset_target.tar.gz"
+  package_asset="sen-$archive_kind-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
     if [ "$os" = linux ] && [ "$asset_target" = "$vendor_target" ]; then
@@ -393,11 +384,11 @@ select_release_assets() {
 }
 
 validate_checksum_manifest() {
-  LC_ALL=C awk -v target="$2" -v prefix="$archive_prefix" '
+  LC_ALL=C awk -v target="$2" '
     BEGIN {
       count = split("-package -app-server -app-server-package -code-mode-host -exec-server", suffixes)
-      required[prefix "-" target ".tar.gz"] = 1
-      for (i = 1; i <= count; i++) required[prefix suffixes[i] "-" target ".tar.gz"] = 1
+      required["sen-" target ".tar.gz"] = 1
+      for (i = 1; i <= count; i++) required["sen" suffixes[i] "-" target ".tar.gz"] = 1
       required["install.sh"] = 1
     }
     NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || !($2 in required) || seen[$2]++ { invalid = 1 }
@@ -620,7 +611,17 @@ mkdir_lock_is_stale() {
 }
 
 acquire_install_lock() {
-  mkdir -p "$INSTALL_ROOT"
+  # The lock moves with the old root, so installers of either age share it.
+  lock_root="$INSTALL_ROOT"
+  if [ -d "$OLD_INSTALL_ROOT" ]; then
+    lock_root="$OLD_INSTALL_ROOT"
+  fi
+  LOCK_FILE="$lock_root/install.lock"
+  LOCK_DIR="$lock_root/install.lock.d"
+  # Never recreate the old root while another installer is moving it.
+  if [ "$lock_root" = "$INSTALL_ROOT" ]; then
+    mkdir -p "$INSTALL_ROOT"
+  fi
 
   if [ "$os" = "darwin" ] && command -v lockf >/dev/null 2>&1; then
     : >>"$LOCK_FILE"
@@ -1093,16 +1094,51 @@ update_current_link() {
   replace_path_with_symlink "$CURRENT_LINK" "$release_dir" "$tmp_link"
 }
 
-# Earlier standalone installs linked directly to the single-file executor.
-is_legacy_executor_link() {
-  [ "$component" = exec-server ] &&
-    [ "$(readlink "$BIN_PATH" || true)" = "$CURRENT_LINK/codex-exec-server" ]
+# Move the old root once, while its lock is held. Existing daemon and command links
+# keep resolving through a symlink. An old installer can still write through it, so
+# normalize its receipts and selections on every run.
+adopt_old_install_root() {
+  if [ -d "$OLD_INSTALL_ROOT" ] && [ ! -L "$OLD_INSTALL_ROOT" ] && [ ! -e "$INSTALL_ROOT" ]; then
+    ln -sf sen-standalone "$OLD_INSTALL_ROOT.moved"
+    mv "$OLD_INSTALL_ROOT" "$INSTALL_ROOT"
+  fi
+  # A leftover link means that the move finished but the old path was not restored.
+  if [ -L "$OLD_INSTALL_ROOT.moved" ] && [ -d "$INSTALL_ROOT" ]; then
+    replace_path_with_symlink "$OLD_INSTALL_ROOT" sen-standalone "$OLD_INSTALL_ROOT.moved"
+  fi
+  [ -L "$OLD_INSTALL_ROOT" ] || return 0
+  for root in "$INSTALL_ROOT" "$INSTALL_ROOT/app-server" "$INSTALL_ROOT/exec-server"; do
+    for receipt in "$root"/releases/*/.asm-package-layout; do
+      if [ -f "$receipt" ]; then
+        mv "$receipt" "${receipt%/*}/$package_layout_receipt"
+      fi
+    done
+    selected="$(readlink "$root/current" || true)"
+    case "$selected" in
+      "$OLD_INSTALL_ROOT"/*)
+        replace_path_with_symlink "$root/current" "$INSTALL_ROOT${selected#"$OLD_INSTALL_ROOT"}" "$root/.current.$$"
+        ;;
+    esac
+  done
+  case "$update_current" in
+    "$OLD_INSTALL_ROOT"/*) update_current="$INSTALL_ROOT${update_current#"$OLD_INSTALL_ROOT"}" ;;
+  esac
+}
+
+# Earlier installs linked into the old root, or directly to the single-file executor.
+is_old_command_link() {
+  old_current="$OLD_INSTALL_ROOT${CURRENT_LINK#"$INSTALL_ROOT"}"
+  case "$(readlink "$BIN_PATH" || true)" in
+    "$old_current/$entrypoint") ;;
+    "$old_current/codex-exec-server") [ "$component" = exec-server ] ;;
+    *) return 1 ;;
+  esac
 }
 
 update_visible_commands() {
   mkdir -p "$BIN_DIR"
-  if is_legacy_executor_link; then
-    replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$entrypoint" "$BIN_DIR/.sen-exec-server.$$"
+  if is_old_command_link; then
+    replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$entrypoint" "$BIN_DIR/.$command_name.$$"
   elif [ ! -L "$BIN_PATH" ]; then
     ln -s "$CURRENT_LINK/$entrypoint" "$BIN_PATH"
   fi
@@ -1208,6 +1244,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 acquire_install_lock
+adopt_old_install_root
 if [ -n "$update_current" ]; then
   if [ ! -L "$CURRENT_LINK" ] ||
     ! current_release="$(CDPATH='' cd -P "$CURRENT_LINK" && pwd -P)" ||
@@ -1240,7 +1277,7 @@ else
   fi
   if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
     [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
-    ! is_legacy_executor_link; then
+    ! is_old_command_link; then
     echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
     exit 1
   fi

@@ -269,8 +269,8 @@ impl ClaudeDriver {
                 "--setting-sources",
                 "",
             ])
-            .env("ASM_NATIVE_DESCRIPTOR", directory.join("descriptor.json"))
-            .env("ASM_NATIVE_EXE", std::env::current_exe()?);
+            .env("SEN_NATIVE_DESCRIPTOR", directory.join("descriptor.json"))
+            .env("SEN_NATIVE_EXE", std::env::current_exe()?);
         let mut flag_env = serde_json::Map::new();
         for name in [
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
@@ -967,7 +967,7 @@ impl ClaudeDriver {
                         "response": {
                             "subtype": "error",
                             "request_id": request_id,
-                            "error": "ASM does not provide a Claude permission or control callback",
+                            "error": "SEN does not provide a Claude permission or control callback",
                         }
                     }))
                     .await
@@ -1192,7 +1192,7 @@ impl ClaudeDriver {
                     failure_deadline = Some(Instant::now() + STOP_TIMEOUT);
                     idle = false;
                 }
-                // A notification turn can run while ASM is between turns, for example after
+                // A notification turn can run while SEN is between turns, for example after
                 // an interrupt leaves a background shell live. Accept one only after this turn's
                 // own input succeeded, so a stale notification never answers new input.
                 let notification = frame.pointer("/origin/kind").and_then(Value::as_str)
@@ -1224,7 +1224,7 @@ impl ClaudeDriver {
                 }
             }
             // A result ends one generation, not necessarily the native agent's run.
-            // Require explicit idle before the next ASM turn can consume this stream.
+            // Require explicit idle before the next SEN turn can consume this stream.
             if interrupt_id.is_some() {
                 if is_idle && !self.active_agents.is_empty() {
                     bail!("Claude became idle before interrupted local agents stopped");
@@ -1320,7 +1320,7 @@ impl ClaudeDriver {
                     !tools.is_empty()
                         && tools.iter().all(|tool| {
                             tool.as_str()
-                                .is_some_and(|name| name.starts_with("mcp__asm__"))
+                                .is_some_and(|name| name.starts_with("mcp__sen__"))
                         })
                 })
             {

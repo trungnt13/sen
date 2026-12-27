@@ -104,7 +104,7 @@ pub(super) async fn capture(
         turn::required_mcp_servers_for_input(session, &turn, &user_input)
             .or_cancel(cancellation)
             .await
-            .map_err(|_| anyhow::anyhow!("ASM plugin preparation was cancelled"))?;
+            .map_err(|_| anyhow::anyhow!("SEN plugin preparation was cancelled"))?;
     let required_plugins = crate::plugins::collect_explicit_plugin_ids(&user_input);
     let step = session
         .capture_step_context_with_required_mcp_servers(
@@ -126,7 +126,7 @@ pub(super) async fn capture(
         cancellation,
     )
     .await
-    .context("ASM skill and plugin preparation was cancelled")?;
+    .context("SEN skill and plugin preparation was cancelled")?;
     if let Some(restored_role) = restored_role {
         injections.insert(
             /*index*/ 0,

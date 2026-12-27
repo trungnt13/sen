@@ -3,6 +3,7 @@
 mod backend;
 mod extension;
 mod history;
+mod location;
 mod notes;
 mod requests;
 mod tools;

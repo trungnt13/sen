@@ -1,4 +1,4 @@
-//! Session-local JSON transport for canonical ASM tools and native child communication.
+//! Session-local JSON transport for canonical SEN tools and native child communication.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -64,7 +64,7 @@ const ADMITTED_REQUESTS: u32 = 8;
 const TOOL_TIMEOUT_MARGIN: Duration = Duration::from_secs(/*secs*/ 30);
 // Limit contention separately from the native tool deadline.
 const AGY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
-const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bridge is busy. Retry this call once the previous ASM tool has returned.";
+const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No SEN tool was dispatched: the bridge is busy. Retry this call once the previous SEN tool has returned.";
 
 pub(super) struct ExternalMessageBridge {
     state: Arc<BridgeState>,
@@ -120,7 +120,7 @@ impl ExternalMessageBridge {
         let authority = listener.local_addr()?.to_string();
         let stop = CancellationToken::new();
         let mut directory_builder = tempfile::Builder::new();
-        directory_builder.prefix("asm-native-tools-");
+        directory_builder.prefix("sen-native-tools-");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -166,7 +166,7 @@ impl ExternalMessageBridge {
             std::fs::create_dir(directory.path().join("hooks"))?;
             std::fs::write(
                 directory.path().join(".claude-plugin/plugin.json"),
-                r#"{"name":"asm","version":"1.0.0"}"#,
+                r#"{"name":"sen","version":"1.0.0"}"#,
             )?;
             std::fs::write(
                 directory.path().join("hooks/hooks.json"),
@@ -210,7 +210,7 @@ impl ExternalMessageBridge {
     }
 
     pub(super) fn agy_mcp_config(&self) -> Value {
-        json!({"mcpServers": {"asm": {
+        json!({"mcpServers": {"sen": {
             "serverUrl": format!("http://{}/mcp", self.state.authority),
             "headers": {"Authorization": format!("Bearer {}", self.state.token)},
             "timeoutSeconds": super::AGY_MCP_TIMEOUT_SECONDS,
@@ -344,7 +344,7 @@ impl ExternalMessageBridge {
                 let session = turn
                     .session
                     .upgrade()
-                    .context("ASM thread stopped during cleanup")?;
+                    .context("SEN thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
                 let cells = if retain
                     && !turn.parent_cancel.is_cancelled()
@@ -519,12 +519,12 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
         state.turn.lock().await.clone()
     };
     let Some(turn) = turn else {
-        return (StatusCode::CONFLICT, "No active ASM turn").into_response();
+        return (StatusCode::CONFLICT, "No active SEN turn").into_response();
     };
     if turn.cancel.is_cancelled() {
-        return (StatusCode::CONFLICT, "ASM turn cancelled").into_response();
+        return (StatusCode::CONFLICT, "SEN turn cancelled").into_response();
     }
-    // Calls survive client disconnect until ASM cancels or drains the active turn.
+    // Calls survive client disconnect until SEN cancels or drains the active turn.
     // A detached call must not take new input for an abandoned HTTP response.
     let disconnected = turn.cancel.child_token();
     let _request = disconnected.clone().drop_guard();
@@ -629,7 +629,7 @@ fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
         tools
             .iter()
             .any(|tool| tool.is_code_mode() && tool.name.name == codex_code_mode::PUBLIC_TOOL_NAME),
-        "Native runtimes require ASM Code Mode tools"
+        "Native runtimes require SEN Code Mode tools"
     );
     Ok(tools)
 }
@@ -646,16 +646,16 @@ async fn invoke_message_tool(
             bail!(AGY_ADMISSION_TIMEOUT_MESSAGE);
         }
         permit = turn.execution.acquire() => permit?,
-        _ = turn.cancel.cancelled() => bail!("ASM turn cancelled"),
-        _ = turn.stop.cancelled() => bail!("ASM bridge stopped"),
+        _ = turn.cancel.cancelled() => bail!("SEN turn cancelled"),
+        _ = turn.stop.cancelled() => bail!("SEN bridge stopped"),
     };
     if turn.cancel.is_cancelled() || turn.stop.is_cancelled() {
-        bail!("ASM turn cancelled");
+        bail!("SEN turn cancelled");
     }
     if turn.step.turn.reset_pending() {
         bail!("Context reset queued; end this response now. No tool was dispatched.");
     }
-    let session = turn.session.upgrade().context("ASM thread stopped")?;
+    let session = turn.session.upgrade().context("SEN thread stopped")?;
     if native_runtime == NativeRuntime::CursorAgent
         && let Some(sample) = params.get("sample")
     {
@@ -755,7 +755,7 @@ async fn invoke_message_tool(
     let tool = tools
         .iter()
         .find(|tool| tool.spec["name"] == name)
-        .context("Only exposed ASM tools are allowed")?;
+        .context("Only exposed SEN tools are allowed")?;
     let arguments = params
         .get("arguments")
         .cloned()
@@ -888,9 +888,9 @@ async fn invoke_message_tool(
                 _ => return Err(error),
             };
             let execution = match payload.success {
-                Some(true) => "ASM tool succeeded",
-                Some(false) => "ASM tool failed",
-                None => "ASM tool returned",
+                Some(true) => "SEN tool succeeded",
+                Some(false) => "SEN tool failed",
+                None => "SEN tool returned",
             };
             let text = format!(
                 "{execution}, but its output was not delivered: {error}. Do not rerun the tool just to recover the output."

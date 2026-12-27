@@ -1,4 +1,4 @@
-//! Run a persistent Cursor SDK helper in an ASM-owned process group.
+//! Run a persistent Cursor SDK helper in a SEN-owned process group.
 
 use crate::ExternalTurnOutcome;
 use crate::InputBlock;

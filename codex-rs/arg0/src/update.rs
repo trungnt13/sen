@@ -28,8 +28,11 @@ fn installed_package() -> Option<Package<'static>> {
     } else {
         (root, None, "bin/codex")
     };
-    install
-        .ends_with("packages/asm-standalone")
+    // An updater that predates the SEN root leaves this executable in the old one.
+    // The embedded installer moves that root on the next update.
+    ["packages/sen-standalone", "packages/asm-standalone"]
+        .iter()
+        .any(|name| install.ends_with(name))
         .then_some(Package {
             home: install.parent()?.parent()?,
             root,

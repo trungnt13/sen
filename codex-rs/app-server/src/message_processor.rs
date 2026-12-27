@@ -1317,18 +1317,18 @@ impl MessageProcessor {
             &codex_request,
         );
         let result: Result<Option<ClientResponsePayload>, JSONRPCErrorError> = match codex_request {
-            ClientRequest::AsmTranscriptEnable { params, .. } => {
+            ClientRequest::SenTranscriptEnable { params, .. } => {
                 if params.version != 1 {
                     Err(invalid_params(
-                        "unsupported asmTranscript version; expected 1",
+                        "unsupported senTranscript version; expected 1",
                     ))
                 } else {
                     session
                         .routing
-                        .asm_transcript_enabled
+                        .sen_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
-                        codex_app_server_protocol::AsmTranscriptEnableResponse {
+                        codex_app_server_protocol::SenTranscriptEnableResponse {
                             version: 1,
                             context_audit: true,
                         }
@@ -1848,11 +1848,11 @@ impl MessageProcessor {
                 self.thread_processor.thread_loaded_list(params).await
             }
             ClientRequest::ThreadContextAudit { params, .. } => {
-                if presentation == crate::transcript_compat::Presentation::AsmV1 {
+                if presentation == crate::transcript_compat::Presentation::SenV1 {
                     self.thread_processor.thread_context_audit(params).await
                 } else {
                     Err(crate::error_code::method_not_found(
-                        "context audit requires asmTranscript v1",
+                        "context audit requires senTranscript v1",
                     ))
                 }
             }

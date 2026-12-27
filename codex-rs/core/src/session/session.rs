@@ -595,7 +595,7 @@ impl SessionConfiguration {
             turn_settings
                 .validate(&next_configuration.step_settings_constraints(next_environments))?;
         }
-        // Native sessions bind to an executor, not its cwd, ASM workspace roots or config.
+        // Native sessions bind to an executor, not its cwd, SEN workspace roots or config.
         if crate::external_runtime::is_native_model(self.step_settings.collaboration_mode.model())
             && next_configuration
                 .environments

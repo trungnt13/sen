@@ -202,7 +202,7 @@ build_sen() {
   # The CLI has its own profile.
   [[ $binary != codex ]] || profile=pgo-cli
   mapfile -t pgo_env < "$output/$profile.env"
-  "${v3_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+  "${v3_env[@]}" "${pgo_env[@]}" SEN_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
     "$python" ../scripts/local-cargo.py build "$@" --locked --release --target "$target" \
     --package "$package" --bin "$binary" --timings 2>&1 | tee "$output/build-$binary.log"
 }

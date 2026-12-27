@@ -1,4 +1,4 @@
-//! Projects Cursor SDK text and reasoning into the ASM transcript.
+//! Projects Cursor SDK text and reasoning into the SEN transcript.
 
 use super::ExternalSession;
 use super::Linkage;

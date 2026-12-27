@@ -322,9 +322,7 @@ async fn injected_agent_message_interrupting_sampling_survives_mid_turn_compacti
         |event| matches!(event, EventMsg::ItemStarted(item) if item.item.id() == "boundary"),
     )
     .await;
-    test.codex
-        .inject_response_items(vec![message])
-        .await?;
+    test.codex.inject_response_items(vec![message]).await?;
     release_boundary
         .send(())
         .expect("release sampling boundary");

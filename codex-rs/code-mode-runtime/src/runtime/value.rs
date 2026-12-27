@@ -305,7 +305,7 @@ impl StoredValue {
         // Preserve the decoder's ordering and number normalization on builds
         // without the v3 package's unified serde_json features.
         if matches!(
-            option_env!("ASM_BUILD_VARIANT"),
+            option_env!("SEN_BUILD_VARIANT"),
             Some("x86-64-v3-pgo" | "pgo")
         ) {
             codex_code_mode_protocol::validate_json(&json)?;

@@ -45,7 +45,7 @@ pub(crate) const MCP_INPUT_SLOTS: usize = 2;
 #[derive(Debug, Default)]
 pub(crate) struct ConnectionRouting {
     policy: OnceLock<Arc<DeliveryPolicy>>,
-    pub(crate) asm_transcript_enabled: AtomicBool,
+    pub(crate) sen_transcript_enabled: AtomicBool,
 }
 
 impl ConnectionRouting {
@@ -55,8 +55,8 @@ impl ConnectionRouting {
     }
 
     pub(crate) fn presentation(&self) -> Presentation {
-        if self.asm_transcript_enabled.load(Ordering::Acquire) {
-            Presentation::AsmV1
+        if self.sen_transcript_enabled.load(Ordering::Acquire) {
+            Presentation::SenV1
         } else if self.policy.get().is_some_and(|policy| policy.desktop) {
             Presentation::Desktop
         } else {

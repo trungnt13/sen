@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 const MIB: usize = 1024 * 1024;
 const FRAME_LIMIT: usize = 8 * MIB;
-// This is ASM's bounded native JSON transport budget, not a provider image limit.
+// This is SEN's bounded native JSON transport budget, not a provider image limit.
 const IMAGE_FRAME_LIMIT: usize = 32 * MIB;
 
 #[derive(Clone, Copy)]

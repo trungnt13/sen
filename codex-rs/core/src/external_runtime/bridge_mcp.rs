@@ -35,7 +35,7 @@ pub(super) async fn serve_request(state: &BridgeState, bytes: &[u8]) -> Response
     let result = match request["method"].as_str().unwrap_or_default() {
         "initialize" => json!({
             "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
-            "serverInfo":{"name":"asm","version":env!("CARGO_PKG_VERSION")},
+            "serverInfo":{"name":"sen","version":env!("CARGO_PKG_VERSION")},
         }),
         "tools/list" => tool_inventory(state).await,
         "tools/call" => {
@@ -55,7 +55,7 @@ pub(super) async fn serve_request(state: &BridgeState, bytes: &[u8]) -> Response
                 let stream = futures::stream::iter(chunks.map(Ok::<_, std::convert::Infallible>));
                 return Response::from_parts(parts, Body::from_stream(stream));
             }
-            json!({"isError":true,"content":[{"type":"text","text":"ASM tool is not available"}]})
+            json!({"isError":true,"content":[{"type":"text","text":"SEN tool is not available"}]})
         }
         _ => return Json(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),

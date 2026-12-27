@@ -31,7 +31,7 @@ struct NativeToolClient {
 pub fn run_native_tool_cli() -> anyhow::Result<()> {
     anyhow::ensure!(
         std::env::args_os().nth(/*n*/ 2).is_none(),
-        "ASM native tools take requests on stdin, not command-line arguments"
+        "SEN native tools take requests on stdin, not command-line arguments"
     );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -54,7 +54,7 @@ pub fn run_native_tool_cli() -> anyhow::Result<()> {
         }
         anyhow::ensure!(
             bytes as u64 <= MAX_REQUEST_FRAME_BYTES && frame.ends_with(b"\n"),
-            "Invalid ASM native tool request frame"
+            "Invalid SEN native tool request frame"
         );
         let (id, operation, body): (u64, BridgeOperation, Value) = serde_json::from_slice(&frame)?;
         let result = runtime
@@ -68,18 +68,18 @@ pub fn run_native_tool_cli() -> anyhow::Result<()> {
 
 impl NativeToolClient {
     fn from_descriptor() -> anyhow::Result<Self> {
-        let descriptor_path = std::env::var_os("ASM_NATIVE_DESCRIPTOR")
-            .context("ASM native tools are available only inside managed native children")?;
+        let descriptor_path = std::env::var_os("SEN_NATIVE_DESCRIPTOR")
+            .context("SEN native tools are available only inside managed native children")?;
         let descriptor: Value = serde_json::from_slice(&std::fs::read(descriptor_path)?)?;
         let url = descriptor["url"]
             .as_str()
-            .context("Missing ASM bridge URL")?;
+            .context("Missing SEN bridge URL")?;
         let token = descriptor["token"]
             .as_str()
-            .context("Missing ASM bridge credential")?;
+            .context("Missing SEN bridge credential")?;
         let timeout = descriptor["timeoutMs"]
             .as_u64()
-            .context("Missing ASM bridge timeout")?;
+            .context("Missing SEN bridge timeout")?;
         // Child credentials must stay on the local connection, not an inherited proxy.
         let client = codex_client::HttpClientBuilder::new()
             .without_redirects()
@@ -106,7 +106,7 @@ impl NativeToolClient {
             .client
             .post(format!("{}{route}", self.url))
             .bearer_auth(&self.token);
-        // Canonical tools own their deadlines and ASM cancels them with their turn.
+        // Canonical tools own their deadlines and SEN cancels them with their turn.
         let request = if matches!(operation, BridgeOperation::Call) && self.unbounded_calls {
             request
         } else {

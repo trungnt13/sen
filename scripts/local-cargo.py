@@ -177,7 +177,7 @@ def main() -> int:
     cache = Path(effective_target).resolve()
     cache.mkdir(parents=True, exist_ok=True)
     if not managed:
-        lock_path = cache / ".asm-local-cargo.lock"
+        lock_path = cache / ".sen-local-cargo.lock"
     logs = root / ".agents/dev-build-cache" / date.today().isoformat()
     logs.mkdir(parents=True, exist_ok=True)
     log_path = logs / f"cargo-{time.time_ns()}-{os.getpid()}.log"

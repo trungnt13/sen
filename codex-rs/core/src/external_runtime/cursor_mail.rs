@@ -1,4 +1,4 @@
-//! Cursor and Antigravity have no ASM sampling boundary inside a native run. Deliver mail
+//! Cursor and Antigravity have no SEN sampling boundary inside a native run. Deliver mail
 //! outside the Code Mode cell, so even an unprinted or yielded wait result cannot hide it.
 
 use super::Checkpoint;
@@ -221,7 +221,7 @@ impl NativeMailbox {
             } => {
                 body["content"]
                     .as_array()
-                    .context("Missing ASM tool result content")?;
+                    .context("Missing SEN tool result content")?;
                 if self.runtime == NativeRuntime::CursorAgent {
                     let Some(left) = remaining.checked_sub(CURSOR_MAIL_MARKER_BYTES) else {
                         self.notify_wait();
@@ -361,7 +361,7 @@ impl NativeMailbox {
         {
             body["content"]
                 .as_array_mut()
-                .context("Missing ASM tool result content")?
+                .context("Missing SEN tool result content")?
                 .extend(blocks);
             if self.runtime == NativeRuntime::CursorAgent && has_batch {
                 body["mailBatch"] = json!(true);

@@ -92,7 +92,7 @@ To provision it on the build host, run from the checkout root:
 ```bash
 set -eu
 base=sha256:8d9066fc98dd14657d31b5cd84878d4f9ca2068d558444543b9c0d340d8007c8
-test "$(docker image inspect --format '{{.Id}}' asm-local-musl-v3:20261129)" = "$base"
+test "$(docker image inspect --format '{{.Id}}' sen-local-musl-v3:20261129)" = "$base"
 image=$(cat scripts/musl-v3-builder.id)
 built=$(docker build --quiet --platform linux/amd64 --pull=false \
   --build-arg SOURCE_DATE_EPOCH=1796734949 - < scripts/Dockerfile.musl-v3)
@@ -174,8 +174,7 @@ Do not wait for the other targets or `main` sync.
 Use Docker and a `GH_TOKEN` with Contents write access. Run from the unchanged
 checkout of the exact release commit. Set `dispatch_checkout` to the absolute
 checkout of the workflow dispatch SHA, and `v3_archive` to the absolute path of
-the retained full CLI archive. A frozen ASM candidate keeps its `asm-package-`
-archive name; a SEN candidate uses `sen-package-`. Do not rename the archive.
+the retained full CLI archive. Do not rename the archive.
 
 ```bash
 fork_repo=$(gh api repositories/1311776648 --jq .full_name)

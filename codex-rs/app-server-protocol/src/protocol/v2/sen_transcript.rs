@@ -14,14 +14,14 @@ use serde::Serialize;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
-pub struct AsmTranscriptEnableParams {
+pub struct SenTranscriptEnableParams {
     pub version: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
-pub struct AsmTranscriptEnableResponse {
+pub struct SenTranscriptEnableResponse {
     pub version: u32,
     /// Earlier v1 servers do not provide audit counts or live receipts.
     #[serde(default)]

@@ -13,7 +13,7 @@ curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh 
 sen
 ```
 
-The installer verifies the complete target package (`sen-package-<target>.tar.gz`, or `asm-package-<target>.tar.gz` for historical releases) against its checksum manifest and installs `sen` and its `codex-code-mode-host` helper. Run `sen update` to update the full CLI package. If your version lacks this command, rerun the installer. For older releases, use the `install.sh` attached to that release. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork.
+The installer verifies the complete target package (`sen-package-<target>.tar.gz`) against its checksum manifest and installs `sen` and its `codex-code-mode-host` helper. Run `sen update` to update the full CLI package. If your version lacks this command, rerun the installer. For older releases, use the `install.sh` attached to that release. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork.
 
 `sen` and `codex` point to the same executable. Desktop and existing scripts can keep using `codex`. Older installers, including 0.180.1-alpha.3, provide only `codex`.
 
