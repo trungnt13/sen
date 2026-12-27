@@ -44,7 +44,7 @@ Use `just build-status` on Unix with the same target settings instead of polling
 | CLI and Code Mode host for a live check or handoff | `just build-dev` directly. After a compile error, fix it and retry the build. |
 | Fast diagnostics during exploration, or targets or features outside that build | `just check -p <crate>` with the required options. |
 | Required focused test | Run the focused test directly. Do not prepend a check for the same scope. |
-| Prose only | No Cargo. Follow the prose row below. |
+| Prose only | No Cargo. Review wording, links and anchors. Run `git diff --check`. |
 
 Skip only a preliminary check whose scope the required command covers. For example, `just build-dev` compiles the TUI library, not the standalone `codex-tui` and `md-events` binaries. Check those separately when affected. Match targets, features, profile and platform. Preserve explicit requests, generators, lint, test, compatibility and live-check requirements. Never treat a busy lock, matching command line or previous success on the same commit as validation of new edits.
 
