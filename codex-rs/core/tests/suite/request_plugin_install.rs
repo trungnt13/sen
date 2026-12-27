@@ -157,6 +157,7 @@ fn configure_apps_without_search_tool(config: &mut Config, apps_base_url: &str) 
         id: DISCOVERABLE_GMAIL_ID.to_string(),
     }];
     model.supports_search_tool = false;
+    model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
     config.model_catalog = Some(model_catalog);
 }
 

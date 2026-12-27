@@ -223,6 +223,38 @@ def main() -> int:
             )
         },
     }
+    # Narrow nextest runs do not build binaries owned by sibling packages.
+    commands = []
+    if nextest and not {"--lib", "--archive-file", "--help"}.intersection(cargo_args):
+        packages = set()
+        build = ["cargo", *toolchain, "build", "--target-dir", str(cache)]
+        options = iter(args[offset + 2 :])
+        for arg in options:
+            if arg == "--":
+                break
+            key, _, value = arg.partition("=")
+            if key in ("-p", "--package"):
+                packages.add(value or next(options, ""))
+            elif key in ("--cargo-profile", "--target", "--manifest-path", "--config"):
+                flag = "--profile" if key == "--cargo-profile" else key
+                build.extend([flag, value or next(options, "")])
+            elif key in ("--release", "-r", "--locked", "--offline", "--frozen"):
+                build.append(key)
+        if packages & {"codex-core", "codex-app-server", "codex-tui"}:
+            # Match the CLI/host pair and the test servers declared by these
+            # crates' BUILD.bazel files. Let Cargo validate freshness under the lock.
+            for package, binary in (
+                ("codex-cli", "codex"),
+                ("codex-code-mode-host", "codex-code-mode-host"),
+                ("codex-rmcp-client", "test_stdio_server"),
+            ):
+                build.extend(["-p", package, "--bin", binary])
+            if "codex-core" in packages:
+                build.extend(["--bin", "test_streamable_http_server"])
+            if packages & {"codex-core", "codex-app-server"}:
+                build.extend(["-p", "codex-message-board-mcp", "--bin", "codex-message-board-mcp"])
+            commands.append(build)
+    commands.append(["cargo", *args])
     print(f"Cargo diagnostics: {log_path}", file=sys.stderr)
     with (
         ownership,
@@ -242,14 +274,15 @@ def main() -> int:
                 pruned = f"stopped: {error}"
             log.write(f"pruned={pruned}\n".encode())
             log.flush()
-        with subprocess.Popen(
-            ["cargo", *args], env=env, stderr=subprocess.PIPE
-        ) as child:
-            for chunk in iter(lambda: child.stderr.read1(65536), b""):
-                log.write(chunk)
-                sys.stderr.buffer.write(chunk)
-                sys.stderr.buffer.flush()
-            result = child.wait()
+        for command_args in commands:
+            with subprocess.Popen(command_args, env=env, stderr=subprocess.PIPE) as child:
+                for chunk in iter(lambda: child.stderr.read1(65536), b""):
+                    log.write(chunk)
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.buffer.flush()
+                result = child.wait()
+            if result:
+                break
         if managed:
             lock_path.touch()  # Idle time starts when the build ends.
         log.write(f"\nexit_code={result}\n".encode())

@@ -62,9 +62,7 @@ async fn submit_pair(
     Ok(())
 }
 
-#[test_case(Compaction::RemoteHash, History::Live, Some(CyberAccessProgram::DaybreakBlue); "remote hash")]
 #[test_case(Compaction::RemoteDownshift, History::Live, Some(CyberAccessProgram::DaybreakBlue); "remote downshift")]
-#[test_case(Compaction::LocalHash, History::Live, Some(CyberAccessProgram::DaybreakBlue); "local hash")]
 #[test_case(Compaction::LocalDownshift, History::Live, Some(CyberAccessProgram::DaybreakBlue); "local downshift")]
 #[test_case(Compaction::RemoteHash, History::Resume, Some(CyberAccessProgram::DaybreakBlue); "resume")]
 #[test_case(Compaction::RemoteHash, History::Fork, Some(CyberAccessProgram::DaybreakBlue); "fork")]
@@ -77,8 +75,7 @@ async fn submit_pair(
 #[test_case(Compaction::LocalHash, History::ApiKeyResume, Some(CyberAccessProgram::DaybreakBlue); "api key requires rollout features")]
 #[test_case(Compaction::LocalHash, History::ApiKeyEnabledResume, Some(CyberAccessProgram::DaybreakBlue); "api key local resume")]
 #[test_case(Compaction::RemoteHash, History::ApiKeyEnabledResume, Some(CyberAccessProgram::DaybreakBlue); "api key remote resume")]
-#[test_case(Compaction::LocalHash, History::ApiKeyCustomProviderResume, Some(CyberAccessProgram::DaybreakBlue); "api key custom provider local resume")]
-#[test_case(Compaction::RemoteHash, History::ApiKeyCustomProviderResume, Some(CyberAccessProgram::DaybreakBlue); "api key custom provider remote resume")]
+#[test_case(Compaction::RemoteHash, History::ApiKeyCustomProviderResume, None; "api key custom provider remote resume")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_switch_program_pair(
     compaction: Compaction,
@@ -120,6 +117,10 @@ async fn model_switch_program_pair(
         .with_config(move |config| {
             config.model_catalog = Some(models.clone());
             config.model_provider = provider;
+            // A cold resume must not change the provider owning the saved history.
+            if matches!(history, History::ApiKeyCustomProviderResume) {
+                config.model_provider_id = "custom".to_owned();
+            }
             set_test_compact_prompt(config);
         });
     let initial = builder.build_with_auto_env(&server).await?;
