@@ -586,8 +586,8 @@ fn build_v2_compacted_history(
     (retained, retained_image_count)
 }
 
-/// Keep the assignment first, then the newest steers. Preserve the original
-/// positions so caller pins and attached notices merge without duplication.
+/// Reserve space for the task before steers and unread mail. Only the task and
+/// steers justify a continuation notice; unread mail is retained for delivery.
 pub(crate) fn retained_turn_inputs(
     items: &[ResponseItemEnvelope],
     audio_durations: &FileAudioDurations,
@@ -595,85 +595,131 @@ pub(crate) fn retained_turn_inputs(
     resumed_turn_id: Option<&str>,
     task_mail: Option<&std::collections::BTreeSet<u64>>,
     model: &codex_protocol::openai_models::ModelInfo,
-) -> BTreeMap<usize, ResponseItemEnvelope> {
+) -> (BTreeMap<usize, ResponseItemEnvelope>, bool) {
     let pending = crate::compact_pending_input::pending_mail_sequence(items);
-    let is_input = |item: &ResponseItemEnvelope| {
-        if let Some(meta) = &item.metadata {
-            if meta.inherited_user_message
-                || meta.client_authored
-                || meta.retain_across_windows == Some(false)
-            {
-                return false;
-            }
-            if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }) {
-                return pending.is_some_and(|first| is_retained_pending_mail(item, first))
-                    || meta
-                        .history_sequence
-                        .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
-            }
+    let may_carry = |item: &ResponseItemEnvelope| {
+        item.metadata.as_ref().is_none_or(|meta| {
+            !meta.inherited_user_message
+                && !meta.client_authored
+                && meta.retain_across_windows != Some(false)
+        })
+    };
+    let is_task_input = |item: &ResponseItemEnvelope| {
+        if !may_carry(item) {
+            return false;
+        }
+        if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }) {
+            return item
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.history_sequence)
+                .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
         }
         item.item
             .turn_id()
             .is_some_and(|id| id == turn_id || Some(id) == resumed_turn_id)
             && crate::context::is_user_authorization_message(&item.item)
     };
-    let mut inputs = items.iter().enumerate().filter(|(_, item)| is_input(item));
-    let Some((original, task)) = inputs.next() else {
-        return BTreeMap::new();
-    };
+    let original = items
+        .iter()
+        .enumerate()
+        .find(|(_, item)| is_task_input(item));
     let budget = model
         .usable_context_window()
         .and_then(|window| usize::try_from(window / 4).ok())
         .unwrap_or(RETAINED_MESSAGE_TOKEN_BUDGET)
         .min(RETAINED_MESSAGE_TOKEN_BUDGET);
-    let select = |slice: &[ResponseItemEnvelope], limit, image_budget| {
-        select_retained_items(
-            slice,
-            is_input,
+    let remaining = |kept: &BTreeMap<usize, ResponseItemEnvelope>| {
+        kept.values().fold(budget, |remaining, item| {
+            remaining.saturating_sub(retained_message_token_count(
+                &item.item,
+                RetainedImageBudget::Steer,
+                audio_durations,
+            ))
+        })
+    };
+    let mut kept = BTreeMap::new();
+    if let Some((position, task)) = original {
+        // An empty resume keeps the original task as its parent. Later user
+        // messages in this uninterrupted lineage include steers on prior retries.
+        let resumed = resumed_turn_id.is_some_and(|id| task.item.turn_id() == Some(id));
+        let is_followup = |item: &ResponseItemEnvelope| {
+            is_task_input(item)
+                || (resumed
+                    && may_carry(item)
+                    && crate::context::is_user_authorization_message(&item.item))
+        };
+        let steer = items
+            .iter()
+            .enumerate()
+            .skip(position + 1)
+            .find(|(_, item)| is_followup(item))
+            .map_or(items.len(), |(i, _)| i);
+        let task_budget = if steer < items.len() {
+            budget / 2
+        } else {
+            budget
+        };
+        kept = select_retained_items(
+            &items[..steer],
+            is_task_input,
             ResponseItemEnvelope::is_always_retained,
-            limit,
-            image_budget,
+            task_budget,
+            RetainedImageBudget::PreserveTaskText,
             audio_durations,
-        )
-    };
-    let steer = inputs.next().map_or(items.len(), |(position, _)| position);
-    let task_budget = if steer == items.len() {
-        budget
-    } else {
-        budget / 2
-    };
-    let mut kept = select(
-        &items[..steer],
-        task_budget,
-        RetainedImageBudget::PreserveTaskText,
-    );
-    // The ordinary message truncator cannot split an agent envelope. Shorten
-    // only a plaintext assignment, preserving its sender, recipient and ID.
-    if let std::collections::btree_map::Entry::Vacant(slot) = kept.entry(original) {
-        let mut task = task.clone();
-        if let ResponseItem::AgentMessage { content, .. } = Arc::make_mut(&mut task.item)
-            && let [AgentMessageInputContent::InputText { text }] = content.as_mut_slice()
-        {
-            *text = truncate_text(text, TruncationPolicy::Tokens(task_budget));
-            slot.insert(task);
+        );
+        // The ordinary message truncator cannot split an agent envelope.
+        if let std::collections::btree_map::Entry::Vacant(slot) = kept.entry(position) {
+            let mut task = task.clone();
+            if let ResponseItem::AgentMessage {
+                author,
+                recipient,
+                content,
+                ..
+            } = Arc::make_mut(&mut task.item)
+                && let [AgentMessageInputContent::InputText { text }] = content.as_mut_slice()
+            {
+                let address_tokens = approx_token_count(author) + approx_token_count(recipient);
+                let text_budget = task_budget.saturating_sub(address_tokens);
+                *text = truncate_text(text, TruncationPolicy::Tokens(text_budget));
+                if !text.is_empty()
+                    && retained_message_token_count(
+                        &task.item,
+                        RetainedImageBudget::PreserveTaskText,
+                        audio_durations,
+                    ) <= task_budget
+                {
+                    slot.insert(task);
+                }
+            }
+        }
+        if steer < items.len() {
+            kept.extend(
+                select_retained_items(
+                    &items[steer..],
+                    is_followup,
+                    ResponseItemEnvelope::is_always_retained,
+                    remaining(&kept),
+                    RetainedImageBudget::Steer,
+                    audio_durations,
+                )
+                .into_iter()
+                .map(|(i, item)| (steer + i, item)),
+            );
         }
     }
-    if steer == items.len() {
-        return kept;
-    }
-    let remaining = kept.values().fold(budget, |remaining, item| {
-        remaining.saturating_sub(retained_message_token_count(
-            &item.item,
+    let retained_task = !kept.is_empty();
+    if let Some(first) = pending {
+        kept.extend(select_retained_items(
+            items,
+            |item| may_carry(item) && !is_task_input(item) && is_retained_pending_mail(item, first),
+            ResponseItemEnvelope::is_always_retained,
+            remaining(&kept),
             RetainedImageBudget::Steer,
             audio_durations,
-        ))
-    });
-    kept.extend(
-        select(&items[steer..], remaining, RetainedImageBudget::Steer)
-            .into_iter()
-            .map(|(i, item)| (steer + i, item)),
-    );
-    kept
+        ));
+    }
+    (kept, retained_task)
 }
 
 /// Select pins for the destination, plus configured client items on a window reset.

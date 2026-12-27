@@ -661,6 +661,26 @@ impl TurnOffer {
             .as_deref()
             == Some("resume_interrupted_task")
         {
+            // Keep the interrupted task as the causal parent across empty retries, including
+            // cold resumes. Never search backwards for an unrelated user prompt.
+            let task_id = {
+                let state = session.state.lock().await;
+                state
+                    .turn_attribution
+                    .as_ref()
+                    .filter(|turn| {
+                        Some(&turn.turn_id) == state.last_started_turn_id.as_ref()
+                            && turn.turn_trigger.as_deref() == Some("resume_interrupted_task")
+                    })
+                    .and_then(|turn| turn.parent_turn_id.clone())
+                    .or_else(|| state.last_started_turn_id.clone())
+            };
+            if let Some(id) = &task_id {
+                turn_context
+                    .turn_metadata_state
+                    .set_parent_turn_id(id.clone());
+            }
+            turn_context.extension_data.insert(ResumedTask(task_id));
             if crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
                 // A native runtime owns its transcript and needs a prompt to continue.
                 let resume: ResponseItem = ContextualUserFragment::into(
@@ -670,11 +690,6 @@ impl TurnOffer {
                     ),
                 );
                 task_input.push(TurnInput::ResponseItem(resume.into()));
-            } else {
-                // Capture before registration replaces the saved turn ID with the resume's ID.
-                turn_context.extension_data.insert(ResumedTask(
-                    session.state.lock().await.last_started_turn_id.clone(),
-                ));
             }
         }
         Ok(session

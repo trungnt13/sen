@@ -275,7 +275,7 @@ pub(crate) async fn run_turn(
             &sess,
             &turn_context,
             &mut input,
-            reads_host_roster,
+            reads_host_roster || auto_reset_enabled,
             run_pre_sampling_compact(
                 &sess,
                 &turn_context,

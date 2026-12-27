@@ -46,6 +46,9 @@ pub(super) struct Checkpoint {
     pub(super) agy_usage: Option<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
+    /// Measured input without verified capacity. Only rollover may use the pinned window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) claude_rollover_input: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) adaptive_effort: Option<String>,
 }

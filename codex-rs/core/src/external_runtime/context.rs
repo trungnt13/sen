@@ -205,7 +205,7 @@ pub(super) async fn after_claude_tools(
                 .extension_data
                 .get::<super::events::RequestContext>()
                 .is_some()
-                && session.native_rollover_due(turn).await
+                && session.native_rollover_due(turn, Some(checkpoint)).await
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
     {
         // The driver can still decline if native activity raced this decision.
@@ -375,7 +375,22 @@ pub(super) async fn before_prompt(
     lease: &mut super::RuntimeLease<'_>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
-    if !session.native_rollover_due(turn).await {
+    // A cold Claude session can have a measured input count only in its checkpoint.
+    let cold_claude = lease.runtime.is_none()
+        && !turn.config.ephemeral
+        && turn.config.features.enabled(Feature::TokenBudget)
+        && matches!(
+            NativeRuntime::for_model(&turn.model_info().slug),
+            Some((NativeRuntime::ClaudeCode, _))
+        );
+    if !cold_claude
+        && !session
+            .native_rollover_due(
+                turn,
+                lease.runtime.as_ref().map(|runtime| &runtime.checkpoint),
+            )
+            .await
+    {
         return Ok(());
     }
     let count = session.native_input_after(usize::MAX).await?.0;
@@ -402,12 +417,35 @@ pub(super) async fn before_prompt(
         reset_if_requested(session, &step, lease, cancellation).await?;
     } else {
         // Cold resume: retire the saved conversation without launching it first.
-        drop(session.external_runtime.take_agy_prewarm().await);
+        // Aborting a warmup is not confirmation that its process and bridge stopped.
+        if session
+            .external_runtime
+            .agy_prewarm
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Ok(());
+        }
         let path = super::Checkpoint::path(session, turn);
-        if let Some(_lock) = super::Checkpoint::lock(&path)?
+        let ownership =
+            if let Some((mut warm, lock)) = session.external_runtime.take_agy_prewarm().await {
+                let stopped = warm.process.shutdown().await;
+                let drained = warm.bridge.shutdown().await;
+                stopped.and(drained)?;
+                Some(lock)
+            } else {
+                super::Checkpoint::lock(&path)?
+            };
+        if let Some(_lock) = ownership
             && let Some(mut saved) = super::Checkpoint::read(&path)?.filter(ready)
             && !saved.is_retired(&session.current_window().await.2)
+            && (!cold_claude || session.native_rollover_due(turn, Some(&saved)).await)
         {
+            if cancellation.is_cancelled() {
+                return Err(super::ConfirmedInterrupt.into());
+            }
             saved.validate_version()?;
             let step = session
                 .capture_speculative_step_context(Arc::clone(turn), cancellation)
@@ -447,14 +485,25 @@ impl Session {
     }
 
     #[tracing::instrument(skip_all)]
-    async fn native_rollover_due(&self, turn: &TurnContext) -> bool {
+    async fn native_rollover_due(
+        &self,
+        turn: &TurnContext,
+        checkpoint: Option<&super::Checkpoint>,
+    ) -> bool {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
             || !self.allows_auto_compaction()
         {
             return false;
         }
-        let Some((input, window)) = self.native_budget_usage(turn).await else {
+        let usage = self.native_budget_usage(turn).await.or_else(|| {
+            let saved = checkpoint.filter(|saved| saved.model == turn.model_info().slug)?;
+            Some((
+                saved.claude_rollover_input?,
+                saved.auto_compact_window.filter(|window| *window > 0)?,
+            ))
+        });
+        let Some((input, window)) = usage else {
             return false;
         };
         // Reserve headroom for output, tools and vendor-owned steps between safe boundaries.

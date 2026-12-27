@@ -778,6 +778,7 @@ async fn run_conversation(
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
+                            claude_rollover_input: None,
                             claude_usage: (native_runtime == NativeRuntime::ClaudeCode)
                                 .then(Default::default),
                             adaptive_effort,
@@ -1315,6 +1316,7 @@ async fn run_conversation(
                 Linkage::Temporary => !needs_binding,
             };
         runtime.foreground_idle = false;
+        runtime.checkpoint.claude_rollover_input = None;
         runtime.checkpoint.in_flight = true;
         runtime.checkpoint.fork_point = None;
         runtime

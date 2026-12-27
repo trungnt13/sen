@@ -7072,7 +7072,7 @@ impl Session {
                 .extension_data
                 .get::<context_window::TaskMail>();
             let resumed = turn_context.extension_data.get::<turn_input::ResumedTask>();
-            let inputs = crate::compact_remote_v2::retained_turn_inputs(
+            let (inputs, retained_task) = crate::compact_remote_v2::retained_turn_inputs(
                 history.annotated_items(),
                 &history.file_audio_durations,
                 &turn_context.sub_id,
@@ -7080,15 +7080,17 @@ impl Session {
                 task_mail.as_deref().map(|mail| &mail.0),
                 &step_context.settings.model_info,
             );
-            if !inputs.is_empty() || task_mail.is_some() || resumed.is_some() {
-                let message = if inputs.is_empty() && resumed.is_some() {
+            for (position, input) in inputs {
+                retained_client_items.entry(position).or_insert(input);
+            }
+            if retained_task || task_mail.is_some() || resumed.is_some() {
+                let message = if !retained_task && resumed.is_some() {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
-                } else if inputs.is_empty() {
+                } else if !retained_task {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else {
                     "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
-                retained_client_items.extend(inputs);
                 let mut notice: ResponseItem =
                     ContextualUserFragment::into(DeveloperInstructions::new(message));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);

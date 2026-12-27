@@ -52,7 +52,6 @@ pub(super) async fn record_assistant_frame(
         && frame["subtype"] == "compact_boundary"
         && frame["parent_tool_use_id"].is_null()
     {
-        turn.extension_data.remove::<RequestContext>();
         clear_native_context_usage(session, turn).await;
         session.rearm_native_token_budget_reminders().await;
         session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
@@ -221,6 +220,7 @@ pub(super) async fn record_assistant_frame(
 
 #[tracing::instrument(skip_all)]
 pub(crate) async fn clear_native_context_usage(session: &Session, turn: &TurnContext) {
+    turn.extension_data.remove::<RequestContext>();
     session
         .record_native_context_usage(
             turn,
