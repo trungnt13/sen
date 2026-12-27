@@ -7071,15 +7071,19 @@ impl Session {
             let task_mail = turn_context
                 .extension_data
                 .get::<context_window::TaskMail>();
+            let resumed = turn_context.extension_data.get::<turn_input::ResumedTask>();
             let inputs = crate::compact_remote_v2::retained_turn_inputs(
                 history.annotated_items(),
                 &history.file_audio_durations,
                 &turn_context.sub_id,
+                resumed.as_ref().and_then(|task| task.0.as_deref()),
                 task_mail.as_deref().map(|mail| &mail.0),
                 &step_context.settings.model_info,
             );
-            if !inputs.is_empty() || task_mail.is_some() {
-                let message = if inputs.is_empty() {
+            if !inputs.is_empty() || task_mail.is_some() || resumed.is_some() {
+                let message = if inputs.is_empty() && resumed.is_some() {
+                    "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else if inputs.is_empty() {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else {
                     "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."

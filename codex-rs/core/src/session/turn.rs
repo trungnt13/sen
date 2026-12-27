@@ -325,9 +325,10 @@ pub(crate) async fn run_turn(
     }
 
     // A soft reset cannot help if the window is fresh or the prompt alone exceeds the limit.
-    let mut defer_soft_reset = auto_reset_enabled
-        && (matches!(initial_compaction, Ok(true))
-            || model_info
+    let mut after_auto_reset = auto_reset_enabled && matches!(initial_compaction, Ok(true));
+    let mut defer_soft_reset = after_auto_reset
+        || (auto_reset_enabled
+            && model_info
                 .auto_compact_token_limit()
                 .is_some_and(|limit| pending_tokens >= limit));
 
@@ -580,9 +581,12 @@ pub(crate) async fn run_turn(
             let step = sess
                 .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
                 .await?;
-            defer_soft_reset =
+            after_auto_reset =
                 run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
-            sess.take_for_sampling(&turn_context).await?
+            defer_soft_reset = after_auto_reset;
+            sess.take_fitting_input(&turn_context)
+                .await?
+                .ok_or(CodexErr::ContextWindowExceeded)?
         };
 
         // Preserve drained steers before any blocking tool discovery.
@@ -846,6 +850,7 @@ pub(crate) async fn run_turn(
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 // Resetting after every tool erases its result before the next request.
                 // Rearm the soft limit after a fresh request fits. Never skip a hard limit.
+                after_auto_reset &= token_status.full_context_window_limit_reached;
                 defer_soft_reset &= token_status.token_limit_reached;
                 let token_limit_reached = token_status.full_context_window_limit_reached
                     || (token_status.token_limit_reached && !defer_soft_reset);
@@ -955,6 +960,10 @@ pub(crate) async fn run_turn(
 
                 if should_roll_over {
                     let compacted = if auto_reset_enabled {
+                        // Another automatic reset would discard the same tool result again.
+                        if after_auto_reset && !new_context_requested {
+                            return Err(CodexErr::ContextWindowExceeded);
+                        }
                         let replacement = if smaller_model.is_some() {
                             sess.capture_speculative_step_context(
                                 Arc::clone(&turn_context),
@@ -985,6 +994,7 @@ pub(crate) async fn run_turn(
                     };
                     match compacted {
                         Ok(true) => {
+                            after_auto_reset = auto_reset_enabled && !new_context_requested;
                             defer_soft_reset = auto_reset_enabled;
                             if new_context_requested {
                                 // The replaced history may keep the request but lose the tool result.

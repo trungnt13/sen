@@ -299,6 +299,11 @@ pub(super) async fn reset_if_requested(
                 Ok(false) if cancellation.is_cancelled() => {
                     return Err(super::ConfirmedInterrupt.into());
                 }
+                Ok(false) if actor == ContextTransitionActor::Agent => {
+                    return Err(super::NativePromptRejected(anyhow::anyhow!(
+                        "Claude could not reset context: it is not at a confirmed idle boundary. The current window was kept."
+                    )).into());
+                }
                 Ok(false) => {
                     session.send_event(turn, EventMsg::Warning(WarningEvent {
                         message: "Claude is not at a confirmed idle boundary; keeping the current window.".to_owned(),

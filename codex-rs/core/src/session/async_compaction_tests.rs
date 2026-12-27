@@ -239,6 +239,7 @@ async fn root_only_controls_child_eligibility(root_only: bool) {
     let (sess, mut turn) = crate::session::tests::make_session_and_context().await;
     let features = &mut Arc::make_mut(&mut turn.config).features;
     features.enable(Feature::AsyncCompaction).unwrap();
+    features.disable(Feature::TokenBudget).unwrap();
     features
         .set_enabled(Feature::AsyncCompactionRootOnly, root_only)
         .unwrap();

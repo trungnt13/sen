@@ -92,6 +92,7 @@ enum RetainedImageBudget {
     Disabled,
     Enabled,
     PreserveTaskText,
+    Steer,
 }
 
 pub(crate) const RETAINED_MESSAGE_TOKEN_BUDGET: usize = 64_000;
@@ -591,9 +592,11 @@ pub(crate) fn retained_turn_inputs(
     items: &[ResponseItemEnvelope],
     audio_durations: &FileAudioDurations,
     turn_id: &str,
+    resumed_turn_id: Option<&str>,
     task_mail: Option<&std::collections::BTreeSet<u64>>,
     model: &codex_protocol::openai_models::ModelInfo,
 ) -> BTreeMap<usize, ResponseItemEnvelope> {
+    let pending = crate::compact_pending_input::pending_mail_sequence(items);
     let is_input = |item: &ResponseItemEnvelope| {
         if let Some(meta) = &item.metadata {
             if meta.inherited_user_message
@@ -603,12 +606,15 @@ pub(crate) fn retained_turn_inputs(
                 return false;
             }
             if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }) {
-                return meta
-                    .history_sequence
-                    .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
+                return pending.is_some_and(|first| is_retained_pending_mail(item, first))
+                    || meta
+                        .history_sequence
+                        .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
             }
         }
-        item.item.turn_id() == Some(turn_id)
+        item.item
+            .turn_id()
+            .is_some_and(|id| id == turn_id || Some(id) == resumed_turn_id)
             && crate::context::is_user_authorization_message(&item.item)
     };
     let mut inputs = items.iter().enumerate().filter(|(_, item)| is_input(item));
@@ -658,12 +664,12 @@ pub(crate) fn retained_turn_inputs(
     let remaining = kept.values().fold(budget, |remaining, item| {
         remaining.saturating_sub(retained_message_token_count(
             &item.item,
-            RetainedImageBudget::Enabled,
+            RetainedImageBudget::Steer,
             audio_durations,
         ))
     });
     kept.extend(
-        select(&items[steer..], remaining, RetainedImageBudget::Enabled)
+        select(&items[steer..], remaining, RetainedImageBudget::Steer)
             .into_iter()
             .map(|(i, item)| (steer + i, item)),
     );
@@ -842,13 +848,12 @@ fn select_retained_items(
         };
         let has_budgeted_image = image_budget != RetainedImageBudget::Disabled
             && retained_input_image_count(&group.source.item) > 0;
-        let has_file_audio = matches!(group.source.item.as_ref(), ResponseItem::Message { content, .. }
-        if content.iter().any(|part| matches!(part, ContentItem::InputAudio {
-            audio: AudioReference::File { .. }
-        })));
+        let has_budgeted_audio = matches!(group.source.item.as_ref(), ResponseItem::Message { content, .. }
+        if content.iter().any(|part| matches!(part, ContentItem::InputAudio { audio }
+            if matches!(audio, AudioReference::File { .. }) || matches!(image_budget, RetainedImageBudget::PreserveTaskText | RetainedImageBudget::Steer))));
         // Charged media is truncated newest-first as a message boundary. Each
         // modality still defines its own grouping and token cost in `media`.
-        let requires_media_boundary_truncation = has_budgeted_image || has_file_audio;
+        let requires_media_boundary_truncation = has_budgeted_image || has_budgeted_audio;
         let notice_tokens = group.attached_notice.map_or(0, |notice| {
             retained_message_token_count(
                 &notice.item,

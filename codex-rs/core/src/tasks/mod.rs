@@ -381,7 +381,7 @@ impl Session {
                 (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
             )
             .await;
-        if !recorded_mail.0.is_empty() {
+        if turn.from_recorded_mail && !recorded_mail.0.is_empty() {
             turn_context.extension_data.insert(recorded_mail);
         }
         self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)

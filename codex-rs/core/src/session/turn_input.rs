@@ -65,6 +65,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Weak;
 
+pub(super) struct ResumedTask(pub(super) Option<String>);
+
 #[path = "turn_input_agent.rs"]
 mod agent;
 
@@ -653,22 +655,27 @@ impl TurnOffer {
         if !matches!(&self.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
         {
             task_input.push(pending_turn_input(session, self.input, self.metadata).await);
-        } else if crate::external_runtime::is_native_model(&turn_context.model_info().slug)
-            && turn_context
-                .turn_metadata_state
-                .current_turn_trigger()
-                .as_deref()
-                == Some("resume_interrupted_task")
+        } else if turn_context
+            .turn_metadata_state
+            .current_turn_trigger()
+            .as_deref()
+            == Some("resume_interrupted_task")
         {
-            // Desktop resumes interrupted work with an empty turn. Responses samples saved history,
-            // but a native runtime owns its transcript and needs a prompt to continue.
-            let resume: ResponseItem = ContextualUserFragment::into(
-                InternalModelContextFragment::new(
-                    InternalContextSource::from_static("resume_interrupted_task"),
-                    "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
-                ),
-            );
-            task_input.push(TurnInput::ResponseItem(resume.into()));
+            if crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
+                // A native runtime owns its transcript and needs a prompt to continue.
+                let resume: ResponseItem = ContextualUserFragment::into(
+                    InternalModelContextFragment::new(
+                        InternalContextSource::from_static("resume_interrupted_task"),
+                        "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
+                    ),
+                );
+                task_input.push(TurnInput::ResponseItem(resume.into()));
+            } else {
+                // Capture before registration replaces the saved turn ID with the resume's ID.
+                turn_context.extension_data.insert(ResumedTask(
+                    session.state.lock().await.last_started_turn_id.clone(),
+                ));
+            }
         }
         Ok(session
             .spawn_task(turn_context, task_input, RegularTask::new())

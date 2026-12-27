@@ -3067,7 +3067,7 @@ async fn steered_user_input_waits_for_model_continuation_after_mid_turn_compact(
     ])
     .await;
 
-    let codex = test_codex()
+    let codex = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();
@@ -3153,7 +3153,7 @@ async fn steered_user_input_follows_compact_when_only_the_steer_needs_follow_up(
         start_streaming_sse_server(vec![first_chunks, compact_chunks, steered_follow_up_chunks])
             .await;
 
-    let codex = test_codex()
+    let codex = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();
@@ -3271,7 +3271,7 @@ async fn steered_user_input_waits_when_tool_output_triggers_compact_before_next_
     ])
     .await;
 
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();

@@ -37,8 +37,13 @@ pub(super) fn content_item_token_count(
             audio: AudioReference::File { file_id },
         } => audio_durations.tokens(file_id),
         ContentItem::InputAudio {
-            audio: AudioReference::Inline { .. },
-        } => 0,
+            audio: AudioReference::Inline { audio_url },
+        } => match image_budget {
+            RetainedImageBudget::PreserveTaskText | RetainedImageBudget::Steer => {
+                codex_utils_audio::estimate_inline_audio_context_tokens(audio_url)
+            }
+            RetainedImageBudget::Disabled | RetainedImageBudget::Enabled => 0,
+        },
     }
 }
 

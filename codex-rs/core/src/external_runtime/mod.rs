@@ -318,11 +318,6 @@ async fn run_turn_start(
             .store(/*val*/ true, std::sync::atomic::Ordering::Release);
     }
     if let Err(error) = &result {
-        // Startup can fail after rollover drained a steer but before recording it.
-        // Leave that unsent batch for the ordinary task finalizer.
-        if !input.is_empty() && turn.extension_data.get::<context::FreshWindow>().is_some() {
-            turn.park_initial_input(input);
-        }
         // A confirmed Claude interrupt or usage limit leaves a reusable idle process. A
         // temporary side fork needs that process because it cannot be started again.
         let preserve = error.is::<EffortRejected>()
@@ -388,6 +383,28 @@ impl std::error::Error for ConfirmedInterrupt {}
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 struct NativePromptRejected(anyhow::Error);
+
+struct UnsentRolloverInput<'a> {
+    turn: &'a TurnContext,
+    input: &'a mut Vec<TurnInput>,
+    preserve: bool,
+}
+
+impl Drop for UnsentRolloverInput<'_> {
+    fn drop(&mut self) {
+        // Stop can drop the worker future; the finalizer joins it before saving input.
+        if self.preserve
+            && (!self.input.is_empty()
+                || self
+                    .turn
+                    .extension_data
+                    .get::<SubmittedAdditionalContext>()
+                    .is_some())
+        {
+            self.turn.park_initial_input(std::mem::take(self.input));
+        }
+    }
+}
 
 fn is_thread_spawn_child(turn: &TurnContext) -> bool {
     matches!(
@@ -481,6 +498,15 @@ async fn run_conversation(
         validate_agy_attachments(crate::session::turn::user_input_items(input.iter()))
             .map_err(NativePromptRejected)?;
     }
+    let mut unsent = UnsentRolloverInput {
+        turn,
+        input,
+        preserve: false,
+    };
+    let UnsentRolloverInput {
+        input, preserve, ..
+    } = &mut unsent;
+    let input = &mut **input;
     session.start_system1_turn(turn);
     let mut first_prompt = true;
     let mut decision_eligible = false;
@@ -495,7 +521,11 @@ async fn run_conversation(
                 .await
                 .map_err(NativePromptRejected)?;
         }
+        // Retirement or installation can fail before FreshWindow exists. Keep the
+        // unsent batch through replacement startup, but not through ordinary prompts.
+        *preserve = true;
         context::before_prompt(session, turn, &mut lease, cancellation).await?;
+        *preserve = turn.extension_data.get::<context::FreshWindow>().is_some();
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.
         if let Some(runtime) = &lease.runtime
@@ -1004,6 +1034,7 @@ async fn run_conversation(
         {
             let slot = &mut lease.runtime;
             let input = input.as_slice();
+            let preserve = &mut *preserve;
             let effort = &effort;
             let decision_eligible = &mut decision_eligible;
             let model = &settings.model_info.slug;
@@ -1045,7 +1076,10 @@ async fn run_conversation(
                             }
                         }
                     })
-                    .map_err(input_rejection)?;
+                    .map_err(|error| {
+                        *preserve = false;
+                        input_rejection(error)
+                    })?;
                     drop(messages);
 
                     context::record_system1_inputs(session, turn, input);
