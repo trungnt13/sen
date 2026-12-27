@@ -40,7 +40,8 @@ pub(super) struct AutoCompactWindow {
     /// resume/recompute baselines when available.
     prefill_input_tokens: Option<AutoCompactWindowPrefill>,
     token_budget_reminder_delivered: bool,
-    context_cost_reminder_delivered: bool,
+    /// Number of task-boundary intervals already covered by a reminder.
+    task_boundary_intervals_reminded: i64,
     auto_compact_fallback_delivered: bool,
 }
 
@@ -51,7 +52,7 @@ impl AutoCompactWindow {
             ids,
             prefill_input_tokens: None,
             token_budget_reminder_delivered: false,
-            context_cost_reminder_delivered: false,
+            task_boundary_intervals_reminded: 0,
             auto_compact_fallback_delivered: false,
         }
     }
@@ -82,7 +83,7 @@ impl AutoCompactWindow {
 
     pub(super) fn rearm_reminders(&mut self) {
         self.token_budget_reminder_delivered = false;
-        self.context_cost_reminder_delivered = false;
+        self.task_boundary_intervals_reminded = 0;
         self.auto_compact_fallback_delivered = false;
     }
 
@@ -90,10 +91,22 @@ impl AutoCompactWindow {
         !std::mem::replace(&mut self.token_budget_reminder_delivered, true)
     }
 
-    pub(super) fn claim_context_cost_reminder(&mut self) -> bool {
-        !self.token_budget_reminder_delivered
-            && !self.auto_compact_fallback_delivered
-            && !std::mem::replace(&mut self.context_cost_reminder_delivered, true)
+    pub(super) fn claim_task_boundary_reminder(
+        &mut self,
+        active_context_tokens: i64,
+        interval_tokens: u32,
+    ) -> bool {
+        let intervals = active_context_tokens
+            .checked_div(i64::from(interval_tokens))
+            .unwrap_or(0);
+        if self.token_budget_reminder_delivered
+            || self.auto_compact_fallback_delivered
+            || intervals <= self.task_boundary_intervals_reminded
+        {
+            return false;
+        }
+        self.task_boundary_intervals_reminded = intervals;
+        true
     }
 
     pub(super) fn claim_auto_compact_fallback(&mut self) -> bool {
