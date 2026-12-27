@@ -20,7 +20,7 @@ evals/harness/run --tasks deepswe --models gpt-6.2-sol \
 
 The default is [SEN Optimized](sen-optimized.toml): standard tier, adaptive
 System1 effort (Medium fallback), and one direct child at a time, inheriting the
-model. [Six tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 24
+model. [Five tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 20
 attempts. System1 uses JEV `jev-latest` via `JEV_API_KEY`.
 [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1 and
 delegation off. [OpenAI Decisions](openai-decisions.toml) is an optional selector
@@ -78,14 +78,13 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 - **Online preparation only.** Git tracks [task definitions, graders and
   solutions](tasks/PROVENANCE.md), not large external inputs. `--prepare`
-  fetches the SGLang snapshot from GitHub and
-  four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
+  fetches four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
   It also fetches most CSSTree and Biped task files from GitHub (~1.5 MB).
   Each task pins its inputs in `task.toml`. Preparation verifies new and
   cached inputs before building. You can copy these ignored files from another
   prepared checkout to the same paths. Remove a bad cache file before retrying.
   Do not upload Docker images or private results.
-- Preparation syncs the hash-locked Harbor environment and builds twelve task
+- Preparation syncs the hash-locked Harbor environment and builds ten task
   images and Harbor's egress sidecar. Python dependencies are version locked;
   apt inventories are checked for drift, not mirrored. A clean rebuild needs
   access to the pinned base images and packages. If a package disappears or
@@ -111,17 +110,9 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
    and register its directory in `local` and a group in [tasks.toml](tasks.toml).
    Follow an existing task for separate offline environment and verifier images.
 2. Declare any external inputs in the task’s `task.toml`. The [shared loader](../infra/sources.py)
-   needs no task-specific code:
-   - **Git:** follow [SGLang](tasks/sglang-qwen-burst/task.toml). Set `repository_url`,
-     the full `base_commit_hash` and `starter_sha256` under `[metadata]`. Hash
-     `git cat-file --batch-all-objects --batch | sha256sum` in a fresh repository
-     containing only the reviewed commit and tree (fetch with `--depth=1 --no-tags`).
-     This pins the objects, not Git’s choice of compression. Use the same
-     [Dockerfile block](tasks/sglang-qwen-burst/environment/Dockerfile) to restore
-     `starter.pack` at `BASE_COMMIT` without a remote or history.
-   - **Files:** follow [microarch](tasks/microarch-modeling/task.toml). For each
-     `[[metadata.downloads]]` entry set a task-relative `path`, `url` and
-     `sha256`. Ignore the downloaded paths in `.gitignore`.
+   needs no task-specific code. Follow [microarch](tasks/microarch-modeling/task.toml): for each
+   `[[metadata.downloads]]` entry set a task-relative `path`, `url` and
+   `sha256`. Ignore the downloaded paths in `.gitignore`.
 3. Stage the task files, then from `evals/harness` refresh the tracked inventory
    with `git ls-files -z tasks | xargs -0 sha256sum > sources.sha256`. Review the
    diff, run `./run --prepare`, then `./run --check --tasks NAME`. Confirm a

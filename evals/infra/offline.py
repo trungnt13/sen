@@ -86,14 +86,11 @@ def prepared(names, build):
     elif not STAMP.exists():
         raise SystemExit(REPAIR)
     images = {}
-    build_args = {}
     for name in names:
         root = Path("tasks") / name
         config = tomllib.loads((root / "task.toml").read_text())
         if build:
-            build_args[root / "environment"] = prepare_sources(
-                root, config.get("metadata", {})
-            )
+            prepare_sources(root, config.get("metadata", {}))
         if config["verifier"]["environment_mode"] != "separate":
             raise SystemExit("Local tasks require separate verification")
         for phase, env in (
@@ -115,8 +112,7 @@ def prepared(names, build):
     stamp = identity()
     if build:
         for tag, context in images.items():
-            args = build_args.get(context, [])
-            subprocess.run(["docker", "build", "-t", tag, *args, context], check=True)
+            subprocess.run(["docker", "build", "-t", tag, context], check=True)
     inspected = subprocess.run(
         ["docker", "image", "inspect", *images], capture_output=True, check=False
     )
