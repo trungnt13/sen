@@ -104,7 +104,7 @@ impl NoteStatus {
     pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::NoWork | Self::Missing => {
-                "No note is saved in this window. Save one with memo.write_file."
+                "No note is saved in this window. Save one with memo.write_file. Writing replaces the whole file, so keep what still matters from earlier notes, including for later requests."
             }
             Self::Stale => "Work has changed since your last note. Update it with memo.write_file.",
             Self::Current => "Your note is current.",
