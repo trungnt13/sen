@@ -752,12 +752,7 @@ async fn run_conversation(
                             } else {
                                 "SEN started a fresh context without a summary. If resuming unfinished work, continue from the available context without guessing at past actions."
                             };
-                            let idle = turn
-                                .extension_data
-                                .remove::<crate::session::idle_reset::IdleTranscript>();
-                            initial_context = Some(Value::String(
-                                idle.map_or_else(|| message.to_owned(), |idle| idle.0.clone()),
-                            ));
+                            initial_context = Some(Value::String(message.to_owned()));
                         }
                         uuid::Uuid::new_v4().to_string()
                     } else if previous_window.is_none()

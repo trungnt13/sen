@@ -1733,7 +1733,11 @@ async fn run_pre_sampling_compact(
     .await;
     if turn_context.config.features.enabled(Feature::TokenBudget)
         && sess
-            .idle_reset_due(turn_context, token_status.active_context_tokens)
+            .idle_reset_due(
+                turn_context,
+                token_status.active_context_tokens,
+                pending_tokens,
+            )
             .await
     {
         let step = sess

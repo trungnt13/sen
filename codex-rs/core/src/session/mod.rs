@@ -7072,13 +7072,7 @@ impl Session {
         let mut continuation = None;
         let idle = turn_context
             .extension_data
-            .get::<idle_reset::IdleTranscript>();
-        // A native runtime takes the transcript with its first prompt.
-        if !crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {
-            turn_context
-                .extension_data
-                .remove::<idle_reset::IdleTranscript>();
-        }
+            .remove::<idle_reset::IdleTranscript>();
         if actor != ContextTransitionActor::Manual {
             let task_mail = turn_context
                 .extension_data
