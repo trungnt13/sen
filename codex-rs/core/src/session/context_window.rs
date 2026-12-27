@@ -91,9 +91,9 @@ impl Session {
             return None;
         }
         Some(if stale {
-            ResetRequest::Stale(DeveloperInstructions::new(
+            ResetRequest::Stale(DeveloperInstructions::new(turn.with_note_tool_names(
                 "Context was not reset, because work changed after you requested it. Update your note with memo.write_file, then call new_context as the next action.",
-            ))
+            )))
         } else {
             ResetRequest::Run(request.1)
         })

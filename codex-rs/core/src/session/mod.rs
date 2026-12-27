@@ -7095,7 +7095,7 @@ impl Session {
                     "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
                 let mut notice: ResponseItem =
-                    ContextualUserFragment::into(DeveloperInstructions::new(message));
+                    ContextualUserFragment::into(DeveloperInstructions::new(turn_context.with_note_tool_names(message)));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
                 if turn_context.local_notes_available {
