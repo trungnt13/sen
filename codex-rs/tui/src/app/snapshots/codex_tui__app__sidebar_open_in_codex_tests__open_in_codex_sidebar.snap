@@ -4,13 +4,13 @@ expression: sidebar.trim_end()
 ---
  PLAN.md    ×                     +  ›
  Snapshot
- Use the sidebar.                     ↑
+ wrap across several rows.            ↑
+ Before the target with enough text to
+ wrap across several rows.
 
-
-
-
-
-
-
++ ### Decision 5
+ Use the sidebar.
+ Keep reading.
+ More below.
 
  ⌃x s focus sidebar

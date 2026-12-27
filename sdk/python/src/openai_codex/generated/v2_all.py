@@ -6778,9 +6778,9 @@ class BemItemPromotedThreadRealtimeItem(BaseModel):
         ),
     ] = None
     realtime_session_id: Annotated[str, Field(alias="realtimeSessionId")]
-    item_id: str
+    item_id: Annotated[str, Field(alias="itemId")]
     presentation: ThreadRealtimeBemItemPresentation
-    turn_id: str
+    turn_id: Annotated[str, Field(alias="turnId")]
     type: Annotated[
         Literal["bemItemPromoted"], Field(title="BemItemPromotedThreadRealtimeItemType")
     ]
@@ -6799,12 +6799,12 @@ class TurnInputAcceptedThreadRealtimeItem(BaseModel):
         ),
     ] = None
     realtime_session_id: Annotated[str, Field(alias="realtimeSessionId")]
-    handoff_id: str
+    handoff_id: Annotated[str, Field(alias="handoffId")]
     input: str
-    input_item_id: str
+    input_item_id: Annotated[str, Field(alias="inputItemId")]
     mode: ThreadRealtimeHandoffMode
-    source_event_ids: list[str]
-    turn_id: str
+    source_event_ids: Annotated[list[str], Field(alias="sourceEventIds")]
+    turn_id: Annotated[str, Field(alias="turnId")]
     type: Annotated[
         Literal["turnInputAccepted"], Field(title="TurnInputAcceptedThreadRealtimeItemType")
     ]
@@ -7288,8 +7288,8 @@ class TurnStartedThreadTimelineEntry(BaseModel):
         populate_by_name=True,
     )
     position: Annotated[int, Field(ge=0)]
-    started_at: int | None = None
-    turn_id: str
+    started_at: Annotated[int | None, Field(alias="startedAt")] = None
+    turn_id: Annotated[str, Field(alias="turnId")]
     type: Annotated[Literal["turnStarted"], Field(title="TurnStartedThreadTimelineEntryType")]
 
 
@@ -7652,6 +7652,26 @@ class ToolExposureSurface(Enum):
     code_mode = "code_mode"
     deferred = "deferred"
     direct = "direct"
+
+
+class ToolRequestUserInputOption(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    description: str
+    label: str
+
+
+class ToolRequestUserInputQuestion(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    header: str
+    id: str
+    is_other: Annotated[bool | None, Field(alias="isOther")] = False
+    is_secret: Annotated[bool | None, Field(alias="isSecret")] = False
+    options: list[ToolRequestUserInputOption] | None = None
+    question: str
 
 
 class ComputerUseToolSurface(BaseModel):
@@ -12184,9 +12204,9 @@ class SessionInputSavedThreadRealtimeItem(BaseModel):
     ] = None
     realtime_session_id: Annotated[str, Field(alias="realtimeSessionId")]
     input: str
-    input_item_id: str
+    input_item_id: Annotated[str, Field(alias="inputItemId")]
     reason: ThreadRealtimeSessionInputReason
-    source_event_ids: list[str]
+    source_event_ids: Annotated[list[str], Field(alias="sourceEventIds")]
     type: Annotated[
         Literal["sessionInputSaved"], Field(title="SessionInputSavedThreadRealtimeItemType")
     ]
@@ -12562,6 +12582,25 @@ class ThreadUsage(BaseModel):
         ),
     ] = None
     thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ToolRequestUserInputParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    auto_resolution_ms: Annotated[
+        int | None,
+        Field(
+            alias="autoResolutionMs",
+            description="@deprecated Use `isBlocking` to decide whether the request should block.",
+            ge=0,
+        ),
+    ] = None
+    is_blocking: Annotated[bool, Field(alias="isBlocking")]
+    item_id: Annotated[str, Field(alias="itemId")]
+    questions: list[ToolRequestUserInputQuestion]
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
 
 
 class ToolsV2(BaseModel):
@@ -13834,13 +13873,13 @@ class TurnCompletedThreadTimelineEntry(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
-    completed_at: int | None = None
-    duration_ms: int | None = None
+    completed_at: Annotated[int | None, Field(alias="completedAt")] = None
+    duration_ms: Annotated[int | None, Field(alias="durationMs")] = None
     error: TurnError | None = None
     position: Annotated[int, Field(ge=0)]
-    started_at: int | None = None
+    started_at: Annotated[int | None, Field(alias="startedAt")] = None
     status: TurnStatus
-    turn_id: str
+    turn_id: Annotated[str, Field(alias="turnId")]
     type: Annotated[Literal["turnCompleted"], Field(title="TurnCompletedThreadTimelineEntryType")]
 
 

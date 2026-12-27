@@ -13,6 +13,7 @@ mod disclosure;
 mod document;
 pub(crate) use document::DocumentPosition;
 pub(crate) use document::DocumentTarget;
+pub(crate) use document::SourceTarget;
 mod follow_control;
 mod footer;
 mod history_scroll;
@@ -153,6 +154,8 @@ pub(crate) struct TranscriptView {
     selection: Option<Selection>,
     select_mode: Option<SelectMode>,
     select_reveal_pending: bool,
+    pending_document_jump: Option<document::DocumentJump>,
+    markdown_highlight: Option<document::MarkdownHighlight>,
     copy_mode: Option<copy_mode::CopyMode>,
     held_reading: Option<ViewSnapshot>,
     search: Search,
@@ -213,6 +216,8 @@ impl Default for TranscriptView {
             selection: None,
             select_mode: None,
             select_reveal_pending: false,
+            pending_document_jump: None,
+            markdown_highlight: None,
             copy_mode: None,
             held_reading: None,
             search: Search::default(),
@@ -365,6 +370,9 @@ impl TranscriptView {
             self.rows_area = Rect { height: 0, ..area };
             self.tail_visible = false;
             return;
+        }
+        if self.pending_document_jump.is_some() {
+            self.apply_document_jump(cells);
         }
         let select_reveal_pending = std::mem::take(&mut self.select_reveal_pending);
         if (resized
@@ -872,15 +880,20 @@ impl TranscriptView {
         changed
     }
 
-    pub(crate) fn set_presentation(&mut self, detailed: bool, mode: HistoryRenderMode) {
-        if self.detailed == detailed && self.mode == mode {
-            return;
-        }
+    /// Drop pinned cells and layouts without moving the reading position.
+    fn discard_retained_selection(&mut self) {
         self.selection = None;
         self.select_mode = None;
         self.pending_quote = None;
         self.copy_mode = None;
         self.release_live_reading();
+    }
+
+    pub(crate) fn set_presentation(&mut self, detailed: bool, mode: HistoryRenderMode) {
+        if self.detailed == detailed && self.mode == mode {
+            return;
+        }
+        self.discard_retained_selection();
         self.history_scroll = HistoryScroll::Idle;
         self.cache.clear();
         self.collapsed_tools.invalidate_layouts();
@@ -960,6 +973,14 @@ impl TranscriptView {
     }
 
     pub(crate) fn scroll(&mut self, cells: &[Arc<dyn HistoryCell>], rows: isize) {
+        // A relative scroll starts at the requested line, even before repaint.
+        // Keep the jump pending if the viewport or document isn't ready.
+        if rows != 0 && self.pending_document_jump.is_some() {
+            self.apply_document_jump(cells);
+            if self.pending_document_jump.is_some() {
+                return;
+            }
+        }
         // The last wheel tick can arrive after the reply but before its first frame.
         if rows < 0 && self.reveal_pending() {
             return;
@@ -1064,6 +1085,8 @@ impl TranscriptView {
     }
 
     pub(crate) fn cancel_beginning(&mut self) {
+        // Later navigation supersedes a document jump even before its first paint.
+        self.pending_document_jump = None;
         self.history_scroll = HistoryScroll::Idle;
         if self.history == TranscriptHistoryState::LoadingBeginning {
             // Keep the in-flight page, but let the user's new navigation supersede the jump.

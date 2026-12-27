@@ -9,6 +9,7 @@ use super::PreviewTarget;
 use super::ThreadId;
 use crate::app_server_session::fs::AppServerFileSystem;
 use crate::app_server_session::fs::PreviewUnavailable;
+use crate::sidebar_file::LocalFile;
 use crate::sidebar_image::DocumentContent;
 use cap_fs_ext::MetadataExt;
 use codex_utils_path_uri::PathUri;
@@ -31,12 +32,20 @@ pub(in crate::app) struct Subscription {
 enum Status {
     Reading,
     FolderComplete,
+    Listed {
+        // A live descriptor prevents Linux from recycling the inode of a deleted
+        // directory while this tab can still open it on the desktop.
+        _directory: cap_std::fs::Dir,
+    },
     SymlinkTarget(uuid::Uuid, PathUri),
 }
 
 impl Subscription {
     pub(super) fn folder_complete(&self) -> bool {
-        matches!(*self.status.borrow(), Status::FolderComplete)
+        matches!(
+            *self.status.borrow(),
+            Status::FolderComplete | Status::Listed { .. }
+        )
     }
 
     pub(in crate::app) fn changed(
@@ -76,9 +85,13 @@ async fn folder_io<T: Send + 'static>(
     rx.await?
 }
 
-fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Result<DocumentContent> {
+fn read_directory(
+    path: &std::path::Path,
+    pending: watch::Receiver<()>,
+) -> Result<(Status, DocumentContent)> {
     let dir = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
     let meta = dir.dir_metadata()?;
+    ensure!(meta.ino() != 0, PreviewUnavailable::TargetChanged);
     let mut entries = Vec::new();
     let mut bytes = 0;
     for (index, entry) in dir.entries()?.enumerate() {
@@ -104,9 +117,14 @@ fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Resul
         }
     }
     entries.sort_unstable();
-    Ok(DocumentContent::Directory(
-        (meta.dev(), meta.ino()),
-        entries,
+    let status = if cfg!(target_os = "linux") {
+        Status::Listed { _directory: dir }
+    } else {
+        Status::FolderComplete
+    };
+    Ok((
+        status,
+        DocumentContent::Directory((meta.dev(), meta.ino()), entries),
     ))
 }
 
@@ -203,7 +221,7 @@ impl Document {
             let fs = reader.file_system();
             let load = || async {
                 let local_file = if reader.can_use_local_desktop() {
-                    crate::sidebar_file::LocalFile::inspect(&path).await
+                    LocalFile::inspect(&path).await
                 } else {
                     None
                 };
@@ -298,9 +316,21 @@ impl Document {
                 .map_err(|_| PreviewUnavailable::Busy)?
             };
             if let Some(result) = folder.await.transpose() {
+                let (complete, folder, result) = match result {
+                    Ok((complete, content @ DocumentContent::Directory(identity, _)))
+                        if reader.can_use_local_desktop() =>
+                    {
+                        (complete, Some(LocalFile::folder(identity)), Ok(content))
+                    }
+                    other => (
+                        Status::FolderComplete,
+                        None,
+                        other.map(|(_, content)| content),
+                    ),
+                };
                 // A timed-out worker can still hold a cancellation receiver.
-                status.send_replace(Status::FolderComplete);
-                publish(/*local_file*/ None, result);
+                status.send_replace(complete);
+                publish(folder, result);
                 return;
             }
             if changes.has_changed().is_err() {
@@ -354,3 +384,7 @@ impl Document {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "watch_tests.rs"]
+mod tests;
