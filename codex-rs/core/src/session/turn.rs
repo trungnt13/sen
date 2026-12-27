@@ -252,8 +252,9 @@ pub(crate) async fn run_turn(
         };
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
-    let auto_summarization_enabled =
-        auto_compaction_enabled && !turn_context.config.features.enabled(Feature::TokenBudget);
+    let use_token_budget = turn_context.config.features.enabled(Feature::TokenBudget);
+    let auto_reset_enabled = auto_compaction_enabled && use_token_budget;
+    let auto_summarization_enabled = auto_compaction_enabled && !use_token_budget;
     // A context-only opener needs the same first-sample boundary as text:
     // a queued replacement must not retire its getter before it can be read.
     let has_initial_input = !input.is_empty()
@@ -266,13 +267,8 @@ pub(crate) async fn run_turn(
         FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
-    // Estimate pending user text before adding it to the old window.
-    let pending_tokens = if auto_compaction_enabled {
-        pending_text_tokens(&input)
-    } else {
-        0
-    };
-    let pre_sampling = if auto_compaction_enabled {
+    let pending_tokens = pending_text_tokens(&input);
+    let initial_compaction = if auto_compaction_enabled {
         preserve_initial_input_during(
             &sess,
             &turn_context,
@@ -291,13 +287,7 @@ pub(crate) async fn run_turn(
     } else {
         Ok(false)
     };
-    // A soft reset cannot make a retained prompt smaller than its own text.
-    let mut fresh_after_reset = !auto_summarization_enabled
-        && (matches!(pre_sampling, Ok(true))
-            || model_info
-                .auto_compact_token_limit()
-                .is_some_and(|limit| pending_tokens >= limit));
-    if let Err(err) = pre_sampling {
+    if let Err(err) = initial_compaction {
         // Compaction runs before the new input is recorded, so preserve it on every failure.
         let _ = record_input_entries(
             &sess,
@@ -331,6 +321,13 @@ pub(crate) async fn run_turn(
         error!("Failed to run pre-sampling compact");
         return Ok(None);
     }
+
+    // A soft reset cannot help if the window is fresh or the prompt alone exceeds the limit.
+    let mut defer_soft_reset = auto_reset_enabled
+        && (matches!(initial_compaction, Ok(true))
+            || model_info
+                .auto_compact_token_limit()
+                .is_some_and(|limit| pending_tokens >= limit));
 
     let user_input = input_for_extensions(&input);
     let allow_plugin_mentions = sess.isolation != SessionIsolation::Explicit
@@ -563,11 +560,7 @@ pub(crate) async fn run_turn(
     // 2. After auto-compact, unless the continuation was preempted or a steer is waiting.
 
     drop(input);
-    let mut next_step_context = if !has_initial_input {
-        None
-    } else {
-        Some(first_step_context)
-    };
+    let mut next_step_context = has_initial_input.then_some(first_step_context);
     let mut unfinished_plan_id = None;
     let mut attempted_sampling = false;
     loop {
@@ -577,7 +570,7 @@ pub(crate) async fn run_turn(
                 .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id);
         let pending_input = if !can_take_input {
             Vec::new()
-        } else if !auto_compaction_enabled || auto_summarization_enabled {
+        } else if !auto_reset_enabled {
             sess.take_for_sampling(&turn_context).await?
         } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
             batch
@@ -585,7 +578,7 @@ pub(crate) async fn run_turn(
             let step = sess
                 .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
                 .await?;
-            fresh_after_reset = crate::compact_token_budget::run_context_reset(
+            defer_soft_reset = crate::compact_token_budget::run_context_reset(
                 &sess,
                 &step,
                 codex_history::ContextTransitionActor::Auto,
@@ -855,9 +848,9 @@ pub(crate) async fn run_turn(
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 // Resetting after every tool erases its result before the next request.
                 // Rearm the soft limit after a fresh request fits. Never skip a hard limit.
-                fresh_after_reset &= token_status.token_limit_reached;
+                defer_soft_reset &= token_status.token_limit_reached;
                 let token_limit_reached = token_status.full_context_window_limit_reached
-                    || (token_status.token_limit_reached && !fresh_after_reset);
+                    || (token_status.token_limit_reached && !defer_soft_reset);
 
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
@@ -915,7 +908,8 @@ pub(crate) async fn run_turn(
                 }
 
                 // Roll over before the next step drains pending input for a smaller model.
-                let next_model = (auto_compaction_enabled && needs_follow_up)
+                let can_roll_over = auto_compaction_enabled && needs_follow_up;
+                let smaller_model = can_roll_over
                     .then(|| turn_context.capture_current_model_info())
                     .filter(|next| {
                         !crate::external_runtime::is_native_model(&next.slug)
@@ -924,42 +918,45 @@ pub(crate) async fn run_turn(
                                 .zip(token_status.full_context_window_limit)
                                 .is_some_and(|(next, current)| next < current)
                     });
-                let downshift_requires_rollover =
-                    if !token_limit_reached && let Some(next_model) = &next_model {
-                        let next_budget = turn_context.token_budget_for_model(next_model);
-                        super::context_window::context_window_token_status(
-                            &sess,
-                            &turn_context,
-                            next_model,
-                            next_budget.as_ref(),
-                        )
-                        .await
-                        .token_limit_reached
-                    } else {
-                        false
-                    };
-                let rollover_limit_reached = token_limit_reached || downshift_requires_rollover;
-                let candidate =
-                    if needs_follow_up && !new_context_requested && !downshift_requires_rollover {
-                        super::async_compaction::take_ready(
-                            &sess,
-                            &turn_context,
-                            &step_context.settings.model_info.slug,
-                        )
-                        .await
-                    } else {
-                        None
-                    };
+                let fallback = if token_limit_reached {
+                    CompactionFallback::Foreground
+                } else if let Some(model) = &smaller_model
+                    && super::context_window::context_window_token_status(
+                        &sess,
+                        &turn_context,
+                        model,
+                        turn_context.token_budget_for_model(model).as_ref(),
+                    )
+                    .await
+                    .token_limit_reached
+                {
+                    CompactionFallback::ForegroundOnly
+                } else {
+                    CompactionFallback::Skip
+                };
+                let candidate = if auto_summarization_enabled
+                    && needs_follow_up
+                    && !new_context_requested
+                    && fallback != CompactionFallback::ForegroundOnly
+                {
+                    super::async_compaction::take_ready(
+                        &sess,
+                        &turn_context,
+                        &step_context.settings.model_info.slug,
+                    )
+                    .await
+                } else {
+                    None
+                };
                 let should_roll_over = new_context_requested
-                    || (auto_compaction_enabled
-                        && needs_follow_up
-                        && (rollover_limit_reached || candidate.is_some()));
+                    || (can_roll_over
+                        && (fallback != CompactionFallback::Skip || candidate.is_some()));
                 if auto_compaction_enabled && !should_roll_over {
                     super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
                 if should_roll_over {
-                    let replacement = if next_model.is_some() {
+                    let replacement = if smaller_model.is_some() {
                         sess.capture_speculative_step_context(
                             Arc::clone(&turn_context),
                             &cancellation_token,
@@ -984,19 +981,13 @@ pub(crate) async fn run_turn(
                             CompactionReason::ContextLimit,
                             CompactionPhase::MidTurn,
                             candidate,
-                            if downshift_requires_rollover {
-                                CompactionFallback::ForegroundOnly
-                            } else if rollover_limit_reached {
-                                CompactionFallback::Foreground
-                            } else {
-                                CompactionFallback::Skip
-                            },
+                            fallback,
                         )
                         .await
                     };
                     match compacted {
                         Ok(true) => {
-                            fresh_after_reset = !auto_summarization_enabled;
+                            defer_soft_reset = auto_reset_enabled;
                             if new_context_requested {
                                 // The replaced history may keep the request but lose the tool result.
                                 let result = message_from_parts(
