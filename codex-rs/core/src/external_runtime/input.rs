@@ -130,7 +130,9 @@ pub(super) fn normalize_selections(input: &mut [TurnInput]) {
 }
 
 // Reject unsupported attachments before taking the prewarm or decoding local images.
-pub(super) fn validate_agy_attachments(input: &[TurnInput]) -> anyhow::Result<()> {
+pub(super) fn validate_agy_attachments<'a>(
+    input: impl IntoIterator<Item = &'a TurnInput>,
+) -> anyhow::Result<()> {
     for part in crate::session::turn::user_input_items(input) {
         if part.is_image() {
             bail!("Antigravity print mode does not support image inputs in SEN");

@@ -11,7 +11,21 @@ use codex_protocol::openai_models::ModelInfo;
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId, ContextTransitionActor);
 
+/// Tracks the one causal mail for an automatic turn, before and after its history append.
+pub(crate) enum WakeMail {
+    Submission,
+    FirstMailbox,
+    Recorded(u64),
+}
+
 impl TurnContext {
+    pub(crate) fn recorded_wake_mail_sequence(&self) -> Option<u64> {
+        match *self.extension_data.get::<WakeMail>()? {
+            WakeMail::Recorded(sequence) => Some(sequence),
+            WakeMail::Submission | WakeMail::FirstMailbox => None,
+        }
+    }
+
     pub(crate) fn reset_pending(&self) -> bool {
         self.extension_data.get::<RequestedReset>().is_some()
     }

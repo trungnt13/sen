@@ -76,6 +76,7 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
+    pub(crate) recorded_mail_sequence: Option<u64>,
 }
 
 /// Why input is starting a turn; shared by admission and input delivery.
@@ -997,8 +998,7 @@ impl Session {
         if active_turn.is_some() || self.turn_starts_closed() {
             return None;
         }
-        let from_recorded_mail = !self.input_queue.has_pending_mailbox_items();
-        if from_recorded_mail {
+        let recorded_mail_sequence = if !self.input_queue.has_pending_mailbox_items() {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
             if state.pending_recorded_mail_sequence == 0
@@ -1008,7 +1008,10 @@ impl Session {
                 state.pending_recorded_mail_sequence = 0;
                 return None;
             }
-        }
+            Some(state.pending_recorded_mail_sequence)
+        } else {
+            None
+        };
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
@@ -1034,7 +1037,7 @@ impl Session {
             Some(self.services.extensions.admit_turn_start()?)
         };
         let active_turn = active_turn.insert(ActiveTurn::default());
-        active_turn.from_recorded_mail = from_recorded_mail;
+        active_turn.from_recorded_mail = recorded_mail_sequence.is_some();
         let previous_options = if has_trigger_turn {
             Default::default()
         } else {
@@ -1044,6 +1047,7 @@ impl Session {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
             admission,
+            recorded_mail_sequence,
         })
     }
 

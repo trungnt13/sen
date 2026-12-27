@@ -3,6 +3,8 @@ use crate::ExternalTurnOutcome;
 use crate::Prompt;
 use crate::claude::ClaudeDriver;
 use crate::claude::ClaudeOptions;
+use crate::claude::ClaudeShutdown;
+use crate::claude::IdleFrame;
 use crate::claude::is_session_writes_lost;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
@@ -50,7 +52,13 @@ enum Request {
         ClaudeEffortUpdate,
         oneshot::Sender<Result<bool>>,
     ),
-    Shutdown(oneshot::Sender<Result<()>>),
+    RetireIfIdle {
+        cancellation: CancellationToken,
+        checkpoint_confirmed: bool,
+        projected: u64,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    Shutdown(oneshot::Sender<Result<bool>>),
 }
 
 #[derive(Default)]
@@ -167,21 +175,15 @@ impl ClaudeRuntime {
                         };
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let metadata = frame["type"] == "command_lifecycle"
-                                || (driver.step_effort_enabled && frame["type"] == "control_response")
-                                || (frame["type"] == "system" && matches!(frame["subtype"].as_str(),
-                                    Some("init" | "per_turn_effort_changed" | "background_tasks_changed")))
-                                || (frame["type"] == "system" && frame["subtype"] == "session_state_changed" && frame["state"] == "idle");
-                            let background_start = frame["type"] == "system" && frame["subtype"] == "background_tasks_changed"
-                                && frame["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["ambient"] != true));
-                            if (!metadata || background_start) && let Some(invalidate) = publication.as_ref()
+                            let kind = driver.idle_frame(&frame);
+                            if !matches!(kind, IdleFrame::Metadata) && let Some(invalidate) = publication.as_ref()
                                 && invalidate().is_err() { break; }
                             if driver.observe_session_frame(&frame).is_err() { break; }
                             snapshot_tx.send_modify(|snapshot| {
                                 snapshot.background_work = driver.background_work;
                                 snapshot.per_turn_effort = driver.per_turn_effort_active == Some(true);
                             });
-                            if metadata { continue; }
+                            if !matches!(kind, IdleFrame::Activity) { continue; }
                             activity.fetch_add(/*val*/ 1, Ordering::AcqRel) + 1
                         };
                         let (steering_tx, steering_rx) = crate::SteeringSender::channel();
@@ -210,9 +212,12 @@ impl ClaudeRuntime {
                                     Some(Request::Effort(_, _, reply)) => {
                                         let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
                                     },
+                                    Some(Request::RetireIfIdle { reply, .. }) => {
+                                        let _ = reply.send(Ok(false));
+                                    },
                                     Some(Request::Shutdown(reply)) => {
                                         superseded.cancel();
-                                        shutdown = Some(reply);
+                                        shutdown = Some((ClaudeShutdown::Normal, reply));
                                         break 'owner;
                                     },
                                     None => break 'owner,
@@ -311,18 +316,48 @@ impl ClaudeRuntime {
                             break;
                         }
                     }
+                    Request::RetireIfIdle {
+                        cancellation,
+                        checkpoint_confirmed,
+                        projected,
+                        reply,
+                    } => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        // Only the owner can publish an activity generation, and it won't
+                        // resume frame publication after accepting retirement.
+                        // On an otherwise idle owner, strict shutdown reports known transcript
+                        // loss even when it already invalidated the checkpoint.
+                        if projected != activity.load(Ordering::Acquire)
+                            || !driver.can_retire_idle()
+                            || (!checkpoint_confirmed && !driver.transcript_uncertain)
+                            || cancellation.is_cancelled()
+                        {
+                            let _ = reply.send(Ok(false));
+                            continue;
+                        }
+                        shutdown = Some((ClaudeShutdown::Retire, reply));
+                        break;
+                    }
                     Request::Shutdown(reply) => {
-                        shutdown = Some(reply);
+                        shutdown = Some((ClaudeShutdown::Normal, reply));
                         break;
                     }
                 }
             }
+            let (mode, reply) = match shutdown {
+                Some((mode, reply)) => (mode, Some(reply)),
+                None => (ClaudeShutdown::Normal, None),
+            };
             let result = driver
-                .shutdown(|driver| publish_snapshot(driver, &snapshot_tx, &publication))
+                .shutdown(mode, |driver| {
+                    publish_snapshot(driver, &snapshot_tx, &publication)
+                })
                 .await;
             publish_snapshot(&driver, &snapshot_tx, &publication);
-            if let Some(reply) = shutdown {
-                let _ = reply.send(result);
+            if let Some(reply) = reply {
+                let _ = reply.send(result.map(|()| true));
             }
         });
         Ok(Self {
@@ -461,6 +496,36 @@ impl ClaudeRuntime {
         Ok(outcome)
     }
 
+    /// Retire only if the owner has no work newer than SEN's last recorded projection.
+    /// An unconfirmed checkpoint or a busy owner defers retirement; a retirement error
+    /// requires recovery. An idle driver with a lost transcript reports a persistence error.
+    #[tracing::instrument(skip_all)]
+    pub async fn retire_if_idle(
+        &mut self,
+        checkpoint_confirmed: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<bool> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(Request::RetireIfIdle {
+                cancellation: cancellation.clone(),
+                checkpoint_confirmed,
+                projected: self.projected.load(Ordering::Acquire),
+                reply,
+            })
+            .await
+            .context("Claude owner stopped")?;
+        match result.await {
+            Ok(Ok(false)) => Ok(false),
+            retired => {
+                (&mut self.owner)
+                    .await
+                    .context("Claude owner task failed")?;
+                retired.context("Claude retirement owner stopped")?
+            }
+        }
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn shutdown(&mut self) -> Result<()> {
         if let Some(cancel) = self
@@ -477,7 +542,7 @@ impl ClaudeRuntime {
             (&mut self.owner)
                 .await
                 .context("Claude owner task failed")?;
-            result
+            result.map(|_| ())
         } else {
             (&mut self.owner)
                 .await

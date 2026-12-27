@@ -61,6 +61,17 @@ pub enum ClaudeSessionKind {
     Child,
 }
 
+pub(super) enum IdleFrame {
+    Metadata,
+    BackgroundStart,
+    Activity,
+}
+
+pub(super) enum ClaudeShutdown {
+    Normal,
+    Retire,
+}
+
 pub const CLAUDE_AUTO_COMPACT_RANGE: std::ops::RangeInclusive<i64> = 100_000..=1_000_000;
 /// Larger windows require extended context mode.
 pub const CLAUDE_STANDARD_CONTEXT_WINDOW: i64 = 200_000;
@@ -1347,18 +1358,52 @@ impl ClaudeDriver {
         Ok(())
     }
 
+    pub(super) fn idle_frame(&self, frame: &Value) -> IdleFrame {
+        if frame["type"] == "system"
+            && frame["subtype"] == "background_tasks_changed"
+            && frame["tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|task| task["ambient"] != true))
+        {
+            IdleFrame::BackgroundStart
+        } else if frame["type"] == "command_lifecycle"
+            || (self.step_effort_enabled && frame["type"] == "control_response")
+            || (frame["type"] == "system"
+                && (matches!(
+                    frame["subtype"].as_str(),
+                    Some("init" | "per_turn_effort_changed" | "background_tasks_changed")
+                ) || (frame["subtype"] == "session_state_changed" && frame["state"] == "idle")))
+        {
+            IdleFrame::Metadata
+        } else {
+            IdleFrame::Activity
+        }
+    }
+
     #[tracing::instrument(skip_all)]
-    pub async fn shutdown(&mut self, publish: impl Fn(&Self)) -> Result<()> {
+    pub(super) async fn shutdown(
+        &mut self,
+        mode: ClaudeShutdown,
+        publish: impl Fn(&Self),
+    ) -> Result<()> {
         self.usable = false;
         self.process.close_stdin();
+        let retiring = matches!(mode, ClaudeShutdown::Retire);
         // The CLI reports lost writes on stdout after the final result, immediately before exit.
         // Read concurrently with shutdown so a full frame channel cannot prevent its exit.
         let drain = timeout(STOP_TIMEOUT, async {
+            let mut late_activity = false;
             while let Some(frame) = self.process.frames.recv().await {
                 match frame {
                     Ok(frame) if is_session_writes_lost(&frame) => {
                         self.observe_session_frame(&frame)?;
                         publish(self);
+                    }
+                    Ok(frame) if retiring => {
+                        late_activity |= !matches!(self.idle_frame(&frame), IdleFrame::Metadata)
+                            || (frame["type"] == "command_lifecycle"
+                                && matches!(frame["state"].as_str(), Some("queued" | "started")));
+                        self.observe_session_frame(&frame)?;
                     }
                     Ok(_) => {}
                     Err(error) if error.is::<frames::StdoutClosed>() => break,
@@ -1377,6 +1422,12 @@ impl ClaudeDriver {
                     "Claude exited without confirming transcript persistence: {status}"
                 );
             }
+            if retiring {
+                // stdin is closed, so keep the old linkage recovery-required rather than
+                // claiming an unprojected frame was included in the replacement window.
+                anyhow::ensure!(!late_activity, "Claude produced late activity during retirement; keeping the current window for recovery");
+                anyhow::ensure!(!self.transcript_uncertain, "Claude could not confirm the saved transcript during retirement; keeping the current window for recovery");
+            }
             Ok::<(), anyhow::Error>(())
         })
         .await
@@ -1392,9 +1443,15 @@ impl ClaudeDriver {
     }
 
     fn can_stop_for_context_reset(&self) -> bool {
-        self.context_rollover_enabled
-            && !self.transcript_uncertain
-            && !self.background_work
+        self.context_rollover_enabled && !self.transcript_uncertain && self.no_pending_work()
+    }
+
+    pub(super) fn can_retire_idle(&self) -> bool {
+        self.usable && self.first_frame.is_none() && self.no_pending_work()
+    }
+
+    fn no_pending_work(&self) -> bool {
+        !self.background_work
             && self.active_agents.is_empty()
             && self
                 .queued_input_count

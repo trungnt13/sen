@@ -6111,6 +6111,26 @@ impl Session {
                 std::slice::from_mut(&mut response_item),
                 model_info.truncation_policy.into(),
             );
+            if let Some(wake) = turn_context
+                .extension_data
+                .get::<context_window::WakeMail>()
+                && match *wake {
+                    context_window::WakeMail::Submission => {
+                        communication.wake_submission_id.as_deref()
+                            == Some(turn_context.sub_id.as_str())
+                    }
+                    context_window::WakeMail::FirstMailbox => !communication.trigger_turn,
+                    context_window::WakeMail::Recorded(_) => false,
+                }
+                && let Some(sequence) = response_item
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.history_sequence)
+            {
+                turn_context
+                    .extension_data
+                    .insert(context_window::WakeMail::Recorded(sequence));
+            }
             // Both queued and batched agent mail can add instructions to a voice turn.
             InputOrigin::UNKNOWN.record(turn_context);
             // Record the item and its sender at the history write, before shutdown can cancel persistence.
@@ -7048,23 +7068,28 @@ impl Session {
             ResponseItemEnvelope::is_always_retained,
             Some(&turn_context.config.features),
         );
-        // A pre-turn reset runs before admitting input, so it cannot carry the
-        // previous turn's task forward. Never turn a manual or agent reset into a replay.
+        // A pre-turn reset runs before admitting new input. A deferred mail wake
+        // can already be in history, but the previous turn's task must not be replayed.
+        // Never turn a manual or agent reset into a replay.
         let mut continuation = None;
         if actor == ContextTransitionActor::Auto {
+            let wake_mail_sequence = turn_context.recorded_wake_mail_sequence();
             let inputs = crate::compact_remote_v2::retained_turn_inputs(
                 history.annotated_items(),
                 &history.file_audio_durations,
                 &turn_context.sub_id,
+                wake_mail_sequence,
                 &step_context.settings.model_info,
             );
-            if !inputs.is_empty() {
+            if !inputs.is_empty() || wake_mail_sequence.is_some() {
+                let message = if inputs.is_empty() {
+                    "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else {
+                    "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                };
                 retained_client_items.extend(inputs);
-                let mut notice: ResponseItem = ContextualUserFragment::into(
-                    DeveloperInstructions::new(
-                        "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified.",
-                    ),
-                );
+                let mut notice: ResponseItem =
+                    ContextualUserFragment::into(DeveloperInstructions::new(message));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
             }

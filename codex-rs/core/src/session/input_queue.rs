@@ -806,6 +806,10 @@ impl Session {
 }
 
 impl TurnInputQueue {
+    pub(crate) fn queued_inputs(&self) -> impl Iterator<Item = &TurnInput> {
+        self.items.iter().map(|entry| &entry.input)
+    }
+
     pub(crate) fn extend(&mut self, input: impl IntoIterator<Item = impl Into<InputQueueEntry>>) {
         self.items
             .extend(input.into_iter().map(Into::<InputQueueEntry>::into));

@@ -590,19 +590,30 @@ pub(crate) fn retained_turn_inputs(
     items: &[ResponseItemEnvelope],
     audio_durations: &FileAudioDurations,
     turn_id: &str,
+    wake_mail_sequence: Option<u64>,
     model: &codex_protocol::openai_models::ModelInfo,
 ) -> BTreeMap<usize, ResponseItemEnvelope> {
     let is_input = |item: &ResponseItemEnvelope| {
-        item.item.turn_id() == Some(turn_id)
-            && !item.metadata.as_ref().is_some_and(|meta| {
-                meta.inherited_user_message
-                    || meta.client_authored
-                    || meta.retain_across_windows == Some(false)
-            })
-            && (crate::context::is_user_authorization_message(&item.item)
-                || matches!(item.item.as_ref(), ResponseItem::AgentMessage { content, .. }
-                    if matches!(content.first(), Some(AgentMessageInputContent::InputText { text })
-                        if text.starts_with("Message Type: NEW_TASK\n"))))
+        !item.metadata.as_ref().is_some_and(|meta| {
+            meta.inherited_user_message
+                || meta.client_authored
+                || meta.retain_across_windows == Some(false)
+        }) && match item.item.as_ref() {
+            ResponseItem::AgentMessage { content, .. } => {
+                wake_mail_sequence.is_some_and(|sequence| {
+                    item.metadata
+                        .as_ref()
+                        .and_then(|meta| meta.history_sequence)
+                        == Some(sequence)
+                }) || (item.item.turn_id() == Some(turn_id)
+                    && matches!(content.first(), Some(AgentMessageInputContent::InputText { text })
+                        if text.starts_with("Message Type: NEW_TASK\n")))
+            }
+            item => {
+                item.turn_id() == Some(turn_id)
+                    && crate::context::is_user_authorization_message(item)
+            }
+        }
     };
     let mut inputs = items.iter().enumerate().filter(|(_, item)| is_input(item));
     let Some((original, task)) = inputs.next() else {

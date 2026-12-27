@@ -9,6 +9,8 @@ use codex_features::Feature;
 use codex_history::ContextTransitionActor;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use tokio_util::sync::CancellationToken;
 
 use crate::context::ContextualUserFragment;
@@ -279,23 +281,52 @@ pub(super) async fn reset_if_requested(
     };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     super::cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation).await?;
+    let claude = matches!(&runtime.runtime, super::RuntimeProcess::Claude(_));
     anyhow::ensure!(
-        !cancellation.is_cancelled()
+        (claude || !cancellation.is_cancelled())
             && runtime._lock.is_some()
-            && !runtime.checkpoint.in_flight
+            && (claude || !runtime.checkpoint.in_flight)
             && matches!(runtime.linkage, super::Linkage::Saved),
         "Native context reset requires confirmed saved linkage to preserve the old window"
     );
-    if let super::RuntimeProcess::Claude(process) = &runtime.runtime {
-        anyhow::ensure!(
-            !process.has_background_work() && !process.has_unprojected_activity(),
-            "Claude still has pending work; keeping the current window"
-        );
-    }
+    let claude_retired = if let super::RuntimeProcess::Claude(process) = &mut runtime.runtime {
+        let checkpoint_confirmed = !runtime.checkpoint.in_flight;
+        match process
+            .retire_if_idle(checkpoint_confirmed, cancellation)
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) if cancellation.is_cancelled() => {
+                return Err(super::ConfirmedInterrupt.into());
+            }
+            Ok(false) => {
+                session
+                    .send_event(
+                        turn,
+                        EventMsg::Warning(WarningEvent {
+                            message: "Claude is not at a confirmed idle boundary; keeping the current window.".to_owned(),
+                        }),
+                    )
+                    .await;
+                return Ok(false);
+            }
+            Err(error) => {
+                drop(lease.runtime.take());
+                return Err(error);
+            }
+        }
+    } else {
+        false
+    };
 
     let mut runtime = lease.runtime.take().expect("checked above");
-    runtime.runtime.shutdown().await?;
+    if !claude_retired {
+        runtime.runtime.shutdown().await?;
+    }
     runtime.bridge.shutdown().await?;
+    if claude_retired && cancellation.is_cancelled() {
+        return Err(super::ConfirmedInterrupt.into());
+    }
     install_reset(
         session,
         step,

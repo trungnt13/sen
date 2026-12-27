@@ -482,6 +482,18 @@ async fn run_conversation(
                 .await
                 .map_err(NativePromptRejected)?;
         }
+        if agy {
+            // Validate without draining: Stop and failed rotation must leave accepted
+            // input with the task finalizer. Mailbox messages themselves are text.
+            let active = session.active_turn.lock().await;
+            let pending = active
+                .as_ref()
+                .and_then(|slot| slot.task_for(turn))
+                .into_iter()
+                .flat_map(|task| task.pending_input.queued_inputs());
+            input::validate_agy_attachments(input.iter().chain(pending))
+                .map_err(NativePromptRejected)?;
+        }
         context::before_prompt(session, turn, &mut lease, cancellation).await?;
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.
@@ -520,7 +532,8 @@ async fn run_conversation(
             input::filter_page_context(input, page_context, history.raw_items());
         }
         if agy {
-            input::validate_agy_attachments(input).map_err(NativePromptRejected)?;
+            // A steer can arrive while preparing the replacement window.
+            input::validate_agy_attachments(input.iter()).map_err(NativePromptRejected)?;
         }
         if let Some(runtime) = lease.runtime.as_mut()
             && runtime.foreground_idle
@@ -1513,6 +1526,7 @@ async fn run_conversation(
                 }
             }
         };
+        let stopped_for_reset = outcome.stopped_for_context_reset;
         let final_answer = complete_response(
             session,
             turn,
@@ -1526,6 +1540,13 @@ async fn run_conversation(
         if context::reset_if_requested(session, &prepared_step, &mut lease, cancellation).await? {
             last_message = None;
             continue;
+        }
+        if stopped_for_reset {
+            // The hook stopped inference before a final answer. Preserve the owner
+            // and its pending continuation, but never claim this turn completed.
+            return Err(NativePromptRejected(anyhow::anyhow!(
+                "Claude stopped for a context reset, but new activity prevented retirement. The turn is incomplete; the current window was kept."
+            )).into());
         }
         last_message = final_answer.or(last_message);
         if native_runtime == NativeRuntime::CursorAgent {
