@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import shlex
 import socket
 import subprocess
@@ -189,6 +190,13 @@ class OfflineDocker(DockerEnvironment):
         if command[0] == "up":
             command = ["up", "--no-build", "--pull", "never", *command[1:]]
         return await super()._run_docker_compose_command(command, *args, **kwargs)
+
+    async def upload_dir(self, source_dir, target_dir):
+        if self.role == "tests":
+            # Harbor stages submissions without directory modes, so the runner's umask makes them private.
+            for root, _, _ in os.walk(source_dir):
+                os.chmod(root, 0o755)
+        await super().upload_dir(source_dir, target_dir)
 
     async def start(self, force_build):
         if force_build or not self.task_env_config.docker_image:
