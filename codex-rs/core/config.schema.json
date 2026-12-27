@@ -9907,6 +9907,18 @@
       ],
       "description": "Lifecycle hooks configured inline in TOML plus user-level overrides."
     },
+    "idle_reset_min_tokens": {
+      "description": "Only replace a context larger than this after an idle period. Defaults to 250000.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "idle_reset_secs": {
+      "description": "When the user returns to a main chat after this many idle seconds, start a fresh window from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
     "include_apps_instructions": {
       "description": "Whether to inject the `<apps_instructions>` developer block.",
       "type": "boolean"

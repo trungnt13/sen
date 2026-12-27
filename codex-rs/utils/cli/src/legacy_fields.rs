@@ -31,7 +31,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             suppress_unstable_features_warning thread_unload_delay_secs tool_output_token_limit tool_suggest
             tools tui web_search windows
             adaptive_reasoning app_context_filter background_terminal_min_timeout context_cost_reminder_tokens continue_when_model_at_capacity diagnostic_log_capture
-            external_models handoff include_model_catalog_in_spawn_agent_list include_web_search_copyright_compliance
+            external_models handoff idle_reset_min_tokens idle_reset_secs include_model_catalog_in_spawn_agent_list include_web_search_copyright_compliance
             max_child_fork_percent mcp_resource_tools_enabled model_picker_visibility native_runtimes
             require_spawn_agent_model side_prompt subagent_default_reasoning
             subagent_model_context_windows subagent_model_list subagent_service_tiers subagent_tools system1

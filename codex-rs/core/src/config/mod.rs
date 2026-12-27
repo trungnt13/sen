@@ -876,6 +876,12 @@ pub struct Config {
     /// Active context that triggers the once-per-window cost reminder. Zero disables it.
     pub context_cost_reminder_tokens: u32,
 
+    /// Idle time after which a large chat starts a fresh window. Zero disables it.
+    pub idle_reset_secs: u32,
+
+    /// Smallest active context that an idle reset replaces.
+    pub idle_reset_min_tokens: u32,
+
     /// Active-context interval between task-boundary reminders. Zero disables them.
     pub task_boundary_reminder_tokens: u32,
 
@@ -1456,6 +1462,8 @@ impl Default for CodeModeConfig {
 }
 
 const DEFAULT_CONTEXT_COST_REMINDER_TOKENS: u32 = 250_000;
+const DEFAULT_IDLE_RESET_SECS: u32 = 2 * 60 * 60;
+const DEFAULT_IDLE_RESET_MIN_TOKENS: u32 = 250_000;
 const DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS: u32 = 128_000;
 const TOKEN_BUDGET_REMINDER_MESSAGE_TEMPLATE_MAX_BYTES: usize = 2000;
 const TOKEN_BUDGET_GUIDANCE_MESSAGE_MAX_BYTES: usize = 2000;
@@ -5203,6 +5211,10 @@ impl Config {
             context_cost_reminder_tokens: cfg
                 .context_cost_reminder_tokens
                 .unwrap_or(DEFAULT_CONTEXT_COST_REMINDER_TOKENS),
+            idle_reset_secs: cfg.idle_reset_secs.unwrap_or(DEFAULT_IDLE_RESET_SECS),
+            idle_reset_min_tokens: cfg
+                .idle_reset_min_tokens
+                .unwrap_or(DEFAULT_IDLE_RESET_MIN_TOKENS),
             task_boundary_reminder_tokens: cfg
                 .task_boundary_reminder_tokens
                 .unwrap_or(DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS),

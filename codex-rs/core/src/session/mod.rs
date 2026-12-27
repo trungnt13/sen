@@ -312,6 +312,7 @@ mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
+pub(crate) mod idle_reset;
 pub(crate) mod note_status;
 mod provider_window;
 #[allow(clippy::module_inception)]
@@ -2858,6 +2859,7 @@ impl Session {
                 },
             );
             state.set_previous_turn_settings(previous_turn_settings.clone());
+            state.last_turn_ended_at = idle_reset::last_turn_ended_at(rollout_items);
         }
         let prefix_tokens = if matches!(
             turn_context.config.model_auto_compact_token_limit_scope,
@@ -7068,6 +7070,15 @@ impl Session {
         // can already be in history, but the previous turn's task must not be replayed.
         // Never turn a manual reset into a replay.
         let mut continuation = None;
+        let idle = turn_context
+            .extension_data
+            .get::<idle_reset::IdleTranscript>();
+        // A native runtime takes the transcript with its first prompt.
+        if !crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {
+            turn_context
+                .extension_data
+                .remove::<idle_reset::IdleTranscript>();
+        }
         if actor != ContextTransitionActor::Manual {
             let task_mail = turn_context
                 .extension_data
@@ -7089,6 +7100,8 @@ impl Session {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if !retained_task {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else if idle.is_some() {
+                    "Continue with the retained message that woke this turn."
                 } else if actor == ContextTransitionActor::Agent {
                     "You opened this fresh window. Read your latest note, then continue the retained task, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
                 } else {
@@ -7112,6 +7125,14 @@ impl Session {
             crate::context_manager::updates::merge_world_state_updates(context_updates)
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
+                .chain(idle.map(|idle| {
+                    ResponseItemEnvelope::new(ContextualUserFragment::into(
+                        crate::context::InternalModelContextFragment::new(
+                            crate::context::InternalContextSource::from_static("idle_reset"),
+                            idle.0.clone(),
+                        ),
+                    ))
+                }))
                 .chain(retained_client_items.into_values())
                 .chain(continuation)
                 .collect();

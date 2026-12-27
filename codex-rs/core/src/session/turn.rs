@@ -1731,6 +1731,16 @@ async fn run_pre_sampling_compact(
         turn_context.token_budget_for_model(model_info).as_ref(),
     )
     .await;
+    if turn_context.config.features.enabled(Feature::TokenBudget)
+        && sess
+            .idle_reset_due(turn_context, token_status.active_context_tokens)
+            .await
+    {
+        let step = sess
+            .capture_step_context(Arc::clone(turn_context), cancellation_token)
+            .await?;
+        return run_context_reset(sess, &step, ContextTransitionActor::Auto).await;
+    }
     let candidate = super::async_compaction::take_ready(sess, turn_context, &model_info.slug).await;
     let fallback =
         if pending_tokens > 0 && token_status.input_reaches_limit(pending_tokens, compacted) {

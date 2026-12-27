@@ -525,6 +525,11 @@ impl Session {
         let Some((input, window)) = usage else {
             return false;
         };
+        if self.idle_reset_due(turn, input).await
+            && !self.services.code_mode_service.has_active_cells()
+        {
+            return true;
+        }
         if input < native_reset_limit(turn, window) {
             turn.extension_data.remove::<FreshWindow>();
             return false;

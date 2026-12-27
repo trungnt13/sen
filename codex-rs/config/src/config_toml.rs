@@ -402,6 +402,13 @@ pub struct ConfigToml {
     /// more efficiently. Defaults to 250000. Use 0 to disable.
     pub context_cost_reminder_tokens: Option<u32>,
 
+    /// When the user returns to a main chat after this many idle seconds, start a fresh window
+    /// from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.
+    pub idle_reset_secs: Option<u32>,
+
+    /// Only replace a context larger than this after an idle period. Defaults to 250000.
+    pub idle_reset_min_tokens: Option<u32>,
+
     /// Every this many tokens of active context, remind the agent to save a checkpoint
     /// and start a fresh window at the next task boundary. Defaults to 128000. Use 0 to disable.
     pub task_boundary_reminder_tokens: Option<u32>,
