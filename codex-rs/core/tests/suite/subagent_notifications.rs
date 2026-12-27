@@ -2762,31 +2762,34 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
             model.use_responses_lite = false;
         })
         .with_config(|config| {
-        config
-            .features
-            .enable(Feature::Collab)
-            .expect("test config should allow feature update");
-            config.features.enable(Feature::MultiAgentV2).expect("enable V2 spawn");
-        config.multi_agent_v2.hide_spawn_agent_metadata = false;
-        let role_path = config.codex_home.join("custom-role.toml");
-        std::fs::write(
-            &role_path,
-            format!(
-                "developer_instructions = \"Stay focused\"\nmodel = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",
-            ),
-        )
-        .expect("write role config");
-        config.agent_roles.insert(
-            "custom".to_string(),
-            AgentRoleConfig {
-                description: Some("Custom role".to_string()),
-                config_file: Some(role_path.to_path_buf()),
-                nickname_candidates: None,
-                fork_turns: None,
-                include_parent_user_messages: None,
-            },
-        );
-    });
+            config
+                .features
+                .enable(Feature::Collab)
+                .expect("test config should allow feature update");
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable V2 spawn");
+            config.multi_agent_v2.hide_spawn_agent_metadata = false;
+            let role_path = config.codex_home.join("custom-role.toml");
+            std::fs::write(
+                &role_path,
+                format!(
+                    "developer_instructions = \"Stay focused\"\nmodel = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",
+                ),
+            )
+            .expect("write role config");
+            config.agent_roles.insert(
+                "custom".to_string(),
+                AgentRoleConfig {
+                    description: Some("Custom role".to_string()),
+                    config_file: Some(role_path.to_path_buf()),
+                    nickname_candidates: None,
+                    fork_turns: None,
+                    include_parent_user_messages: None,
+                },
+            );
+        });
     let test = builder.build(&server).await?;
 
     test.submit_turn(TURN_1_PROMPT).await?;
