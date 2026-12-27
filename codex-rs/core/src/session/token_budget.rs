@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 const CONTEXT_COST_THRESHOLD_TOKENS: i64 = 250_000;
 const CONTEXT_COST_REMINDER: &str = "This context has passed 250,000 tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When a good opportunity comes between parts of the work, save a checkpoint and call `new_context`, but only if it will not degrade the quality of the current work.";
+const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. If this window has no checkpoint, or the checkpoint is out of date, save one with memo.write_file. When you switch focus or finish a part of the work and more remains, call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
 
 /// Marks a thread with the native notes tools installed.
 pub struct HistoryNotesAvailable;
@@ -148,6 +149,20 @@ pub(crate) async fn claim_reminder(
             .await
             .claim_token_budget_reminder()
             .then(|| TokenBudgetReminder::new(&config.reminder_message_template, remaining));
+    }
+    if step.turn.local_notes_available
+        && !fallback_due
+        && step
+            .tool_router
+            .exposes_tool(&ToolName::plain("new_context"))
+        && sess.state.lock().await.claim_task_boundary_reminder(
+            active_context_tokens,
+            step.turn.config.task_boundary_reminder_tokens,
+        )
+    {
+        return Some(TokenBudgetReminder::from_message(
+            TASK_BOUNDARY_REMINDER.replace("{n_used}", &active_context_tokens.to_string()),
+        ));
     }
     if active_context_tokens > CONTEXT_COST_THRESHOLD_TOKENS
         && step.turn.local_notes_available

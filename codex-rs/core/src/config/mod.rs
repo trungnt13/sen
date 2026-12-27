@@ -873,6 +873,9 @@ pub struct Config {
     /// Overall Guardian review budget. None means unlimited; cancellation still applies.
     pub guardian_review_timeout: Option<Duration>,
 
+    /// Active-context interval between task-boundary reminders. Zero disables them.
+    pub task_boundary_reminder_tokens: u32,
+
     /// Exact section headings to remove from Desktop `<app-context>` instructions.
     pub app_context_filter: Vec<String>,
 
@@ -1449,6 +1452,7 @@ impl Default for CodeModeConfig {
     }
 }
 
+const DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS: u32 = 128_000;
 const TOKEN_BUDGET_REMINDER_MESSAGE_TEMPLATE_MAX_BYTES: usize = 2000;
 const TOKEN_BUDGET_GUIDANCE_MESSAGE_MAX_BYTES: usize = 2000;
 const AUTO_COMPACT_FALLBACK_PROMPT_MAX_BYTES: usize = 2000;
@@ -5192,6 +5196,9 @@ impl Config {
             base_instructions_provenance,
             personality,
             developer_instructions,
+            task_boundary_reminder_tokens: cfg
+                .task_boundary_reminder_tokens
+                .unwrap_or(DEFAULT_TASK_BOUNDARY_REMINDER_TOKENS),
             app_context_filter: cfg.app_context_filter,
             compact_prompt,
             include_permissions_instructions,
