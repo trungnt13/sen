@@ -5,6 +5,8 @@ use super::ThreadItemPayload;
 use crate::JsonSchema;
 use crate::TS;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoDetail;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ResponseItem;
 use serde::Deserialize;
 use serde::Serialize;
@@ -52,11 +54,16 @@ impl ThreadItemPayload {
         }
     }
 
-    /// Project a confirmed note receipt, live or from saved history. Show the note title, never its text.
-    pub fn from_memo(item: &ResponseItem, activity: MemoActivity) -> Option<Self> {
+    /// Project a confirmed note receipt, live or from saved history. Show the note title
+    /// and which part was read or how much was written, never its text.
+    pub fn from_memo(item: &ResponseItem, memo: MemoRecord) -> Option<Self> {
         #[derive(Deserialize)]
         struct Note {
             path: String,
+            start_line: Option<u64>,
+            stop_line: Option<u64>,
+            total_lines: Option<u64>,
+            next_offset_chars: Option<u64>,
         }
         let ResponseItem::FunctionCallOutput {
             call_id: Some(id),
@@ -66,18 +73,57 @@ impl ThreadItemPayload {
         else {
             return None;
         };
-        let (mut label, read_only) = match activity {
-            MemoActivity::NoteUpdated => ("✓ Notes updated".to_string(), false),
+        let size = |lines: usize, bytes: usize| {
+            let unit = if lines == 1 { "line" } else { "lines" };
+            if bytes < 1_000 {
+                format!("{lines} {unit}, {bytes} B")
+            } else {
+                format!("{lines} {unit}, {:.1} KB", bytes as f64 / 1_000.0)
+            }
+        };
+        let (mut label, read_only) = match memo.activity {
+            MemoActivity::NoteUpdated => {
+                let label = match memo.detail {
+                    Some(MemoDetail::Write { lines, bytes }) => {
+                        format!("✓ Note written ({})", size(lines, bytes))
+                    }
+                    Some(MemoDetail::Append { lines, bytes }) => {
+                        format!("✓ Note appended ({})", size(lines, bytes))
+                    }
+                    Some(MemoDetail::Read { .. }) | None => "✓ Notes updated".to_string(),
+                };
+                (label, false)
+            }
             MemoActivity::NoteRead => ("✓ Note read".to_string(), true),
             MemoActivity::Requested => return None,
         };
-        if let Some(Note { path }) = output
+        if let Some(note) = output
             .text_content()
-            .and_then(|text| serde_json::from_str(text).ok())
+            .and_then(|text| serde_json::from_str::<Note>(text).ok())
         {
+            if let (Some(start), Some(stop), Some(total)) =
+                (note.start_line, note.stop_line, note.total_lines)
+            {
+                let range = if start == stop {
+                    format!("line {start}")
+                } else {
+                    format!("lines {start}–{stop}")
+                };
+                label.push_str(&format!(" ({range} of {total}"));
+                if let Some(MemoDetail::Read { offset_chars }) = memo.detail
+                    && offset_chars > 0
+                {
+                    label.push_str(&format!(", from offset {offset_chars}"));
+                }
+                // Zero means the page ended between lines.
+                if let Some(end) = note.next_offset_chars.filter(|end| *end > 0) {
+                    label.push_str(&format!(", to offset {end}"));
+                }
+                label.push(')');
+            }
             // Use the file name: "notes" can also be an agent name, so the path does not
             // show where the note directory starts.
-            let title = path.rsplit('/').next().unwrap_or(&path);
+            let title = note.path.rsplit('/').next().unwrap_or(&note.path);
             label.push_str(&format!(" · {title}"));
         }
         Some(Self::context_activity(

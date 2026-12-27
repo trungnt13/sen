@@ -97,7 +97,7 @@ pub fn project_rollout_line(line: &RolloutLine) -> ThreadHistoryChangeSet {
             let changed_items = response
                 .item
                 .turn_id()
-                .zip(ThreadItemPayload::from_memo(&response.item, memo.activity))
+                .zip(ThreadItemPayload::from_memo(&response.item, **memo))
                 .map(|(turn_id, note)| ThreadHistoryItemChange {
                     turn_id: turn_id.to_string(),
                     item: ThreadItem::untimed(note),

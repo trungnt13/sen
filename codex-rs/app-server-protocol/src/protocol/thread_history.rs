@@ -472,7 +472,7 @@ impl ThreadHistoryBuilder {
                 let metadata = item.metadata.as_ref();
                 self.handle_memo(
                     &item.item,
-                    metadata.and_then(|m| m.memo.as_ref()).map(|m| m.activity),
+                    metadata.and_then(|m| m.memo.as_deref()).copied(),
                 );
                 self.handle_response_item(
                     &item.item,
@@ -558,10 +558,10 @@ impl ThreadHistoryBuilder {
     fn handle_memo(
         &mut self,
         item: &codex_protocol::models::ResponseItem,
-        activity: Option<codex_protocol::items::MemoActivity>,
+        memo: Option<codex_protocol::items::MemoRecord>,
     ) {
         if let Some(turn_id) = item.turn_id()
-            && let Some(note) = activity.and_then(|a| ThreadItemPayload::from_memo(item, a))
+            && let Some(note) = memo.and_then(|memo| ThreadItemPayload::from_memo(item, memo))
         {
             self.upsert_item_in_turn_id(turn_id, note);
         }
