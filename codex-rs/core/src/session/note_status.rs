@@ -73,17 +73,7 @@ impl NoteStatus {
         // A refused reset is not work: it must not make the note stale.
         let mut resets = HashSet::new();
         for item in items {
-            // An empty write or append saves nothing.
-            if item.memo_record(owner).is_some_and(|record| {
-                record.activity == MemoActivity::NoteUpdated
-                    && !matches!(
-                        record.detail,
-                        Some(
-                            MemoDetail::Write { bytes: 0, .. }
-                                | MemoDetail::Append { bytes: 0, .. }
-                        )
-                    )
-            }) {
+            if saves_note(item, owner) {
                 status = Self::Current;
                 continue;
             }
@@ -128,6 +118,17 @@ impl NoteStatus {
             Self::Current => "Your note is current.",
         }
     }
+}
+
+/// A confirmed save of the agent's own note. An empty write or append saves nothing.
+pub(super) fn saves_note(item: &ResponseItemEnvelope, owner: ThreadId) -> bool {
+    item.memo_record(owner).is_some_and(|record| {
+        record.activity == MemoActivity::NoteUpdated
+            && !matches!(
+                record.detail,
+                Some(MemoDetail::Write { bytes: 0, .. } | MemoDetail::Append { bytes: 0, .. })
+            )
+    })
 }
 
 /// Turns in this window that asked for a note since the last save. Counting them from
