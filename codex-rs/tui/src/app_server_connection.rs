@@ -89,13 +89,13 @@ pub(crate) async fn enable_sen_transcript(
     match response {
         Ok(response) if response.version == 1 => Ok(response.context_audit),
         Ok(response) => {
-            color_eyre::eyre::bail!("unsupported senTranscript version: {}", response.version);
+            color_eyre::eyre::bail!("unsupported asmTranscript version: {}", response.version);
         }
         Err(TypedRequestError::Server { source, .. })
             if source.code == -32601
                 || (source.code == -32600
                     && source.message.starts_with(
-                        "Invalid request: unknown variant `senTranscript/enable`, expected ",
+                        "Invalid request: unknown variant `asmTranscript/enable`, expected ",
                     )) =>
         {
             Ok(false)

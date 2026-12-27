@@ -1320,7 +1320,7 @@ impl MessageProcessor {
             ClientRequest::SenTranscriptEnable { params, .. } => {
                 if params.version != 1 {
                     Err(invalid_params(
-                        "unsupported senTranscript version; expected 1",
+                        "unsupported asmTranscript version; expected 1",
                     ))
                 } else {
                     session
@@ -1852,7 +1852,7 @@ impl MessageProcessor {
                     self.thread_processor.thread_context_audit(params).await
                 } else {
                     Err(crate::error_code::method_not_found(
-                        "context audit requires senTranscript v1",
+                        "context audit requires asmTranscript v1",
                     ))
                 }
             }

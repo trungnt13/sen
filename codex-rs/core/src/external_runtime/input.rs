@@ -75,11 +75,15 @@ fn page_context_part(item: &ResponseItem) -> Option<PageContextPart> {
         return None;
     };
     let context;
-    let text = if let Some(json) =
-        text.strip_prefix("SEN supplied context (not the user's message); JSON data follows:\n")
-    {
+    // Earlier rollouts name ASM.
+    let text = if let Some((name, json)) = ["SEN", "ASM"].into_iter().find_map(|name| {
+        text.strip_prefix(&format!(
+            "{name} supplied context (not the user's message); JSON data follows:\n"
+        ))
+        .map(|json| (name, json))
+    }) {
         context = serde_json::from_str::<serde_json::Value>(
-            json.strip_suffix("\nEnd of SEN supplied context.")?,
+            json.strip_suffix(&format!("\nEnd of {name} supplied context."))?,
         )
         .ok()?;
         context.get("text")?.as_str()?

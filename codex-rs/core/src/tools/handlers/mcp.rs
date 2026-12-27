@@ -263,7 +263,7 @@ impl McpHandler {
                 .tool
                 .meta
                 .as_ref()
-                .and_then(|meta| meta.0.get("sen/interruptibleWait"))
+                .and_then(|meta| meta.0.get("asm/interruptibleWait"))
                 == Some(&Value::Bool(true));
         let reason = if owned_wait {
             let args: Value = serde_json::from_str(&payload)

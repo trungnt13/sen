@@ -779,7 +779,7 @@ async fn handle_approved_mcp_tool_call(
                 );
             let owned_wait = server == "codex_tui" && tool_name == "wait_threads"
                 && prepared_call.tool_info().tool.meta.as_ref()
-                    .and_then(|meta| meta.0.get("sen/interruptibleWait")) == Some(&JsonValue::Bool(true));
+                    .and_then(|meta| meta.0.get("asm/interruptibleWait")) == Some(&JsonValue::Bool(true));
             let call_result = if owned_wait {
                 tokio::select! {
                     biased;

@@ -626,8 +626,8 @@ client_request_definitions! {
         response: v2::UserVerificationCancelResponse,
     },
 
-    #[experimental("senTranscript/enable")]
-    SenTranscriptEnable => "senTranscript/enable" {
+    #[experimental("asmTranscript/enable")]
+    SenTranscriptEnable => "asmTranscript/enable" {
         params: v2::SenTranscriptEnableParams,
         serialization: None,
         response: v2::SenTranscriptEnableResponse,

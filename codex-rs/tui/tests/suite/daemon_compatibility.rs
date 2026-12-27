@@ -91,7 +91,7 @@ impl FeatureOverride {
                     "initialize" => {
                         json!({"id": request.id, "result": initialize})
                     }
-                    "senTranscript/enable" => {
+                    "asmTranscript/enable" => {
                         ensure!(
                             request
                                 .params
