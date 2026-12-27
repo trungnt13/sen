@@ -4,7 +4,7 @@
 use super::Checkpoint;
 use super::input;
 use super::input_messages;
-use super::materialize_native_inputs;
+use crate::session::InputQueueEntry;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -34,6 +34,44 @@ const NO_NATIVE_MAIL: &str = "No mail is available for this callback. End the cu
 const CURSOR_MAIL_MARKER_BYTES: u64 = r#","mailBatch":true"#.len() as u64;
 
 const STEER_LABEL: &str = "User steering from SEN:\n";
+
+fn mentions_selection(text: &str) -> bool {
+    (text.contains('$') && !codex_skills::extract_tool_mentions(text).is_empty())
+        || (text.contains("plugin://")
+            && codex_skills::extract_tool_mentions_with_sigil(text, '@')
+                .paths()
+                .any(|path| codex_skills::plugin_config_name_from_path(path).is_some()))
+}
+
+fn context_matches(session: &Session, entry: &InputQueueEntry) -> bool {
+    entry.additional_context.as_ref().is_none_or(|context| {
+        session
+            .external_runtime
+            .additional_context_baseline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .matches(context)
+    })
+}
+
+fn pending_selection<'a>(session: &Session, entry: &'a InputQueueEntry) -> Option<&'a TurnInput> {
+    let TurnInput::UserInput {
+        content, metadata, ..
+    } = &entry.input
+    else {
+        return None;
+    };
+    if !metadata.origin.is_user() || metadata.realtime_handoff_id.is_some() {
+        return None;
+    }
+    ((entry.input.has_selections()
+        || content
+            .iter()
+            .filter_map(ResolvedUserInput::as_text)
+            .any(mentions_selection))
+        && context_matches(session, entry))
+    .then_some(&entry.input)
+}
 
 /// A queued message with its selected skills and capabilities loaded. Each message
 /// carries only its own instructions, since later ones can stay queued.
@@ -269,7 +307,15 @@ impl NativeMailbox {
                     // Loading can wait for an MCP server or the user. Never hold back
                     // input ahead of the selection; it can join the next result.
                     let front = if inputs.is_empty() {
-                        session.front_selection(turn).await
+                        session
+                            .active_turn
+                            .lock()
+                            .await
+                            .as_ref()
+                            .and_then(|slot| slot.task_for(turn))
+                            .and_then(|task| task.pending_input.front())
+                            .and_then(|entry| pending_selection(session, entry))
+                            .cloned()
                     } else {
                         None
                     };
@@ -282,24 +328,24 @@ impl NativeMailbox {
                     {
                         let queue = &mut task.pending_input;
                         let mut loaded = selection.as_ref();
-                        let steers = queue.take_user_steer_prefix(|entry, text| match text {
-                            Some(text) => {
-                                entry.additional_context.as_ref().is_none_or(|context| {
-                                    session
-                                        .external_runtime
-                                        .additional_context_baseline
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .matches(context)
-                                }) && push(STEER_LABEL, text)
+                        let steers = queue.take_user_steer_prefix(|entry, text| {
+                            // Recheck after the asynchronous load and never skip a queued selection.
+                            if !context_matches(session, entry) {
+                                return false;
                             }
-                            None => loaded.take().is_some_and(|load| {
-                                load.input == entry.input && push("", &load.text)
-                            }),
+                            if let Some(load) = loaded.take() {
+                                return load.input == entry.input && push("", &load.text);
+                            }
+                            text.is_some_and(|text| {
+                                !mentions_selection(text) && push(STEER_LABEL, text)
+                            })
                         });
                         delivered_steer = !steers.is_empty();
                         let failed = front.is_some() && steers.is_empty();
-                        let next = queue.front_selection().and_then(selection_steer);
+                        let next = queue
+                            .front()
+                            .and_then(|entry| pending_selection(session, entry))
+                            .and_then(selection_steer);
                         progress.agy_steer_attempted |= !steers.is_empty();
                         inputs.extend(steers);
                         if queue.has_user_input() && (failed || next.is_none()) {
@@ -326,9 +372,10 @@ impl NativeMailbox {
             let mut ignored = 0;
             let mut prepared = Vec::with_capacity(pending.len());
             for entry in pending {
-                let selected = entry.input.has_selections();
-                let loaded = selected.then(|| selection.take()).flatten();
-                let mut inputs = materialize_native_inputs(session, turn, vec![entry]);
+                // Only the queue head can carry a load. Mail and Cursor have no attached
+                // context; AGY already verified that the submitted map is unchanged.
+                let loaded = selection.take();
+                let mut inputs = vec![entry.input];
                 input::normalize_selections(&mut inputs);
                 ignored += input::prepare_input(&mut inputs)?;
                 prepared.push((loaded, inputs));

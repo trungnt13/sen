@@ -19,7 +19,6 @@ use crate::context::DeveloperInstructions;
 use crate::context::TokenBudgetReminder;
 use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
-use crate::context::world_state::WorldStateHash;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -33,7 +32,7 @@ impl Session {
     pub(crate) fn render_native_additional_context(
         &self,
         section: AdditionalContextState,
-        source: Option<WorldStateHash>,
+        source: Option<[u8; 20]>,
     ) -> Vec<TurnInput> {
         let updates = {
             let mut baseline = self

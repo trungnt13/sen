@@ -4,7 +4,6 @@ use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
 use super::events::RequestContext;
 use super::native_runtime_directory;
-use crate::context::world_state::WorldStateHash;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::session::SubmittedAdditionalContext;
 use anyhow::Context;
@@ -16,6 +15,8 @@ use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::TokenUsage;
 use serde::Deserialize;
 use serde::Serialize;
+use sha1::Digest;
+use sha1::Sha1;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
@@ -436,11 +437,14 @@ pub(super) struct AdditionalContextBaseline {
 pub(super) struct RenderedAdditionalContext {
     pub(super) snapshot: WorldStateSnapshot,
     // A tool extension has no complete client map. In that case, require a prompt.
-    pub(super) source: Option<WorldStateHash>,
+    pub(super) source: Option<[u8; 20]>,
 }
 
-pub(super) fn context_fingerprint(context: &SubmittedAdditionalContext) -> WorldStateHash {
-    WorldStateHash::from_json(&serde_json::json!(context.entries))
+pub(super) fn context_fingerprint(context: &SubmittedAdditionalContext) -> [u8; 20] {
+    // The map is ordered. Stream directly into the digest, without copying client values.
+    let mut digest = Sha1::new();
+    serde_json::to_writer(&mut digest, &context.entries).expect("serializable client context");
+    digest.finalize().into()
 }
 
 impl AdditionalContextBaseline {
