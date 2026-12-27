@@ -19,7 +19,7 @@ impl SessionConfiguration {
         let native = NativeRuntime::for_model(self.step_settings.collaboration_mode.model());
         if matches!(native, Some((NativeRuntime::Agy, _))) {
             return Some(
-                "System1 is disabled on Antigravity because Google caches each reasoning effort separately, so changing effort re-reads the conversation uncached. You can still set effort manually.",
+                "System1 is disabled on Antigravity because changing reasoning effort can miss the prompt cache and re-read the whole conversation uncached. You can still set effort manually.",
             );
         }
         if native.is_none()

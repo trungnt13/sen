@@ -921,7 +921,6 @@ async fn run_conversation(
                         saved_path.as_deref(),
                         id,
                         system_instructions,
-                        Some(&checkpoint),
                         candidate,
                     )
                     .or_cancel(cancellation)
@@ -1083,6 +1082,17 @@ async fn run_conversation(
                     })?;
                     drop(messages);
 
+                    if agy {
+                        if cancellation.is_cancelled() {
+                            bail!("turn interrupted");
+                        }
+                        if let Some((checkpoint, boundary, launch)) = launch_agy {
+                            *slot = Some(launch(checkpoint, boundary).await?);
+                        }
+                        turn.extension_data.remove::<AppliedEffort>();
+                        return Ok(());
+                    }
+
                     context::record_system1_inputs(session, turn, input);
                     let cursor_efforts;
                     let supported = match process {
@@ -1138,13 +1148,7 @@ async fn run_conversation(
                         }
                         Ok::<(), anyhow::Error>(())
                     };
-                    if let Some((checkpoint, boundary, launch)) = launch_agy {
-                        *slot = Some(launch(checkpoint, boundary).await?);
-                    }
                     let runtime = slot.as_mut().context("missing native runtime")?;
-                    if agy {
-                        return admitted(&runtime.checkpoint);
-                    }
                     let requested = if keep_choice {
                         runtime.checkpoint.native_effort().map(str::to_owned)
                     } else {

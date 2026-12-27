@@ -276,15 +276,17 @@ Use validated input and supported efforts. Skip Decisions warmup. Save the confi
 
 #### Why System1 is disabled on Antigravity
 
-Changing effort costs too many uncached input tokens. Google keeps a separate prompt cache for each effort level, and SEN cannot avoid this through AGY's normal controls.
+Changing effort costs too many uncached input tokens. In our tests, each effort level behaved as if it had its own prompt cache. Google does not expose the cache key, so this is an inference from token counts. We found no AGY control that avoids the miss.
 
 Measured on December 27, 2026 with AGY 1.6.4 and Gemini 4 Neon:
 
-- **The effort change causes the miss, not the restart.** After reopening a conversation at the same effort, the next step read about 9,800 tokens from cache in 3 of 3 runs. After a change to a level not yet used, it read none in 7 of 7. Changing effort without a restart also missed.
-- **The prompt does not cause it.** Captured requests on both sides of a change had the same existing conversation, instructions and tools. AGY changed the model variant (such as `gemini-4-neon-low` to `gemini-4-neon-high`), `thinkingLevel` and request labels. We do not know which one separates the caches.
+- **The miss follows the effort change, not the restart.** After reopening a conversation at the same effort, the next step read about 9,800 tokens from cache in 3 of 3 runs. After a change to a level not yet used, it read none in 7 of 7. Changing effort without a restart also missed.
+- **We found no prompt change that explains it.** Captured requests on both sides of a change had the same existing conversation, instructions and tools. AGY changed the model variant (such as `gemini-4-neon-low` to `gemini-4-neon-high`), `thinkingLevel`, request IDs and labels, and appended the new messages. We do not know which difference separates the caches.
 - **Returning to a level is cheaper, not free.** Its earlier cache still worked, including after 7 idle minutes, but content added since then was uncached. One return read 17,074 uncached and 17,308 cached tokens.
 
-| Step in one turn | Cached tokens | Uncached tokens |
+One ACP turn, stopped and continued through a hook at each change:
+
+| Step | Cached tokens | Uncached tokens |
 | --- | ---: | ---: |
 | First switch to High | 0 | 23,052 |
 | Return to Low | 17,308 | 17,074 |
