@@ -136,7 +136,12 @@ pub(crate) async fn claim_reminder(
             .lock()
             .await
             .claim_token_budget_reminder()
-            .then(|| TokenBudgetReminder::new(&config.reminder_message_template, remaining));
+            .then(|| {
+                TokenBudgetReminder::new(
+                    &step.turn.with_note_tool_names(config.reminder_message_template.as_str()),
+                    remaining,
+                )
+            });
     }
     let config = &step.turn.config;
     if fallback_due
@@ -170,7 +175,8 @@ pub(crate) async fn claim_reminder(
     };
     let status = sess.note_status().await.describe();
     Some(TokenBudgetReminder::from_message(
-        message.replace("{note_status}", status),
+        step.turn
+            .with_note_tool_names(message.replace("{note_status}", status)),
     ))
 }
 

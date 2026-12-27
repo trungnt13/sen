@@ -42,7 +42,11 @@ impl SaveRequests {
             .unwrap_or_default()
     }
 
-    fn exhausted(&self, turn: &TurnContext, response: u64) -> bool {
+    /// Also gives up in a third turn, so a chat whose turns end without a save can reset.
+    fn exhausted(&self, turn: &TurnContext, response: u64, save_turns: usize) -> bool {
+        if self.0.is_empty() && save_turns >= MAX_SAVE_REQUESTS {
+            return true;
+        }
         let read_note = turn.extension_data.get::<ReadNoteFirst>().is_some();
         self.0.len() >= MAX_SAVE_REQUESTS + usize::from(read_note)
             && self.0.last() != Some(&response)
@@ -136,6 +140,21 @@ pub(crate) fn fits_save(tokens: i64, max: i64) -> bool {
     tokens.saturating_add(SAVE_ROOM_TOKENS.min(max / 20)) <= max
 }
 
+impl TurnContext {
+    /// Native runtimes reach these tools only through `direct_tool`, so name that call.
+    pub(crate) fn with_note_tool_names(&self, message: impl Into<String>) -> String {
+        let mut message = message.into();
+        if self.local_notes_available
+            && crate::external_runtime::is_native_model(&self.capture_current_model_info().slug)
+        {
+            message.push_str(
+                " Call these tools through direct_tool, with name memo__write_file, memo__read_file or new_context.",
+            );
+        }
+        message
+    }
+}
+
 impl Session {
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn record_model_response(&self) {
@@ -151,21 +170,23 @@ impl Session {
     /// Whether an automatic reset still has to wait for a note.
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn awaiting_note(&self, turn: &TurnContext) -> bool {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
+        let save_turns = *state.save_turns();
         let items = state.history.annotated_items();
         turn.local_notes_available
             && NoteStatus::of(self.thread_id(), items).needs_save()
-            && !SaveRequests::of(turn).exhausted(turn, state.model_responses)
+            && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn request_note(&self, turn: &TurnContext) -> SaveRequest {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
         let status = NoteStatus::of(self.thread_id(), state.history.annotated_items());
+        let save_turns = *state.save_turns();
         let mut requests = SaveRequests::of(turn);
         if !turn.local_notes_available
             || !status.needs_save()
-            || requests.exhausted(turn, state.model_responses)
+            || requests.exhausted(turn, state.model_responses, save_turns)
         {
             turn.extension_data.remove::<SavingNote>();
             return SaveRequest::Proceed;
@@ -173,13 +194,16 @@ impl Session {
         if requests.0.last() == Some(&state.model_responses) {
             return SaveRequest::Asked;
         }
+        if requests.0.is_empty() {
+            *state.save_turns() += 1;
+        }
         requests.0.push(state.model_responses);
         turn.extension_data.insert(requests);
         turn.extension_data.insert(SavingNote);
-        SaveRequest::Ask(TokenBudgetReminder::from_message(format!(
+        SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(format!(
             "This context has reached its limit and must be replaced by a fresh window. {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
             status.describe()
-        )))
+        ))))
     }
 
     /// Whether `model` can take the current history, `pending_tokens` and the save. The

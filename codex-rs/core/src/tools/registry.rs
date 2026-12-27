@@ -588,7 +588,7 @@ impl ToolRegistry {
             if invocation.tool_name.namespace.as_deref() != Some("memo") {
                 if name != "new_context" {
                     return Err(FunctionCallError::RespondToModel(
-                        "Not run, and retrying will not help: the context limit was reached. Save your note with memo.write_file now, then call new_context.".to_string(),
+                        turn.with_note_tool_names("Not run, and retrying will not help: the context limit was reached. Save your note with memo.write_file now, then call new_context."),
                     ));
                 }
             } else if name == "read_file" {
@@ -602,7 +602,7 @@ impl ToolRegistry {
             && invocation.tool_name.namespace.as_deref() != Some("memo")
         {
             return Err(FunctionCallError::RespondToModel(
-                "Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with memo.read_file first. Then continue from where it stops.".to_string(),
+                turn.with_note_tool_names("Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with memo.read_file first. Then continue from where it stops."),
             ));
         }
         // Standalone dispatch has no outer task to reserve the ID for it.
