@@ -57,6 +57,22 @@ Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, 
 
 [Harness calibration](../evals/harness/README.md) shares [Harbor infrastructure](../evals/infra/) with System1. Keep the pinned engineering tasks, the small `golden` group for frequent comparisons and the [Fixed Medium](../evals/harness/fixed-medium.toml) baseline separate from System1’s short reasoning suite. Use `--configs` to compare complete profiles such as [SEN Optimized](../evals/harness/sen-optimized.toml) with one binary and one model. Use [API-key or Codex login authentication](../evals/harness/README.md#authentication). Prepare harness images online with `--prepare`. Check controls and grade offline, restrict live agent networking to inference and Decisions endpoints in use, and keep audit evidence private. [V8](../evals/v8/README.md) measures the host without providers or Harbor. [Footprint](../evals/footprint/README.md) compares the memory and latency of two packages.
 
+### TUI performance benchmarks
+
+Use [the Linux PTY driver](../scripts/tui_bench.py) with the verified CLI and sibling Code Mode host. Pass the binary's actual source commit, build profile, and target triple; record non-default build flags and toolchain with `--build-details`. For a narrow baseline:
+
+```bash
+python3 scripts/tui_bench.py --bin "$baseline" --source "$base_commit" \
+  --profile release --target "$target" --out-dir "$evidence" \
+  --workloads memory switch_work --sides 0 1 3 --sizes 4095 4096 --runs 3
+```
+
+Add `--candidate-bin` and `--candidate-source` to alternate comparable binaries in the same run. Use the same host, build flags, and driver for both pairs. Repeat on a quiet host; increase runs when differences approach run-to-run variation. For shipping allocator claims, measure the shipping Linux musl build. GNU measurements are diagnostic.
+
+Each case starts a fresh CLI and derived-history database with synthetic rollouts and no provider requests. It does not clear the OS page cache. Latencies end at the expected terminal frame, not at a quiet-period heuristic. RSS, process CPU, and lifetime peak RSS are for the interactive CLI PID, not helper processes. Use the per-case rows and retained PTY logs to interpret summaries; don't combine unlike interactions into one percentile. The memory workload holds Main fixed as sides are added. It measures display history, not tool-result arrays in model history.
+
+To isolate transcript paint and terminal diff from PTY transport, run `just bench --features codex-tui/bench-support --bench tui_perf -- transcript_frame` (or filter on `terminal_diff`). Apply the same benchmark fixtures to both source revisions. The fixture API is compiled only with the benchmark feature, not into shipping builds.
+
 ### Shared config compatibility
 
 - Managed policy, MDM and administrator controls are outside SEN’s scope. Do not add policy gates to fork code or reviews. Preserve inherited compatibility plumbing. SEN skips Unix system `requirements.toml` and `managed_config.toml`, customer-hosted policy enrollment and managed gateways.
