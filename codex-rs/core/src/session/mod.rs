@@ -416,6 +416,7 @@ use codex_history::ContextTransitionActor;
 use codex_history::ContextTransitionKind;
 use codex_history::DynamicToolsSnapshot;
 use codex_history::InitialHistory;
+use codex_history::NativeContextOrigin;
 pub(crate) use codex_history::PreviousTurnSettings;
 use codex_history::ResponseItemEnvelope;
 use codex_mcp::McpConfig;
@@ -1353,7 +1354,7 @@ impl Session {
                                 .as_ref()
                                 .is_some_and(|metadata| metadata.portable_handoff) =>
                         {
-                            Some(envelope.item.as_ref())
+                            Some(envelope)
                         }
                         _ => None,
                     }
@@ -7378,12 +7379,25 @@ impl Session {
             return Ok(());
         }
         if !context_items.is_empty() {
-            self.record_conversation_items(
-                turn_context,
-                &step_context.settings.model_info,
-                &context_items,
-            )
-            .await;
+            let model = &step_context.settings.model_info;
+            let native_initial =
+                should_inject_full_context && crate::external_runtime::is_native_model(&model.slug);
+            let items = context_items
+                .into_iter()
+                .map(|item| {
+                    let mut envelope = ResponseItemEnvelope::new(item);
+                    if native_initial
+                        && let ResponseItem::Message { role, .. } = envelope.item.as_ref()
+                        && role == "developer"
+                    {
+                        let metadata = envelope.metadata.get_or_insert_default();
+                        metadata.native_context_origin = Some(NativeContextOrigin::Initial);
+                    }
+                    envelope
+                })
+                .collect();
+            self.record_annotated_conversation_items(turn_context, model, items)
+                .await;
         }
         // Persist state only after any model-visible context generated from it.
         if let Some(world_state_item) = world_state_item {
@@ -7774,6 +7788,18 @@ impl Session {
                 self.context_ids.user_input_response_id(uuid)
             };
             response_item.set_id(id);
+        }
+        // Native preparation emits one part per input. Keep user provenance for
+        // native delivery, but distinguish selected references from typed text.
+        if let ResponseItem::Message {
+            internal_chat_message_metadata_passthrough: Some(meta),
+            ..
+        } = &mut response_item
+            && let Some(kinds) = &mut meta.content_item_kinds
+        {
+            for index in &metadata.native_selections {
+                kinds[*index] = ContentItemKind("user.native_selection".into());
+            }
         }
         if metadata.origin == codex_history::UserInputOrigin::Heartbeat
             && let ResponseItem::Message {

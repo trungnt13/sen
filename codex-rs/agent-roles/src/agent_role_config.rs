@@ -19,6 +19,7 @@ pub struct AgentRoleConfig {
     /// Candidate nicknames for agents spawned with this role.
     pub nickname_candidates: Option<Vec<String>>,
     pub fork_turns: Option<AgentRoleForkTurns>,
+    pub include_parent_user_messages: Option<bool>,
 }
 
 /// The keys that a role file adds to the config keys.
@@ -28,15 +29,17 @@ struct AgentRoleFields {
     description: Option<String>,
     nickname_candidates: Option<Vec<String>>,
     fork_turns: Option<AgentRoleForkTurns>,
+    include_parent_user_messages: Option<bool>,
     base_instructions: Option<String>,
     collaboration: Option<bool>,
 }
 
-const AGENT_ROLE_KEYS: [&str; 6] = [
+const AGENT_ROLE_KEYS: [&str; 7] = [
     "name",
     "description",
     "nickname_candidates",
     "fork_turns",
+    "include_parent_user_messages",
     "base_instructions",
     "collaboration",
 ];
@@ -47,6 +50,7 @@ pub struct ResolvedAgentRoleFile {
     pub description: Option<String>,
     pub nickname_candidates: Option<Vec<String>>,
     pub fork_turns: Option<AgentRoleForkTurns>,
+    pub include_parent_user_messages: Option<bool>,
     pub base_instructions: Option<String>,
     /// `Some(false)` removes collaboration tools from this role's spawned agents.
     pub collaboration: Option<bool>,
@@ -148,6 +152,7 @@ pub fn parse_agent_role_file_contents(
         description,
         nickname_candidates,
         fork_turns: parsed.fork_turns,
+        include_parent_user_messages: parsed.include_parent_user_messages,
         base_instructions: parsed.base_instructions,
         collaboration: parsed.collaboration,
         config,
