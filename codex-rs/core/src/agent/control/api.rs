@@ -99,13 +99,9 @@ impl AgentControl for LocalAgentControl {
                         })?;
                     let mut communication = message.into_communication(author, recipient, mode);
                     if options.fork_mode.is_none() {
-                        self.attach_parent_user_messages(
-                            caller,
-                            &config,
-                            source.get_agent_role().as_deref(),
-                            &mut communication,
-                        )
-                        .await;
+                        let role = source.get_agent_role();
+                        self.attach_user_text(caller, &config, role.as_deref(), &mut communication)
+                            .await;
                     }
                     communication.spawn_arguments = options.spawn_arguments.clone();
                     SpawnInitialInput::InterAgentCommunication(
@@ -190,13 +186,9 @@ impl AgentControl for LocalAgentControl {
                     let mut communication =
                         message.into_communication(author, receiver_path, delivery_mode);
                     if mode == MessageDeliveryMode::TriggerTurn {
-                        self.attach_parent_user_messages(
-                            caller,
-                            &resume_config,
-                            receiver.agent_role.as_deref(),
-                            &mut communication,
-                        )
-                        .await;
+                        let role = receiver.agent_role.as_deref();
+                        self.attach_user_text(caller, &resume_config, role, &mut communication)
+                            .await;
                     }
                     // Cold-restored children still reload lazily on any message. Only
                     // locally evicted recipients can retain mail without reloading.
@@ -423,5 +415,36 @@ impl AgentControl for LocalAgentControl {
         Box::pin(async move {
             LocalAgentControl::mark_budget_reminder_delivered(self, agent, window, reminder);
         })
+    }
+}
+
+impl LocalAgentControl {
+    async fn attach_user_text(
+        &self,
+        caller: ThreadId,
+        config: &crate::config::Config,
+        role: Option<&str>,
+        task: &mut codex_protocol::protocol::InterAgentCommunication,
+    ) {
+        let role = role.and_then(|name| config.agent_roles.get(name));
+        if !task.author.is_root()
+            || task.encrypted_content.is_some()
+            || role.and_then(|r| r.include_parent_user_messages) != Some(true)
+        {
+            return;
+        }
+        let output = &mut task.content;
+        output.push_str("\n\nParent user messages (SEN snapshot, oldest first):");
+        if let Ok(state) = self.runtime.upgrade()
+            && let Ok(parent) = state.get_thread(caller).await
+        {
+            let history = parent.session.clone_history().await;
+            if let Some(warning) = crate::handoff::append_parent_user_messages(&history, output) {
+                let notice = format!("{}: {warning}", task.recipient);
+                parent.session.emit_instruction_warnings(vec![notice]).await;
+            }
+        } else {
+            output.push_str("\nWARNING: Parent user history is unavailable.");
+        }
     }
 }

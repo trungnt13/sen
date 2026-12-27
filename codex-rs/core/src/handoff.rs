@@ -608,80 +608,65 @@ fn is_legacy_realtime_wrapper(text: &str) -> bool {
         })
 }
 
-/// User-role messages also carry generated context. Apply the same part-level
-/// provenance checks as portable handoffs, without copying assistant messages.
+/// Keep whole messages, newest first for budgeting, then restore conversation order.
 pub(crate) fn append_parent_user_messages(
     history: &ContextManager,
     output: &mut String,
 ) -> Option<&'static str> {
-    const SEPARATOR: &str = "\n--- Parent user message ---\n";
-    let mut remaining = 32 * 1024_usize;
+    const SEP: &str = "\n--- Parent user message ---\n";
+    const WARNING: &str = "Parent user history may be incomplete. Some messages may be unavailable, non-text, or too large to include verbatim.";
+    let mut remaining = 32 * 1024;
     let mut messages = Vec::new();
     let mut incomplete = history.history_version() != 0;
     for envelope in history.annotated_items().iter().rev() {
-        let ResponseItem::Message {
-            role,
-            content,
-            internal_chat_message_metadata_passthrough: metadata,
-            ..
-        } = envelope.item.as_ref()
-        else {
+        let item = envelope.item.as_ref();
+        let ResponseItem::Message { role, content, .. } = item else {
             continue;
         };
-        if role != "user"
-            || envelope
-                .metadata
-                .as_ref()
-                .is_some_and(|meta| meta.inherited_user_message || !is_transferable(meta))
-        {
+        let meta = envelope.metadata.as_ref();
+        if role != "user" || meta.is_some_and(|m| m.inherited_user_message || !is_transferable(m)) {
             continue;
         }
+        let source = item.internal_chat_message_metadata_passthrough();
+        let kinds = source.and_then(|m| m.content_item_kinds.as_ref());
         let mut parts = Vec::new();
-        for (index, part) in crate::event_mapping::user_input_parts(content) {
-            if !is_authored(metadata.as_ref(), index) {
-                // A compaction marker can separate two fragments of one input.
-                if metadata
-                    .as_ref()
-                    .and_then(|meta| meta.content_item_kinds.as_ref()?.get(index))
-                    .is_some_and(|kind| kind.as_str() == "unknown")
-                {
-                    parts.clear();
-                    break;
+        for (i, part) in crate::event_mapping::user_input_parts(content) {
+            if is_authored(source, i) {
+                match part {
+                    ContentItem::InputText { text } if !is_legacy_realtime_wrapper(text) => {
+                        parts.push(text.as_str())
+                    }
+                    _ => incomplete = true,
                 }
-                continue;
-            }
-            if let ContentItem::InputText { text } = part
-                && !is_legacy_realtime_wrapper(text)
+            } else if kinds
+                .and_then(|k| k.get(i))
+                .is_some_and(|k| k.as_str() == "unknown")
             {
-                parts.push(text.as_str());
-            } else {
-                incomplete = true;
+                // A compaction marker can separate two fragments of one input.
+                parts.clear();
+                break;
             }
         }
         if parts.is_empty() {
-            incomplete |= crate::context::is_user_authorization_message(&envelope.item);
+            incomplete |= crate::context::is_user_authorization_message(item);
             continue;
         }
-        // Keep recent corrections and omit whole messages rather than clipping text.
-        let bytes =
-            SEPARATOR.len() + parts.iter().map(|text| text.len()).sum::<usize>() + parts.len() - 1;
-        if bytes > remaining {
+        let bytes = SEP.len() + parts.iter().map(|s| s.len() + 1).sum::<usize>() - 1;
+        if bytes <= remaining {
+            remaining -= bytes;
+            messages.push(parts.join("\n"));
+        } else {
             incomplete = true;
-            continue;
         }
-        remaining -= bytes;
-        messages.push(parts);
     }
-    let warning = (incomplete || messages.is_empty()).then_some(
-        "Parent user history may be incomplete. Some messages may be unavailable, non-text, or too large to include verbatim.",
-    );
+    let warning = (incomplete || messages.is_empty()).then_some(WARNING);
     if let Some(message) = warning {
         output.push_str("\nWARNING: ");
         output.push_str(message);
     }
-    for parts in messages.into_iter().rev() {
-        output.push_str(SEPARATOR);
-        output.push_str(&parts.join("\n"));
+    for message in messages.iter().rev() {
+        output.push_str(SEP);
+        output.push_str(message);
     }
     warning
 }
