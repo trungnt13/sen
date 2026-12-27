@@ -37,7 +37,9 @@ impl TurnContext {
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    pub(crate) async fn rearm_native_token_budget_reminders(&self) {
+    pub(crate) async fn rearm_native_token_budget_reminders(&self, turn: &TurnContext) {
+        turn.extension_data
+            .remove::<super::note_status::SavingNote>();
         self.state.lock().await.rearm_token_budget_reminders();
     }
 

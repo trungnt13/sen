@@ -21,6 +21,7 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::note_status;
 use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -206,7 +207,9 @@ pub(super) async fn after_claude_tools(
                 .extension_data
                 .get::<super::events::RequestContext>()
                 .is_some()
-                && session.native_rollover_due(turn, Some(checkpoint)).await
+                && session
+                    .native_rollover_due(turn, Some(checkpoint), /*pending_tokens*/ 0)
+                    .await
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
     {
         // The driver can still decline if native activity raced this decision.
@@ -374,6 +377,7 @@ pub(super) async fn before_prompt(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     lease: &mut super::RuntimeLease<'_>,
+    pending_tokens: i64,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
     // A cold Claude session can have a measured input count only in its checkpoint.
@@ -389,6 +393,7 @@ pub(super) async fn before_prompt(
             .native_rollover_due(
                 turn,
                 lease.runtime.as_ref().map(|runtime| &runtime.checkpoint),
+                pending_tokens,
             )
             .await
     {
@@ -442,7 +447,10 @@ pub(super) async fn before_prompt(
         if let Some(_lock) = ownership
             && let Some(mut saved) = super::Checkpoint::read(&path)?.filter(ready)
             && !saved.is_retired(&session.current_window().await.2)
-            && (!cold_claude || session.native_rollover_due(turn, Some(&saved)).await)
+            && (!cold_claude
+                || session
+                    .native_rollover_due(turn, Some(&saved), pending_tokens)
+                    .await)
         {
             if cancellation.is_cancelled() {
                 return Err(super::ConfirmedInterrupt.into());
@@ -499,6 +507,7 @@ impl Session {
         &self,
         turn: &TurnContext,
         checkpoint: Option<&super::Checkpoint>,
+        pending_tokens: i64,
     ) -> bool {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
@@ -522,7 +531,8 @@ impl Session {
         }
         turn.extension_data.get::<FreshWindow>().is_none()
             && !self.services.code_mode_service.has_active_cells()
-            && !self.awaiting_note(turn, input).await
+            && !(note_status::fits_save(input.saturating_add(pending_tokens), window)
+                && self.awaiting_note(turn).await)
     }
 
     #[tracing::instrument(skip_all)]
@@ -537,7 +547,11 @@ impl Session {
         let (input, window) = self.native_budget_usage(&step.turn).await?;
         let limit = native_reset_limit(&step.turn, window);
         if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
-            return match self.request_note(step, input).await {
+            if !note_status::fits_save(input, window) {
+                step.turn.extension_data.remove::<note_status::SavingNote>();
+                return None;
+            }
+            return match self.request_note(&step.turn).await {
                 SaveRequest::Ask(request) => Some(request),
                 SaveRequest::Asked | SaveRequest::Proceed => None,
             };

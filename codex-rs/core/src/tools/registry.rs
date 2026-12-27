@@ -579,7 +579,7 @@ impl ToolRegistry {
         if matches!(invocation.source, ToolCallSource::Direct)
             && turn.extension_data.get::<SavingNote>().is_some()
             && invocation.tool_name.namespace.as_deref() != Some("memo")
-            && invocation.tool_name != ToolName::plain("new_context")
+            && invocation.tool_name.name != "new_context"
         {
             return Err(FunctionCallError::RespondToModel(
                 "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),

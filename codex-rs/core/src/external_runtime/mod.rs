@@ -524,7 +524,14 @@ async fn run_conversation(
         // Retirement or installation can fail before FreshWindow exists. Keep the
         // unsent batch through replacement startup, but not through ordinary prompts.
         *preserve = true;
-        context::before_prompt(session, turn, &mut lease, cancellation).await?;
+        context::before_prompt(
+            session,
+            turn,
+            &mut lease,
+            crate::session::turn::pending_text_tokens(input.iter()),
+            cancellation,
+        )
+        .await?;
         *preserve = turn.extension_data.get::<context::FreshWindow>().is_some();
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.

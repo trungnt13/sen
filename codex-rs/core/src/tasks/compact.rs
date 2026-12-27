@@ -50,7 +50,16 @@ impl SessionTask for CompactTask {
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
-            if ctx.local_notes_available && session.note_status().await.needs_save() {
+            if ctx.local_notes_available
+                && session.note_status().await.needs_save()
+                && session
+                    .has_room_to_save(
+                        &ctx,
+                        &step_context.settings.model_info,
+                        /*pending_tokens*/ 0,
+                    )
+                    .await
+            {
                 let window = session.current_window().await.2;
                 let request = TokenBudgetReminder::from_message(format!(
                     "The user asked for a fresh context window. {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Then end your reply. SEN opens the window; do not call new_context.",

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::handlers::StandaloneCompaction;
 use super::note_status::SavingNote;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
@@ -254,7 +255,12 @@ pub(crate) async fn run_turn(
             Ok(_) => Err(unsupported_uploaded_audio_error()),
         };
     }
-    let auto_compaction_enabled = sess.allows_auto_compaction();
+    // A manual compaction samples only to save a note. Its task owns the reset.
+    let auto_compaction_enabled = sess.allows_auto_compaction()
+        && turn_context
+            .extension_data
+            .get::<StandaloneCompaction>()
+            .is_none();
     let use_token_budget = turn_context.config.features.enabled(Feature::TokenBudget);
     let auto_reset_enabled = auto_compaction_enabled && use_token_budget;
     let auto_summarization_enabled = auto_compaction_enabled && !use_token_budget;
@@ -329,6 +335,7 @@ pub(crate) async fn run_turn(
     let mut after_auto_reset = auto_reset_enabled && matches!(initial_compaction, Ok(true));
     let mut defer_soft_reset = after_auto_reset
         || (auto_reset_enabled
+            && turn_context.extension_data.get::<SavingNote>().is_none()
             && model_info
                 .auto_compact_token_limit()
                 .is_some_and(|limit| pending_tokens >= limit));
@@ -576,31 +583,28 @@ pub(crate) async fn run_turn(
             Vec::new()
         } else if !auto_reset_enabled {
             sess.take_for_sampling(&turn_context).await?
+        } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
+            batch
+        } else if sess
+            .hold_reset_for_note(
+                &turn_context,
+                &turn_context.capture_current_model_info(),
+                /*pending_tokens*/ 0,
+            )
+            .await
+        {
+            // Keep the input queued for the fresh window.
+            Vec::new()
         } else {
-            match sess.take_fitting_input(&turn_context).await? {
-                Ok(batch) => batch,
-                Err(tokens) => {
-                    let step = sess
-                        .capture_speculative_step_context(
-                            Arc::clone(&turn_context),
-                            &cancellation_token,
-                        )
-                        .await?;
-                    if sess
-                        .hold_reset_for_note(&step, tokens.active, tokens.pending)
-                        .await
-                    {
-                        sess.take_for_sampling(&turn_context).await?
-                    } else {
-                        after_auto_reset =
-                            run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
-                        defer_soft_reset = after_auto_reset;
-                        sess.take_fitting_input(&turn_context)
-                            .await?
-                            .map_err(|_| CodexErr::ContextWindowExceeded)?
-                    }
-                }
-            }
+            let step = sess
+                .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
+                .await?;
+            after_auto_reset =
+                run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
+            defer_soft_reset = after_auto_reset;
+            sess.take_fitting_input(&turn_context)
+                .await?
+                .ok_or(CodexErr::ContextWindowExceeded)?
         };
 
         // Preserve drained steers before any blocking tool discovery.
@@ -975,8 +979,10 @@ pub(crate) async fn run_turn(
                         && !after_auto_reset
                         && sess
                             .hold_reset_for_note(
-                                &step_context,
-                                token_status.active_context_tokens,
+                                &turn_context,
+                                smaller_model
+                                    .as_ref()
+                                    .unwrap_or(&step_context.settings.model_info),
                                 /*pending_tokens*/ 0,
                             )
                             .await);
@@ -1337,7 +1343,7 @@ pub(crate) async fn turn_diff_display_roots(
     display_roots
 }
 
-pub(super) fn pending_text_tokens<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> i64 {
+pub(crate) fn pending_text_tokens<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> i64 {
     let bytes = user_input_items(input)
         .filter_map(ResolvedUserInput::as_text)
         .map(str::len)
@@ -1736,11 +1742,7 @@ async fn run_pre_sampling_compact(
             .await?;
         if step_context.token_budget.is_some() {
             if sess
-                .hold_reset_for_note(
-                    &step_context,
-                    token_status.active_context_tokens,
-                    pending_tokens,
-                )
+                .hold_reset_for_note(turn_context, model_info, pending_tokens)
                 .await
             {
                 return Ok(false);
@@ -1838,6 +1840,10 @@ async fn maybe_run_previous_model_inline_compact(
             || previous_model_turn_context.model_info().slug == model_info.slug
             || old_context_window <= new_context_window
         {
+            return Ok(false);
+        }
+        if turn_context.config.features.enabled(Feature::TokenBudget) {
+            // The normal limit check asks for a note before it resets.
             return Ok(false);
         }
         CompactionReason::ModelDownshift

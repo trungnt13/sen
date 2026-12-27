@@ -53,7 +53,7 @@ pub(super) async fn record_assistant_frame(
         && frame["parent_tool_use_id"].is_null()
     {
         clear_native_context_usage(session, turn).await;
-        session.rearm_native_token_budget_reminders().await;
+        session.rearm_native_token_budget_reminders(turn).await;
         session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
             message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
         })).await;

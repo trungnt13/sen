@@ -185,7 +185,7 @@ pub(super) async fn record_cursor_frame(
                     "Cursor compacted its native context. SEN did not open a Memento window."
                 }
             };
-            session.rearm_native_token_budget_reminders().await;
+            session.rearm_native_token_budget_reminders(turn).await;
             session
                 .send_event(
                     turn,

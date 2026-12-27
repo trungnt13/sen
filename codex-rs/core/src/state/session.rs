@@ -376,14 +376,12 @@ impl SessionState {
             .claim_task_boundary_reminder(active_context_tokens, interval_tokens)
     }
 
-    pub(crate) fn claim_save_request(&mut self, active_context_tokens: i64) -> Option<bool> {
-        self.auto_compact_window
-            .claim_save_request(active_context_tokens)
+    pub(crate) fn claim_save_request(&mut self, responses: usize) -> Option<bool> {
+        self.auto_compact_window.claim_save_request(responses)
     }
 
-    pub(crate) fn save_requests_exhausted(&self, active_context_tokens: i64) -> bool {
-        self.auto_compact_window
-            .save_requests_exhausted(active_context_tokens)
+    pub(crate) fn save_requests_exhausted(&self, responses: usize) -> bool {
+        self.auto_compact_window.save_requests_exhausted(responses)
     }
 
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {

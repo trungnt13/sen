@@ -47,8 +47,8 @@ pub(super) struct AutoCompactWindow {
     /// Number of task-boundary intervals already covered by a reminder.
     task_boundary_intervals_reminded: i64,
     auto_compact_fallback_delivered: bool,
-    /// Context size at each request to save a note before an automatic reset.
-    save_requests: Vec<i64>,
+    /// Model responses seen at each request to save a note before an automatic reset.
+    save_requests: Vec<usize>,
 }
 
 impl AutoCompactWindow {
@@ -97,21 +97,21 @@ impl AutoCompactWindow {
         self.save_requests.clear();
     }
 
-    /// Some(true) asks now, Some(false) already asked at this size, None stops asking.
-    pub(super) fn claim_save_request(&mut self, active_context_tokens: i64) -> Option<bool> {
-        if self.save_requests.last() == Some(&active_context_tokens) {
+    /// Some(true) asks now, Some(false) already asked and not answered yet, None stops asking.
+    pub(super) fn claim_save_request(&mut self, responses: usize) -> Option<bool> {
+        if self.save_requests.last() == Some(&responses) {
             return Some(false);
         }
         if self.save_requests.len() >= MAX_SAVE_REQUESTS {
             return None;
         }
-        self.save_requests.push(active_context_tokens);
+        self.save_requests.push(responses);
         Some(true)
     }
 
-    pub(super) fn save_requests_exhausted(&self, active_context_tokens: i64) -> bool {
+    pub(super) fn save_requests_exhausted(&self, responses: usize) -> bool {
         self.save_requests.len() >= MAX_SAVE_REQUESTS
-            && self.save_requests.last() != Some(&active_context_tokens)
+            && self.save_requests.last() != Some(&responses)
     }
 
     pub(super) fn claim_token_budget_reminder(&mut self) -> bool {
