@@ -362,6 +362,7 @@ async fn read_turn(
             Some("step_update") if step["step_type"] == "agent_response" => {
                 if step["state"] == "DONE" {
                     last_request_usage = step["usage"].clone();
+                    send(json!({"type": "agy_response"})).await?;
                 }
                 let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
                     continue;

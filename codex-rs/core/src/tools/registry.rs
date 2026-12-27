@@ -587,7 +587,7 @@ impl ToolRegistry {
                         "Not run: the context limit was reached. Save your note with memo.write_file first, then call new_context.".to_string(),
                     ));
                 }
-            } else if !matches!(name, "write_file" | "append_to_file") {
+            } else if name == "read_file" {
                 turn.extension_data.insert(ReadNoteFirst);
             }
         }

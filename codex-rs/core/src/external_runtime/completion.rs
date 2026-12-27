@@ -105,8 +105,6 @@ pub(super) async fn complete_response(
         .await
         .err();
         if native_runtime == NativeRuntime::Agy {
-            // Antigravity reports usage once per run, so the run counts as one response.
-            session.record_model_response().await;
             let latest = agy_usage_counts(&result["last_request_usage"])
                 .and_then(agy_token_usage)
                 .filter(|usage| usage.input_tokens > 0)

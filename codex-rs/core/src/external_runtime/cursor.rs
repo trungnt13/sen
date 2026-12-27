@@ -163,6 +163,10 @@ pub(super) async fn record_cursor_frame(
             publish_sample(session, turn, &frame["sample"]).await;
             return Ok(None);
         }
+        Some("agy_response") => {
+            session.record_model_response().await;
+            return Ok(None);
+        }
         Some("agy_context_summary" | "cursor_context_summary") => {
             let message = if kind == Some("agy_context_summary") {
                 clear_native_context_usage(session, turn).await;

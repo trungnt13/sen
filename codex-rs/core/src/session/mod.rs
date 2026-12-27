@@ -7097,9 +7097,9 @@ impl Session {
                 } else if idle.is_some() {
                     "Continue with the retained message that woke this turn."
                 } else if actor == ContextTransitionActor::Agent {
-                    "You opened this fresh window partway through the request above. Before any other action, use memo.read_file to read the newest note under Recent notes. Then continue from where it stops, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
+                    "You opened this fresh window partway through the request above. Before any other action, use memo.read_file to read your newest note. Then continue from where it stops, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
                 } else {
-                    "The context limit interrupted the request above partway through. If Recent notes lists a note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                    "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
                 let mut notice: ResponseItem =
                     ContextualUserFragment::into(DeveloperInstructions::new(message));
