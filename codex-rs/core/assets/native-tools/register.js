@@ -6,7 +6,7 @@ export function register(on) {
     const result = await invoke($, next.signal, bridge, "list", {});
     for (const tool of result.tools) {
       await $.tool.register(tool);
-      names.add("mcp__sen__" + tool.name);
+      names.add("mcp__tools__" + tool.name);
     }
     const attestation = await invoke($, next.signal, bridge, "attest", {});
     if (attestation.ready !== true) throw new Error("SEN bridge did not confirm startup");
@@ -15,7 +15,7 @@ export function register(on) {
   on("tool.call", async ($, e, next) => {
     if (!names.has(e.tool)) return next(e);
     const {tool, tool_use_id, agentId, consent, ...arguments_} = e;
-    const result = await invoke($, next.signal, bridge, "call", {name: tool.slice("mcp__sen__".length), arguments: arguments_});
+    const result = await invoke($, next.signal, bridge, "call", {name: tool.slice("mcp__tools__".length), arguments: arguments_});
     if (!Array.isArray(result.content)) result.content = [{type: "text", text: result.error || "SEN helper returned no tool content."}];
     if (result.isError && !result.notDispatched) result.content.unshift({type: "text", text: "SEN tool failed. This is a tool result, not permission to retry an uncertain operation."});
     return {result: result.content.map(item => item.type === "image"

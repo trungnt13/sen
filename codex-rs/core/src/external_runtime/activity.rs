@@ -130,8 +130,8 @@ impl ActivityStream {
         let Some(name) = block["name"].as_str() else {
             return Ok(());
         };
-        // The bridge records its own calls; every tool on the `sen` server is bridged.
-        if name.starts_with("mcp__sen__") {
+        // The bridge records its own calls; every tool on the `tools` server is bridged.
+        if name.starts_with("mcp__tools__") {
             return Ok(());
         }
         let key = format!("{scope}:{id}");

@@ -19,8 +19,13 @@ component=cli
 update_current=""
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
 INSTALL_ROOT="$CODEX_HOME_DIR/packages/sen-standalone"
-# Releases before the SEN root installed here.
-OLD_INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
+# Existing installs keep their root: moving it breaks older updaters and rollback.
+if [ ! -d "$INSTALL_ROOT" ] && [ -d "$CODEX_HOME_DIR/packages/asm-standalone" ]; then
+  INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
+  package_layout_receipt=".asm-package-layout"
+fi
+LOCK_FILE="$INSTALL_ROOT/install.lock"
+LOCK_DIR="$INSTALL_ROOT/install.lock.d"
 LOCK_STALE_AFTER_SECS=600
 
 path_action="already"
@@ -611,17 +616,7 @@ mkdir_lock_is_stale() {
 }
 
 acquire_install_lock() {
-  # The lock moves with the old root, so installers of either age share it.
-  lock_root="$INSTALL_ROOT"
-  if [ -d "$OLD_INSTALL_ROOT" ]; then
-    lock_root="$OLD_INSTALL_ROOT"
-  fi
-  LOCK_FILE="$lock_root/install.lock"
-  LOCK_DIR="$lock_root/install.lock.d"
-  # Never recreate the old root while another installer is moving it.
-  if [ "$lock_root" = "$INSTALL_ROOT" ]; then
-    mkdir -p "$INSTALL_ROOT"
-  fi
+  mkdir -p "$INSTALL_ROOT"
 
   if [ "$os" = "darwin" ] && command -v lockf >/dev/null 2>&1; then
     : >>"$LOCK_FILE"
@@ -1094,51 +1089,16 @@ update_current_link() {
   replace_path_with_symlink "$CURRENT_LINK" "$release_dir" "$tmp_link"
 }
 
-# Move the old root once, while its lock is held. Existing daemon and command links
-# keep resolving through a symlink. An old installer can still write through it, so
-# normalize its receipts and selections on every run.
-adopt_old_install_root() {
-  if [ -d "$OLD_INSTALL_ROOT" ] && [ ! -L "$OLD_INSTALL_ROOT" ] && [ ! -e "$INSTALL_ROOT" ]; then
-    ln -sf sen-standalone "$OLD_INSTALL_ROOT.moved"
-    mv "$OLD_INSTALL_ROOT" "$INSTALL_ROOT"
-  fi
-  # A leftover link means that the move finished but the old path was not restored.
-  if [ -L "$OLD_INSTALL_ROOT.moved" ] && [ -d "$INSTALL_ROOT" ]; then
-    replace_path_with_symlink "$OLD_INSTALL_ROOT" sen-standalone "$OLD_INSTALL_ROOT.moved"
-  fi
-  [ -L "$OLD_INSTALL_ROOT" ] || return 0
-  for root in "$INSTALL_ROOT" "$INSTALL_ROOT/app-server" "$INSTALL_ROOT/exec-server"; do
-    for receipt in "$root"/releases/*/.asm-package-layout; do
-      if [ -f "$receipt" ]; then
-        mv "$receipt" "${receipt%/*}/$package_layout_receipt"
-      fi
-    done
-    selected="$(readlink "$root/current" || true)"
-    case "$selected" in
-      "$OLD_INSTALL_ROOT"/*)
-        replace_path_with_symlink "$root/current" "$INSTALL_ROOT${selected#"$OLD_INSTALL_ROOT"}" "$root/.current.$$"
-        ;;
-    esac
-  done
-  case "$update_current" in
-    "$OLD_INSTALL_ROOT"/*) update_current="$INSTALL_ROOT${update_current#"$OLD_INSTALL_ROOT"}" ;;
-  esac
-}
-
-# Earlier installs linked into the old root, or directly to the single-file executor.
-is_old_command_link() {
-  old_current="$OLD_INSTALL_ROOT${CURRENT_LINK#"$INSTALL_ROOT"}"
-  case "$(readlink "$BIN_PATH" || true)" in
-    "$old_current/$entrypoint") ;;
-    "$old_current/codex-exec-server") [ "$component" = exec-server ] ;;
-    *) return 1 ;;
-  esac
+# Earlier standalone installs linked directly to the single-file executor.
+is_legacy_executor_link() {
+  [ "$component" = exec-server ] &&
+    [ "$(readlink "$BIN_PATH" || true)" = "$CURRENT_LINK/codex-exec-server" ]
 }
 
 update_visible_commands() {
   mkdir -p "$BIN_DIR"
-  if is_old_command_link; then
-    replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$entrypoint" "$BIN_DIR/.$command_name.$$"
+  if is_legacy_executor_link; then
+    replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$entrypoint" "$BIN_DIR/.sen-exec-server.$$"
   elif [ ! -L "$BIN_PATH" ]; then
     ln -s "$CURRENT_LINK/$entrypoint" "$BIN_PATH"
   fi
@@ -1244,7 +1204,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 acquire_install_lock
-adopt_old_install_root
 if [ -n "$update_current" ]; then
   if [ ! -L "$CURRENT_LINK" ] ||
     ! current_release="$(CDPATH='' cd -P "$CURRENT_LINK" && pwd -P)" ||
@@ -1277,7 +1236,7 @@ else
   fi
   if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
     [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
-    ! is_old_command_link; then
+    ! is_legacy_executor_link; then
     echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
     exit 1
   fi

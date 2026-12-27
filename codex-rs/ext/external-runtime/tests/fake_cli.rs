@@ -99,9 +99,9 @@ async fn turn(runtime: &mut ClaudeRuntime, interrupt: bool) -> Outcome {
 
 fn init() -> Value {
     json!({"type": "system", "subtype": "init", "capabilities": ["interrupt_send_now_v1"],
-        "tools": ["mcp__sen__exec"], "skills": [], "slash_commands": [],
-        "mcp_servers": [{"name": "sen", "source": "plugin", "status": "connected"}],
-        "plugins": [{"name": "sen", "source": "sen@inline"}]})
+        "tools": ["mcp__tools__exec"], "skills": [], "slash_commands": [],
+        "mcp_servers": [{"name": "tools", "source": "plugin", "status": "connected"}],
+        "plugins": [{"name": "tools", "source": "tools@inline"}]})
 }
 
 fn result(subtype: &str, api_error: Option<&str>) -> Value {
@@ -116,7 +116,7 @@ fn idle() -> Value {
 
 #[tokio::test]
 async fn claude_session_survives_a_usage_limit_and_an_interrupt() -> anyhow::Result<()> {
-    let tool = json!({"type": "tool_use", "id": "tool", "name": "mcp__sen__exec", "input": {}});
+    let tool = json!({"type": "tool_use", "id": "tool", "name": "mcp__tools__exec", "input": {}});
     let (_directory, mut runtime) = claude(json!([
         ["user", [
             init(),

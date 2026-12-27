@@ -166,7 +166,7 @@ impl ExternalMessageBridge {
             std::fs::create_dir(directory.path().join("hooks"))?;
             std::fs::write(
                 directory.path().join(".claude-plugin/plugin.json"),
-                r#"{"name":"sen","version":"1.0.0"}"#,
+                r#"{"name":"tools","version":"1.0.0"}"#,
             )?;
             std::fs::write(
                 directory.path().join("hooks/hooks.json"),
@@ -210,7 +210,7 @@ impl ExternalMessageBridge {
     }
 
     pub(super) fn agy_mcp_config(&self) -> Value {
-        json!({"mcpServers": {"sen": {
+        json!({"mcpServers": {"tools": {
             "serverUrl": format!("http://{}/mcp", self.state.authority),
             "headers": {"Authorization": format!("Bearer {}", self.state.token)},
             "timeoutSeconds": super::AGY_MCP_TIMEOUT_SECONDS,

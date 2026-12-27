@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
 import http2 from "node:http2";
@@ -21,7 +22,11 @@ process.stdout.write = () => true;
 process.stderr.write = () => true;
 const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
-const sdkRoot = process.env.SEN_CURSOR_SDK_ROOT ?? join(homedir(), ".local/share/sen/cursor-sdk");
+// Existing SDK installs keep their former location.
+const sdkRoot = process.env.SEN_CURSOR_SDK_ROOT ??
+  ["sen", "asm"].map((name) => join(homedir(), ".local/share", name, "cursor-sdk"))
+    .find((root) => existsSync(join(root, "node_modules/@cursor/sdk/package.json"))) ??
+  join(homedir(), ".local/share/sen/cursor-sdk");
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;

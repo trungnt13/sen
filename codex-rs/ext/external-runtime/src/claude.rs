@@ -1320,7 +1320,7 @@ impl ClaudeDriver {
                     !tools.is_empty()
                         && tools.iter().all(|tool| {
                             tool.as_str()
-                                .is_some_and(|name| name.starts_with("mcp__sen__"))
+                                .is_some_and(|name| name.starts_with("mcp__tools__"))
                         })
                 })
             {

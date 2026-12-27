@@ -35,7 +35,7 @@ pub(super) async fn serve_request(state: &BridgeState, bytes: &[u8]) -> Response
     let result = match request["method"].as_str().unwrap_or_default() {
         "initialize" => json!({
             "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
-            "serverInfo":{"name":"sen","version":env!("CARGO_PKG_VERSION")},
+            "serverInfo":{"name":"tools","version":env!("CARGO_PKG_VERSION")},
         }),
         "tools/list" => tool_inventory(state).await,
         "tools/call" => {

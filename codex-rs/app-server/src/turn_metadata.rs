@@ -16,7 +16,8 @@ mod schema;
 mod worker;
 
 // Old facts and cursor indices cannot represent grouped searches and the new record types.
-const CACHE_FILE: &str = "sen_turn_metadata_4.sqlite";
+// Use the sen_ prefix at the next format change; renaming alone would leave deleted chats behind.
+const CACHE_FILE: &str = "asm_turn_metadata_4.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,

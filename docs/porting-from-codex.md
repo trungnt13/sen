@@ -194,14 +194,15 @@ For other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs), keep the cap
 
 Use SEN in the README, repository description, release and workflow text, terminal title, installer, TUI and CLI help. Use `sen` in hints. Credit OpenAI Codex. Preserve upstream product names, executable filenames, parsing, helper dispatch, prompts, markers and identifiers. Do not rewrite published assets, upstream installers or links.
 
-Use `sen` for everything the fork owns, including model-visible text, the native tool server (`mcp__sen__*`), `SEN_*` variables, wire methods, saved markers, caches and paths. Do not reintroduce the former name, ASM. It remains only where it identifies existing data:
+Use `sen` for everything the fork owns, including model-visible text, `SEN_*` variables, wire methods, saved markers, caches and paths. Keep the harness name out of tool names: they persist in native transcripts, so a rename breaks saved chats. The native bridge server is `tools` (`mcp__tools__exec`). Do not reintroduce the former name, ASM.
 
-- [Notes](../codex-rs/ext/history-notes/src/location.rs) have no other copy. Move `asm_notes/asm_notes_1.sqlite` only once no process has it open; until then, keep using it. Leave a link so older clients still running reach the same file.
-- The [installer](../scripts/install/install.sh) moves `packages/asm-standalone` to `packages/sen-standalone` under its lock and leaves a symlink. [Self-update](../codex-rs/arg0/src/update.rs) accepts both roots because older updaters still install into the old one.
+**Never rename existing files on disk for branding.** It breaks rollback, strands data and leaves deleted chats in the old copy. New locations use `sen`; the former name remains only here:
+
+- [Notes](../codex-rs/ext/history-notes/src/notes.rs) keep `asm_notes/asm_notes_1.sqlite` on every home. A second name would split them between releases after a rollback.
+- `asm_thread_history_3.sqlite` and `asm_turn_metadata_4.sqlite` keep their names until their next format change.
+- The [install root](../scripts/install/install.sh) stays `packages/asm-standalone` where that exists and no `packages/sen-standalone` does. The [Cursor SDK](../codex-rs/ext/external-runtime/src/cursor_sdk.mjs) also stays in its former default folder.
 - [V8 152.2.0](../.github/scripts/verify-fork-v8.py) stays pinned to its immutable `asm-v8-v` tags. Later V8 releases use `sen-v8-v`.
 - [Gemini thoughts](../codex-rs/codex-api/src/requests/gemini.rs) saved under the old marker stay readable so they never reach another provider.
-
-Remove the notes and install-root moves after every host has run them.
 
 On Linux, set `/proc/self/comm` for normal CLI/app-server/code-mode-host/exec-server to `sen`/`sen-app-server`/`sen-code-host`/`sen-exec-server`, respectively. UI plugin helpers share `sen-code-host`. CLI-dispatched sandbox/filesystem helpers keep upstream labels. Preserve filenames, command arguments, helper dispatch, package discovery, and protocol identity. Leave other platforms unchanged. Warn on label failure without blocking startup.
 
@@ -441,7 +442,7 @@ Keep upstream `per_environment_context` disabled by default. When enabled, it gr
 - Give every fork its own window ID, live and on cold resume. If the last hint the model saw names another window, append a new hint. Unlike upstream, do not rewrite inherited hints: that breaks the cached prefix. Keep older root forks readable when their first checkpoint names the source window.
 - Do not carry reset requests across executions or windows. Require resume if reset persistence is uncertain.
 
-Store virtual note files in `sen_notes/sen_notes_1.sqlite` under the host SQLite home by root session and owning thread. Keep ephemeral notes in memory. Keep the board and automatic memory independent. Read owned original text from rollouts, not transcript projections. Exclude encrypted reasoning and recovery calls. Allow explicit reads of named peers’ saved notes and history within the same session, including after shutdown or cold resume, without waking them. Reject ambiguous peer paths. Cross-agent writes and appends require an active target turn. Keep independent forks isolated and remove notes on permanent thread deletion.
+Store virtual note files in `asm_notes/asm_notes_1.sqlite` under the host SQLite home by root session and owning thread. Keep ephemeral notes in memory. Keep the board and automatic memory independent. Read owned original text from rollouts, not transcript projections. Exclude encrypted reasoning and recovery calls. Allow explicit reads of named peers’ saved notes and history within the same session, including after shutdown or cold resume, without waking them. Reject ambiguous peer paths. Cross-agent writes and appends require an active target turn. Keep independent forks isolated and remove notes on permanent thread deletion.
 
 When local notes, recall and native Board tools are available together, include routing guidance in each fresh window. Keep Board posts actionable without access to notes. Do not copy note paths or contents to the Board. Cite full Board message IDs in checkpoints and supporting notes so peers in the same session can find evidence by ID. Keep thread IDs for follow-up discussion. Do not replay Board traffic or wake peers on reset.
 
@@ -619,7 +620,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 ### Derived history storage
 
-- Preserve [history migrations](../codex-rs/state/thread_history_migrations/) in SEN’s `sen_thread_history_3.sqlite`, separate from stock `thread_history_1.sqlite` and prior fork caches. Migrations 0010–0013 cover communication projection, spawn arguments, caller turn IDs and item revision checkpoints. Version 3 adds note receipt rows. Older SEN binaries keep version 2, because they do not write these rows or hide them from ordinary clients. Rebuild derived data only. Keep [turn metadata](../codex-rs/app-server/src/turn_metadata.rs) in `sen_turn_metadata_4.sqlite`, not the history store or Memento.
+- Preserve [history migrations](../codex-rs/state/thread_history_migrations/) in SEN’s `asm_thread_history_3.sqlite`, separate from stock `thread_history_1.sqlite` and prior fork caches. Migrations 0010–0013 cover communication projection, spawn arguments, caller turn IDs and item revision checkpoints. Version 3 adds note receipt rows. Older SEN binaries keep version 2, because they do not write these rows or hide them from ordinary clients. Rebuild derived data only. Keep [turn metadata](../codex-rs/app-server/src/turn_metadata.rs) in `asm_turn_metadata_4.sqlite`, not the history store or Memento.
 - Catch up only visited segments and newer turn-shadowing dependencies. Serialize per segment, retry failures and cancellation, and require matching source revision and SQLite checkpoint before reuse. A committed batch alone is insufficient. Avoid decoding unchanged compressed data. Do not invent outgoing display records or missing incoming turn metadata. Follow the [compatibility gate](#shared-compatibility-gate) for recovery.
 
 ## TUI and Desktop
