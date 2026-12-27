@@ -444,7 +444,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
     {
         *status = AppServerCommandExecutionStatus::Declined;
         *exit_code = Some(-1);
-        *aggregated_output = Some("exec command rejected by user".into());
+        *aggregated_output = Some("exec command rejected by user".to_string().into());
         *duration_ms = Some(0);
     }
     let turn = AppServerTurn {

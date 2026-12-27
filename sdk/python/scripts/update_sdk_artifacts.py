@@ -534,6 +534,36 @@ def _normalized_schema_bundle_text(schema_dir: Path) -> str:
     _preserve_guardian_approval_path_wrappers(schema)
     definitions = schema.get("definitions", {})
     if isinstance(definitions, dict):
+        # Server-initiated requests live outside the aggregate v2 bundle.
+        requests = json.loads((schema_dir / "ServerRequest.json").read_text())["definitions"]
+        for name in (
+            "ToolRequestUserInputOption",
+            "ToolRequestUserInputQuestion",
+            "ToolRequestUserInputParams",
+        ):
+            definitions[name] = requests[name]
+
+        # Serde sends camelCase for these variant fields even when the schema
+        # lists their Rust names. Normalize both the keys and required fields.
+        wire_names = {
+            "turn_id": "turnId",
+            "started_at": "startedAt",
+            "completed_at": "completedAt",
+            "duration_ms": "durationMs",
+            "item_id": "itemId",
+            "handoff_id": "handoffId",
+            "input_item_id": "inputItemId",
+            "source_event_ids": "sourceEventIds",
+        }
+        for name in ("ThreadTimelineEntry", "ThreadRealtimeItem"):
+            for variant in definitions.get(name, {}).get("oneOf", []):
+                properties = variant.get("properties", {})
+                for field, alias in wire_names.items():
+                    if field in properties:
+                        properties[alias] = properties.pop(field)
+                if "required" in variant:
+                    variant["required"] = [wire_names.get(k, k) for k in variant["required"]]
+
         # Pydantic represents the tagged item union as its existing nominal variant classes.
         # Give each variant the shared fields so live and persisted items parse identically.
         thread_item = definitions.get("ThreadItem", {})
@@ -1131,7 +1161,8 @@ def _approval_mode_model_arg_lines(*, indent: str = "            ") -> list[str]
     ]
 
 
-def _model_arg_lines(fields: list[PublicFieldSpec], *, indent: str = "            ") -> list[str]:
+def _finish_params(fields: list[PublicFieldSpec]) -> list[str]:
+    """Finish the request constructor and omit convenience defaults that differ from null."""
     lines: list[str] = []
     for field in fields:
         arg = field.py_name
@@ -1141,7 +1172,12 @@ def _model_arg_lines(fields: list[PublicFieldSpec], *, indent: str = "          
             arg = "_sandbox_policy(sandbox)"
         elif field.wire_name == "exclude_turns":
             arg = "None if include_turns is None else not include_turns"
-        lines.append(f"{indent}{field.wire_name}={arg},")
+        lines.append(f"            {field.wire_name}={arg},")
+    lines.append("        )")
+    for field in fields:
+        if field.wire_name in {"service_tier", "section_id"}:
+            lines.append(f"        if {field.py_name} is None:")
+            lines.append(f'            params.model_fields_set.discard("{field.wire_name}")')
     return lines
 
 
@@ -1156,9 +1192,8 @@ def _replace_generated_block(source: str, block_name: str, body: str) -> str:
     return updated
 
 
-def _render_codex_block(
+def _render_thread_factory_block(
     thread_start_fields: list[PublicFieldSpec],
-    thread_list_fields: list[PublicFieldSpec],
     resume_fields: list[PublicFieldSpec],
     fork_fields: list[PublicFieldSpec],
 ) -> str:
@@ -1169,25 +1204,13 @@ def _render_codex_block(
         *_approval_mode_start_signature_lines(),
         *_kw_signature_lines(thread_start_fields),
         "    ) -> Thread:",
-        '        """Create a new Codex conversation thread."""',
+        '        """Start a thread. Use with_tools() on the client to register tools."""',
         _approval_mode_assignment_line("_approval_mode_settings"),
         "        params = ThreadStartParams(",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(thread_start_fields),
-        "        )",
-        "        started = self._client.thread_start(params)",
-        "        return Thread(self._client, started.thread.id)",
-        "",
-        "    def thread_list(",
-        "        self,",
-        "        *,",
-        *_kw_signature_lines(thread_list_fields),
-        "    ) -> ThreadListResponse:",
-        '        """List saved conversation threads."""',
-        "        params = ThreadListParams(",
-        *_model_arg_lines(thread_list_fields),
-        "        )",
-        "        return self._client.thread_list(params)",
+        *_finish_params(thread_start_fields),
+        "        started = self._thread_owner._client.thread_start(params, tools=self._thread_tools)",
+        "        return Thread(self._thread_owner._client, started.thread.id)",
         "",
         "    def thread_resume(",
         "        self,",
@@ -1200,15 +1223,15 @@ def _render_codex_block(
         "",
         "        include_turns controls the runtime response history, not model context.",
         "        Omit it to preserve the runtime default. Use thread.read() for history.",
+        "        Use with_tools() on the client to bind handlers for saved tools.",
         '        """',
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = ThreadResumeParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(resume_fields),
-        "        )",
-        "        resumed = self._client.thread_resume(thread_id, params)",
-        "        return Thread(self._client, resumed.thread.id)",
+        *_finish_params(resume_fields),
+        "        resumed = self._thread_owner._client.thread_resume(thread_id, params, tools=self._thread_tools)",
+        "        return Thread(self._thread_owner._client, resumed.thread.id)",
         "",
         "    def thread_fork(",
         "        self,",
@@ -1221,15 +1244,32 @@ def _render_codex_block(
         "",
         "        include_turns controls the runtime response history, not model context.",
         "        Omit it to preserve the runtime default. Use thread.read() for history.",
+        "        Use with_tools() on the client to bind handlers for saved tools.",
         '        """',
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = ThreadForkParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(fork_fields),
-        "        )",
-        "        forked = self._client.thread_fork(thread_id, params)",
-        "        return Thread(self._client, forked.thread.id)",
+        *_finish_params(fork_fields),
+        "        forked = self._thread_owner._client.thread_fork(thread_id, params, tools=self._thread_tools)",
+        "        return Thread(self._thread_owner._client, forked.thread.id)",
+    ]
+    return "\n".join(lines)
+
+
+def _render_codex_block(
+    thread_list_fields: list[PublicFieldSpec],
+) -> str:
+    lines = [
+        "    def thread_list(",
+        "        self,",
+        "        *,",
+        *_kw_signature_lines(thread_list_fields),
+        "    ) -> ThreadListResponse:",
+        '        """List saved conversation threads."""',
+        "        params = ThreadListParams(",
+        *_finish_params(thread_list_fields),
+        "        return self._client.thread_list(params)",
         "",
         "    def thread_archive(self, thread_id: str) -> ThreadArchiveResponse:",
         '        """Archive a stored conversation thread."""',
@@ -1239,13 +1279,19 @@ def _render_codex_block(
         '        """Restore an archived conversation thread."""',
         "        unarchived = self._client.thread_unarchive(thread_id)",
         "        return Thread(self._client, unarchived.thread.id)",
+        "",
+        "    def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:",
+        '        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""',
+        "        _validate_thread_delete(thread_id, confirm)",
+        "        deleted = self._client.thread_delete(thread_id)",
+        "        self.thread_tags.set(thread_id)",
+        "        return deleted",
     ]
     return "\n".join(lines)
 
 
-def _render_async_codex_block(
+def _render_async_thread_factory_block(
     thread_start_fields: list[PublicFieldSpec],
-    thread_list_fields: list[PublicFieldSpec],
     resume_fields: list[PublicFieldSpec],
     fork_fields: list[PublicFieldSpec],
 ) -> str:
@@ -1256,27 +1302,14 @@ def _render_async_codex_block(
         *_approval_mode_start_signature_lines(),
         *_kw_signature_lines(thread_start_fields),
         "    ) -> AsyncThread:",
-        '        """Create a new Codex conversation thread."""',
-        "        await self._ensure_initialized()",
+        '        """Start a thread. Use with_tools() on the client to register tools."""',
+        "        await self._thread_owner._ensure_initialized()",
         _approval_mode_assignment_line("_approval_mode_settings"),
         "        params = ThreadStartParams(",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(thread_start_fields),
-        "        )",
-        "        started = await self._client.thread_start(params)",
-        "        return AsyncThread(self, started.thread.id)",
-        "",
-        "    async def thread_list(",
-        "        self,",
-        "        *,",
-        *_kw_signature_lines(thread_list_fields),
-        "    ) -> ThreadListResponse:",
-        '        """List saved conversation threads."""',
-        "        await self._ensure_initialized()",
-        "        params = ThreadListParams(",
-        *_model_arg_lines(thread_list_fields),
-        "        )",
-        "        return await self._client.thread_list(params)",
+        *_finish_params(thread_start_fields),
+        "        started = await self._thread_owner._client.thread_start(params, tools=self._thread_tools)",
+        "        return AsyncThread(self._thread_owner, started.thread.id)",
         "",
         "    async def thread_resume(",
         "        self,",
@@ -1289,16 +1322,16 @@ def _render_async_codex_block(
         "",
         "        include_turns controls the runtime response history, not model context.",
         "        Omit it to preserve the runtime default. Use thread.read() for history.",
+        "        Use with_tools() on the client to bind handlers for saved tools.",
         '        """',
-        "        await self._ensure_initialized()",
+        "        await self._thread_owner._ensure_initialized()",
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = ThreadResumeParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(resume_fields),
-        "        )",
-        "        resumed = await self._client.thread_resume(thread_id, params)",
-        "        return AsyncThread(self, resumed.thread.id)",
+        *_finish_params(resume_fields),
+        "        resumed = await self._thread_owner._client.thread_resume(thread_id, params, tools=self._thread_tools)",
+        "        return AsyncThread(self._thread_owner, resumed.thread.id)",
         "",
         "    async def thread_fork(",
         "        self,",
@@ -1311,16 +1344,34 @@ def _render_async_codex_block(
         "",
         "        include_turns controls the runtime response history, not model context.",
         "        Omit it to preserve the runtime default. Use thread.read() for history.",
+        "        Use with_tools() on the client to bind handlers for saved tools.",
         '        """',
-        "        await self._ensure_initialized()",
+        "        await self._thread_owner._ensure_initialized()",
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = ThreadForkParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(fork_fields),
-        "        )",
-        "        forked = await self._client.thread_fork(thread_id, params)",
-        "        return AsyncThread(self, forked.thread.id)",
+        *_finish_params(fork_fields),
+        "        forked = await self._thread_owner._client.thread_fork(thread_id, params, tools=self._thread_tools)",
+        "        return AsyncThread(self._thread_owner, forked.thread.id)",
+    ]
+    return "\n".join(lines)
+
+
+def _render_async_codex_block(
+    thread_list_fields: list[PublicFieldSpec],
+) -> str:
+    lines = [
+        "    async def thread_list(",
+        "        self,",
+        "        *,",
+        *_kw_signature_lines(thread_list_fields),
+        "    ) -> ThreadListResponse:",
+        '        """List saved conversation threads."""',
+        "        await self._ensure_initialized()",
+        "        params = ThreadListParams(",
+        *_finish_params(thread_list_fields),
+        "        return await self._client.thread_list(params)",
         "",
         "    async def thread_archive(self, thread_id: str) -> ThreadArchiveResponse:",
         '        """Archive a stored conversation thread."""',
@@ -1332,6 +1383,14 @@ def _render_async_codex_block(
         "        await self._ensure_initialized()",
         "        unarchived = await self._client.thread_unarchive(thread_id)",
         "        return AsyncThread(self, unarchived.thread.id)",
+        "",
+        "    async def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:",
+        '        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""',
+        "        _validate_thread_delete(thread_id, confirm)",
+        "        await self._ensure_initialized()",
+        "        deleted = await self._client.thread_delete(thread_id)",
+        "        self.thread_tags.set(thread_id)",
+        "        return deleted",
     ]
     return "\n".join(lines)
 
@@ -1403,15 +1462,14 @@ def _render_thread_block(turn_fields: list[PublicFieldSpec], *, is_async: bool =
         "        no authority. Both turn_service_tier and source are ignored when joining.",
         '        """',
         "        wire_input, tool_output = _to_wire_turn_input(input)",
-        *(["        await self._codex._ensure_initialized()"] if is_async else []),
+        *(["        await self._codex._ensure_initialized(self._generation)"] if is_async else []),
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = TurnStartParams(",
         "            thread_id=self.id,",
         "            input=wire_input,",
         "            tool_output=tool_output,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(turn_fields),
-        "        )",
+        *_finish_params(turn_fields),
         f"        turn, subscription = {await_prefix}{client}._start_turn(self.id, wire_input, params=params, for_handle=True)",
         f"        return {handle_type}({handle_owner}, self.id, turn.turn.id, _subscription=subscription)",
     ]
@@ -1438,23 +1496,25 @@ def generate_public_api_flat_methods(*, format_output: bool = True) -> None:
     source = public_api_path.read_text()
     source = _replace_generated_block(
         source,
+        "_ThreadFactory.flat_methods",
+        _render_thread_factory_block(thread_start_fields, thread_resume_fields, thread_fork_fields),
+    )
+    source = _replace_generated_block(
+        source,
         "Codex.flat_methods",
-        _render_codex_block(
-            thread_start_fields,
-            thread_list_fields,
-            thread_resume_fields,
-            thread_fork_fields,
+        _render_codex_block(thread_list_fields),
+    )
+    source = _replace_generated_block(
+        source,
+        "_AsyncThreadFactory.flat_methods",
+        _render_async_thread_factory_block(
+            thread_start_fields, thread_resume_fields, thread_fork_fields
         ),
     )
     source = _replace_generated_block(
         source,
         "AsyncCodex.flat_methods",
-        _render_async_codex_block(
-            thread_start_fields,
-            thread_list_fields,
-            thread_resume_fields,
-            thread_fork_fields,
-        ),
+        _render_async_codex_block(thread_list_fields),
     )
     source = _replace_generated_block(
         source,

@@ -3,8 +3,9 @@ import type { ServerNotification } from "../../../codex-rs/app-server-protocol/s
 import type { ThreadItem as ServerItem } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem";
 import type { TokenUsageBreakdown } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TokenUsageBreakdown";
 import type { Turn } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/Turn";
+import type { TurnError } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnError";
 
-import type { ThreadEvent, Usage } from "./events";
+import type { ThreadError, ThreadEvent, Usage } from "./events";
 import type {
   CollabToolCallItem,
   CommandExecutionItem,
@@ -14,6 +15,8 @@ import type {
   TodoListItem,
 } from "./items";
 
+// The stream always exposes counts, but run() distinguishes missing usage from zero.
+export const missingUsage = Symbol("missingUsage");
 const emptyUsage: Usage = {
   input_tokens: 0,
   cached_input_tokens: 0,
@@ -26,8 +29,21 @@ function withDetails(message: string, details: string | null): string {
   return details ? `${message} (${details})` : message;
 }
 
+function threadError({ message, additionalDetails, codexErrorInfo }: TurnError): ThreadError {
+  const error: ThreadError = { message: withDetails(message, additionalDetails) };
+  if (codexErrorInfo != null) error.codexErrorInfo = structuredClone(codexErrorInfo);
+  return error;
+}
+
 function toolName(namespace: string | null | undefined, name: string): string {
-  return namespace && namespace !== "functions" ? namespace + name : name;
+  if (!namespace || namespace === "functions") return name;
+  // App Server reserves the legacy mcp__ prefix and disallows dots in dynamic tool identifiers.
+  return namespace.startsWith("mcp__") ? namespace + name : `${namespace}.${name}`;
+}
+
+function inProgressEvent(type: "item.started" | "item.updated", item: ThreadItem): ThreadEvent {
+  // Consumers can edit streamed items. Keep the data used by later events private.
+  return { type, item: structuredClone(item) };
 }
 
 type PendingCall = {
@@ -47,8 +63,8 @@ export class AppServerEvents {
   private pending: PendingCall[] = [];
   private spawned = new Set<string>();
   private plan?: TodoListItem;
-  private lastMessageId?: string;
-  private lastError?: string;
+  private completedMessageIds = new Set<string>();
+  private lastError?: ThreadError;
   private inTurn = false;
   private total = emptyUsage;
   private usage = { ...emptyUsage };
@@ -57,7 +73,7 @@ export class AppServerEvents {
     switch (method) {
       case "turn/started":
         this.inTurn = true;
-        this.lastMessageId = undefined;
+        this.completedMessageIds.clear();
         this.lastError = undefined;
         return [{ type: "turn.started" }];
       case "thread/tokenUsage/updated":
@@ -75,7 +91,7 @@ export class AppServerEvents {
             completed: status === "completed",
           })),
         };
-        return [{ type, item: this.plan }];
+        return [inProgressEvent(type, this.plan)];
       }
       case "item/mcpToolCall/progress": {
         const call = this.running.get(params.itemId);
@@ -88,7 +104,7 @@ export class AppServerEvents {
         }
         const item = { ...call, progress: params.message };
         this.running.set(params.itemId, item);
-        return [{ type: "item.updated", item }];
+        return [inProgressEvent("item.updated", item)];
       }
       case "rawResponseItem/completed":
         return this.rawTool(params.item);
@@ -104,26 +120,31 @@ export class AppServerEvents {
       case "deprecationNotice": {
         const message =
           "message" in params ? params.message : withDetails(params.summary, params.details);
-        return [
-          {
-            type: "item.completed",
-            item: { id: this.id(), type: "error", message, severity: "warning" },
-          },
-        ];
+        return [this.warning(message)];
       }
       case "model/rerouted": {
         const reason = params.reason.charAt(0).toUpperCase() + params.reason.slice(1);
         const message = `model rerouted: ${params.fromModel} -> ${params.toModel} (${reason})`;
         return [{ type: "item.completed", item: { id: this.id(), type: "error", message } }];
       }
-      case "error":
-        this.lastError = withDetails(params.error.message, params.error.additionalDetails);
-        return [{ type: "error", message: this.lastError }];
+      case "error": {
+        const error = threadError(params.error);
+        // A retry reports an intermediate failure, even if the turn later fails.
+        if (!params.willRetry) this.lastError = structuredClone(error);
+        return [{ type: "error", ...error }];
+      }
       case "turn/completed":
         return this.finish(params.threadId, params.turn);
       default:
         return [];
     }
+  }
+
+  warning(message: string): ThreadEvent {
+    return {
+      type: "item.completed",
+      item: { id: this.id(), type: "error", message, severity: "warning" },
+    };
   }
 
   private id(): string {
@@ -166,15 +187,18 @@ export class AppServerEvents {
       }
     }
     if (turn.status === "completed") {
-      if (finalMessage && finalMessage.id !== this.lastMessageId) {
+      // The summary can select an earlier answer when commentary followed it.
+      if (finalMessage && !this.completedMessageIds.has(finalMessage.id)) {
         events.push(...this.itemEvents(threadId, finalMessage, "item.completed"));
       }
+      if (this.total === emptyUsage)
+        Object.defineProperty(this.usage, missingUsage, { value: true });
       events.push({ type: "turn.completed", usage: this.usage });
     } else if (turn.status === "failed") {
-      const message = turn.error
-        ? withDetails(turn.error.message, turn.error.additionalDetails)
-        : (this.lastError ?? "turn failed");
-      events.push({ type: "turn.failed", error: { message } });
+      const error = turn.error
+        ? threadError(turn.error)
+        : (this.lastError ?? { message: "turn failed" });
+      events.push({ type: "turn.failed", error });
     }
     this.inTurn = false;
     this.usage = { ...emptyUsage };
@@ -250,9 +274,10 @@ export class AppServerEvents {
       if (type === "item.started") return [];
       if (raw.type === "reasoning") {
         const text = raw.summary.join("\n");
-        return text.trim() ? [{ type, item: { id: this.id(), type: "reasoning", text } }] : [];
+        if (!/[\S\uFEFF]/u.test(text)) return [];
+        return [{ type, item: { id: this.id(), type: "reasoning", text } }];
       }
-      this.lastMessageId = raw.id;
+      this.completedMessageIds.add(raw.id);
       return [
         {
           type,
@@ -281,15 +306,18 @@ export class AppServerEvents {
       };
       // The child exists already. Cancellation can suppress the second notification.
       return [
-        { type: "item.started", item },
+        inProgressEvent("item.started", item),
         { type: "item.completed", item: { ...item, status: "completed" } },
       ];
     }
     // Keep exec's wire values without widening the published unions for exhaustive callers.
     const item = mapItem(raw, () => this.typedId(raw.id)) as ThreadItem | undefined;
     if (!item) return [];
-    if (type === "item.started") this.running.set(raw.id, item);
-    else this.running.delete(raw.id);
+    if (type === "item.started") {
+      this.running.set(raw.id, item);
+      return [inProgressEvent(type, item)];
+    }
+    this.running.delete(raw.id);
     return [{ type, item }];
   }
 
@@ -360,7 +388,6 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
         server,
         tool,
         arguments: raw.arguments,
-        status: raw.status === "inProgress" ? "in_progress" : raw.status,
         ...(result && {
           result: {
             content: result.content as NonNullable<McpToolCallItem["result"]>["content"],
@@ -369,6 +396,7 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
           },
         }),
         ...(error && { error: { message: error.message } }),
+        status: raw.status === "inProgress" ? "in_progress" : raw.status,
       };
     }
     case "collabAgentToolCall": {
@@ -399,7 +427,11 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
     }
     case "webSearch": {
       const { action } = raw;
-      const fields = {
+      return {
+        id: makeId(),
+        type: "web_search",
+        call_id: raw.id,
+        query: raw.query,
         action: action
           ? {
               type:
@@ -415,7 +447,6 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
           : { type: "other" },
         ...(raw.results && { results: raw.results }),
       };
-      return { id: makeId(), type: "web_search", call_id: raw.id, query: raw.query, ...fields };
     }
     case "dynamicToolCall":
       return { id: makeId(), type: "tool_call", tool: toolName(raw.namespace, raw.tool) };
@@ -434,7 +465,13 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
     case "hookPrompt":
       return { id: makeId(), type: "hook_prompt" };
     case "subAgentActivity":
-      if (raw.kind !== "started")
-        return { id: makeId(), type: "sub_agent_activity", kind: raw.kind };
+      if (raw.kind !== "started") {
+        return {
+          id: makeId(),
+          type: "sub_agent_activity",
+          kind: raw.kind,
+          ...(raw.agentThreadId && { agent_thread_id: raw.agentThreadId }),
+        };
+      }
   }
 }

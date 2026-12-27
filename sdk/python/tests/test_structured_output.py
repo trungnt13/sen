@@ -1,10 +1,14 @@
 import asyncio
+import multiprocessing
+import pickle
+from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app_server_harness import AppServerHarness
-from pydantic import AliasPath, BaseModel, Field, RootModel
+from pydantic import AliasPath, BaseModel, Field, RootModel, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
 from openai_codex import (
     AsyncCodex,
@@ -16,6 +20,7 @@ from openai_codex import (
     TurnResult,
     is_retryable_error,
 )
+from openai_codex._output import parse_turn_result
 from openai_codex.types import TurnStatus
 
 
@@ -32,10 +37,21 @@ if TYPE_CHECKING:
     from typing_extensions import assert_type
 
     async def check_run_types(thread: Thread, async_thread: AsyncThread) -> None:
-        result = thread.run("Review", output_type=Review)
+        def repair(text: str, error: ValueError | RecursionError) -> str:
+            return text.strip()
+
+        try:
+            result = thread.run("Review", output_type=Review)
+        except OutputParseError as exc:
+            result = exc.repair(Review, repair)
         assert_type(result, ParsedTurnResult[Review])
         assert_type(result.parsed, Review)
-        assert_type((await async_thread.run("Review", output_type=Review)).parsed, Review)
+        try:
+            async_result = await async_thread.run("Review", output_type=Review)
+        except OutputParseError as exc:
+            async_result = exc.repair(Review, repair)
+        assert_type(async_result, ParsedTurnResult[Review])
+        assert_type(async_result.parsed, Review)
         assert_type(thread.run("Review"), TurnResult)
         assert_type(await async_thread.run("Review", output_schema={}), TurnResult)
 
@@ -132,7 +148,25 @@ def test_non_json_numbers_are_rejected(run, literal):
     with pytest.raises(OutputParseError) as caught:
         invoke(output_type=Score)
     assert caught.value.result.final_response == raw
+    with pytest.raises(OutputParseError, match="exhausted"):
+        caught.value.repair(Score, lambda text, _: text)
     turn.assert_called_once()
+
+
+def test_nested_root_models_produce_a_strict_object(run):
+    invoke, turn = run
+    raw = '{"line":3,"suggestion":null}'
+    turn.return_value.run.return_value = TurnResult(
+        "id", TurnStatus.completed, None, 1, 2, 1, raw, [], None
+    )
+
+    result = invoke(output_type=RootModel[RootModel[Issue]])
+
+    assert result.parsed.root.root == Issue(line=3)
+    schema = turn.call_args.kwargs["output_schema"]
+    assert schema["type"] == "object"
+    assert schema["required"] == ["line", "suggestion"]
+    assert schema["additionalProperties"] is False
 
 
 def test_recursive_schema_keeps_nested_references(run):
@@ -170,8 +204,20 @@ def test_invalid_output_options_fail_before_start(run):
         invoke(output_type=BaseModel)
     with pytest.raises(ValueError, match="object at the root"):
         invoke(output_type=RootModel[list[int]])
+    with pytest.raises(ValueError, match="object at the root"):
+        invoke(output_type=RootModel[RootModel[list[int]]])
     with pytest.raises(ValueError, match="fixed fields"):
         invoke(output_type=RootModel[dict[str, str]])
+
+    class First(RootModel["Second"]):
+        pass
+
+    class Second(RootModel[First]):
+        pass
+
+    First.model_rebuild()
+    with pytest.raises(ValueError, match="circular reference"):
+        invoke(output_type=First)
 
     class EmptyTuple(BaseModel):
         value: tuple[()]
@@ -205,6 +251,124 @@ def test_bad_reply_preserves_result_without_retry(run, text):
     turn.return_value.run.assert_called_once()
 
 
+def test_repair_uses_original_model_once(run):
+    invoke, turn = run
+    raw = '{"issues":[{"line":"3"}]}'
+    original = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, raw, [], None)
+    turn.return_value.run.return_value = original
+    with pytest.raises(OutputParseError) as caught:
+        invoke(output_type=Review)
+    error = caught.value
+
+    def fix(text, validation_error):
+        assert text == raw
+        assert validation_error is error.validation_error
+        with pytest.raises(OutputParseError, match="exhausted"):
+            error.repair(Review, lambda *_: pytest.fail("reentered repair"))
+        return text.replace('"3"', "3")
+
+    with pytest.raises(ValueError, match="same output_type"):
+        error.repair(Issue, fix)
+    result = error.repair(Review, fix)
+    assert result.parsed == Review(findings=[Issue(line=3)])
+    assert result.final_response == raw
+    assert result.items is original.items
+    assert error.result is original
+    with pytest.raises(OutputParseError, match="exhausted"):
+        error.repair(Review, fix)
+    turn.assert_called_once()
+    turn.return_value.run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "malformed",
+        '{"issues":[{"line":"3"}]}',
+        '{"issues":[],"extra":true}',
+        '{"findings":[]}',
+        b'{"issues":[]}',
+        RuntimeError("sensitive callback details"),
+    ],
+)
+def test_failed_repair_preserves_both_errors_and_stops(run, replacement):
+    invoke, turn = run
+    raw = "sensitive invalid JSON"
+    original = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, raw, [], None)
+    turn.return_value.run.return_value = original
+    with pytest.raises(OutputParseError) as caught:
+        invoke(output_type=Review)
+    callback = Mock(return_value=replacement)
+    if isinstance(replacement, Exception):
+        callback.side_effect = replacement
+    with pytest.raises(OutputParseError, match="exhausted") as failed:
+        caught.value.repair(Review, callback)
+    error = failed.value
+    assert error.result is original
+    assert error.validation_error is caught.value.validation_error
+    assert "sensitive" not in str(error)
+    assert not is_retryable_error(error)
+    if isinstance(replacement, Exception):
+        assert error.repair_error is replacement
+    else:
+        assert isinstance(error.repair_error, (ValueError, TypeError))
+    restored = pickle.loads(pickle.dumps(error))
+    assert restored.result == original
+    assert str(restored.validation_error) == str(error.validation_error)
+    assert restored.repair_error is None
+    for exc in (caught.value, error, restored):
+        with pytest.raises(OutputParseError, match="exhausted"):
+            exc.repair(Review, callback)
+    callback.assert_called_once_with(raw, caught.value.validation_error)
+    turn.assert_called_once()
+    turn.return_value.run.assert_called_once()
+
+
+def test_output_parse_error_leaves_process_pool_usable():
+    invalid = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, '{"issues":5}', [], None)
+    valid = TurnResult("id2", TurnStatus.completed, None, 1, 2, 1, '{"issues":[]}', [], None)
+    with ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        with pytest.raises(OutputParseError) as caught:
+            pool.submit(parse_turn_result, invalid, Review).result()
+        assert caught.value.result == invalid
+        assert isinstance(caught.value.validation_error, ValueError)
+        callback = Mock()
+        with pytest.raises(OutputParseError) as restored:
+            caught.value.repair(Review, callback)
+        assert restored.value is caught.value
+        callback.assert_not_called()
+        assert pool.submit(parse_turn_result, valid, Review).result().parsed == Review(findings=[])
+
+
+def test_output_parse_error_survives_pickling_with_custom_validation_error(run):
+    class Score(BaseModel):
+        score: int
+
+        @field_validator("score")
+        @classmethod
+        def check_score(cls, score: int) -> int:
+            if score < 0:
+                raise PydanticCustomError("negative_score", "Score must be nonnegative")
+            return score
+
+    invoke, turn = run
+    original = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, '{"score":-1}', [], None)
+    turn.return_value.run.return_value = original
+    with pytest.raises(OutputParseError) as caught:
+        invoke(output_type=Score)
+
+    error = caught.value
+    restored = pickle.loads(pickle.dumps(error))
+    assert isinstance(error.validation_error, ValidationError)
+    assert isinstance(restored, OutputParseError)
+    assert str(restored) == str(error)
+    assert restored.result == original
+    assert isinstance(restored.validation_error, ValueError)
+    assert str(restored.validation_error) == str(error.validation_error)
+
+
 @pytest.mark.parametrize(
     ("status", "text", "message"),
     [
@@ -220,6 +384,13 @@ def test_no_output_or_interrupted_turn_skips_parsing(run, status, text, message)
         invoke(output_type=Review)
     assert caught.value.result is original
     assert caught.value.validation_error is None
+    callback = Mock()
+    with pytest.raises(OutputParseError, match=message):
+        caught.value.repair(Review, callback)
+    callback.assert_not_called()
+    restored = pickle.loads(pickle.dumps(caught.value))
+    assert restored.result == original
+    assert restored.validation_error is None
     turn.assert_called_once()
 
 
