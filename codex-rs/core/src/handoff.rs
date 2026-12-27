@@ -14,6 +14,7 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
@@ -627,10 +628,23 @@ pub(crate) fn append_parent_user_messages(
         if role != "user" || meta.is_some_and(|m| m.inherited_user_message || !is_transferable(m)) {
             continue;
         }
+        if meta.is_some_and(|m| {
+            m.source_incomplete
+                || m.retained_source
+                    .as_ref()
+                    .is_some_and(|source| !source.complete)
+        }) {
+            incomplete = true;
+            continue;
+        }
         let source = item.internal_chat_message_metadata_passthrough();
         let kinds = source.and_then(|m| m.content_item_kinds.as_ref());
         let mut parts = Vec::new();
         for (i, part) in crate::event_mapping::user_input_parts(content) {
+            let kind = kinds.and_then(|k| k.get(i)).map(ContentItemKind::as_str);
+            if kind == Some("user.native_selection") {
+                continue;
+            }
             if is_authored(source, i) {
                 match part {
                     ContentItem::InputText { text } if !is_legacy_realtime_wrapper(text) => {
@@ -638,10 +652,7 @@ pub(crate) fn append_parent_user_messages(
                     }
                     _ => incomplete = true,
                 }
-            } else if kinds
-                .and_then(|k| k.get(i))
-                .is_some_and(|k| k.as_str() == "unknown")
-            {
+            } else if kind == Some("unknown") {
                 // A compaction marker can separate two fragments of one input.
                 parts.clear();
                 break;
@@ -651,10 +662,10 @@ pub(crate) fn append_parent_user_messages(
             incomplete |= crate::context::is_user_authorization_message(item);
             continue;
         }
-        let bytes = SEP.len() + parts.iter().map(|s| s.len() + 1).sum::<usize>() - 1;
+        let bytes = SEP.len() + parts.iter().map(|s| s.len()).sum::<usize>();
         if bytes <= remaining {
             remaining -= bytes;
-            messages.push(parts.join("\n"));
+            messages.push(parts.concat());
         } else {
             incomplete = true;
         }

@@ -170,6 +170,10 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_retained_omissions: Option<GuardianRetainedOmissions>,
 
+    /// Compaction shortened the item, even if it had no retained source ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_incomplete: bool,
+
     /// Original retained evidence represented by this exact history item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_source: Option<RetainedSource>,
@@ -310,6 +314,7 @@ impl CodexHarnessMetadata {
 
     /// Shortened messages no longer prove complete instruction or review delivery.
     pub fn mark_retained_sources_incomplete(&mut self) {
+        self.source_incomplete = true;
         self.guardian_review_ids.clear();
         self.guardian_source_order_guidance = false;
         self.guardian_retained_omissions = None;

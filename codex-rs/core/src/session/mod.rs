@@ -7775,6 +7775,18 @@ impl Session {
             };
             response_item.set_id(id);
         }
+        // Native preparation emits one part per input. Keep user provenance for
+        // native delivery, but distinguish selected references from typed text.
+        if let ResponseItem::Message {
+            internal_chat_message_metadata_passthrough: Some(meta),
+            ..
+        } = &mut response_item
+            && let Some(kinds) = &mut meta.content_item_kinds
+        {
+            for index in &metadata.native_selections {
+                kinds[*index] = ContentItemKind("user.native_selection".into());
+            }
+        }
         if metadata.origin == codex_history::UserInputOrigin::Heartbeat
             && let ResponseItem::Message {
                 content,
