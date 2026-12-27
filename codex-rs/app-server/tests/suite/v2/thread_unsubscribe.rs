@@ -606,6 +606,7 @@ enabled_tools = []
         (
             "spawn_agent",
             json!({
+                "agent_type": "default",
                 "task_name": "worker", "fork_turns": "none", "message": "Initial child task"
             }),
         ),

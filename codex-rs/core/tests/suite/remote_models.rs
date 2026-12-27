@@ -304,7 +304,7 @@ async fn assert_child_retains_tool_search(test: &mut TestCodex, server: &MockSer
                     "spawn-child",
                     "agents",
                     "spawn_agent",
-                    &json!({"message": "Say done.", "task_name": "worker", "fork_turns": "none"})
+                    &json!({"agent_type": "default", "message": "Say done.", "task_name": "worker", "fork_turns": "none"})
                         .to_string(),
                 ),
                 ev_completed("parent-spawn"),

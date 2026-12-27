@@ -16,6 +16,7 @@ async fn spawn_inherits_captured_settings_after_a_turn_update() -> Result<()> {
     let mut spawn_arguments = json!({ "message": "Complete the delegated task." });
     spawn_arguments["task_name"] = json!("worker");
     spawn_arguments["fork_turns"] = json!("none");
+    spawn_arguments["agent_type"] = json!("default");
     let namespace = "agents";
     let response_mock = mount_sse_sequence(
         &server,

@@ -170,7 +170,7 @@ async fn board_tools_share_multi_agent_namespace(
                     "spawn-notification-recipient",
                     namespace,
                     "spawn_agent",
-                    r#"{"task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
+                    r#"{"agent_type":"default","task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
                 ),
                 responses::ev_completed("spawn-recipient"),
             ]),

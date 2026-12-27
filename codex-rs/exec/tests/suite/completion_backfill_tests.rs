@@ -24,6 +24,7 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
 
     let server = responses::start_mock_server().await;
     let spawn_args = json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
         "task_name": "worker",
         "fork_turns": "none",

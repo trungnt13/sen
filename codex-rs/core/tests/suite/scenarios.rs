@@ -512,7 +512,7 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
                     "spawn",
                     "agents",
                     "spawn_agent",
-                    r#"{"task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
+                    r#"{"agent_type":"default","task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
                 ),
                 ev_function_call_with_namespace("wait", "agents", "wait_agent", "{}"),
                 ev_completed("spawn"),
@@ -585,7 +585,7 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
         [01] <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
         [02] <budget_reminder>99968.000 cost units remaining in budget.</budget_reminder>
     -- request 3 (turn) --
-    09:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
+    09:function_call/agents.spawn_agent:{"agent_type":"default","fork_turns":"none","message":"Check the report.","task_name":"worker"}
     10:function_call/agents.wait_agent:{}
     11:function_call_output:{"task_name":"/root/worker"}
     12:function_call_output:{"message":"Wait completed.","timed_out":false}

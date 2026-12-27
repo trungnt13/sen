@@ -173,6 +173,7 @@ async fn configured_model_effort_pair_overrides_only_matching_subagent(
         ROOT_PROMPT,
         SPAWN_CALL_ID,
         json!({
+            "agent_type": "default",
             "message": CHILD_PROMPT,
             "task_name": "worker",
             "model": child_model,
@@ -482,6 +483,7 @@ async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
             FRESH_ROOT_PROMPT,
             FRESH_SPAWN_CALL_ID,
             json!({
+                "agent_type": "default",
                 "message": FRESH_CHILD_PROMPT,
                 "task_name": "replacement",
                 "fork_turns": "none",
@@ -536,6 +538,7 @@ async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
             FOLLOWUP_PROMPT,
             "spawn-service-tier-grandchild",
             json!({
+                "agent_type": "default",
                 "message": grandchild_prompt,
                 "task_name": "grandchild",
                 "fork_turns": "none",

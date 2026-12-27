@@ -511,7 +511,7 @@ async fn cyber_access_program_is_inherited_by_child_turns() -> Result<()> {
         ])
     };
     for (namespace, fork_turns) in [("agents", "none"), ("agents", "all")] {
-        let spawn_arguments = json!({"message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns});
+        let spawn_arguments = json!({"agent_type": "default", "message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns});
         let server = responses::start_mock_server().await;
         Mock::given(method("POST"))
             .and(path("/v1/responses"))
@@ -691,7 +691,7 @@ async fn queued_daybreak_follows_the_worker_model_on_spawn_and_followup() -> Res
     })
     .await;
     let mut created = test.thread_manager.subscribe_thread_created();
-    let spawn = json!({"message": "inspect", "model": child_model, "task_name": "worker", "fork_turns": "none"});
+    let spawn = json!({"agent_type": "default", "message": "inspect", "model": child_model, "task_name": "worker", "fork_turns": "none"});
     let mut worker_id: Option<codex_protocol::ThreadId> = None;
     for tool in ["spawn_agent", "followup_task"] {
         let args = if worker_id.is_some() {
@@ -857,7 +857,7 @@ async fn saved_daybreak_rejection_records_child_input(
                 "spawn-worker",
                 "agents",
                 "spawn_agent",
-                &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
+                &json!({"agent_type": "default", "task_name": "worker", "message": "inspect", "fork_turns": "none"})
                     .to_string(),
             )
         } else {
@@ -1020,7 +1020,7 @@ async fn saved_daybreak_uses_existing_websocket_requests(auth: CodexAuth) -> Res
                     "spawn-worker",
                     "agents",
                     "spawn_agent",
-                    &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
+                    &json!({"agent_type": "default", "task_name": "worker", "message": "inspect", "fork_turns": "none"})
                         .to_string(),
                 ),
                 responses::ev_completed("parent-spawn"),
@@ -1186,6 +1186,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     let mut spawn = json!({"message": "inspect the repository", "model": child_model});
     spawn["task_name"] = json!("worker");
     spawn["fork_turns"] = json!("none");
+    spawn["agent_type"] = json!("default");
     let summary = json!({"type": "response.output_item.done", "item": {
         "type": "compaction", "encrypted_content": "CHILD_SUMMARY"
     }});

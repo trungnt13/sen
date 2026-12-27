@@ -88,6 +88,7 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
 async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKey) -> Result<()> {
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": CHILD_TASK,
         "task_name": "worker",
         "fork_turns": "all",

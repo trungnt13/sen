@@ -476,7 +476,7 @@ async fn worker_keeps_offline_workspace_across_spawn_and_resume(
                 "spawn",
                 "agents",
                 "spawn_agent",
-                r#"{"task_name":"worker","message":"Check both workspaces","fork_turns":"none"}"#,
+                r#"{"agent_type":"default","task_name":"worker","message":"Check both workspaces","fork_turns":"none"}"#,
             ),
             ev_completed("spawn"),
         ]),

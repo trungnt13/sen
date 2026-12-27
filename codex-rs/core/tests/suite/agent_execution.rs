@@ -125,6 +125,7 @@ async fn mount_completed_worker(
 async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()> {
     let server = start_mock_server().await;
     let first_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": FIRST_TASK,
         "task_name": "first",
         "fork_turns": "all",
@@ -145,6 +146,7 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     )
     .await;
     let second_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": SECOND_TASK,
         "task_name": "second",
         "fork_turns": "all",
@@ -254,7 +256,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -264,7 +266,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         EVICT_PROMPT,
         "replacement-call",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;
@@ -662,7 +664,7 @@ async fn tree_shutdown_waits_for_children_without_affecting_other_roots() -> Res
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({"message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
+        json!({"agent_type": "default", "message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;

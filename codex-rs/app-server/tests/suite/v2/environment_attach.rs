@@ -136,7 +136,7 @@ async fn native_child_inherits_environments_attached_during_one_tool_call() -> R
             (false, 0) => tool(
                 "collaboration",
                 "spawn_agent",
-                json!({"task_name":"worker","message":"Attach B and C","fork_turns":"none"}),
+                json!({"agent_type": "default", "task_name":"worker","message":"Attach B and C","fork_turns":"none"}),
             ),
             (false, 2) => tool(
                 "collaboration",

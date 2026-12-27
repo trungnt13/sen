@@ -517,7 +517,7 @@ async fn idle_child_unloads_while_observer_and_message_board_stay_connected(
                 "spawn-worker",
                 "collaboration",
                 "spawn_agent",
-                r#"{"task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
+                r#"{"agent_type":"default","task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
             ),
             ev_completed("spawn"),
         ]),
