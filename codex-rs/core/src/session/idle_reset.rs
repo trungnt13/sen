@@ -6,6 +6,7 @@ use super::SubmittedAdditionalContext;
 use super::note_status::saves_note;
 use super::session::Session;
 use super::turn_context::TurnContext;
+use crate::context::world_state::additional_context::MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
 use codex_protocol::items::MemoActivity;
@@ -58,7 +59,9 @@ impl Session {
             .get::<SubmittedAdditionalContext>()
             .map_or(pending_tokens, |context| {
                 context.entries.values().fold(pending_tokens, |total, entry| {
-                    total.saturating_add(approx_token_count(&entry.value) as i64)
+                    total.saturating_add(
+                        approx_token_count(&entry.value).min(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS) as i64,
+                    )
                 })
             });
         let config = &turn.config;
