@@ -805,8 +805,8 @@ async fn run_conversation(
             };
             checkpoint.cwd.clone_from(&cwd);
             if agy {
-                checkpoint.adaptive_effort =
-                    checkpoint.retained_effort(&settings.model_info.slug, &effort);
+                // Older versions saved a System1 choice here. Use the manual effort instead.
+                checkpoint.adaptive_effort = None;
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.effort.clone_from(&effort);
@@ -921,7 +921,6 @@ async fn run_conversation(
                         saved_path.as_deref(),
                         id,
                         system_instructions,
-                        Some(&checkpoint),
                         candidate,
                     )
                     .or_cancel(cancellation)
@@ -1083,6 +1082,17 @@ async fn run_conversation(
                     })?;
                     drop(messages);
 
+                    if agy {
+                        if cancellation.is_cancelled() {
+                            bail!("turn interrupted");
+                        }
+                        if let Some((checkpoint, boundary, launch)) = launch_agy {
+                            *slot = Some(launch(checkpoint, boundary).await?);
+                        }
+                        turn.extension_data.remove::<AppliedEffort>();
+                        return Ok(());
+                    }
+
                     context::record_system1_inputs(session, turn, input);
                     let cursor_efforts;
                     let supported = match process {
@@ -1138,24 +1148,7 @@ async fn run_conversation(
                         }
                         Ok::<(), anyhow::Error>(())
                     };
-                    if let Some((mut checkpoint, boundary, launch)) = launch_agy {
-                        // Only a new conversation can change AGY's launch effort.
-                        let select = first_prompt && new_conversation && !keep_choice;
-                        if select {
-                            checkpoint.adaptive_effort = decision_effort
-                                .clone()
-                                .filter(|level| effort.as_deref().unwrap_or("medium") != level);
-                        }
-                        let runtime = launch(checkpoint, boundary).await?;
-                        if select && runtime.checkpoint.adaptive_effort.is_some() {
-                            session.record_native_system1_effort_change();
-                        }
-                        *slot = Some(runtime);
-                    }
                     let runtime = slot.as_mut().context("missing native runtime")?;
-                    if agy {
-                        return admitted(&runtime.checkpoint);
-                    }
                     let requested = if keep_choice {
                         runtime.checkpoint.native_effort().map(str::to_owned)
                     } else {
