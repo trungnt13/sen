@@ -7,9 +7,9 @@ task. Use them to compare our copy with the original.
 | --- | --- | --- | --- |
 | [vpp-loss-divergence](vpp-loss-divergence/) | [Terminal-Bench `6dac399`][tb-vpp] | [Apache-2.0][tb-license], Chaitanya Dwivedi | See below |
 | [microarch-modeling](microarch-modeling/) | [Terminal-Bench Science v0.1.0][tbs-microarch] | [Apache-2.0][tbs-license], Chenyu Wang. [ChampSim policies](microarch-modeling/environment/data/policies/STOCK_CHAMPSIM_LICENSE) and [traces](microarch-modeling/NOTICE) have their own terms | Traces fetched at preparation. Verifier dependencies preinstalled |
-| [amr-poisson-optimize](amr-poisson-optimize/) | [Terminal-Bench Science v0.1.0][tbs-amr] | [Apache-2.0][tbs-license], Bo Chen | Common changes only |
+| [amr-poisson-optimize](amr-poisson-optimize/) | [Terminal-Bench Science v0.1.0][tbs-amr] | [Apache-2.0][tbs-license], Bo Chen | Verifier keeps submitted code out of the reward directory |
 | [csstree-shorthand-expansion-compression](csstree-shorthand-expansion-compression/) | [DeepSWE `0b9fabb`][ds-csstree] | [Apache-2.0][ds-license], Datacurve. Starter: [CSSTree][csstree], [MIT][csstree-license] | Most files fetched at preparation. Starter from the upstream image, pinned by digest. Git identity set. Prompt names the actual branch, `master` |
-| [biped-contact-dynamics](biped-contact-dynamics/) | [Terminal-Bench 4.0 `452bf30`][tb4-biped] | [Apache-2.0][tb4-license], Qingquan Bao. [2DBiped model notice][biped-notice] | Most files fetched at preparation. Python and apt packages locked. Verifier helper readable by the unprivileged solver, which starts in `/app` like the agent |
+| [biped-contact-dynamics](biped-contact-dynamics/) | [Terminal-Bench 4.0 `452bf30`][tb4-biped] | [Apache-2.0][tb4-license], Qingquan Bao. [2DBiped model notice][biped-notice] | Most files fetched at preparation. Python and apt packages locked. Verifier helper readable by the unprivileged solver, which starts in `/app` like the agent. Prompt names the graded paths |
 
 ## Changes
 

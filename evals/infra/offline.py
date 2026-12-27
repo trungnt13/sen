@@ -195,7 +195,9 @@ class OfflineDocker(DockerEnvironment):
                 os.chmod(root, 0o755)
                 for path in (Path(root) / name for name in files):
                     if not path.is_symlink():
-                        path.chmod(path.stat().st_mode | 0o444)
+                        # Give everyone the owner's read and execute bits.
+                        mode = path.stat().st_mode
+                        path.chmod(mode | (mode & 0o500) >> 3 | (mode & 0o500) >> 6)
         await super().upload_dir(source_dir, target_dir)
 
     async def start(self, force_build):
