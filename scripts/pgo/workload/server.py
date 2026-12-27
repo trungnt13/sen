@@ -206,6 +206,13 @@ class Provider:
                 "_output"
             ):
                 thread.output = text_of(item["output"])
+                return
+        # A fresh context window starts without the output of the last call.
+        if any(
+            "Previous context window id" in text_of(i.get("content"))
+            for i in body["input"]
+        ):
+            thread.expect = None
 
     def job(self, body):
         """Serve SEN's own background work: memory consolidation."""
@@ -237,7 +244,6 @@ class Provider:
 
     async def script(self, body, size, transport, response):
         previous = body.get("previous_response_id")
-        kinds = {item.get("type") for item in body["input"]}
         record = {
             "transport": transport,
             "bytes": size,
@@ -262,15 +268,6 @@ class Provider:
             self.by_response[response["id"]] = thread
             return [created, self.completed(response, 0, 0, 0)]
         self.absorb(thread, body)
-        if "compaction_trigger" in kinds:
-            self.count("compactions")
-            thread.context = thread.cached = 0
-            item = {"type": "compaction", "encrypted_content": "c" * 6000}
-            return [
-                created,
-                *self.stream(thread, item),
-                self.completed(response, size // CHARS, 0, 1500),
-            ]
         self.by_response[response["id"]] = thread
         self.by_cache_key[body.get("prompt_cache_key")] = thread
         self.count("deltas" if previous else "full")

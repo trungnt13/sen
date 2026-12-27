@@ -16,8 +16,8 @@ sessions. All text, files and commands are generated. No session content is incl
 [config.toml](config.toml) follows SEN defaults plus the owner's settings: Code Mode only,
 System1, memories, token budget with notes, step model switching and Full Access.
 
-    uv venv /tmp/pgo && uv pip install --python /tmp/pgo aiohttp==3.14.3 zstandard==0.26.0
-    /tmp/pgo/bin/python run.py --package INSTRUMENTED_PACKAGE --profiles RAW
+    uv venv ~/.cache/pgo-venv && uv pip install --python ~/.cache/pgo-venv aiohttp==3.14.3 zstandard==0.26.0
+    ~/.cache/pgo-venv/bin/python run.py --package INSTRUMENTED_PACKAGE --profiles RAW
     python3 merge.py --profdata LLVM_PROFDATA RAW OUTPUT.profdata
 
 Without --profiles, run.py only checks that a normal package completes every workload.

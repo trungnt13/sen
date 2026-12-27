@@ -33,7 +33,7 @@ class Rpc:
     def __init__(self):
         self.next = 0
         self.replies, self.turns, self.events = {}, {}, {}
-        self.waiters = {}
+        self.fresh = []  # Threads that moved to a fresh context window.
         self.failure = None
 
     @classmethod
@@ -90,6 +90,9 @@ class Rpc:
             return
         method, params = event["method"], event.get("params") or {}
         self.events[method] = self.events.get(method, 0) + 1
+        text = str((params.get("item") or {}).get("text"))
+        if method == "item/completed" and "New context started" in text:
+            self.fresh.append(params["threadId"])
         if method == "turn/completed":
             self.turns.setdefault(
                 (params["threadId"], params["turn"]["id"]), asyncio.Future()
@@ -632,17 +635,11 @@ async def store(case):
     await rpc.call("thread/resume", {"threadId": huge})
     done = len(saved[3])
     await rpc.turn(huge, case.prompt("huge", done))
-    compacted, compactions = (
-        rpc.events.get("turn/completed", 0),
-        case.provider.counts.get("compactions", 0),
-    )
+    fresh = rpc.fresh.count(huge)
     await rpc.call("thread/compact/start", {"threadId": huge})
     async with asyncio.timeout(60):
-        while rpc.events.get("turn/completed", 0) == compacted:
+        while rpc.fresh.count(huge) == fresh:
             await asyncio.sleep(0.05)
-    assert case.provider.counts["compactions"] == compactions + 1, (
-        "Compaction did not reach the provider"
-    )
     for turn in (done + 1, done + 2):
         await rpc.turn(huge, case.prompt("huge", turn))
     large = threads["large"]
