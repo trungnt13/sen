@@ -99,7 +99,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `1febf8ac6c58811497013493c99c1983bc0ab2e7`, 2026-12-27. Subject: Let TypeScript SDK clients browse and rename saved threads (#71143).
+Last incorporated commit: `966b4b198f0ab6743ef3b98460abec5cd198d910`, 2026-12-27. Subject: Support checked binary file downloads over exec-server Noise connections (#71239).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

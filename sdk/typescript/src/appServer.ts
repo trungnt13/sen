@@ -11,12 +11,15 @@ import type { ServerNotification } from "../../../codex-rs/app-server-protocol/s
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
 import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
+import type { TurnSteerParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnSteerParams";
+import type { TurnSteerResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnSteerResponse";
 import {
   appServerApiKey,
   authenticateAppServer,
   checkCredentialStore,
   configuredProvider,
   isObject,
+  pluginCwdArgs,
   providerKeyConfig,
   providerOverrides,
   requireEphemeralStore,
@@ -28,6 +31,7 @@ import {
 import { AppServerCells } from "./appServerCells";
 import {
   AppServerConnection,
+  isSteerId,
   type AppServerSession,
   type Message,
   type ThreadResponse,
@@ -42,10 +46,11 @@ import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
 import { answerElicitation, cancelElicitation, parseElicitation } from "./mcpElicitation";
 import type { Input } from "./thread";
-import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
+import type { StartThreadOptions, ThreadInstructions, ThreadOptions } from "./threadOptions";
 import {
   cloneTurnNotification,
   isTurnNotification,
+  type ActiveTurn,
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
@@ -100,11 +105,13 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
     if ((await realpath(folder)) !== (await realpath(target.folder))) return false;
     if (isDeepStrictEqual(config, target.config)) continue;
 
-    // A link above the project can also name shared files beside it. Extend
-    // the prefix only while both paths still point to the same parent.
+    // Nested links can rename each directory separately. Match the deepest
+    // verified prefix first and stop where the parents diverge.
+    const prefixes = new Map<string, string>();
     let root = path.dirname(folder);
     let resolved = await realpath(root);
-    while (root !== resolved && path.basename(root) === path.basename(resolved)) {
+    while (root !== resolved) {
+      prefixes.set(root, resolved);
       const parent = path.dirname(root);
       if (parent === root || (await realpath(parent)) !== path.dirname(resolved)) break;
       root = parent;
@@ -123,10 +130,12 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
       }
       if (!projectPathSettings.has(field)) return value;
       if (typeof value !== "string" || path.normalize(value) !== value) return value;
-      if (value === root) return resolved;
-      return value.startsWith(root + path.sep)
-        ? path.join(resolved, value.slice(root.length))
-        : value;
+      for (const [prefix, target] of prefixes) {
+        if (value === prefix) return target;
+        if (value.startsWith(prefix + path.sep))
+          return path.join(target, value.slice(prefix.length));
+      }
+      return value;
     };
     if (!isDeepStrictEqual(normalize(config), normalize(target.config))) return false;
   }
@@ -243,7 +252,8 @@ function isInvalidConfigWarning(message: ServerNotification) {
 export function launchError(error: unknown) {
   // Spawn errors can include credentials from the command line.
   const reason = (error as NodeJS.ErrnoException)?.code;
-  return new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
+  const failure = new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
+  return reason ? Object.assign(failure, { code: reason }) : failure;
 }
 
 /** Issue one saved-thread request without starting a turn or taking over a live writer. */
@@ -318,6 +328,7 @@ export async function* runAppServerTurn(
   tools: TurnTools,
   isolation?: StartThreadOptions["isolatedDynamicTools"],
   streamClosed?: AbortSignal,
+  instructions?: ThreadInstructions,
 ): AsyncGenerator<ThreadEvent> {
   const { signal, onUserInput } = turn;
   if (signal?.aborted) throw abortError(signal);
@@ -328,7 +339,14 @@ export async function* runAppServerTurn(
     throw new TypeError("onUserInput must be a function");
   }
   const generation = session.generation;
-  const options = await appServerOptions(input, thread, turn, cli.options.env, isolation);
+  const options = await appServerOptions(
+    input,
+    thread,
+    turn,
+    cli.options.env,
+    isolation,
+    instructions,
+  );
   const launch = cli.prepareAppServer(options.cwd, options.config, options.serverCwd);
   const explicitKey = cli.options.apiKey;
   const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });
@@ -374,16 +392,21 @@ export async function* runAppServerTurn(
     if (signal?.aborted) throw abortError(signal);
   }
 
-  function connect(input: typeof launch, key?: string, source?: "environment") {
-    return new AppServerConnection(cli.startAppServer(input, key, source), settings);
+  function connect(
+    input: typeof launch,
+    key?: string,
+    source?: "environment",
+    pluginArgs?: string[],
+  ) {
+    return new AppServerConnection(cli.startAppServer(input, key, source, pluginArgs), settings);
   }
 
   let restart: Restart | undefined;
-  // Before sending a prompt we can restore shared projects, check the saved
-  // provider's login, then start a server with the environment key.
+  // Restore shared projects before checking the saved provider's login or pinning plugin paths.
   for (;;) {
     if (signal?.aborted) throw abortError(signal);
     const useEnvironment = restart && "deferLogin" in restart;
+    const pluginArgs = restart && "pluginArgs" in restart ? restart.pluginArgs : undefined;
     const key = explicitKey || useEnvironment ? apiKey : undefined;
     const provider = restart && "checkProvider" in restart ? restart.checkProvider : undefined;
     const effectiveLaunch = {
@@ -392,10 +415,10 @@ export async function* runAppServerTurn(
     };
     const next: Restart | AppServerConnection | undefined = yield* runConnection(
       context,
-      connect(effectiveLaunch, key, useEnvironment ? "environment" : undefined),
+      connect(effectiveLaunch, key, useEnvironment ? "environment" : undefined, pluginArgs),
       {
         apiKey: key,
-        checkEnvironment: !useEnvironment && apiKey ? launch.env : undefined,
+        checkEnvironment: !useEnvironment && !pluginArgs && apiKey ? launch.env : undefined,
         restart,
       },
     );
@@ -514,7 +537,8 @@ type TurnContext = {
 type Restart = { resumeId: string | null; directory: string } & (
   | { sharedProjects: string[] }
   | { checkProvider: string }
-  | { deferLogin: boolean }
+  | { deferLogin: boolean; pluginArgs?: string[] }
+  | { pluginArgs: string[] }
 );
 
 async function* runConnection(
@@ -544,7 +568,7 @@ async function* runConnection(
     launch,
     streamClosed,
   } = context;
-  const { signal, onUserInput, onMcpElicitation } = turn;
+  const { signal, onTurnStarted, onUserInput, onMcpElicitation } = turn;
   // Closing the stream or losing the turn server must also stop its lookups.
   const lookupController =
     streamClosed || options.linkedCheckout ? new AbortController() : undefined;
@@ -566,7 +590,8 @@ async function* runConnection(
     },
   });
   function enqueue(event: ThreadEvent | ServerTurnNotification) {
-    if (!events.push(event) && !goals?.waiting) lines.pause();
+    // A reader or notification handler may itself be awaiting a steering reply.
+    if (!events.push(event) && !goals?.waiting && !pendingSteers.size) lines.pause();
   }
   const startupWarnings: ThreadEvent[] = [];
   let brokenRules: string | undefined;
@@ -607,6 +632,58 @@ async function* runConnection(
     () => finished,
     fail,
   );
+
+  let activeTurn: ActiveTurn | undefined;
+  const pendingSteers = new Map<
+    string,
+    { resolve: (value: TurnSteerResponse) => void; reject: (err: Error) => void }
+  >();
+
+  function activate(threadId: string, turnId: string) {
+    if (!onTurnStarted || activeTurn) return;
+    function checkActive() {
+      if (activeTurn !== handle || signal?.aborted || streamClosed?.aborted)
+        throw new Error("Turn is no longer active");
+    }
+    const handle: ActiveTurn = {
+      threadId,
+      turnId,
+      async steer(input) {
+        // Abort listeners can run before the SDK, and input accessors can cancel the turn.
+        checkActive();
+        const params: TurnSteerParams = {
+          threadId,
+          expectedTurnId: turnId,
+          input: options.steerInput(input),
+        };
+        const id = `turn/steer/${connection.nextSteerId++}`;
+        // A malformed correction must not end the turn.
+        const line = serializeRequest({ method: "turn/steer", id, params }) + "\n";
+        checkActive();
+        const result = await new Promise<TurnSteerResponse>((resolve, reject) => {
+          pendingSteers.set(id, { resolve, reject });
+          child.stdin.write(line);
+          lines.resume();
+        });
+        if (result?.turnId !== turnId) throw new Error("turn/steer returned an unexpected turn ID");
+      },
+    };
+    activeTurn = handle;
+    // Report every accepted start, even if the same batch also ends the turn.
+    void Promise.resolve()
+      .then(() => onTurnStarted(handle))
+      .catch((error) => {
+        if (activeTurn === handle)
+          finish(error instanceof Error ? error : new Error("Turn start handler failed"), true);
+      });
+  }
+
+  function endTurn(error?: Error) {
+    activeTurn = undefined;
+    for (const rpc of pendingSteers.values())
+      rpc.reject(error ?? new Error("Turn is no longer active"));
+    pendingSteers.clear();
+  }
 
   function finishCancellation() {
     finish(signal?.aborted ? abortError(signal) : undefined, true);
@@ -655,6 +732,7 @@ async function* runConnection(
     clearTimeout(registrationTimeout);
     signal?.removeEventListener("abort", cancel);
     streamClosed?.removeEventListener("abort", cancel);
+    endTurn(error);
     if (interrupt && started && !goals?.waiting && child.stdin.writable) {
       // An interrupt can be sent after this consumer has stopped reading.
       const interruptTurn = (id: string) => {
@@ -665,8 +743,14 @@ async function* runConnection(
         });
         if (line) child.stdin.write(line);
       };
-      // A slow reader can leave a stateful tool call queued behind other events.
-      if (retain || commands.size || lines.isPaused() || beforeTurnReply.length) {
+      // A steer can resume a paused reader before buffered tool calls reach the handler.
+      if (
+        retain ||
+        commands.size ||
+        lines.isPaused() ||
+        lines.readableLength > 0 ||
+        beforeTurnReply.length
+      ) {
         interruption = connection
           .waitForInterrupt(
             turnId,
@@ -878,7 +962,8 @@ async function* runConnection(
           writableRoots = resolved.writableRoots;
         } else if (resolved.writableRoots) {
           // Correct a symlink-relative root before the server grants the physical sibling.
-          startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
+          (startParams.config ??= {})["sandbox_workspace_write.writable_roots"] =
+            resolved.writableRoots;
         }
       }
       // Saving the link on turn/start would restart local stdio servers under that link.
@@ -905,6 +990,12 @@ async function* runConnection(
           ? (sessionFlags(settings.layers)?.projects ?? {})
           : {};
       }
+      // Plugin servers take their launch cwd from the process, not thread/start.
+      // Pin only the transport so turn/start can save the link for a fresh resume.
+      const pluginArgs =
+        (!restart || "sharedProjects" in restart) && !resumeId && linkedDirectory
+          ? await pluginCwdArgs(physical.config, codexHome, cwd)
+          : undefined;
       if (checkTrust) await options.preserveTrust(physical);
       if (checkEnvironment) {
         // App Server rejects provider changes on resume. Avoid sending the key
@@ -957,7 +1048,7 @@ async function* runConnection(
             resumeId !== null &&
             !logicalCwd &&
             checkCredentialStore(settings, "sessionFlags") === undefined;
-          retry = { resumeId, directory, deferLogin };
+          retry = { resumeId, directory, deferLogin, pluginArgs };
           finish();
           return;
         }
@@ -966,6 +1057,12 @@ async function* runConnection(
           const params = resumeId ? overrides : startParams;
           (params.config ??= {}).model_providers = providers;
         }
+      }
+      // Pinning a plugin alone must not expose a login key to the child.
+      if (pluginArgs?.length) {
+        retry = { resumeId, directory, pluginArgs };
+        finish();
+        return;
       }
       if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, current);
       // Default mode can only be configured at startup or on a fresh resume.
@@ -1113,7 +1210,7 @@ async function* runConnection(
       );
     }
     threadId = result.thread.id;
-    if (!threadId) throw new Error("Missing App Server thread ID");
+    if (typeof threadId !== "string" || !threadId) throw new Error("Missing App Server thread ID");
     const checkedRules = brokenRules;
     if (brokenRules || (result.model && (catalogHome || catalogFile))) {
       await checkTurnSettings(result);
@@ -1278,6 +1375,21 @@ async function* runConnection(
   }
 
   function handle(message: Message) {
+    if (("result" in message || "error" in message) && isSteerId(message.id)) {
+      const rpc = pendingSteers.get(message.id);
+      // Ignore late replies before inspecting their payloads.
+      if (!rpc) return;
+      if ("error" in message) rpc.reject(new Error(`${message.id}: ${message.error.message}`));
+      else rpc.resolve(message.result as TurnSteerResponse);
+      pendingSteers.delete(message.id);
+      if (
+        !pendingSteers.size &&
+        !goals?.waiting &&
+        events.readableLength >= events.readableHighWaterMark
+      )
+        lines.pause();
+      return;
+    }
     if ("error" in message) {
       const error =
         (message.id === "config/read" ||
@@ -1315,7 +1427,7 @@ async function* runConnection(
         void startTurn(result).catch(fail);
       } else if (message.id === "turn/start" && !turnId) {
         turnId = (message.result as { turn: { id: string } }).turn.id;
-        if (!turnId) throw new Error("Missing App Server turn ID");
+        if (typeof turnId !== "string" || !turnId) throw new Error("Missing App Server turn ID");
         for (const early of beforeTurnReply) {
           if (!finished) handle(early);
         }
@@ -1412,6 +1524,13 @@ async function* runConnection(
         callbacks.delete(callId);
       }
     }
+    if (
+      (message.method === "turn/started" || message.method === "turn/completed") &&
+      (message.params.threadId !== threadId ||
+        typeof message.params.turn.id !== "string" ||
+        !message.params.turn.id)
+    )
+      return;
     if (!goals?.accept(message, turnId)) return;
     if (message.method === "serverRequest/resolved" && message.params.threadId === threadId) {
       const { requestId } = message.params;
@@ -1421,7 +1540,9 @@ async function* runConnection(
     if (message.method === "turn/started") {
       turnId = message.params.turn.id;
       turnAnnounced = true;
+      if (message.params.turn.status === "inProgress") activate(message.params.threadId, turnId);
     }
+    if (message.method === "turn/completed") endTurn();
     if (trackTools(message, turnId)) {
       for (const call of beforeWait.splice(0)) dispatchTool(call);
     }
@@ -1443,10 +1564,10 @@ async function* runConnection(
       enqueue(event);
       // Like exec's nonzero exit, reject only after the reader receives turn.failed.
       if (event.type === "turn.failed") {
-        // The server ended this turn. A provider error leaves earlier commands available.
+        // A completion handler can retry before the stream yields turn.failed.
         if (retain) {
           started = false;
-          finalEvent = event;
+          finalEvent = onNotification && message.method === "turn/completed" ? message : event;
         }
         return finish(new TurnFailedError(event.error));
       }
