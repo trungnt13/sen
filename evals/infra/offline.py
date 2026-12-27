@@ -225,8 +225,9 @@ class OfflineDocker(DockerEnvironment):
             hosts.add("chatgpt.com")
             lines.append(json.dumps(agent.login))
             script += (
-                "umask 077; trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
-                "IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json; unset login; "
+                "trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
+                # Keep the private umask off the agent: the verifier's unprivileged user must read its new files.
+                "( umask 077; IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json ); "
             )
         if (
             policy.network_mode != NetworkMode.ALLOWLIST

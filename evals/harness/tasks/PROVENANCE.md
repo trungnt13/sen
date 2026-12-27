@@ -5,7 +5,7 @@ task. Use them to compare our copy with the original.
 
 | Task | Original | License and authors | SEN changes |
 | --- | --- | --- | --- |
-| [sglang-qwen-burst](sglang-qwen-burst/) | [Terminal-Bench `6dac399`][tb-sglang] | [Apache-2.0][tb-license], Arpandeep Khatua. Starter: [SGLang][sglang], [Apache-2.0][sglang-license] | Starter fetched at preparation. Verifier dependencies preinstalled. Prompt names the graded paths |
+| [sglang-qwen-burst](sglang-qwen-burst/) | [Terminal-Bench `6dac399`][tb-sglang] | [Apache-2.0][tb-license], Arpandeep Khatua. Starter: [SGLang][sglang], [Apache-2.0][sglang-license] | Starter fetched at preparation. Verifier dependencies preinstalled. Parser packages and pytest added to the agent image. Prompt names the graded paths |
 | [vpp-loss-divergence](vpp-loss-divergence/) | [Terminal-Bench `6dac399`][tb-vpp] | [Apache-2.0][tb-license], Chaitanya Dwivedi | See below |
 | [microarch-modeling](microarch-modeling/) | [Terminal-Bench Science v0.1.0][tbs-microarch] | [Apache-2.0][tbs-license], Chenyu Wang. [ChampSim policies](microarch-modeling/environment/data/policies/STOCK_CHAMPSIM_LICENSE) and [traces](microarch-modeling/NOTICE) have their own terms | Traces fetched at preparation. Verifier dependencies preinstalled |
 | [amr-poisson-optimize](amr-poisson-optimize/) | [Terminal-Bench Science v0.1.0][tbs-amr] | [Apache-2.0][tbs-license], Bo Chen | Common changes only |
