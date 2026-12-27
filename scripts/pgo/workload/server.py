@@ -208,24 +208,8 @@ class Provider:
                 thread.output = text_of(item["output"])
 
     def job(self, body):
-        """Serve SEN's own background work: memory extraction and consolidation."""
-        schema = ((body.get("text") or {}).get("format") or {}).get("schema")
-        if schema:
-            self.count("memory_extractions")
-            fields = schema["properties"]
-            steps = [
-                lambda _: (
-                    [
-                        message(
-                            json.dumps(
-                                {name: "- Synthetic summary." for name in fields}
-                            )
-                        )
-                    ],
-                    None,
-                )
-            ]
-        elif body["model"] == "gpt-6.1-terra":
+        """Serve SEN's own background work: memory consolidation."""
+        if body["model"] == "gpt-6.1-terra":
             self.count("memory_consolidations")
             steps = [
                 lambda _: ([call(CONSOLIDATE)], "consolidated"),

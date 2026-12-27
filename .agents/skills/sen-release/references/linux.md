@@ -232,7 +232,8 @@ Compare builds on other inputs than the training ones, with a second copy of the
 as a control. Always refresh the CLI function list on the new build before
 measuring memory: with the old list this profile used 7 to 11 MB more, with a new one less.
 
-For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
+The older live workload is separate from this recipe: pass `--live` to
+`scripts/pgo/train.py` and set `CODEX_HOME` to
 the authorized source home. Do not run it in release CI.
 
 Live mode copies feature settings, disables System1 and `diagnostic_log_capture`,

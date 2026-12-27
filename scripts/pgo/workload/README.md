@@ -21,7 +21,8 @@ System1, memories, token budget with notes, step model switching and Full Access
     python3 merge.py --profdata LLVM_PROFDATA RAW OUTPUT.profdata
 
 Without --profiles, run.py only checks that a normal package completes every workload.
-It runs under bwrap without a network and hides ~/.codex.
+It runs under bwrap without a network, with the host read-only and ~/.codex hidden. It
+writes counters only if every workload passes.
 
 merge.py weights each workload to its share, because raw counts measure repetition, not
 importance. It fails if one function has more than 8% of all counts.
@@ -29,4 +30,3 @@ importance. It fails if one function has more than 8% of all counts.
 Not covered: signed-in ChatGPT routes, Apps, Claude Code and Cursor runtimes, web search,
 extraction of memories from old sessions, and the terminal UI. Never compare builds with
 these workloads. Use different ones, such as [the footprint scenarios](../../../evals/footprint/README.md).
-

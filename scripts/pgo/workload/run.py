@@ -287,7 +287,8 @@ class Case:
     async def spawn(self, *arguments, measured=True, **options):
         env = dict(self.env)
         if self.args.profiles:
-            folder = self.args.profiles / (self.name if measured else "discarded")
+            folder = self.args.scratch / "profiles"
+            folder /= self.name if measured else "discarded"
             folder.mkdir(parents=True, exist_ok=True)
             env["LLVM_PROFILE_FILE"] = str(folder / "%m-%p.profraw")
         self.stderr = (self.root / "stderr.txt").open("ab")
@@ -769,28 +770,19 @@ async def execute(args):
 
 
 def isolate(args):
-    """Re-run without a network and without the real SEN home."""
-    home = Path.home() / ".codex"
-    command = [
-        "bwrap",
-        "--die-with-parent",
-        "--dev-bind",
-        "/",
-        "/",
-        "--unshare-net",
-        "--tmpfs",
-        str(home),
-    ]
-    command += [
-        "--ro-bind",
-        str(args.package),
-        str(args.package),
-        "--setenv",
-        "PGO_ISOLATED",
-        "1",
-        "--",
-    ]
-    os.execvp("bwrap", [*command, sys.executable, *sys.argv])
+    """Re-run without a network, with the host read-only and without the real SEN home."""
+    home = Path.home()
+    with tempfile.TemporaryDirectory(prefix="pgo-", dir=home) as scratch:
+        command = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
+        command += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        command += ["--tmpfs", str(home / ".codex"), "--bind", scratch, scratch]
+        command += ["--ro-bind", str(args.package), str(args.package)]
+        command += ["--setenv", "PGO_SCRATCH", scratch, "--"]
+        code = subprocess.run([*command, sys.executable, *sys.argv]).returncode
+        # Counters of a failed run must not reach a profile.
+        if code == 0 and args.profiles:
+            shutil.move(Path(scratch, "profiles"), args.profiles)
+    sys.exit(code)
 
 
 def main():
@@ -804,17 +796,17 @@ def main():
     parser.add_argument(
         "--profiles",
         type=lambda p: Path(p).resolve(),
-        help="Collect raw counters here from an instrumented CLI",
-    )
-    parser.add_argument(
-        "--scratch", type=lambda p: Path(p).resolve(), default=Path.home()
+        help="New directory for the raw counters of an instrumented CLI",
     )
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--timeout", type=float, default=900)
     parser.add_argument("cases", nargs="*", default=list(CASES), metavar="CASE")
     args = parser.parse_args()
-    if not os.environ.get("PGO_ISOLATED"):
+    if args.profiles and (args.profiles.exists() or set(args.cases) != set(CASES)):
+        parser.error("--profiles needs a new directory and every case")
+    if not (scratch := os.environ.get("PGO_SCRATCH")):
         isolate(args)
+    args.scratch = Path(scratch)
     args.probe = None
     sys.exit(asyncio.run(execute(args)))
 
