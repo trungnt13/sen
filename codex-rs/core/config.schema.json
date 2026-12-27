@@ -5611,16 +5611,16 @@
       "description": "Tool settings for spawned SEN agents. Feature switches set to true inherit the parent. Set false to disable them.",
       "properties": {
         "apps": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "browser_use": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
         "browser_use_external": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
@@ -5630,7 +5630,7 @@
           "type": "boolean"
         },
         "computer_use": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
@@ -5640,41 +5640,41 @@
           "type": "boolean"
         },
         "dynamic_tools": {
-          "default": true,
+          "default": false,
           "description": "Set false to hide client-supplied tools in spawned threads.",
           "type": "boolean"
         },
         "goals": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "image_generation": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "in_app_browser": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
         "memory_tool": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "plugin_sharing": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "plugins": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "remote_plugin": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "request_permissions_tool": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "shell_tool": {
@@ -5682,7 +5682,7 @@
           "type": "boolean"
         },
         "skill_mcp_dependency_install": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "skill_search": {
@@ -5694,7 +5694,7 @@
           "type": "boolean"
         },
         "web_search": {
-          "default": true,
+          "default": false,
           "description": "Set false to disable SEN search, not search tools supplied by third parties.",
           "type": "boolean"
         }
@@ -10355,26 +10355,26 @@
         }
       ],
       "default": {
-        "apps": true,
-        "browser_use": true,
-        "browser_use_external": true,
+        "apps": false,
+        "browser_use": false,
+        "browser_use_external": false,
         "collaboration": true,
-        "computer_use": true,
+        "computer_use": false,
         "disable_mcp": false,
-        "dynamic_tools": true,
-        "goals": true,
-        "image_generation": true,
-        "in_app_browser": true,
-        "memory_tool": true,
-        "plugin_sharing": true,
-        "plugins": true,
-        "remote_plugin": true,
-        "request_permissions_tool": true,
+        "dynamic_tools": false,
+        "goals": false,
+        "image_generation": false,
+        "in_app_browser": false,
+        "memory_tool": false,
+        "plugin_sharing": false,
+        "plugins": false,
+        "remote_plugin": false,
+        "request_permissions_tool": false,
         "shell_tool": true,
-        "skill_mcp_dependency_install": true,
+        "skill_mcp_dependency_install": false,
         "skill_search": true,
         "view_image": true,
-        "web_search": true
+        "web_search": false
       },
       "description": "Disable selected tool capabilities in native spawned agents."
     },
