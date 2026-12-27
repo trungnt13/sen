@@ -1673,10 +1673,10 @@ fn markdown_jumps_follow_verbatim_mermaid_and_math_lines() -> Result<()> {
     let area = Rect::new(
         /*x*/ 0, /*y*/ 0, /*width*/ 38, /*height*/ 3,
     );
-    let mermaid = "```mermaid\nflowchart TD\nP --> Q\nA[(Database)]\n```\n\nEnd";
+    let mermaid = "Intro\n\n```mermaid\nflowchart TD\nP --> Q\nA[(Database)]\n```\n\nEnd";
     for (source, line, expected) in [
-        (mermaid, 2, "flowchart TD"),
-        (mermaid, 4, "A[(Database)]"),
+        (mermaid, 4, "flowchart TD"),
+        (mermaid, 6, "A[(Database)]"),
         ("$$\r\nx\r\ny\r\n# Details\r\nEnd", 4, "# Details"),
     ] {
         let location = SourceLocation::single(line, /*column*/ None);

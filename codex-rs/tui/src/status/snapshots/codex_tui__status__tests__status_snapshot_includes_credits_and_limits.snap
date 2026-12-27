@@ -9,7 +9,7 @@ expression: sanitized
 
   Model:           gpt-5.1-codex (reasoning none, summaries auto)
   Directory:       [[workspace]]
-  Permissions:     Custom (workspace with network access, Ask for approval)
+  Permissions:     Custom (workspace with network access, never)
   Agents.md:       <none>
   Account:         user@example.com (Pro 200)
 
