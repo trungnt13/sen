@@ -96,6 +96,14 @@ pub struct RequestEffort {
     pub effort: Option<ReasoningEffort>,
 }
 
+/// Who supplied a native developer message. Set by the harness, not by the client.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeContextOrigin {
+    Initial,
+    Injected,
+}
+
 /// Metadata owned by the Codex harness and persisted with a response item.
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -221,6 +229,10 @@ pub struct CodexHarnessMetadata {
     /// A confirmed delivery whose full text was unavailable within the retention limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delivered_assistant_message_incomplete: bool,
+
+    /// Distinguish initial context from injected instructions with the same part kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_context_origin: Option<NativeContextOrigin>,
 
     /// Whether a response configuration update was created by the Codex harness itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
