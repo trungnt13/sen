@@ -118,7 +118,10 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                         }
                         let properties = tool.parameters.properties.get_or_insert_default();
                         if let Some(schema) = agent_type {
-                            properties.insert("agent_type".to_string(), schema);
+                            properties
+                                .entry("agent_type".to_string())
+                                .and_modify(|role| role.schema_type.clone_from(&schema.schema_type))
+                                .or_insert(schema);
                         }
                         // Catalog overrides cannot enable the environment selector or require it.
                         if let Some(schema) = environment_ids {

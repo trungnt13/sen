@@ -1246,14 +1246,17 @@ async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let child_snapshot =
-        spawn_child_and_capture_snapshot(&server, json!({ "message": CHILD_PROMPT }), |builder| {
+    let child_snapshot = spawn_child_and_capture_snapshot(
+        &server,
+        json!({ "message": CHILD_PROMPT, "agent_type": "default" }),
+        |builder| {
             builder.with_config(|config| {
                 config.agent_default_subagent_model = Some(REQUESTED_MODEL.to_string());
                 config.agent_default_subagent_reasoning_effort = Some(REQUESTED_REASONING_EFFORT);
             })
-        })
-        .await?;
+        },
+    )
+    .await?;
 
     assert_eq!(
         (child_snapshot.model, child_snapshot.reasoning_effort),
