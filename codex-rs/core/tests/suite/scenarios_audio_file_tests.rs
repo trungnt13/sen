@@ -1,6 +1,7 @@
 //! File-backed audio and its transcript evidence across model requests and history.
 
 use super::super::audio_duration_store::TestAudioDurationStore;
+use super::super::compact::summary_test_codex;
 use super::*;
 use anyhow::Context as _;
 use codex_core::config::Constrained;
@@ -616,7 +617,7 @@ async fn uploaded_audio_survives_compaction_and_cold_resume(
     let store = Arc::new(RecordingFileAttachmentStore::default());
     let measured = availability == AudioAtCompaction::Measured;
     let builder = || {
-        let builder = test_codex()
+        let builder = summary_test_codex()
             .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
             .with_model_info_override("gpt-5.5", |model| {
                 model.input_modalities.push(InputModality::Audio);
@@ -772,7 +773,7 @@ async fn expired_audio_during_required_compaction_after_a_text_only_checkpoint()
         ]))
     })
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| config.model_auto_compact_token_limit = Some(200_000))
         .with_model_info_override("gpt-5.5", |model| {
@@ -1354,7 +1355,7 @@ async fn persistently_invalid_recording_is_removed_on_follow_up_and_resume(
     })
     .await;
     let builder = || {
-        test_codex()
+        summary_test_codex()
             .with_image_store(Arc::new(RecordingFileAttachmentStore {
                 audio_duration_ms: Some(duration_ms),
                 ..Default::default()
@@ -1465,7 +1466,7 @@ async fn paginated_resume_filters_audio_rejected_before_and_after_compaction() -
     )
     .await;
     let builder = || {
-        test_codex()
+        summary_test_codex()
             .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
             .with_model_info_override("gpt-5.5", |model| {
                 model.input_modalities.push(InputModality::Audio)

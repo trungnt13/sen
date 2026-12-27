@@ -1,5 +1,6 @@
 //! Verifies host controller selection and routing through existing runtime entry points.
 
+use super::compact::summary_test_codex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -809,7 +810,7 @@ async fn hosted_child_reports_terminal_turn_outcomes() -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
-    let root = test_codex()
+    let root = summary_test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .build_with_auto_env(&server)
         .await?;

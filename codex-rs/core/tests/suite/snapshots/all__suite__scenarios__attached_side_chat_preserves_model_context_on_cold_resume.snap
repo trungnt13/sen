@@ -6,12 +6,12 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=eb70069494810764):
-        - namespace/functions; hash=d55ecde9718d41c3
+00:additional_tools/developer (2; hash=dae1b6b5429f7511):
+        - namespace/functions; hash=789ad30126119372
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/summarize_context
+          - function/new_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -53,15 +53,15 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
         You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
         `send_message` calls may be read by a human, so ensure they are legible. Always put proper spaces between words and/or numbers.
-        <OMITTED 15 LINES; ~151 TOKENS; hash=814c6653b49fb9ce>
-        If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
-
+        <OMITTED 17 LINES; ~183 TOKENS; hash=a40790ac6a4e3321>
         In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime expo... direct entry point. Do not assume a fixed namespace. [hash=8341daf44a8ed683]
 
         All agents share the same directory. In detail:
         - All agents have access to the same container and filesystem as you.
         - All agents use the same current working directory.
-        - As a result, edits made by one agent are immediately visible to all other agents.</multi_agent_role>
+        - As a result, edits made by one agent are immediately visible to all other agents.
+
+        When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling. Before waiting, do indep...rker that reports only the result.</multi_agent_role> [hash=74cdde693f8ae262]
     [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 04:message/user:
     <environment_context>

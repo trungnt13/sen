@@ -1,5 +1,4 @@
 use crate::function_tool::FunctionCallError;
-use crate::session::token_budget::ContextWindowAction;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -15,9 +14,9 @@ pub struct NewContextWindowHandler {
 }
 
 impl NewContextWindowHandler {
-    pub(crate) fn new(action: ContextWindowAction, messages: Option<&ToolMessage>) -> Self {
+    pub(crate) fn new(messages: Option<&ToolMessage>) -> Self {
         Self {
-            spec: super::new_context_window_spec::create_new_context_window_tool(action, messages),
+            spec: super::new_context_window_spec::create_new_context_window_tool(messages),
         }
     }
 }
@@ -46,51 +45,19 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
-            let message = match invocation
-                .step_context
-                .turn
-                .context_window_action(&invocation.step_context.settings.model_info)
-            {
-                ContextWindowAction::ResetWithNotes => {
-                    let Some(store) = invocation
-                        .session
-                        .services
-                        .thread_store
-                        .as_any()
-                        .downcast_ref::<codex_thread_store::LocalThreadStore>()
-                    else {
-                        return Err(FunctionCallError::RespondToModel(
-                            "Local history unavailable; keeping current window.".into(),
-                        ));
-                    };
-                    let readable = store
-                        .memento_history_readable(invocation.session.thread_id())
-                        .await;
-                    if crate::external_runtime::is_native_model(
-                        &invocation.step_context.settings.model_info.slug,
-                    ) {
-                        if !matches!(readable, Ok(true)) {
-                            return Err(FunctionCallError::RespondToModel(
-                                "Local history unavailable; keeping current window.".into(),
-                            ));
-                        }
-                        "Reset queued. End this response now with no more tools. SEN will resume the task in a fresh window."
-                    } else if matches!(readable, Ok(true)) {
-                        "A new context window will start without summarizing conversation history."
-                    } else {
-                        invocation
-                            .session
-                            .services
-                            .thread_extension_data
-                            .remove::<crate::HistoryNotesAvailable>();
-                        "Local history unavailable. Requested summary compaction instead."
-                    }
-                }
-                ContextWindowAction::Summarize => "Context compaction requested to keep a summary.",
+            let message = if crate::external_runtime::is_native_model(
+                &invocation.step_context.settings.model_info.slug,
+            ) {
+                "Reset queued. End this response now with no more tools. SEN will resume the task in a fresh window."
+            } else {
+                "A new context window will start without summarizing conversation history."
             };
             invocation
                 .session
-                .request_new_context_window(&invocation.step_context.turn)
+                .request_new_context_window(
+                    &invocation.step_context.turn,
+                    codex_history::ContextTransitionActor::Agent,
+                )
                 .await;
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 message.to_string(),

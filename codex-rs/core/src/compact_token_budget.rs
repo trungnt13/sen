@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use codex_history::ContextTransitionActor;
 use codex_protocol::error::Result as CodexResult;
 
-/// Honor an explicit `new_context` request without summarizing the old window.
+/// Install a durable Memento window without summarizing the old window.
 pub(crate) async fn run_context_reset(
     sess: &Arc<Session>,
     step_context: &StepContext,
+    actor: ContextTransitionActor,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
     if !sess.inline_compaction_allowed(turn_context)? {
@@ -21,7 +23,7 @@ pub(crate) async fn run_context_reset(
         return Ok(false);
     }
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
-    sess.start_new_context_window(step_context, world_state)
+    sess.start_new_context_window(step_context, world_state, actor)
         .await?;
     Ok(true)
 }

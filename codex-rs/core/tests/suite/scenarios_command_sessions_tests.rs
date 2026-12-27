@@ -18,6 +18,7 @@ async fn command_sessions_world_state_tracks_retained_processes() -> Result<()> 
             .with_model("gpt-6-astra")
             .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
             .with_config(|config| {
+                config.features.disable(Feature::TokenBudget).unwrap();
                 configure_scenario_catalog(config);
                 let catalog = config
                     .model_catalog

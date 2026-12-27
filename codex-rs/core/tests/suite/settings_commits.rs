@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::StartIfIdleSubmission;
 use codex_core::TurnInputRequest;
@@ -342,7 +343,7 @@ async fn compaction_checkpoints_settings_changed_during_its_model_request() -> R
         }],
     ])
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_model(INITIAL_MODEL)
         .with_config(|config| {
             // Local compaction lets the SSE gate hold its response in flight.

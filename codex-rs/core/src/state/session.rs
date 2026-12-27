@@ -355,6 +355,10 @@ impl SessionState {
         self.auto_compact_window.snapshot()
     }
 
+    pub(crate) fn rearm_token_budget_reminders(&mut self) {
+        self.auto_compact_window.rearm_reminders();
+    }
+
     pub(crate) fn claim_token_budget_reminder(&mut self) -> bool {
         self.auto_compact_window.claim_token_budget_reminder()
     }

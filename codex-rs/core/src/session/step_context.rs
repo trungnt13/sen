@@ -146,23 +146,8 @@ impl StepContext {
             .ok_or(ResolveEnvError::NoSelection)
     }
 
-    pub(crate) fn has_managed_context_window(&self) -> bool {
-        let model = &self.settings.model_info;
-        if crate::external_runtime::is_native_model(&model.slug) {
-            self.turn.supports_context_action(model)
-        } else {
-            model.resolved_context_window().is_some()
-        }
-    }
-
     pub(crate) fn includes_window_metadata(&self) -> bool {
-        self.turn.config.features.enabled(Feature::TokenBudget)
-            && self
-                .turn
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-            && self.has_managed_context_window()
+        self.token_budget.is_some() || self.turn.config.history_notes().enabled()
     }
 
     pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {

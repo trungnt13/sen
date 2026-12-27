@@ -3131,18 +3131,11 @@ async fn build_agent_spawn_config_uses_captured_step_settings_and_turn_context_v
         .get_or_insert_default()
         .use_history_notes_extension = parent_enabled;
     let mut expected = parent_config.clone();
-    turn.configured_token_budget = expected.token_budget.clone();
-    Arc::make_mut(&mut turn.config)
-        .token_budget
-        .get_or_insert_default()
-        .guidance_message = Some("Parent model's resolved guidance.".to_string());
-
     let mut step_context = StepContext::for_test(Arc::new(turn));
-    let settings = Arc::make_mut(
-        &mut Arc::get_mut(&mut step_context)
-            .expect("step context should not be shared")
-            .settings,
-    );
+    let step = Arc::get_mut(&mut step_context).expect("step context should not be shared");
+    step.token_budget.get_or_insert_default().guidance_message =
+        Some("Parent model's resolved guidance.".to_string());
+    let settings = Arc::make_mut(&mut step.settings);
     update_selected_settings_for_test(settings, |selected| {
         selected.collaboration_mode.settings.model = "captured-step-model".to_string();
         selected.collaboration_mode.settings.reasoning_effort = None;

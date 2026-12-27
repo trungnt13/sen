@@ -220,6 +220,10 @@ impl CodeModeService {
         }
     }
 
+    pub(crate) fn has_active_cells(&self) -> bool {
+        !self.dispatch_broker.active_cell_ids().is_empty()
+    }
+
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain_active_cells(&self) -> Result<(), String> {
         self.close_cells(/*retain*/ None).await.map(|_| ())

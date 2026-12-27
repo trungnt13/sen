@@ -51,6 +51,7 @@ use serde_json::json;
 use test_case::test_case;
 use wiremock::ResponseTemplate;
 
+use super::compact::summary_test_codex;
 use super::direct_tool_metadata::tool_call_metadata;
 
 fn tool_names(body: &Value) -> Vec<String> {
@@ -212,7 +213,7 @@ async fn strict_tool_collisions_do_not_duplicate_unrelated_compaction_errors() -
     });
     let compact_mock =
         mount_response_once(&server, ResponseTemplate::new(400).set_body_json(&error)).await;
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = summary_test_codex().with_config(|config| {
         config.tool_registry.error_on_tool_collisions = true;
         config.model_auto_compact_token_limit = Some(0);
     });

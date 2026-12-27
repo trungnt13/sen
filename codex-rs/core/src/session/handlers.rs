@@ -182,10 +182,11 @@ pub async fn realtime_conversation_list_voices(sess: &Session, sub_id: String) {
 pub async fn inter_agent_communication(
     sess: &Arc<Session>,
     sub_id: String,
-    communication: crate::PendingAgentMessage,
+    mut communication: crate::PendingAgentMessage,
     start_options: codex_protocol::turn_input::TurnStartOptions,
 ) {
     let trigger_turn = communication.trigger_turn;
+    communication.wake_submission_id = Some(sub_id.clone());
     sess.input_queue
         .enqueue_mailbox_communication(communication, start_options);
     crate::agent_communication::emit_agent_communication_receive(&sub_id);

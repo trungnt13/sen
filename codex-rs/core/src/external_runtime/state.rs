@@ -9,6 +9,7 @@ use anyhow::Context;
 use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
+use codex_features::Feature;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::TokenUsage;
 use serde::Deserialize;
@@ -45,6 +46,9 @@ pub(super) struct Checkpoint {
     pub(super) agy_usage: Option<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
+    /// Measured input without verified capacity. Only rollover may use the pinned window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) claude_rollover_input: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) adaptive_effort: Option<String>,
 }
@@ -266,6 +270,7 @@ impl ExternalSession {
         checkpoint: &Checkpoint,
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
+        owns_checkpoint: bool,
     ) -> anyhow::Result<RuntimeProcess> {
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
@@ -328,6 +333,10 @@ impl ExternalSession {
                 .update_on
                 .contains(&codex_config::System1Trigger::ToolResult)
                 && host.native_system1_eligible(turn, super::context::NATIVE_EFFORTS),
+            enable_context_rollover: saved_checkpoint_path.is_some()
+                && owns_checkpoint
+                && host.allows_auto_compaction()
+                && turn.config.features.enabled(Feature::TokenBudget),
             system_prompt: system_instructions,
             session,
             bridge_directory: bridge.directory().to_owned(),

@@ -269,8 +269,7 @@ pub(crate) fn build_agent_resume_config(turn: &TurnContext) -> Result<Config, St
 }
 
 fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
-    let base_config = turn.config.clone();
-    let mut config = (*base_config).clone();
+    let mut config = (*turn.config).clone();
     if let Some(tier) = turn.initial_settings.spawn_service_tier_override() {
         config.service_tier.clone_from(&tier.inherited_service_tier);
     }
@@ -303,8 +302,6 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
     {
         config.model_auto_compact_token_limit = None;
     }
-    // Leave out the parent's resolved prompts. Child startup restores configured preferences.
-    config.token_budget = turn.configured_token_budget.clone();
     if let Some(thread_namespaces) = &turn.overridden_direct_only_tool_namespaces {
         config
             .code_mode

@@ -1,5 +1,6 @@
 //! Base instructions stay fixed within a context window and refresh when a new window opens.
 
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::ForkSnapshot;
 use codex_core::StartThreadOptions;
@@ -127,7 +128,7 @@ async fn catalog_and_model_changes_preserve_the_window_base(
     let server = MockServer::start().await;
     let models = vec![managed_model(MODEL, ORIGINAL)];
     responses::mount_models_once_with_etag(&server, ModelsResponse { models }, "\"v1\"").await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model(MODEL)
         .with_config(move |config| {
@@ -272,19 +273,21 @@ async fn model_switches_refresh_the_window_base_across_compaction_and_restart() 
     const SAME_PROMPT_MODEL: &str = "gpt-5.1";
     let server = MockServer::start().await;
     let builder = || {
-        test_codex().with_model(MODEL).with_config(move |config| {
-            config
-                .features
-                .enable(Feature::IncrementalTools)
-                .expect("enable incremental tools");
-            config.model_catalog = Some(ModelsResponse {
-                models: vec![
-                    managed_model(MODEL, ORIGINAL),
-                    managed_model(SWITCHED_MODEL, SWITCHED),
-                    managed_model(SAME_PROMPT_MODEL, SWITCHED),
-                ],
-            });
-        })
+        summary_test_codex()
+            .with_model(MODEL)
+            .with_config(move |config| {
+                config
+                    .features
+                    .enable(Feature::IncrementalTools)
+                    .expect("enable incremental tools");
+                config.model_catalog = Some(ModelsResponse {
+                    models: vec![
+                        managed_model(MODEL, ORIGINAL),
+                        managed_model(SWITCHED_MODEL, SWITCHED),
+                        managed_model(SAME_PROMPT_MODEL, SWITCHED),
+                    ],
+                });
+            })
     };
     let test = builder().build_with_auto_env(&server).await?;
     let first_request = send_turn(&test, &server, "first turn").await?;

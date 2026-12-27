@@ -7,6 +7,7 @@ mod dynamic_tools;
 #[path = "code_mode_host_recovery_tests.rs"]
 mod host_recovery;
 
+use super::compact::summary_test_codex;
 use super::image_rollout::RecordingFileAttachmentStore;
 use anyhow::Context;
 use anyhow::Result;
@@ -1634,6 +1635,7 @@ await new Promise(() => {});
     // run_code_mode_turn_with_config enables this feature; production keeps it off by default.
     let (test, follow_up) =
         run_code_mode_turn_with_config(&server, "Record a nested tool call", code, move |config| {
+            config.features.disable(Feature::TokenBudget).unwrap();
             if !metadata_enabled {
                 config
                     .features
@@ -1749,7 +1751,7 @@ async fn code_mode_compaction_request_preserves_tool_inventory(
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_model("test-gpt-5.1-codex")
         .with_config(move |config| {
             config.features.enable(Feature::CodeMode).unwrap();
@@ -1828,7 +1830,7 @@ async fn code_mode_wait_id_stays_known_after_compaction(
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_model("test-gpt-5.1-codex")
         .with_config(|config| {
             let _ = config.features.enable(Feature::CodeMode);
@@ -2114,7 +2116,8 @@ async fn code_mode_mcp_metadata_keeps_originating_window_after_compaction() -> R
     let mut builder =
         result_metadata_apps_builder(apps_server.chatgpt_base_url, "user@example.com")
             .with_model("test-gpt-5.1-codex")
-            .with_extensions(Arc::new(extensions.build()));
+            .with_extensions(Arc::new(extensions.build()))
+            .with_config(|config| config.features.disable(Feature::TokenBudget).unwrap());
     let test = builder.build_with_auto_env(&server).await?;
     let originating_item_id = "ctc_before_compaction";
     let mut exec_call = ev_custom_tool_call(

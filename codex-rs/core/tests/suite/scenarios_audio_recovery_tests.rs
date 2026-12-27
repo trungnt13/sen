@@ -288,6 +288,10 @@ async fn audio_limit_during_compaction_retries_the_private_prompt(
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
             config
+                .features
+                .disable(codex_features::Feature::TokenBudget)
+                .unwrap();
+            config
                 .model_provider
                 .capabilities
                 .get_or_insert_default()

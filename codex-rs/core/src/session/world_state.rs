@@ -378,8 +378,7 @@ impl Session {
             world_state.add_section(top_level);
         }
         world_state.add_section(model_state);
-        let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
-            && step_context.has_managed_context_window();
+        let token_budget_enabled = step_context.includes_window_metadata();
         let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
         if let Some(window) = TokenBudgetContext::for_step(step_context, window_ids) {
             world_state.add_section(window);

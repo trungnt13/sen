@@ -48,6 +48,7 @@ impl AsyncCompactionState {
 pub(super) fn enabled(sess: &Session, turn_context: &TurnContext, model_slug: &str) -> bool {
     let features = &turn_context.config.features;
     features.enabled(Feature::AsyncCompaction)
+        && !features.enabled(Feature::TokenBudget)
         && sess.allows_auto_compaction()
         && !(features.enabled(Feature::AsyncCompactionRootOnly)
             && turn_context.session_source.is_non_root_agent())

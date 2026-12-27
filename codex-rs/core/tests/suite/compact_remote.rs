@@ -67,6 +67,7 @@ const CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE: &str =
 fn test_codex() -> TestCodexBuilder {
     base_test_codex().with_config(|config| {
         config.update_plan_enabled = true;
+        config.features.disable(Feature::TokenBudget).unwrap();
     })
 }
 
