@@ -468,6 +468,7 @@ mod built_in {
                         config_file: None,
                         nickname_candidates: None,
                         fork_turns: None,
+                        include_parent_user_messages: None,
                     },
                 ),
                 // Awaiter is temp removed

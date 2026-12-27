@@ -32,6 +32,8 @@ pub(crate) struct ModelCatalogState {
 }
 
 impl ModelCatalogState {
+    pub(crate) const KIND: &str = "multi_agent.model_catalog";
+
     pub(crate) fn new(
         models: &[ModelPreset],
         multi_agent_version: MultiAgentVersion,
@@ -166,7 +168,7 @@ impl ContextualUserFragment for ModelCatalogState {
     }
 
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind("multi_agent.model_catalog".to_string())
+        ContentItemKind(Self::KIND.to_string())
     }
 
     fn role(&self) -> &'static str {

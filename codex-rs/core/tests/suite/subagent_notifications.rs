@@ -2459,6 +2459,7 @@ async fn spawn_agent_requested_model_preserves_role_reasoning_settings() -> Resu
                         config_file: Some(role_path.to_path_buf()),
                         nickname_candidates: None,
                         fork_turns: None,
+                        include_parent_user_messages: None,
                     },
                 );
             })
@@ -2713,6 +2714,7 @@ async fn spawn_agent_rejects_reasoning_effort_unsupported_by_role_model() -> Res
                     config_file: Some(role_path.to_path_buf()),
                     nickname_candidates: None,
                     fork_turns: None,
+                    include_parent_user_messages: None,
                 },
             );
             config.agent_default_subagent_model = Some("gpt-5.6-sol".to_string());
@@ -2769,6 +2771,7 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
                 config_file: Some(role_path.to_path_buf()),
                 nickname_candidates: None,
                 fork_turns: None,
+                include_parent_user_messages: None,
             },
         );
     });

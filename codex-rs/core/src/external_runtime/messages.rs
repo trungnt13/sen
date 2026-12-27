@@ -2,8 +2,11 @@ use std::borrow::Cow;
 
 use anyhow::Context;
 use anyhow::bail;
+use codex_history::NativeContextOrigin;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemNamespace;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
@@ -11,9 +14,97 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::input;
+use crate::context::MultiAgentRoleInstructions;
 use crate::context::TokenBudgetReminder;
+use crate::context::world_state::ModelCatalogState;
+use crate::context::world_state::ToolsState;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+
+/// Bootstrap instructions can be saved before a native process has accepted any input.
+pub(crate) fn has_prior_native_input<'a>(
+    mut items: impl Iterator<Item = &'a ResponseItemEnvelope> + Clone,
+) -> anyhow::Result<bool> {
+    let previous_input = items
+        .clone()
+        .filter(|item| !is_bootstrap_message(item))
+        .map(|item| item.item.as_ref());
+    Ok(
+        input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
+            || items.any(
+                |item| matches!(item.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant"),
+            ),
+    )
+}
+
+// Match each part by its producer's metadata, never by prompt text, position or grouping.
+fn is_bootstrap_message(envelope: &ResponseItemEnvelope) -> bool {
+    let ResponseItem::Message {
+        role,
+        content,
+        internal_chat_message_metadata_passthrough: Some(metadata),
+        ..
+    } = envelope.item.as_ref()
+    else {
+        return false;
+    };
+    let kinds = metadata.content_item_kinds.as_deref().unwrap_or_default();
+    if matches!(kinds, [kind] if kind.as_str() == input::SHELL_CONTEXT_KIND) {
+        return true;
+    }
+    let Some(parts) = &metadata.content_item_metadata else {
+        return false;
+    };
+    if !matches!(role.as_str(), "user" | "developer")
+        || content.is_empty()
+        || parts.len() != content.len()
+        || !content
+            .iter()
+            .all(|part| matches!(part, ContentItem::InputText { .. }))
+    {
+        return false;
+    }
+    parts
+        .iter()
+        .enumerate()
+        .all(|(index, part)| match &part.provenance {
+            ContentItemProvenance::Harness { hook: false }
+            | ContentItemProvenance::DeveloperInstructions { .. }
+            | ContentItemProvenance::Skills
+            | ContentItemProvenance::AgentsMd => true,
+            ContentItemProvenance::Tool { namespace } if role == "developer" => {
+                // Initial tool instructions can change independently of the runtime.
+                // The harness records the origin separately from client-supplied part kinds.
+                if let Some(meta) = &envelope.metadata {
+                    if meta.client_authored {
+                        return false;
+                    }
+                    if let Some(origin) = meta.native_context_origin {
+                        return origin == NativeContextOrigin::Initial;
+                    }
+                }
+                // Unmarked history must still have a recognized instruction kind.
+                if kinds.len() != parts.len() {
+                    return false;
+                }
+                let kind = kinds[index].as_str();
+                match namespace {
+                    Some(ContentItemNamespace::ToolSearch) => kind == ToolsState::KIND,
+                    Some(_) if kind == ModelCatalogState::KIND => true,
+                    _ => matches!(
+                        kind,
+                        "multi_agent.mode_instructions"
+                            | MultiAgentRoleInstructions::KIND
+                            | MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND
+                    ),
+                }
+            }
+            ContentItemProvenance::Tool { .. }
+            | ContentItemProvenance::Harness { hook: true }
+            | ContentItemProvenance::Unknown
+            | ContentItemProvenance::User => false,
+        })
+}
 
 pub(super) fn input_messages<'a>(
     items: impl IntoIterator<Item = &'a ResponseItem>,

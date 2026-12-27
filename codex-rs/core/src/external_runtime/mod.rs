@@ -30,6 +30,7 @@ use events::record_assistant_frame;
 pub(crate) use handoff::prepare_handoff;
 pub(crate) use input::context_item;
 pub(crate) use input::validate_agy_attachments;
+pub(crate) use messages::has_prior_native_input;
 use messages::input_messages;
 use messages::input_messages_after;
 use messages::prompt_content;
@@ -88,51 +89,6 @@ pub(crate) struct NativeSideParent(pub(crate) ThreadId);
 
 /// The configured value, before a Claude Side turns off SEN's agent tools.
 pub(crate) struct SideAgentToolsDisabled(pub(crate) bool);
-
-/// Bootstrap instructions can be saved before a native process has accepted any input.
-pub(crate) fn has_prior_native_input<'a>(
-    mut items: impl Iterator<Item = &'a ResponseItem> + Clone,
-) -> anyhow::Result<bool> {
-    use codex_protocol::models::ContentItemNamespace;
-    use codex_protocol::models::ContentItemProvenance;
-
-    let previous_input = items.clone().filter(|item| {
-        !matches!(item, ResponseItem::Message {
-            role, content, internal_chat_message_metadata_passthrough: Some(metadata), ..
-        } if metadata.content_item_kinds.as_ref().is_some_and(|kinds| {
-            kinds.len() == 1 && kinds[0].as_str() == input::SHELL_CONTEXT_KIND
-        }) || (matches!(role.as_str(), "user" | "developer")
-            && !content.is_empty()
-            && content.iter().all(|part| matches!(part, codex_protocol::models::ContentItem::InputText { .. }))
-            && metadata.content_item_metadata.as_ref().is_some_and(|parts| {
-                parts.len() == content.len() && parts.iter().enumerate().all(|(index, part)| matches!(
-                    part.provenance,
-                    ContentItemProvenance::Harness { hook: false }
-                        | ContentItemProvenance::DeveloperInstructions { .. }
-                        | ContentItemProvenance::Skills
-                        | ContentItemProvenance::AgentsMd
-                ) || role == "developer" && metadata.content_item_kinds.as_ref()
-                    .and_then(|kinds| kinds.get(index)).is_some_and(|kind| {
-                        match &part.provenance {
-                            ContentItemProvenance::Tool { namespace: Some(ContentItemNamespace::ToolSearch) } => {
-                                kind.as_str() == "tools.deferred_namespaces"
-                            }
-                            ContentItemProvenance::Tool { .. } => matches!(kind.as_str(),
-                                "multi_agent.mode_instructions"
-                                    | codex_prompts::MultiAgentRoleInstructions::KIND
-                                    | codex_prompts::MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND),
-                            _ => false,
-                        }
-                    }))
-            })))
-    });
-    Ok(
-        input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
-            || items.any(
-                |item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant"),
-            ),
-    )
-}
 
 pub fn native_runtime_directory(codex_home: &Path) -> PathBuf {
     codex_home.join("native-runtime")
@@ -720,7 +676,10 @@ async fn run_conversation(
                     } else {
                         portable::inherited_prefix(original_history.annotated_items())?
                     };
-                    let local = original_history.raw_items().skip(inherited.len());
+                    let local = original_history
+                        .annotated_items()
+                        .iter()
+                        .skip(inherited.len());
                     if !fresh_window && has_prior_native_input(local)? {
                         if native_runtime == NativeRuntime::CursorAgent {
                             let config = session.thread_config_snapshot().await;

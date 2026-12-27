@@ -113,10 +113,13 @@ fn page_context_part(item: &ResponseItem) -> Option<PageContextPart> {
 
 pub(super) fn normalize_selections(input: &mut [TurnInput]) {
     for item in input {
-        let TurnInput::UserInput { content, .. } = item else {
+        let TurnInput::UserInput {
+            content, metadata, ..
+        } = item
+        else {
             continue;
         };
-        for part in content {
+        for (index, part) in content.iter_mut().enumerate() {
             let text = match part {
                 ResolvedUserInput::Skill { name, path } => {
                     format!("Selected SEN skill {name}: {}", path.display())
@@ -126,6 +129,7 @@ pub(super) fn normalize_selections(input: &mut [TurnInput]) {
                 }
                 _ => continue,
             };
+            metadata.native_selections.push(index);
             *part = ResolvedUserInput::Text {
                 text,
                 text_elements: Vec::new(),
