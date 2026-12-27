@@ -1353,7 +1353,7 @@ impl Session {
                                 .as_ref()
                                 .is_some_and(|metadata| metadata.portable_handoff) =>
                         {
-                            Some(envelope.item.as_ref())
+                            Some(envelope)
                         }
                         _ => None,
                     }
@@ -7378,12 +7378,25 @@ impl Session {
             return Ok(());
         }
         if !context_items.is_empty() {
-            self.record_conversation_items(
-                turn_context,
-                &step_context.settings.model_info,
-                &context_items,
-            )
-            .await;
+            let model = &step_context.settings.model_info;
+            let native_initial =
+                should_inject_full_context && crate::external_runtime::is_native_model(&model.slug);
+            let items = context_items
+                .into_iter()
+                .map(|item| {
+                    let mut envelope = ResponseItemEnvelope::new(item);
+                    if native_initial
+                        && let ResponseItem::Message { role, .. } = envelope.item.as_ref()
+                        && role == "developer"
+                    {
+                        let metadata = envelope.metadata.get_or_insert_default();
+                        metadata.native_initial_context = true;
+                    }
+                    envelope
+                })
+                .collect();
+            self.record_annotated_conversation_items(turn_context, model, items)
+                .await;
         }
         // Persist state only after any model-visible context generated from it.
         if let Some(world_state_item) = world_state_item {

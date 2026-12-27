@@ -222,6 +222,11 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delivered_assistant_message_incomplete: bool,
 
+    /// A developer message rendered by the native window's initial context publisher,
+    /// not an injected item or evidence of a previous native submission.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_initial_context: bool,
+
     /// Whether a response configuration update was created by the Codex harness itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harness_authored_configuration: bool,
