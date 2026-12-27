@@ -178,7 +178,7 @@ async fn multi_agent_v2_tools_preserve_public_activity_items() -> Result<()> {
     let calls = [
         (
             "spawn_agent",
-            json!({"task_name": "worker", "message": "PRIVATE_CHILD", "fork_turns": "none"}),
+            json!({"agent_type": "default", "task_name": "worker", "message": "PRIVATE_CHILD", "fork_turns": "none"}),
         ),
         (
             "send_message",

@@ -74,7 +74,7 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let mut args = json!({ "message": "hello", "task_name": "worker", "fork_turns": "none" });
+    let mut args = json!({ "agent_type": "default", "message": "hello", "task_name": "worker", "fork_turns": "none" });
     if different_root_tier.is_some() {
         args["service_tier"] = json!(tier);
         args["fork_turns"] = json!("all");

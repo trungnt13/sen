@@ -251,7 +251,7 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
             tool(
                 "spawn-worker",
                 "spawn_agent",
-                json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
+                json!({"agent_type": "default", "task_name":"worker","message":"Say ready.","fork_turns":"none"}),
             ),
             done(),
             done(),
@@ -453,7 +453,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
                     "spawn-worker",
                     "agents",
                     "spawn_agent",
-                    &json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"})
+                    &json!({"agent_type": "default", "task_name":"worker","message":"Say ready.","fork_turns":"none"})
                         .to_string(),
                 )]),
             },

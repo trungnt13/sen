@@ -2665,6 +2665,7 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
     let _ = fs::remove_file(&child_file);
 
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
         "task_name": "worker",
         "fork_turns": "none",

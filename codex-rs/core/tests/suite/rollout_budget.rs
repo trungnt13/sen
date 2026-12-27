@@ -387,6 +387,7 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
 
     let server = start_mock_server().await;
     let spawn_args = json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
         "task_name": "budget_worker",
         "fork_turns": "all",

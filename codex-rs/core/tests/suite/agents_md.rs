@@ -2435,6 +2435,7 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
     )
     .await;
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": SPAWN_CHILD_PROMPT,
         "task_name": "worker",
         "fork_turns": if fork_context { "all" } else { "none" },

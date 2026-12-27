@@ -117,6 +117,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         (
             "spawn_agent",
             json!({
+                "agent_type": "default",
                 "task_name": "worker", "fork_turns": "none",
                 "message": "Check who owns the API migration."
             }),

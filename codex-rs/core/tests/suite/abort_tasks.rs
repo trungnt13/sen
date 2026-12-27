@@ -159,7 +159,7 @@ async fn start_active_tree(
                 name,
                 "agents",
                 "spawn_agent",
-                &json!({"message": message, "task_name": name, "fork_turns": "none"}).to_string(),
+                &json!({"agent_type": "default", "message": message, "task_name": name, "fork_turns": "none"}).to_string(),
             ),
             ev_completed(name),
         ])

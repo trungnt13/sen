@@ -59,14 +59,14 @@ const ROLE_INSTRUCTIONS: &str = "configured role developer instructions";
 #[test_case("parent has no instructions"; "parent has no instructions")]
 #[test_case("explicit configured role"; "explicit configured role")]
 #[test_case("full history configured role"; "full history configured role")]
-#[test_case("implicit configured default"; "implicit configured default")]
-#[test_case("full fork skips default role"; "full fork skips default role")]
+#[test_case("explicit configured default"; "explicit configured default")]
+#[test_case("full fork applies configured default role"; "full fork applies configured default role")]
 #[tokio::test]
 async fn spawned_subagents_apply_configured_developer_instruction_precedence(
     case: &str,
 ) -> Result<()> {
     let fork_turns = match case {
-        "no history" | "explicit configured role" | "implicit configured default" => "none",
+        "no history" | "explicit configured role" | "explicit configured default" => "none",
         _ => "all",
     };
     let agent_type = match case {
@@ -93,22 +93,23 @@ async fn spawned_subagents_apply_configured_developer_instruction_precedence(
         "configured role without instructions"
             | "explicit configured role"
             | "full history configured role"
-            | "implicit configured default"
-            | "full fork skips default role"
+            | "explicit configured default"
+            | "full fork applies configured default role"
     );
     let role_has_instructions = matches!(
         case,
         "explicit configured role"
             | "full history configured role"
-            | "implicit configured default"
-            | "full fork skips default role"
+            | "explicit configured default"
+            | "full fork applies configured default role"
     );
     let expected = match case {
         "unset override" | "configured role without instructions" => Some(PARENT_INSTRUCTIONS),
         "blank override" => None,
         "explicit configured role"
         | "full history configured role"
-        | "implicit configured default" => Some(ROLE_INSTRUCTIONS),
+        | "explicit configured default"
+        | "full fork applies configured default role" => Some(ROLE_INSTRUCTIONS),
         _ => Some(CHILD_INSTRUCTIONS),
     };
     const PARENT_PROMPT: &str = "spawn the instruction override worker";
@@ -116,14 +117,12 @@ async fn spawned_subagents_apply_configured_developer_instruction_precedence(
     const SPAWN_CALL_ID: &str = "spawn-instruction-override-worker";
 
     let server = responses::start_mock_server().await;
-    let mut spawn_args = json!({
+    let spawn_args = json!({
+        "agent_type": agent_type.unwrap_or("default"),
         "message": CHILD_PROMPT,
         "task_name": "worker",
         "fork_turns": fork_turns,
     });
-    if let Some(agent_type) = agent_type {
-        spawn_args["agent_type"] = json!(agent_type);
-    }
     let parent_request = responses::mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
@@ -344,6 +343,7 @@ async fn compacted_full_history_fork_applies_child_developer_instructions(
                 &serde_json::to_string(&json!({
                     "message": CHILD_PROMPT,
                     "task_name": "compacted_worker",
+                    "agent_type": "default",
                     "fork_turns": "all",
                 }))?,
             ),
@@ -516,7 +516,7 @@ async fn compacted_full_history_fork_applies_child_developer_instructions(
     Some("default"),
     ROLE_INSTRUCTIONS,
     ThreadHistoryMode::Legacy;
-    "reapplies an implicitly selected configured default role"
+    "reapplies an explicitly selected configured default role"
 )]
 #[tokio::test]
 async fn cold_resume_preserves_effective_developer_instructions_for_worker(
@@ -565,15 +565,13 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
     let server = responses::start_mock_server().await;
     let redirect_server = responses::start_mock_server().await;
     let redirect_base_url = format!("{}/v1", redirect_server.uri());
-    let mut spawn_args = json!({
+    let spawn_args = json!({
+        "agent_type": agent_type.unwrap_or("default"),
         "message": INITIAL_TASK,
         "task_name": "worker",
         "fork_turns": "none",
         "reasoning_effort": "low",
     });
-    if let Some(agent_type) = agent_type.filter(|role| *role != "default") {
-        spawn_args["agent_type"] = json!(agent_type);
-    }
     let initial_parent_request = responses::mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
@@ -710,7 +708,10 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
         assert_eq!(baseline.thread.id, child_thread_id);
         assert_eq!(baseline.thread.status, ThreadStatus::Idle);
         assert_eq!(baseline.thread.can_accept_direct_input, Some(false));
-        assert_eq!(baseline.thread.agent_role.as_deref(), agent_type);
+        assert_eq!(
+            baseline.thread.agent_role.as_deref(),
+            Some(agent_type.unwrap_or("default"))
+        );
         assert_eq!(baseline.model_provider, "mock_provider");
         assert!(matches!(&baseline.sandbox, SandboxPolicy::ReadOnly { .. }));
         assert_eq!(baseline.reasoning_effort, Some(ReasoningEffort::Low));
@@ -854,7 +855,10 @@ features.shell_tool = false
         .await?;
     assert_eq!(stored_child.thread.id, child_thread_id);
     assert_eq!(stored_child.thread.status, ThreadStatus::NotLoaded);
-    assert_eq!(stored_child.thread.agent_role.as_deref(), agent_type);
+    assert_eq!(
+        stored_child.thread.agent_role.as_deref(),
+        Some(agent_type.unwrap_or("default"))
+    );
     assert!(!stored_child.thread.turns.is_empty());
 
     let resumed_parent: ThreadResumeResponse = app_server

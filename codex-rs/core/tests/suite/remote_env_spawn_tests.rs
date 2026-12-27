@@ -108,7 +108,7 @@ pub(crate) async fn pending_subagent_scenario(
             let item = match stage {
                 0 => {
                     let message = "Wait for the shared workspace to become ready.";
-                    let args = json!({"task_name": "worker", "message": message, "fork_turns": if full_history { "all" } else { "none" }});
+                    let args = json!({"agent_type": "default", "task_name": "worker", "message": message, "fork_turns": if full_history { "all" } else { "none" }});
                     tool(SPAWN, namespace, "spawn_agent", args)
                 }
                 1 => {

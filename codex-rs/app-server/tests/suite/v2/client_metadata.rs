@@ -325,6 +325,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     skip_if_no_network!(Ok(()));
 
     let spawn_args = json!({
+        "agent_type": "default",
         "task_name": "worker",
         "message": "Inspect the example",
         "fork_turns": fork_turns,

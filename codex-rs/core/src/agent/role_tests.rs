@@ -681,7 +681,7 @@ enabled = false
 fn spawn_tool_spec_build_deduplicates_user_defined_built_in_roles() {
     let user_defined_roles = BTreeMap::from([
         (
-            "worker".to_string(),
+            "default".to_string(),
             AgentRoleConfig {
                 description: Some("user override".to_string()),
                 config_file: None,
@@ -695,9 +695,8 @@ fn spawn_tool_spec_build_deduplicates_user_defined_built_in_roles() {
     let spec = spawn_tool_spec::build(&user_defined_roles);
 
     assert!(spec.contains("researcher: no description"));
-    assert!(spec.contains("worker: {\nuser override\n}"));
-    assert!(spec.contains("default: {\nDefault agent.\n}"));
-    assert_eq!(spec.matches("\nworker:").count(), 1);
+    assert!(spec.contains("default: {\nuser override\n}"));
+    assert_eq!(spec.matches("\ndefault:").count(), 1);
 }
 
 #[test]

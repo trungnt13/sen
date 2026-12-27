@@ -347,6 +347,7 @@ async fn spawned_child_receives_forked_parent_context(
     .await;
 
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
         "task_name": "child",
         "fork_turns": "all",
@@ -594,6 +595,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         GrandchildParentContext::Compacted => ("all", true),
     };
     let root_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "task_name": "child",
         "message": CHILD_TASK,
         "fork_turns": parent_fork_turns,
@@ -619,6 +621,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
     )
     .await;
     let child_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "task_name": "grandchild",
         "message": GRANDCHILD_TASK,
         "fork_turns": "all",
@@ -867,6 +870,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         | FullHistoryV2ModelSelection::SharedUsageHint
         | FullHistoryV2ModelSelection::ReasoningEffortUpdates => (
             json!({
+                "agent_type": "default",
                 "message": CHILD_PROMPT,
                 "task_name": "worker",
                 "fork_turns": "all",
@@ -876,6 +880,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         ),
         FullHistoryV2ModelSelection::ExplicitOverride(fork_turns) => (
             json!({
+                "agent_type": "default",
                 "message": CHILD_PROMPT,
                 "task_name": "worker",
                 "fork_turns": fork_turns,
@@ -1241,14 +1246,17 @@ async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let child_snapshot =
-        spawn_child_and_capture_snapshot(&server, json!({ "message": CHILD_PROMPT }), |builder| {
+    let child_snapshot = spawn_child_and_capture_snapshot(
+        &server,
+        json!({ "message": CHILD_PROMPT, "agent_type": "default" }),
+        |builder| {
             builder.with_config(|config| {
                 config.agent_default_subagent_model = Some(REQUESTED_MODEL.to_string());
                 config.agent_default_subagent_reasoning_effort = Some(REQUESTED_REASONING_EFFORT);
             })
-        })
-        .await?;
+        },
+    )
+    .await?;
 
     assert_eq!(
         (child_snapshot.model, child_snapshot.reasoning_effort),
@@ -1288,7 +1296,7 @@ async fn spawn_v2_child_with_fork_turns(
         SPAWN_CALL_ID,
         MULTI_AGENT_V2_NAMESPACE,
         "spawn_agent",
-        &json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": fork_turns })
+        &json!({ "agent_type": "default", "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": fork_turns })
             .to_string(),
     );
     spawn["item"]["encrypted_function_args"] = json!([]);
@@ -1485,6 +1493,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
         "opaque-encrypted-message"
     };
     let mut spawn_args = json!({
+        "agent_type": "default",
         "message": message,
         "task_name": "worker",
         "fork_turns": if model == Some("gpt-5.5") { "none" } else { "all" },
@@ -1755,6 +1764,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
 ) -> Result<()> {
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": "opaque-encrypted-message",
         "task_name": "worker",
         "fork_turns": "all",
@@ -2099,6 +2109,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     let mut created_threads = test.thread_manager.subscribe_thread_created();
 
     let worker_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": WORKER_INITIAL_TASK,
         "task_name": "worker",
         "fork_turns": "none",
@@ -2158,6 +2169,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     .await;
 
     let requester_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": REQUESTER_TASK,
         "task_name": "requester",
         "fork_turns": "none",
@@ -2511,7 +2523,7 @@ async fn failed_spawn_edge_leaves_no_child_history(fork_context: bool) -> Result
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let spawn_args = json!({ "message": CHILD_PROMPT, "task_name": "child", "fork_turns": if fork_context { "all" } else { "none" } }).to_string();
+    let spawn_args = json!({ "agent_type": "default", "message": CHILD_PROMPT, "task_name": "child", "fork_turns": if fork_context { "all" } else { "none" } }).to_string();
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| body_contains(request, TURN_1_PROMPT),

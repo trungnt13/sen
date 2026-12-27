@@ -256,7 +256,7 @@ async fn disconnected_v2_child_lifecycle(
                         "spawn",
                         "agents",
                         "spawn_agent",
-                        &json!({"task_name": "child", "message": "Reply done", "fork_turns": "none", "model": "gpt-5.6-sol"})
+                        &json!({"agent_type": "default", "task_name": "child", "message": "Reply done", "fork_turns": "none", "model": "gpt-5.6-sol"})
                             .to_string(),
                     ),
                 ]),
@@ -581,7 +581,7 @@ async fn child_human_approval_survives_attachment_and_rejects_unrelated_clients(
                         "spawn",
                         "collaboration",
                         "spawn_agent",
-                        &json!({"task_name": "child", "message": "Run echo", "fork_turns": "none"})
+                        &json!({"agent_type": "default", "task_name": "child", "message": "Run echo", "fork_turns": "none"})
                             .to_string(),
                     ),
                 ]),

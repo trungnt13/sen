@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::role::DEFAULT_ROLE_NAME;
 use crate::agent::types::SpawnAgentForkMode;
 use crate::thread_spawn::ThreadSpawnError;
 use crate::thread_spawn::ThreadSpawnRequest;
@@ -90,11 +89,12 @@ async fn handle_spawn_agent(
             "model is required; specify the model name".to_string(),
         ));
     }
-    let role_name = args
-        .agent_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|role| !role.is_empty());
+    let role_name = args.agent_type.trim();
+    if role_name.is_empty() {
+        return Err(FunctionCallError::RespondToModel(
+            "agent_type must not be blank".to_string(),
+        ));
+    }
 
     let spawned = crate::thread_spawn::spawn(
         &session,
@@ -105,7 +105,7 @@ async fn handle_spawn_agent(
             spawn_arguments,
             message: AgentMessage::Plaintext(message),
             fork_mode,
-            agent_type: args.agent_type.clone(),
+            agent_type: Some(role_name.to_string()),
             model: args.model,
             reasoning_effort: args.reasoning_effort,
             service_tier,
@@ -138,11 +138,10 @@ async fn handle_spawn_agent(
         },
     )
     .await;
-    let role_tag = role_name.unwrap_or(DEFAULT_ROLE_NAME);
     turn.session_telemetry.counter(
         "codex.multi_agent.spawn",
         /*inc*/ 1,
-        &[("role", role_tag), ("version", "v2")],
+        &[("role", role_name), ("version", "v2")],
     );
     let task_name = String::from(new_agent_path);
 
@@ -169,7 +168,7 @@ impl CoreToolRuntime for Handler {
 struct SpawnAgentArgs {
     message: String,
     task_name: String,
-    agent_type: Option<String>,
+    agent_type: String,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
     service_tier: Option<String>,

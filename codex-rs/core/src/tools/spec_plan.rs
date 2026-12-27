@@ -1432,7 +1432,7 @@ fn register_code_mode_executors(
                 ", model?, reasoning_effort?"
             });
         }
-        spawn_args.push_str(if config.agent_roles.is_empty() { "}" } else { ", agent_type?}" });
+        spawn_args.push_str(", agent_type}");
         // A custom contract can carry constraints that a signature omits.
         let standard = |name: &str| {
             model_messages.multi_agent_tool_description_override(name).is_none()
@@ -2134,7 +2134,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                             model_catalog_in_context,
                             hide_model_catalog_in_context,
                             agent_type_description,
-                            expose_agent_type: !turn_context.config.agent_roles.is_empty(),
                             hide_agent_type_model_reasoning: hide_spawn_agent_metadata,
                             expose_spawn_agent_model_overrides,
                             require_spawn_agent_model: turn_context

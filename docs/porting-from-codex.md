@@ -550,7 +550,7 @@ Only roots spawn agents. Use more root threads for a larger swarm. Cap `[agents]
 
 ### Agent identity and instructions
 
-Use Worker for investigation and implementation; the assignment determines edit authority. Preserve the default and custom roles. In developer context, [identify](../codex-rs/core/src/context/world_state/model.rs) ordinary agents as `root` or `subagent` with their effective SEN model ID, not their configured role name, an ancestor’s identity or a provider’s private routing. Exclude internal workers.
+Require an explicit, nonblank `agent_type` on every `spawn_agent` call, even when only `default` is available. Use `default` for investigation and implementation; the assignment determines edit authority. Keep custom roles and no built-in `worker`. In developer context, [identify](../codex-rs/core/src/context/world_state/model.rs) ordinary agents as `root` or `subagent` with their effective SEN model ID, not their configured role name, an ancestor’s identity or a provider’s private routing. Exclude internal workers.
 
 Append the identity on first use and when it changes. Restore it for a fresh context window or a resumed thread without identity state. Do not rewrite earlier messages or repeat unchanged identity on every step. Switching models can still miss the provider's cache.
 

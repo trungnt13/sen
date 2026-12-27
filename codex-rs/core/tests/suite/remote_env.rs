@@ -3362,8 +3362,7 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
     let spawn_call_id = "spawn-in-ready-environment";
     let message = "inspect the ready step environment";
     let namespace = "agents";
-    let mut spawn_arguments =
-        json!({ "message": message, "task_name": "worker", "fork_turns": "all" });
+    let mut spawn_arguments = json!({ "agent_type": "default", "message": message, "task_name": "worker", "fork_turns": "all" });
     let expose_environment_ids = environment_ids.is_some();
     if let Some(ids) = environment_ids {
         spawn_arguments["environment_ids"] = json!(ids);

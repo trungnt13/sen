@@ -177,7 +177,7 @@ extends = "startup"
             prompt,
             call_id,
             "spawn_agent",
-            json!({"task_name": name, "message": task, "fork_turns": "none"}),
+            json!({"agent_type": "default", "task_name": name, "message": task, "fork_turns": "none"}),
         )
         .await;
         mount_completed_worker(&server, task, call_id).await;
