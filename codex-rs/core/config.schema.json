@@ -10385,6 +10385,12 @@
     "system1": {
       "$ref": "#/definitions/System1Config"
     },
+    "task_boundary_reminder_tokens": {
+      "description": "Every this many tokens of active context, remind the agent to save a checkpoint and start a fresh window at the next task boundary. Defaults to 128000. Use 0 to disable.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
     "thread_unload_delay_secs": {
       "description": "Seconds app-server waits to unload an idle thread after its last subscriber leaves. Automatic progress subscriptions alone do not keep a reloadable child loaded once its owner leaves. The delay restarts when the last observer leaves. Unloading releases the thread's MCP connections. State held only by an MCP server can be lost when its last connection closes. Defaults to 60 seconds. Zero unloads immediately. Resolved per thread at load time.",
       "format": "uint64",
