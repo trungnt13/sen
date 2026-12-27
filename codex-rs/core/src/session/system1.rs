@@ -359,7 +359,9 @@ impl Session {
         self.system1_features_enabled()
             && !config.update_on.is_empty()
             && match NativeRuntime::for_model(&model.slug) {
-                Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
+                // Google keeps a separate prompt cache for each AGY effort.
+                Some((NativeRuntime::Agy, _)) => false,
+                Some((NativeRuntime::CursorAgent, _)) => {
                     config.update_on.contains(&System1Trigger::TurnStart)
                 }
                 Some((NativeRuntime::ClaudeCode, _)) | None => true,

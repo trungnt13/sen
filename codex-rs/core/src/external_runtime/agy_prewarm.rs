@@ -91,12 +91,9 @@ impl PrintSession {
         else {
             bail!("not an Antigravity model");
         };
-        let baseline = settings
+        let effort = settings
             .effective_reasoning_effort()
             .map(|effort| effort.to_string());
-        let effort = checkpoint
-            .and_then(|saved| saved.retained_effort(&settings.model_info.slug, &baseline))
-            .or(baseline);
         let options = |bridge: &ExternalMessageBridge| AgyOptions {
             workspace: path.map_or_else(
                 || bridge.directory().join("agy-workspace"),

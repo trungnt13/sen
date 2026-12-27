@@ -293,6 +293,7 @@ Do not rewrite the prompt or restart a session to change effort. A settings rece
 
 - **OpenAI Responses**, including the public API: if the model supports [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation), keep request effort fixed. Append trusted changes at eligible steps.
 - **Fireworks and Together:** disable System1. Changing effort alone caused full cache misses on both. Warn at startup and handoff. Reject activation. Keep manual settings available. Check the active HTTP route, not an unused default.
+- **Antigravity (AGY):** disable System1, including the choice at conversation start. Google keeps a separate prompt cache for each effort, so the first switch to a level re-reads the whole conversation uncached. Warn at startup and handoff. Reject activation. Keep manual settings available. See the [measurements and conditions for revisiting this](model-providers.md#why-system1-is-disabled-on-antigravity).
 - **Other HTTP routes:** select once per context window. Keep this effort through turns, resume and compaction. Select again after successful compaction. Do not let speculative warmup select before the task arrives.
 
 Save the sampled effort and baseline separately from preferences. A manual selection takes precedence, even if the user reselects the same value before restart. Compact the old prefix at its original effort.
