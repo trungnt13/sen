@@ -379,16 +379,6 @@ impl SessionState {
             .claim_task_boundary_reminder(active_context_tokens, interval_tokens)
     }
 
-    pub(crate) fn claim_save_request(&mut self, read_note: bool) -> Option<bool> {
-        self.auto_compact_window
-            .claim_save_request(self.model_responses, read_note)
-    }
-
-    pub(crate) fn save_requests_exhausted(&self, read_note: bool) -> bool {
-        self.auto_compact_window
-            .save_requests_exhausted(self.model_responses, read_note)
-    }
-
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {
         self.auto_compact_window.claim_auto_compact_fallback()
     }

@@ -1,10 +1,6 @@
 use codex_protocol::ContextWindowId;
 use codex_protocol::protocol::TokenUsage;
 
-/// Reset without a note after this many ignored requests, so a thread cannot get stuck.
-/// Reading a note before updating it earns one more, however many reads there are.
-const MAX_SAVE_REQUESTS: usize = 2;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutoCompactWindowIds {
     pub(crate) first_window_id: ContextWindowId,
@@ -48,8 +44,6 @@ pub(super) struct AutoCompactWindow {
     /// Number of task-boundary intervals already covered by a reminder.
     task_boundary_intervals_reminded: i64,
     auto_compact_fallback_delivered: bool,
-    /// Model responses seen at each request to save a note before an automatic reset.
-    save_requests: Vec<u64>,
 }
 
 impl AutoCompactWindow {
@@ -62,7 +56,6 @@ impl AutoCompactWindow {
             context_cost_reminder_delivered: false,
             task_boundary_intervals_reminded: 0,
             auto_compact_fallback_delivered: false,
-            save_requests: Vec::new(),
         }
     }
 
@@ -95,24 +88,6 @@ impl AutoCompactWindow {
         self.context_cost_reminder_delivered = false;
         self.task_boundary_intervals_reminded = 0;
         self.auto_compact_fallback_delivered = false;
-        self.save_requests.clear();
-    }
-
-    /// Some(true) asks now, Some(false) already asked and not answered yet, None stops asking.
-    pub(super) fn claim_save_request(&mut self, response: u64, read_note: bool) -> Option<bool> {
-        if self.save_requests_exhausted(response, read_note) {
-            return None;
-        }
-        let ask = self.save_requests.last() != Some(&response);
-        if ask {
-            self.save_requests.push(response);
-        }
-        Some(ask)
-    }
-
-    pub(super) fn save_requests_exhausted(&self, response: u64, read_note: bool) -> bool {
-        self.save_requests.len() >= MAX_SAVE_REQUESTS + usize::from(read_note)
-            && self.save_requests.last() != Some(&response)
     }
 
     pub(super) fn claim_token_budget_reminder(&mut self) -> bool {
