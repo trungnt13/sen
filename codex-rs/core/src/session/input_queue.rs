@@ -691,13 +691,6 @@ impl Session {
         Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
     }
 
-    /// The next queued message, if it selects skills or capabilities.
-    pub(crate) async fn front_selection(&self, context: &TurnContext) -> Option<TurnInput> {
-        let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task_for(context)?;
-        task.pending_input.front_selection().cloned()
-    }
-
     pub(crate) async fn take_current_turn_mail(
         &self,
         context: &TurnContext,
@@ -870,23 +863,22 @@ impl TurnInputQueue {
             .then(|| user_input().cloned().collect())
     }
 
-    /// Exclude a message with additional context, which needs a full prompt.
-    pub(crate) fn front_selection(&self) -> Option<&TurnInput> {
-        let entry = self.items.first()?;
-        (entry.input.has_selections() && entry.additional_context.is_none()).then_some(&entry.input)
+    pub(crate) fn front(&self) -> Option<&InputQueueEntry> {
+        self.items.first()
     }
 
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
-        Self::text_steer(self.items.first()?)
+        let entry = self.items.first()?;
+        if entry.additional_context.is_some() {
+            return None;
+        }
+        Self::text_steer(entry)
     }
 
     fn text_steer(entry: &InputQueueEntry) -> Option<(u64, &str)> {
-        let InputQueueEntry {
-            input: TurnInput::UserInput {
-                content, metadata, ..
-            },
-            additional_context: None,
-        } = entry
+        let TurnInput::UserInput {
+            content, metadata, ..
+        } = &entry.input
         else {
             return None;
         };
