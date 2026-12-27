@@ -126,6 +126,7 @@ pub(super) async fn run(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     mut continuation: ClaudeContinuation,
+    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     let mut lease = RuntimeLease::take(&session.external_runtime)?;
@@ -247,14 +248,12 @@ pub(super) async fn run(
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
     }
-    // A stop after the idle checkpoint must not discard a reusable native process.
-    let pending = session
-        .take_for_sampling(turn)
+    let has_pending_input = session
+        .has_input_for_sampling(turn)
         .await
         .map_err(|_| super::ConfirmedInterrupt)?;
-    if reset || !pending.is_empty() {
-        let mut pending = super::materialize_native_inputs(session, turn, pending);
-        return super::run_conversation(session, turn, &mut pending, cancellation).await;
+    if reset || has_pending_input {
+        return super::run_conversation(session, turn, input, cancellation).await;
     }
     Ok(last_message)
 }

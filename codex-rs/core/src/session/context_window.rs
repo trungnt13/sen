@@ -11,19 +11,23 @@ use codex_protocol::openai_models::ModelInfo;
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId, ContextTransitionActor);
 
-/// Tracks the one causal mail for an automatic turn, before and after its history append.
-pub(crate) enum WakeMail {
-    Submission,
-    FirstMailbox,
-    Recorded(u64),
-}
+/// A controller wake has no submission ID. Its first ordinary mail starts the turn.
+pub(crate) struct FirstMailboxWake;
+
+/// Local history identities, never inferred from a message's text.
+#[derive(Clone, Default)]
+pub(crate) struct TaskMail(pub(crate) std::collections::BTreeSet<u64>);
 
 impl TurnContext {
-    pub(crate) fn recorded_wake_mail_sequence(&self) -> Option<u64> {
-        match *self.extension_data.get::<WakeMail>()? {
-            WakeMail::Recorded(sequence) => Some(sequence),
-            WakeMail::Submission | WakeMail::FirstMailbox => None,
-        }
+    // Writers are serialized by turn admission or the history lock.
+    pub(crate) fn record_task_mail(&self, sequence: u64) {
+        let mut mail = self
+            .extension_data
+            .remove::<TaskMail>()
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default();
+        mail.0.insert(sequence);
+        self.extension_data.insert(mail);
     }
 
     pub(crate) fn reset_pending(&self) -> bool {

@@ -35,7 +35,7 @@ use crate::session::InputQueueEntry;
 use crate::session::PendingWorkTurnReservation;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
-use crate::session::context_window::WakeMail;
+use crate::session::context_window::FirstMailboxWake;
 use crate::session::session::Session;
 use crate::session::turn::McpStartupRequirements;
 use crate::session::turn_context::NewTurnContextOptions;
@@ -375,11 +375,15 @@ impl Session {
         };
         // Record lineage only when the task starts: settings changes can invalidate a reservation.
         crate::cyber_access_program::record_prediction_source(self, &turn_context);
-        self.record_started_turn(
-            &turn_context.sub_id,
-            (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
-        )
-        .await;
+        let recorded_mail = self
+            .record_started_turn(
+                &turn_context.sub_id,
+                (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
+            )
+            .await;
+        if !recorded_mail.0.is_empty() {
+            turn_context.extension_data.insert(recorded_mail);
+        }
         self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
             .await;
         // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
@@ -569,21 +573,12 @@ impl Session {
         let turn_context = self
             .new_turn_with_configuration(sub_id, configuration, options)
             .await;
-        // Explicit follow-ups already carry their assignment through an automatic reset.
-        if !triggered
-            && (reservation.recorded_mail_sequence.is_some()
-                || self.input_queue.has_pending_mailbox_items())
-        {
-            let wake_mail = if let Some(sequence) = reservation.recorded_mail_sequence {
-                WakeMail::Recorded(sequence)
-            } else if self.input_queue.has_mailbox_items_matching(|mail| {
+        if reservation.mailbox_wake
+            && !self.input_queue.has_mailbox_items_matching(|mail| {
                 mail.wake_submission_id.as_deref() == Some(turn_context.sub_id.as_str())
-            }) {
-                WakeMail::Submission
-            } else {
-                WakeMail::FirstMailbox
-            };
-            turn_context.extension_data.insert(wake_mail);
+            })
+        {
+            turn_context.extension_data.insert(FirstMailboxWake);
         }
         if let Some(trigger) = start_options.turn_trigger {
             turn_context.turn_metadata_state.set_turn_trigger(trigger);
@@ -1014,7 +1009,7 @@ impl Session {
                     turn_state: reservation,
                     previous_options: Default::default(),
                     admission: None,
-                    recorded_mail_sequence: None,
+                    mailbox_wake: false,
                 })
             } else {
                 None

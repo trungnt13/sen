@@ -6111,25 +6111,20 @@ impl Session {
                 std::slice::from_mut(&mut response_item),
                 model_info.truncation_policy.into(),
             );
-            if let Some(wake) = turn_context
-                .extension_data
-                .get::<context_window::WakeMail>()
-                && match *wake {
-                    context_window::WakeMail::Submission => {
-                        communication.wake_submission_id.as_deref()
-                            == Some(turn_context.sub_id.as_str())
-                    }
-                    context_window::WakeMail::FirstMailbox => !communication.trigger_turn,
-                    context_window::WakeMail::Recorded(_) => false,
-                }
+            // V3 send_message can start work without a NEW_TASK header.
+            if (communication.trigger_turn
+                || communication.wake_submission_id.as_deref()
+                    == Some(turn_context.sub_id.as_str())
+                || turn_context
+                    .extension_data
+                    .remove::<context_window::FirstMailboxWake>()
+                    .is_some())
                 && let Some(sequence) = response_item
                     .metadata
                     .as_ref()
-                    .and_then(|metadata| metadata.history_sequence)
+                    .and_then(|meta| meta.history_sequence)
             {
-                turn_context
-                    .extension_data
-                    .insert(context_window::WakeMail::Recorded(sequence));
+                turn_context.record_task_mail(sequence);
             }
             // Both queued and batched agent mail can add instructions to a voice turn.
             InputOrigin::UNKNOWN.record(turn_context);
@@ -7073,15 +7068,17 @@ impl Session {
         // Never turn a manual or agent reset into a replay.
         let mut continuation = None;
         if actor == ContextTransitionActor::Auto {
-            let wake_mail_sequence = turn_context.recorded_wake_mail_sequence();
+            let task_mail = turn_context
+                .extension_data
+                .get::<context_window::TaskMail>();
             let inputs = crate::compact_remote_v2::retained_turn_inputs(
                 history.annotated_items(),
                 &history.file_audio_durations,
                 &turn_context.sub_id,
-                wake_mail_sequence,
+                task_mail.as_deref().map(|mail| &mail.0),
                 &step_context.settings.model_info,
             );
-            if !inputs.is_empty() || wake_mail_sequence.is_some() {
+            if !inputs.is_empty() || task_mail.is_some() {
                 let message = if inputs.is_empty() {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else {

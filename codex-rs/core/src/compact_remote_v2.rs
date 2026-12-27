@@ -91,6 +91,7 @@ pub(crate) use media::media_range;
 enum RetainedImageBudget {
     Disabled,
     Enabled,
+    PreserveTaskText,
 }
 
 pub(crate) const RETAINED_MESSAGE_TOKEN_BUDGET: usize = 64_000;
@@ -590,30 +591,25 @@ pub(crate) fn retained_turn_inputs(
     items: &[ResponseItemEnvelope],
     audio_durations: &FileAudioDurations,
     turn_id: &str,
-    wake_mail_sequence: Option<u64>,
+    task_mail: Option<&std::collections::BTreeSet<u64>>,
     model: &codex_protocol::openai_models::ModelInfo,
 ) -> BTreeMap<usize, ResponseItemEnvelope> {
     let is_input = |item: &ResponseItemEnvelope| {
-        !item.metadata.as_ref().is_some_and(|meta| {
-            meta.inherited_user_message
+        if let Some(meta) = &item.metadata {
+            if meta.inherited_user_message
                 || meta.client_authored
                 || meta.retain_across_windows == Some(false)
-        }) && match item.item.as_ref() {
-            ResponseItem::AgentMessage { content, .. } => {
-                wake_mail_sequence.is_some_and(|sequence| {
-                    item.metadata
-                        .as_ref()
-                        .and_then(|meta| meta.history_sequence)
-                        == Some(sequence)
-                }) || (item.item.turn_id() == Some(turn_id)
-                    && matches!(content.first(), Some(AgentMessageInputContent::InputText { text })
-                        if text.starts_with("Message Type: NEW_TASK\n")))
+            {
+                return false;
             }
-            item => {
-                item.turn_id() == Some(turn_id)
-                    && crate::context::is_user_authorization_message(item)
+            if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }) {
+                return meta
+                    .history_sequence
+                    .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
             }
         }
+        item.item.turn_id() == Some(turn_id)
+            && crate::context::is_user_authorization_message(&item.item)
     };
     let mut inputs = items.iter().enumerate().filter(|(_, item)| is_input(item));
     let Some((original, task)) = inputs.next() else {
@@ -624,13 +620,13 @@ pub(crate) fn retained_turn_inputs(
         .and_then(|window| usize::try_from(window / 4).ok())
         .unwrap_or(RETAINED_MESSAGE_TOKEN_BUDGET)
         .min(RETAINED_MESSAGE_TOKEN_BUDGET);
-    let select = |slice: &[ResponseItemEnvelope], limit| {
+    let select = |slice: &[ResponseItemEnvelope], limit, image_budget| {
         select_retained_items(
             slice,
             is_input,
             ResponseItemEnvelope::is_always_retained,
             limit,
-            RetainedImageBudget::Enabled,
+            image_budget,
             audio_durations,
         )
     };
@@ -640,7 +636,11 @@ pub(crate) fn retained_turn_inputs(
     } else {
         budget / 2
     };
-    let mut kept = select(&items[..steer], task_budget);
+    let mut kept = select(
+        &items[..steer],
+        task_budget,
+        RetainedImageBudget::PreserveTaskText,
+    );
     // The ordinary message truncator cannot split an agent envelope. Shorten
     // only a plaintext assignment, preserving its sender, recipient and ID.
     if let std::collections::btree_map::Entry::Vacant(slot) = kept.entry(original) {
@@ -663,7 +663,7 @@ pub(crate) fn retained_turn_inputs(
         ))
     });
     kept.extend(
-        select(&items[steer..], remaining)
+        select(&items[steer..], remaining, RetainedImageBudget::Enabled)
             .into_iter()
             .map(|(i, item)| (steer + i, item)),
     );
@@ -840,7 +840,7 @@ fn select_retained_items(
         } else {
             image_budget
         };
-        let has_budgeted_image = image_budget == RetainedImageBudget::Enabled
+        let has_budgeted_image = image_budget != RetainedImageBudget::Disabled
             && retained_input_image_count(&group.source.item) > 0;
         let has_file_audio = matches!(group.source.item.as_ref(), ResponseItem::Message { content, .. }
         if content.iter().any(|part| matches!(part, ContentItem::InputAudio {

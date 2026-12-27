@@ -84,6 +84,11 @@ pub(super) fn truncate_message_to_token_budget(
                 .iter()
                 .map(|part| content_item_token_count(part.content(), image_budget, audio_durations))
                 .fold(0, usize::saturating_add);
+            // On an oversized task, leave room for earlier instructions, not just media.
+            if image_budget == RetainedImageBudget::PreserveTaskText && start > 0 {
+                content.truncate(start);
+                continue;
+            }
             if tokens > remaining {
                 break;
             }

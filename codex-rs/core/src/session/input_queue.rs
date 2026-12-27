@@ -616,6 +616,32 @@ impl Session {
         Ok(self.input_queue.has_pending_mailbox_items())
     }
 
+    /// Keep the batch queued if the HTTP window must rotate. Check and drain
+    /// under one lock so a steer cannot slip past the size check.
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn take_fitting_input(
+        &self,
+        context: &TurnContext,
+    ) -> CodexResult<Option<Vec<InputQueueEntry>>> {
+        let (mut active, state) = self.lock_active_with(&self.state).await;
+        let task = active
+            .as_mut()
+            .and_then(|turn| turn.task_for_mut(context))
+            .ok_or(CodexErr::TurnAborted)?;
+        let queue = &task.pending_input;
+        if !queue.mail_deferred
+            && !queue.is_empty()
+            && let Some(limit) = context.capture_current_model_info().usable_context_window()
+        {
+            let tokens =
+                super::turn::pending_text_tokens(queue.items.iter().map(|entry| &entry.input));
+            if tokens > 0 && state.get_total_token_usage().saturating_add(tokens) >= limit {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.input_queue.take_eligible(task)))
+    }
+
     /// A replaced worker can still reach the next sampling step during cancellation.
     pub(crate) async fn take_for_sampling(
         &self,
@@ -806,10 +832,6 @@ impl Session {
 }
 
 impl TurnInputQueue {
-    pub(crate) fn queued_inputs(&self) -> impl Iterator<Item = &TurnInput> {
-        self.items.iter().map(|entry| &entry.input)
-    }
-
     pub(crate) fn extend(&mut self, input: impl IntoIterator<Item = impl Into<InputQueueEntry>>) {
         self.items
             .extend(input.into_iter().map(Into::<InputQueueEntry>::into));

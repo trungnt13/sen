@@ -281,50 +281,46 @@ pub(super) async fn reset_if_requested(
     };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     super::cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation).await?;
-    let claude = matches!(&runtime.runtime, super::RuntimeProcess::Claude(_));
     anyhow::ensure!(
-        (claude || !cancellation.is_cancelled())
-            && runtime._lock.is_some()
-            && (claude || !runtime.checkpoint.in_flight)
-            && matches!(runtime.linkage, super::Linkage::Saved),
+        runtime._lock.is_some() && matches!(runtime.linkage, super::Linkage::Saved),
         "Native context reset requires confirmed saved linkage to preserve the old window"
     );
-    let claude_retired = if let super::RuntimeProcess::Claude(process) = &mut runtime.runtime {
-        let checkpoint_confirmed = !runtime.checkpoint.in_flight;
-        match process
-            .retire_if_idle(checkpoint_confirmed, cancellation)
-            .await
-        {
-            Ok(true) => true,
-            Ok(false) if cancellation.is_cancelled() => {
-                return Err(super::ConfirmedInterrupt.into());
-            }
-            Ok(false) => {
-                session
-                    .send_event(
-                        turn,
-                        EventMsg::Warning(WarningEvent {
-                            message: "Claude is not at a confirmed idle boundary; keeping the current window.".to_owned(),
-                        }),
-                    )
-                    .await;
-                return Ok(false);
-            }
-            Err(error) => {
-                drop(lease.runtime.take());
-                return Err(error);
+    // Keep the owner in the lease until it accepts retirement. A refusal must
+    // leave the pending continuation available to the next task.
+    let mut runtime = match &mut runtime.runtime {
+        super::RuntimeProcess::Claude(process) => {
+            match process
+                .retire_if_idle(!runtime.checkpoint.in_flight, cancellation)
+                .await
+            {
+                Ok(true) => lease.runtime.take().context("missing native session")?,
+                Ok(false) if cancellation.is_cancelled() => {
+                    return Err(super::ConfirmedInterrupt.into());
+                }
+                Ok(false) => {
+                    session.send_event(turn, EventMsg::Warning(WarningEvent {
+                        message: "Claude is not at a confirmed idle boundary; keeping the current window.".to_owned(),
+                    })).await;
+                    return Ok(false);
+                }
+                Err(error) => {
+                    drop(lease.runtime.take());
+                    return Err(error);
+                }
             }
         }
-    } else {
-        false
+        super::RuntimeProcess::Cursor(_) | super::RuntimeProcess::Agy(_) => {
+            anyhow::ensure!(
+                !cancellation.is_cancelled() && !runtime.checkpoint.in_flight,
+                "Native context reset requires a completed turn"
+            );
+            let mut runtime = lease.runtime.take().context("missing native session")?;
+            runtime.runtime.shutdown().await?;
+            runtime
+        }
     };
-
-    let mut runtime = lease.runtime.take().expect("checked above");
-    if !claude_retired {
-        runtime.runtime.shutdown().await?;
-    }
     runtime.bridge.shutdown().await?;
-    if claude_retired && cancellation.is_cancelled() {
+    if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
     }
     install_reset(
@@ -364,7 +360,7 @@ async fn install_reset(
 
 // An oversized fixed prefix must not cause a reset loop within the same turn.
 // Rearm after seeing a request below threshold in the new conversation.
-struct FreshWindow;
+pub(super) struct FreshWindow;
 
 #[tracing::instrument(skip_all, err)]
 pub(super) async fn before_prompt(

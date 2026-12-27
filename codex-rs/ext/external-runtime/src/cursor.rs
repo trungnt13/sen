@@ -562,7 +562,7 @@ async fn read_result(
         let frame = tokio::select! {
             biased;
             frame = process.frames.recv() => frame.context("Cursor SDK stream reader stopped")??,
-            SteeringInput::Prompt(Prompt::Text(text)) = async { steering.as_mut().expect("steering enabled").recv().await }, if foreground && run.id.is_some() && !run.steer_pending => {
+            Some(SteeringInput::Prompt(Prompt::Text(text))) = async { Some(steering.as_mut()?.recv().await) }, if run.id.is_some() && !run.steer_pending => {
                 run.steer_id += 1;
                 run.steer_pending = true;
                 timeout(SETUP_TIMEOUT, process.write_frame(json!({"type": "steer", "runId": run.id,

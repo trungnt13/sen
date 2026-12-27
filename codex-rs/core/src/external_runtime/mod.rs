@@ -28,6 +28,7 @@ pub(crate) use deletion::ensure_no_runtime_owner;
 use events::record_assistant_frame;
 pub(crate) use handoff::prepare_handoff;
 pub(crate) use input::context_item;
+pub(crate) use input::validate_agy_attachments;
 use messages::input_messages;
 use messages::input_messages_after;
 use messages::prompt_content;
@@ -296,7 +297,9 @@ async fn run_turn_start(
         return Err(CodexErr::TurnAborted);
     }
     let result = match continuation {
-        Some(continuation) => continuation::run(&session, &turn, continuation, &cancellation).await,
+        Some(continuation) => {
+            continuation::run(&session, &turn, continuation, &mut input, &cancellation).await
+        }
         None => run_conversation(&session, &turn, &mut input, &cancellation).await,
     };
     let failure = result
@@ -314,6 +317,11 @@ async fn run_turn_start(
             .store(/*val*/ true, std::sync::atomic::Ordering::Release);
     }
     if let Err(error) = &result {
+        // Startup can fail after rollover drained a steer but before recording it.
+        // Leave that unsent batch for the ordinary task finalizer.
+        if !input.is_empty() && turn.extension_data.get::<context::FreshWindow>().is_some() {
+            turn.park_initial_input(input);
+        }
         // A confirmed Claude interrupt or usage limit leaves a reusable idle process. A
         // temporary side fork needs that process because it cannot be started again.
         let preserve = error.is::<EffortRejected>()
@@ -468,6 +476,10 @@ async fn run_conversation(
     } else {
         codex_config::PageContextPolicy::Inherit
     };
+    if agy {
+        validate_agy_attachments(crate::session::turn::user_input_items(input.iter()))
+            .map_err(NativePromptRejected)?;
+    }
     session.start_system1_turn(turn);
     let mut first_prompt = true;
     let mut decision_eligible = false;
@@ -480,18 +492,6 @@ async fn run_conversation(
         if let Some(runtime) = lease.runtime.as_mut() {
             cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation)
                 .await
-                .map_err(NativePromptRejected)?;
-        }
-        if agy {
-            // Validate without draining: Stop and failed rotation must leave accepted
-            // input with the task finalizer. Mailbox messages themselves are text.
-            let active = session.active_turn.lock().await;
-            let pending = active
-                .as_ref()
-                .and_then(|slot| slot.task_for(turn))
-                .into_iter()
-                .flat_map(|task| task.pending_input.queued_inputs());
-            input::validate_agy_attachments(input.iter().chain(pending))
                 .map_err(NativePromptRejected)?;
         }
         context::before_prompt(session, turn, &mut lease, cancellation).await?;
@@ -530,10 +530,6 @@ async fn run_conversation(
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
             input::filter_page_context(input, page_context, history.raw_items());
-        }
-        if agy {
-            // A steer can arrive while preparing the replacement window.
-            input::validate_agy_attachments(input.iter()).map_err(NativePromptRejected)?;
         }
         if let Some(runtime) = lease.runtime.as_mut()
             && runtime.foreground_idle
@@ -1553,15 +1549,14 @@ async fn run_conversation(
             return Ok(last_message);
         }
         drop(lease);
-        // A stop after the idle checkpoint must not discard a reusable native process.
-        let pending = session
-            .take_for_sampling(turn)
+        // Keep accepted input in the queue until the next prompt's rotation succeeds.
+        if !session
+            .has_input_for_sampling(turn)
             .await
-            .map_err(|_| ConfirmedInterrupt)?;
-        if pending.is_empty() {
+            .map_err(|_| ConfirmedInterrupt)?
+        {
             return Ok(last_message);
         }
-        *input = materialize_native_inputs(session, turn, pending);
     }
 }
 

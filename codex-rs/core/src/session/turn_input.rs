@@ -14,6 +14,7 @@
 
 use super::TurnInput;
 use super::UserInputMetadata;
+use super::context_window::TaskMail;
 use super::input_queue::InputQueueEntry;
 use super::input_queue::SubmittedAdditionalContext;
 use super::session::Session;
@@ -76,7 +77,7 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
-    pub(crate) recorded_mail_sequence: Option<u64>,
+    pub(crate) mailbox_wake: bool,
 }
 
 /// Why input is starting a turn; shared by admission and input delivery.
@@ -980,13 +981,27 @@ impl Session {
         &self,
         turn_id: &str,
         attribution: Option<codex_history::TurnAttribution>,
-    ) {
+    ) -> TaskMail {
         let mut state = self.state.lock().await;
         state.last_started_turn_id = Some(turn_id.to_owned());
+        let mut mail = TaskMail::default();
         if let Some(attribution) = attribution {
-            state.pending_recorded_mail_sequence = 0;
             state.turn_attribution = Some(attribution);
+            // Capture at registration, not reservation: hosted mail can arrive during setup.
+            let through = std::mem::take(&mut state.pending_recorded_mail_sequence);
+            if through > 0 {
+                let items = state.history.annotated_items();
+                let sampled = crate::context_manager::sampled_through(items);
+                mail.0.extend(items.iter().filter_map(|item| {
+                    let seq = item.metadata.as_ref()?.history_sequence?;
+                    (seq > sampled
+                        && seq <= through
+                        && matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }))
+                    .then_some(seq)
+                }));
+            }
         }
+        mail
     }
 
     #[expect(
@@ -998,7 +1013,8 @@ impl Session {
         if active_turn.is_some() || self.turn_starts_closed() {
             return None;
         }
-        let recorded_mail_sequence = if !self.input_queue.has_pending_mailbox_items() {
+        let from_recorded_mail = !self.input_queue.has_pending_mailbox_items();
+        if from_recorded_mail {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
             if state.pending_recorded_mail_sequence == 0
@@ -1008,10 +1024,7 @@ impl Session {
                 state.pending_recorded_mail_sequence = 0;
                 return None;
             }
-            Some(state.pending_recorded_mail_sequence)
-        } else {
-            None
-        };
+        }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
@@ -1037,7 +1050,7 @@ impl Session {
             Some(self.services.extensions.admit_turn_start()?)
         };
         let active_turn = active_turn.insert(ActiveTurn::default());
-        active_turn.from_recorded_mail = recorded_mail_sequence.is_some();
+        active_turn.from_recorded_mail = from_recorded_mail;
         let previous_options = if has_trigger_turn {
             Default::default()
         } else {
@@ -1047,7 +1060,7 @@ impl Session {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
             admission,
-            recorded_mail_sequence,
+            mailbox_wake: !from_recorded_mail && !has_trigger_turn,
         })
     }
 
@@ -1194,6 +1207,15 @@ impl Session {
                 } else if let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) {
                     if let Err(reason) = offer.check_steer(task, expected_turn_id) {
                         return reject(reason);
+                    }
+                    if let SubmittedTurnInput::UserInput { content, .. } = &offer.input
+                        && matches!(
+                            NativeRuntime::for_model(&task.turn_context.model_info().slug),
+                            Some((NativeRuntime::Agy, _))
+                        )
+                    {
+                        crate::external_runtime::validate_agy_attachments(content)
+                            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
                     }
                     let slot = Arc::downgrade(&task.turn_context);
                     if let Some((_, input)) = prepared

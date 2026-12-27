@@ -268,16 +268,12 @@ pub(crate) async fn run_turn(
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // Estimate pending user text before adding it to the old window.
     let pending_tokens = if auto_compaction_enabled {
-        let text_bytes = user_input_items(&input)
-            .filter_map(ResolvedUserInput::as_text)
-            .map(str::len)
-            .sum();
-        i64::try_from(approx_tokens_from_byte_count(text_bytes)).unwrap_or(i64::MAX)
+        pending_text_tokens(&input)
     } else {
         0
     };
-    if auto_compaction_enabled
-        && let Err(err) = preserve_initial_input_during(
+    let pre_sampling = if auto_compaction_enabled {
+        preserve_initial_input_during(
             &sess,
             &turn_context,
             &mut input,
@@ -292,7 +288,16 @@ pub(crate) async fn run_turn(
             ),
         )
         .await?
-    {
+    } else {
+        Ok(false)
+    };
+    // A soft reset cannot make a retained prompt smaller than its own text.
+    let mut fresh_after_reset = !auto_summarization_enabled
+        && (matches!(pre_sampling, Ok(true))
+            || model_info
+                .auto_compact_token_limit()
+                .is_some_and(|limit| pending_tokens >= limit));
+    if let Err(err) = pre_sampling {
         // Compaction runs before the new input is recorded, so preserve it on every failure.
         let _ = record_input_entries(
             &sess,
@@ -566,17 +571,27 @@ pub(crate) async fn run_turn(
     let mut unfinished_plan_id = None;
     let mut attempted_sampling = false;
     loop {
-        // Note that pending_input would be something like a message the user
-        // submitted through the UI while the model was running. Though the UI
-        // may support this, the model might not.
         let can_take_input = can_drain_pending_input
             && sess
                 .work_budget()
                 .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id);
-        let pending_input = if can_take_input {
-            sess.take_for_sampling(&turn_context).await?
-        } else {
+        let pending_input = if !can_take_input {
             Vec::new()
+        } else if !auto_compaction_enabled || auto_summarization_enabled {
+            sess.take_for_sampling(&turn_context).await?
+        } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
+            batch
+        } else {
+            let step = sess
+                .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
+                .await?;
+            fresh_after_reset = crate::compact_token_budget::run_context_reset(
+                &sess,
+                &step,
+                codex_history::ContextTransitionActor::Auto,
+            )
+            .await?;
+            sess.take_for_sampling(&turn_context).await?
         };
 
         // Preserve drained steers before any blocking tool discovery.
@@ -838,7 +853,11 @@ pub(crate) async fn run_turn(
                 // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
-                let token_limit_reached = token_status.token_limit_reached;
+                // Resetting after every tool erases its result before the next request.
+                // Rearm the soft limit after a fresh request fits. Never skip a hard limit.
+                fresh_after_reset &= token_status.token_limit_reached;
+                let token_limit_reached = token_status.full_context_window_limit_reached
+                    || (token_status.token_limit_reached && !fresh_after_reset);
 
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
@@ -906,12 +925,12 @@ pub(crate) async fn run_turn(
                                 .is_some_and(|(next, current)| next < current)
                     });
                 let downshift_requires_rollover =
-                    if !token_limit_reached && let Some(next_model) = next_model {
-                        let next_budget = turn_context.token_budget_for_model(&next_model);
+                    if !token_limit_reached && let Some(next_model) = &next_model {
+                        let next_budget = turn_context.token_budget_for_model(next_model);
                         super::context_window::context_window_token_status(
                             &sess,
                             &turn_context,
-                            &next_model,
+                            next_model,
                             next_budget.as_ref(),
                         )
                         .await
@@ -939,12 +958,20 @@ pub(crate) async fn run_turn(
                     super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
-                // as long as compaction works well in getting us way below the token limit, we shouldn't worry about being in an infinite loop.
                 if should_roll_over {
+                    let replacement = if next_model.is_some() {
+                        sess.capture_speculative_step_context(
+                            Arc::clone(&turn_context),
+                            &cancellation_token,
+                        )
+                        .await?
+                    } else {
+                        Arc::clone(&step_context)
+                    };
                     let compacted = if new_context_requested {
                         crate::compact_token_budget::run_context_reset(
                             &sess,
-                            &step_context,
+                            &replacement,
                             codex_history::ContextTransitionActor::Agent,
                         )
                         .await
@@ -952,7 +979,7 @@ pub(crate) async fn run_turn(
                         run_auto_compact(
                             &sess,
                             Arc::clone(&step_context),
-                            Arc::clone(&step_context),
+                            replacement,
                             client_session,
                             CompactionReason::ContextLimit,
                             CompactionPhase::MidTurn,
@@ -969,6 +996,7 @@ pub(crate) async fn run_turn(
                     };
                     match compacted {
                         Ok(true) => {
+                            fresh_after_reset = !auto_summarization_enabled;
                             if new_context_requested {
                                 // The replaced history may keep the request but lose the tool result.
                                 let result = message_from_parts(
@@ -1279,6 +1307,14 @@ pub(crate) async fn turn_diff_display_roots(
         display_roots.push((turn_environment.selection.environment_id.clone(), root));
     }
     display_roots
+}
+
+pub(super) fn pending_text_tokens<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> i64 {
+    let bytes = user_input_items(input)
+        .filter_map(ResolvedUserInput::as_text)
+        .map(str::len)
+        .sum();
+    i64::try_from(approx_tokens_from_byte_count(bytes)).unwrap_or(i64::MAX)
 }
 
 pub(crate) fn user_input_items<'a>(
@@ -1636,7 +1672,7 @@ async fn run_pre_sampling_compact(
     client_session: &mut FirstTurnClient,
     cancellation_token: &CancellationToken,
     pending_tokens: i64,
-) -> CodexResult<()> {
+) -> CodexResult<bool> {
     let compacted = maybe_run_previous_model_inline_compact(
         sess,
         turn_context,
@@ -1647,7 +1683,7 @@ async fn run_pre_sampling_compact(
     .await?;
     if compacted && turn_context.config.features.enabled(Feature::TokenBudget) {
         // The model transition already opened a fresh window for this input.
-        return Ok(());
+        return Ok(true);
     }
     let token_status = super::context_window::context_window_token_status(
         sess,
@@ -1670,7 +1706,7 @@ async fn run_pre_sampling_compact(
         let step_context = sess
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
             .await?;
-        run_auto_compact(
+        return run_auto_compact(
             sess,
             Arc::clone(&step_context),
             step_context,
@@ -1680,9 +1716,9 @@ async fn run_pre_sampling_compact(
             candidate,
             fallback,
         )
-        .await?;
+        .await;
     }
-    Ok(())
+    Ok(compacted)
 }
 
 /// Returns true only when both turns declare compaction compatibility hashes and they differ.

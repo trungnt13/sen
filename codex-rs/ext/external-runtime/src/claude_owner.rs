@@ -537,18 +537,14 @@ impl ClaudeRuntime {
             cancel.cancel();
         }
         let (reply, result) = oneshot::channel();
-        if self.requests.send(Request::Shutdown(reply)).await.is_ok() {
-            let result = result.await.context("Claude shutdown owner stopped")?;
-            (&mut self.owner)
-                .await
-                .context("Claude owner task failed")?;
-            result.map(|_| ())
-        } else {
-            (&mut self.owner)
-                .await
-                .context("Claude owner task failed")?;
-            Ok(())
+        let requested = self.requests.send(Request::Shutdown(reply)).await.is_ok();
+        (&mut self.owner)
+            .await
+            .context("Claude owner task failed")?;
+        if requested {
+            result.await.context("Claude shutdown owner stopped")??;
         }
+        Ok(())
     }
 }
 

@@ -111,6 +111,10 @@ pub(super) struct CursorThinking {
     text: String,
 }
 
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "Serializing the summary clear with bridge samples prevents clearing a newer usage report"
+)]
 #[tracing::instrument(skip_all)]
 pub(super) async fn record_cursor_frame(
     session: &Arc<Session>,
