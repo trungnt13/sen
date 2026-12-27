@@ -22,6 +22,30 @@ pub(crate) struct SavingNote;
 /// Present once the agent reads its notes while a reset waits.
 pub(crate) struct ReadNoteFirst;
 
+/// Reset without a note after this many ignored requests, so a turn cannot get stuck.
+/// Reading a note before updating it earns one more, however many reads there are.
+const MAX_SAVE_REQUESTS: usize = 2;
+
+/// Model responses seen at each save request in this turn. A final answer ends the
+/// turn, so it does not count against the next one.
+#[derive(Clone, Default)]
+pub(crate) struct SaveRequests(Vec<u64>);
+
+impl SaveRequests {
+    fn of(turn: &TurnContext) -> Self {
+        turn.extension_data
+            .get::<Self>()
+            .map(|requests| requests.as_ref().clone())
+            .unwrap_or_default()
+    }
+
+    fn exhausted(&self, turn: &TurnContext, response: u64) -> bool {
+        let read_note = turn.extension_data.get::<ReadNoteFirst>().is_some();
+        self.0.len() >= MAX_SAVE_REQUESTS + usize::from(read_note)
+            && self.0.last() != Some(&response)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteStatus {
     /// The window holds no work that a reset could lose.
@@ -128,25 +152,26 @@ impl Session {
         let items = state.history.annotated_items();
         turn.local_notes_available
             && NoteStatus::of(self.thread_id(), items).needs_save()
-            && !state.save_requests_exhausted(turn.extension_data.get::<ReadNoteFirst>().is_some())
+            && !SaveRequests::of(turn).exhausted(turn, state.model_responses)
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn request_note(&self, turn: &TurnContext) -> SaveRequest {
-        let mut state = self.state.lock().await;
-        let items = state.history.annotated_items();
-        let status = NoteStatus::of(self.thread_id(), items);
-        let claim = (turn.local_notes_available && status.needs_save())
-            .then(|| state.claim_save_request(turn.extension_data.get::<ReadNoteFirst>().is_some()))
-            .flatten();
-        match claim {
-            Some(true) => {}
-            Some(false) => return SaveRequest::Asked,
-            None => {
-                turn.extension_data.remove::<SavingNote>();
-                return SaveRequest::Proceed;
-            }
+        let state = self.state.lock().await;
+        let status = NoteStatus::of(self.thread_id(), state.history.annotated_items());
+        let mut requests = SaveRequests::of(turn);
+        if !turn.local_notes_available
+            || !status.needs_save()
+            || requests.exhausted(turn, state.model_responses)
+        {
+            turn.extension_data.remove::<SavingNote>();
+            return SaveRequest::Proceed;
         }
+        if requests.0.last() == Some(&state.model_responses) {
+            return SaveRequest::Asked;
+        }
+        requests.0.push(state.model_responses);
+        turn.extension_data.insert(requests);
         turn.extension_data.insert(SavingNote);
         SaveRequest::Ask(TokenBudgetReminder::from_message(format!(
             "This context has reached its limit and must be replaced by a fresh window. {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
