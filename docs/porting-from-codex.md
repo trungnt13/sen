@@ -194,15 +194,14 @@ For other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs), keep the cap
 
 Use SEN in the README, repository description, release and workflow text, terminal title, installer, TUI and CLI help. Use `sen` in hints. Credit OpenAI Codex. Preserve upstream product names, executable filenames, parsing, helper dispatch, prompts, markers and identifiers. Do not rewrite published assets, upstream installers or links.
 
-Use `sen` for everything the fork owns, including model-visible text, `SEN_*` variables, wire methods, saved markers, caches and paths. Keep the harness name out of tool names: they persist in native transcripts, so a rename breaks saved chats. The native bridge server is `tools` (`mcp__tools__exec`). Do not reintroduce the former name, ASM.
+Use `sen` for everything the fork owns, including model-visible text, `SEN_*` variables, wire methods and new storage. Keep the harness name out of tool names: they persist in native transcripts, so a rename breaks saved chats. The native bridge server is `tools` (`mcp__tools__exec`). Do not reintroduce the former name, ASM.
 
-**Never rename existing files on disk for branding.** It breaks rollback, strands data and leaves deleted chats in the old copy. New locations use `sen`; the former name remains only here:
+**Never rename saved data for branding.** Older releases keep reading the original names, so a second name breaks rollback, splits data or leaves deleted chats behind. The former name remains only here:
 
-- [Notes](../codex-rs/ext/history-notes/src/notes.rs) keep `asm_notes/asm_notes_1.sqlite` on every home. A second name would split them between releases after a rollback.
-- `asm_thread_history_3.sqlite` and `asm_turn_metadata_4.sqlite` keep their names until their next format change.
-- The [install root](../scripts/install/install.sh) stays `packages/asm-standalone` where that exists and no `packages/sen-standalone` does. The [Cursor SDK](../codex-rs/ext/external-runtime/src/cursor_sdk.mjs) also stays in its former default folder.
+- [Notes](../codex-rs/ext/history-notes/src/notes.rs) and the [install root](../scripts/install/install.sh) with its layout receipt keep their names on every home.
+- `asm_thread_history_3.sqlite`, `asm_turn_metadata_4.sqlite`, the [Gemini thought](../codex-rs/codex-api/src/requests/gemini.rs) prefix and the [native context](../codex-rs/core/src/external_runtime/input.rs) kinds keep their names until their format changes.
+- An existing [Cursor SDK](../codex-rs/ext/external-runtime/src/cursor_sdk.mjs) in its former default folder still works.
 - [V8 152.2.0](../.github/scripts/verify-fork-v8.py) stays pinned to its immutable `asm-v8-v` tags. Later V8 releases use `sen-v8-v`.
-- [Gemini thoughts](../codex-rs/codex-api/src/requests/gemini.rs) saved under the old marker stay readable so they never reach another provider.
 
 On Linux, set `/proc/self/comm` for normal CLI/app-server/code-mode-host/exec-server to `sen`/`sen-app-server`/`sen-code-host`/`sen-exec-server`, respectively. UI plugin helpers share `sen-code-host`. CLI-dispatched sandbox/filesystem helpers keep upstream labels. Preserve filenames, command arguments, helper dispatch, package discovery, and protocol identity. Leave other platforms unchanged. Warn on label failure without blocking startup.
 

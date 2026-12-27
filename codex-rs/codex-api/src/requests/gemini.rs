@@ -12,21 +12,14 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 
-pub(crate) const THOUGHT_PREFIX: &str = "sen:gemini-interactions:1:";
-/// Written before the SEN name. Without it, saved thoughts would reach other providers.
-const OLD_THOUGHT_PREFIX: &str = "asm:gemini-interactions:1:";
-
-fn saved_thought(opaque: &str) -> Option<&str> {
-    opaque
-        .strip_prefix(THOUGHT_PREFIX)
-        .or_else(|| opaque.strip_prefix(OLD_THOUGHT_PREFIX))
-}
+/// Saved in rollouts. Renaming it would drop thoughts across upgrade or rollback.
+pub(crate) const THOUGHT_PREFIX: &str = "asm:gemini-interactions:1:";
 
 pub fn is_gemini_thought(item: &ResponseItem) -> bool {
     matches!(
         item,
         ResponseItem::Reasoning { encrypted_content: Some(opaque), .. }
-            if saved_thought(opaque).is_some()
+            if opaque.starts_with(THOUGHT_PREFIX)
     )
 }
 
@@ -151,7 +144,7 @@ fn project_steps(request: &ResponsesApiRequest) -> Result<(String, Vec<Value>), 
             ResponseItem::Reasoning {
                 encrypted_content: Some(opaque),
                 ..
-            } if let Some(step) = saved_thought(opaque) => {
+            } if let Some(step) = opaque.strip_prefix(THOUGHT_PREFIX) => {
                 let step: Value = serde_json::from_str(step)
                     .map_err(|_| invalid_request("invalid saved Gemini thought step"))?;
                 if step["type"] != "thought" {

@@ -13,17 +13,13 @@ voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreame
 voice_files="bin/codex-voice-host manifest.json runtime.json NOTICE.md sources.json \
 licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt \
 licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
-package_layout_receipt=".sen-package-layout"
+package_layout_receipt=".asm-package-layout"
 
 component=cli
 update_current=""
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
-INSTALL_ROOT="$CODEX_HOME_DIR/packages/sen-standalone"
-# Existing installs keep their root: moving it breaks older updaters and rollback.
-if [ ! -d "$INSTALL_ROOT" ] && [ -d "$CODEX_HOME_DIR/packages/asm-standalone" ]; then
-  INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
-  package_layout_receipt=".asm-package-layout"
-fi
+# Older installers and updaters accept only this root and receipt.
+INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
 LOCK_FILE="$INSTALL_ROOT/install.lock"
 LOCK_DIR="$INSTALL_ROOT/install.lock.d"
 LOCK_STALE_AFTER_SECS=600

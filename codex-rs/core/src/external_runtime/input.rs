@@ -19,8 +19,9 @@ use codex_utils_image::load_for_prompt_bytes;
 use crate::agent_communication::CHAT_MESSAGE_LABEL;
 use crate::session::TurnInput;
 
-pub(super) const CONTEXT_KIND: &str = "sen.native_context";
-pub(super) const SHELL_CONTEXT_KIND: &str = "sen.native_shell_context";
+// Saved in rollouts, so these keep their original values.
+pub(super) const CONTEXT_KIND: &str = "asm.native_context";
+pub(super) const SHELL_CONTEXT_KIND: &str = "asm.native_shell_context";
 
 pub(super) fn filter_page_context<'a>(
     input: &mut Vec<TurnInput>,

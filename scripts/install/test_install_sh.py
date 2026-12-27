@@ -201,7 +201,7 @@ class InstallShTest(unittest.TestCase):
             marker = root / "codex-home/packages/standalone/auto-update-version"
             marker.parent.mkdir(parents=True)
             marker.write_text("upstream-release")
-            current = root / "codex-home/packages/sen-standalone/current"
+            current = root / "codex-home/packages/asm-standalone/current"
             for release, version, expected_downloads in (
                 ("latest", VERSION, 3),
                 (VERSION, VERSION, 1),
@@ -240,7 +240,7 @@ class InstallShTest(unittest.TestCase):
             root = Path(directory)
             first, _ = run_installer(root, VERSION, write_release(root, VERSION))
             self.assertEqual(first.returncode, 0, first.stderr)
-            current = root / "codex-home/packages/sen-standalone/current"
+            current = root / "codex-home/packages/asm-standalone/current"
             selected = current.resolve()
             for options, message in (
                 ({"bad_checksum": True}, "metadata and SHA256SUMS disagree"),

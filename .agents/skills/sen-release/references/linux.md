@@ -92,7 +92,7 @@ To provision it on the build host, run from the checkout root:
 ```bash
 set -eu
 base=sha256:8d9066fc98dd14657d31b5cd84878d4f9ca2068d558444543b9c0d340d8007c8
-test "$(docker image inspect --format '{{.Id}}' sen-local-musl-v3:20261129)" = "$base"
+docker tag "$base" sen-local-musl-v3:20261129
 image=$(cat scripts/musl-v3-builder.id)
 built=$(docker build --quiet --platform linux/amd64 --pull=false \
   --build-arg SOURCE_DATE_EPOCH=1796734949 - < scripts/Dockerfile.musl-v3)

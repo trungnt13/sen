@@ -28,10 +28,8 @@ fn installed_package() -> Option<Package<'static>> {
     } else {
         (root, None, "bin/codex")
     };
-    // Existing installs keep their former root.
-    ["packages/sen-standalone", "packages/asm-standalone"]
-        .iter()
-        .any(|name| install.ends_with(name))
+    install
+        .ends_with("packages/asm-standalone")
         .then_some(Package {
             home: install.parent()?.parent()?,
             root,
