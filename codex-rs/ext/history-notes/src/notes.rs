@@ -12,6 +12,12 @@ use crate::requests::NotesListFilesByPrefix;
 use crate::requests::NotesReadFile;
 use crate::requests::NotesSearchContents;
 use crate::requests::NotesWriteFile;
+use crate::responses::FileMatches;
+use crate::responses::FileMetadata;
+use crate::responses::NoteFiles;
+use crate::responses::NoteMatch;
+use crate::responses::NotesReadFileResult;
+use crate::responses::WriteResult;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -291,7 +297,9 @@ impl LocalBackend {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
         let output = fit(
-            json!({"path": path.display(path.relative)}),
+            json!(WriteResult {
+                path: path.display(path.relative)
+            }),
             budget.byte_budget().min(MAX_BROWSE_BYTES),
         )?;
         let session = self.session.to_string();
@@ -422,14 +430,18 @@ impl Handle<NotesReadFile> for LocalBackend {
             .map(resolve_line)
             .unwrap_or(total)
             .min(total);
-        let mut result = json!({
-            "path": path.display(path.relative), "text": "", "total_lines": total,
-            "start_line": start, "stop_line": stop, "truncated": false,
-            "next_start_line": null, "next_offset_chars": null,
-        });
+        let mut result = NotesReadFileResult {
+            path: path.display(path.relative),
+            text: String::new(),
+            total_lines: total,
+            start_line: start,
+            stop_line: stop,
+            truncated: false,
+            next_start_line: None,
+            next_offset_chars: None,
+        };
         let budget = budget.byte_budget().min(MAX_READ_BYTES);
-        let mut remaining = capacity(budget, result.to_string().len() + 16)?;
-        let mut text = String::new();
+        let mut remaining = capacity(budget, json!(&result).to_string().len() + 16)?;
         let skip = usize::try_from(start - 1).unwrap_or(usize::MAX);
         let mut offset = input.offset_chars.unwrap_or_default();
         for (line, content) in (start..=stop).zip(lines.skip(skip)) {
@@ -440,34 +452,33 @@ impl Handle<NotesReadFile> for LocalBackend {
             let content = &content[byte..];
             let (preview, used) = clip_json_string(content, remaining);
             if preview.len() < content.len() {
-                result["truncated"] = json!(true);
-                result["next_start_line"] = json!(line);
-                if text.is_empty() {
+                result.truncated = true;
+                result.next_start_line = Some(line);
+                if result.text.is_empty() {
                     if preview.is_empty() {
                         return Err(OUTPUT_TOO_SMALL.into());
                     }
-                    text.push_str(preview);
-                    result["next_offset_chars"] = json!(offset + preview.chars().count());
-                    result["stop_line"] = json!(line);
+                    result.text.push_str(preview);
+                    result.next_offset_chars = Some(offset + preview.chars().count());
+                    result.stop_line = line;
                 } else {
-                    result["next_offset_chars"] = json!(0);
-                    result["stop_line"] = json!(line - 1);
+                    result.next_offset_chars = Some(0);
+                    result.stop_line = line - 1;
                 }
                 break;
             }
-            text.push_str(content);
+            result.text.push_str(content);
             offset = 0;
             remaining -= used;
         }
-        let memo = (!text.is_empty()).then(|| MemoRecord {
+        let memo = (!result.text.is_empty()).then(|| MemoRecord {
             thread_id: self.thread,
             activity: MemoActivity::NoteRead,
             detail: Some(MemoDetail::Read {
                 offset_chars: input.offset_chars.unwrap_or_default(),
             }),
         });
-        result["text"] = json!(text);
-        Ok((fit(result, budget)?, memo))
+        Ok((fit(json!(result), budget)?, memo))
     }
 }
 
@@ -512,7 +523,12 @@ impl Handle<NotesListFilesByPrefix> for LocalBackend {
         let mut files = Vec::new();
         let count = rows.len();
         for (file, created_at, updated_at, size_bytes) in rows.into_iter().take(limit) {
-            let item = json!({"path":path.display(&file), "created_at":created_at / 1_000_000, "updated_at":updated_at / 1_000_000, "size_bytes":size_bytes});
+            let item = json!(FileMetadata {
+                path: path.display(&file),
+                created_at: created_at / 1_000_000,
+                updated_at: updated_at / 1_000_000,
+                size_bytes,
+            });
             if !push_item(&mut files, &mut remaining, item) {
                 break;
             }
@@ -611,7 +627,13 @@ impl Handle<NotesSearchContents> for LocalBackend {
         }
         let cursor =
             (nested.is_none() && scanned < count).then(|| (offset + scanned as i64).to_string());
-        fit(json!({"files":files,"next_cursor":cursor}), budget)
+        fit(
+            json!(NoteFiles {
+                files,
+                next_cursor: cursor
+            }),
+            budget,
+        )
     }
 }
 
@@ -624,18 +646,26 @@ fn search_file(
     limit: usize,
     budget: usize,
 ) -> Result<Option<Value>, String> {
-    let mut matches = Vec::new();
-    let placeholder = format!("{MAX_FILE_BYTES}:{file}");
-    let mut result = json!({"path":path,"matches":[],"next_cursor":placeholder});
-    let mut remaining = budget.saturating_sub(result.to_string().len() + 1).min(760);
-    result["next_cursor"] = Value::Null;
+    let mut result = FileMatches {
+        path: path.to_owned(),
+        matches: Vec::new(),
+        next_cursor: Some(format!("{MAX_FILE_BYTES}:{file}")),
+    };
+    let mut remaining = budget
+        .saturating_sub(json!(&result).to_string().len() + 1)
+        .min(760);
+    result.next_cursor = None;
     for (number, line) in body.lines().enumerate().skip(start - 1) {
         let Some(hit) = line.find(query) else {
             continue;
         };
-        let mut item = json!({"line_number": number + 1, "text": "", "truncated": true});
+        let mut item = NoteMatch {
+            line_number: number + 1,
+            text: String::new(),
+            truncated: true,
+        };
         let allowance = remaining
-            .saturating_sub(item.to_string().len() + 1)
+            .saturating_sub(json!(&item).to_string().len() + 1)
             .min(256);
         let (preview, _) = clip_json_string(line, allowance);
         let preview = if hit + query.len() > preview.len() {
@@ -643,24 +673,23 @@ fn search_file(
         } else {
             preview
         };
-        item["text"] = json!(preview);
-        item["truncated"] = json!(preview.len() < line.len());
-        if matches.len() == limit
-            || (!line.is_empty() && preview.is_empty())
-            || !push_item(&mut matches, &mut remaining, item)
-        {
-            if matches.is_empty() {
-                return Err(OUTPUT_TOO_SMALL.into());
-            }
-            result["next_cursor"] = json!(format!("{}:{file}", number + 1));
+        item.text = preview.to_owned();
+        item.truncated = preview.len() < line.len();
+        if result.matches.len() == limit || (!line.is_empty() && preview.is_empty()) {
+            result.next_cursor = Some(format!("{}:{file}", number + 1));
             break;
         }
+        let Some(left) = remaining.checked_sub(json!(&item).to_string().len() + 1) else {
+            result.next_cursor = Some(format!("{}:{file}", number + 1));
+            break;
+        };
+        remaining = left;
+        result.matches.push(item);
     }
-    if matches.is_empty() {
-        return Ok(None);
+    if result.matches.is_empty() && result.next_cursor.is_some() {
+        return Err(OUTPUT_TOO_SMALL.into());
     }
-    result["matches"] = json!(matches);
-    Ok(Some(result))
+    Ok((!result.matches.is_empty()).then(|| json!(result)))
 }
 
 fn page_offset(cursor: Option<&str>) -> Result<i64, String> {
@@ -678,7 +707,13 @@ fn file_page(files: Vec<Value>, count: usize, offset: i64, budget: usize) -> Res
         return Err(OUTPUT_TOO_SMALL.into());
     }
     let cursor = (files.len() < count).then(|| (offset + files.len() as i64).to_string());
-    fit(json!({"files":files,"next_cursor":cursor}), budget)
+    fit(
+        json!(NoteFiles {
+            files,
+            next_cursor: cursor
+        }),
+        budget,
+    )
 }
 
 fn push_item(items: &mut Vec<Value>, remaining: &mut usize, item: Value) -> bool {

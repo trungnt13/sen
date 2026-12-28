@@ -33,7 +33,7 @@ fn positive_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u
 }
 
 // The API distinguishes optional parameters from those accepting an explicit JSON null.
-fn nullable<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+pub(crate) fn nullable<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     SchemaObject {
         subschemas: Some(Box::new(SubschemaValidation {
             any_of: Some(vec![

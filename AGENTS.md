@@ -62,6 +62,12 @@ Reuse evidence only if source, generated files, dependencies, toolchain, feature
 
 Run evaluation suites and their shared infrastructure only on request. Exclude live matrices from routine checks and CI.
 
+### Code Mode routing
+
+SEN uses Code Mode Only. Keep built-in operations inside `exec` unless the owner explicitly approves a direct exception. Never expose `memo` or `recall` as direct tools, including after a reset, on native bridges or through catalog overrides. Keep `new_context` separate from the cell that saves a checkpoint.
+
+For ports and conflict resolution, review storage and tool routing separately. Keeping a local backend is not a reason to drop upstream Code Mode support. Verify the serialized request, typed nested results and live save → reset → read → recall sequence. If a model tries the correct nested route and it fails, fix the route rather than prompting it to bypass Code Mode.
+
 ## Delivery
 
 ### Push permissions

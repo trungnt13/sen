@@ -2208,6 +2208,10 @@ pub struct RawResponseItemEvent {
     #[ts(skip)]
     #[schemars(skip)]
     pub memo: Option<crate::items::MemoRecord>,
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub memo_receipts: Vec<crate::items::MemoReceipt>,
     /// Local transcript details, separate from the unchanged raw item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
