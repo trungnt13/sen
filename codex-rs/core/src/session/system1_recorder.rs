@@ -48,7 +48,7 @@ impl Lost {
                     session.deliver_event_raw(Event {
                         id: String::new(),
                         msg: EventMsg::Warning(WarningEvent {
-                            message: "System1 compact recording lost steps. Reports may be incomplete.".into(),
+                            message: "System1 decision recorder lost steps. Reports may be incomplete.".into(),
                         }),
                     }).await;
                 }
@@ -331,7 +331,7 @@ impl Session {
                 let record = (thread, id, model, backend, budget, dropped, steps);
                 if let Err(error) = append(&home, &record) {
                     lost.record(count + dropped, session);
-                    tracing::warn!(%error,"System1 compact recording failed");
+                    tracing::warn!(%error,"System1 decision recording failed");
                 }
             }));
         if start {

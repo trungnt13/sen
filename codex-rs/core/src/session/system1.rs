@@ -43,9 +43,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
-#[path = "system1_compact.rs"]
-mod compact;
-pub(super) use compact::Recorder;
+#[path = "system1_recorder.rs"]
+mod recorder;
+pub(super) use recorder::Recorder;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
