@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train the three v3 function lists from a trusted unstripped package."""
+"""Train the v3 function lists from a trusted unstripped package."""
 
 import argparse
 import os
@@ -10,9 +10,19 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from run import BINARIES, IDLE, workload
+from run import BINARIES, SERVER_CASES, workload
 
 ROOT = Path(__file__).resolve().parents[2]
+FOOTPRINT_CLI_CASES = ("app-idle", "turns", "children", "tui-idle", "exec", "history")
+CLI_ORDER = (
+    "foot-app-idle",
+    "foot-turns",
+    "team",
+    "foot-children",
+    "foot-tui-idle",
+    "foot-exec",
+    "foot-history",
+)
 HOST_CASES = (
     "command_dynamic",
     "parallel_dynamic",
@@ -30,36 +40,54 @@ def qemu_command(qemu, argv0, trace):
 
 
 def largest_trace(trace):
-    files = list(trace.parent.glob(f"{trace.name}.*"))
-    if not files:
-        raise RuntimeError(f"QEMU wrote no trace for {trace.name}")
-    return max(files, key=lambda p: p.stat().st_size)
+    return max(
+        trace.parent.glob(f"{trace.name}.[0-9]*"), key=lambda p: p.stat().st_size
+    )
 
 
-def train(package, dest, qemu, work):
+def trace_cli(package, qemu, work, *, blocks=False):
     traces = {name: {} for name in BINARIES}
-    # Keep history-only code after the shorter CLI workloads, but include it
-    # in the same list that also protects code from outlining.
-    for case in (*[name for name in IDLE if name != "history"], "history"):
-        if case == "exec-server":
-            name, argv0, shots = (
-                "codex-exec-server",
-                "sen-exec-server",
-                ("idle", "request"),
-            )
-        else:
-            name, argv0, shots = "codex", "sen", (case,)
-        for shot in shots:
-            trace = work / f"{name}-{shot}"
-            print(f"Trace {name} / {shot}", flush=True)
+    cli = traces["codex"]
+    if not blocks:
+        scripted = work / "workload"
+        scripted.mkdir(mode=0o700)
+        print("Trace codex / team", flush=True)
+        # Only the synthetic project and trace directory need to be writable.
+        home = Path.home()
+        cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
+        cmd += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        cmd += ["--tmpfs", home / ".codex", "--bind", scripted, scripted]
+        cmd += ["--ro-bind", package, package, "--chdir", scripted, "--"]
+        cmd += [sys.executable, ROOT / "scripts/pgo/workload/run.py", package]
+        subprocess.run(cmd + qemu_command(qemu, "sen", scripted / "team"), check=True)
+        cli["team"] = [largest_trace(scripted / "team")]
+
+    for case in FOOTPRINT_CLI_CASES:
+        trace = work / f"foot-{case}"
+        print(f"Trace codex / {case}", flush=True)
+        workload(package, case, history_idle=2, prefix=qemu_command(qemu, "sen", trace))
+        cli[trace.name] = [largest_trace(trace)]
+
+    executor = traces["codex-exec-server"]
+    for shot in ("idle", "request"):
+        executor[shot] = []
+        for repeat in range(3 if blocks else 1):
+            trace = work / f"codex-exec-server-{shot}-{repeat}"
+            print(f"Trace codex-exec-server / {shot}", flush=True)
             workload(
                 package,
-                case,
+                "exec-server",
                 history_idle=2,
-                prefix=qemu_command(qemu, argv0, trace),
-                executor_idle_only=case == "exec-server" and shot == "idle",
+                prefix=qemu_command(qemu, "sen-exec-server", trace),
+                executor_idle_only=shot == "idle",
             )
-            traces[name][shot] = largest_trace(trace)
+            executor[shot].append(largest_trace(trace))
+
+    if blocks:
+        del traces["codex-code-mode-host"]
+        return traces
+
+    traces["codex"] = {case: cli[case] for case in CLI_ORDER}
 
     # Keep the host exercise on its real gRPC driver, one smoke run per case so
     # membership is by workload (not by how many processes a case started).
@@ -95,22 +123,43 @@ def train(package, dest, qemu, work):
             check=True,
             env={**os.environ, "CODEX_HOME": str(home / ".codex")},
         )
-        traces[host.name][case] = largest_trace(trace)
+        traces[host.name][case] = [largest_trace(trace)]
 
-    for name in BINARIES:
+    return traces
+
+
+def trace_server(package, qemu, work):
+    name = "codex-app-server"
+    traces = {}
+    for case in SERVER_CASES:
+        trace = work / f"{name}-{case}"
+        workload(
+            package,
+            case,
+            history_idle=2,
+            prefix=qemu_command(qemu, "sen", trace),
+        )
+        traces[case] = [largest_trace(trace)]
+    return {name: traces}
+
+
+def train(package, dest, work, traces, readobj=None):
+    suffix = "blocks" if readobj else "order"
+    for name, cases in traces.items():
         subprocess.run(
             [
                 sys.executable,
                 ROOT / "scripts/pgo/v3_layout.py",
                 package / "bin" / name,
-                work / f"{name}.order",
-                *(f"{case}={path}" for case, path in traces[name].items()),
+                work / f"{name}.{suffix}",
+                *(["--blocks", readobj] if readobj else []),
+                *(f"{case}={path}" for case, paths in cases.items() for path in paths),
             ],
             check=True,
         )
     dest.mkdir(mode=0o700)
-    for name in BINARIES:
-        shutil.copyfile(work / f"{name}.order", dest / f"{name}.order")
+    for name in traces:
+        shutil.copyfile(work / f"{name}.{suffix}", dest / f"{name}.{suffix}")
 
 
 def main():
@@ -121,23 +170,41 @@ def main():
         "--package", required=True, type=Path, help="Unstripped, native v3 package"
     )
     parser.add_argument(
-        "--output", required=True, type=Path, help="New directory for all three lists"
+        "--output",
+        required=True,
+        type=Path,
+        help="New directory for orders or block lists",
     )
     parser.add_argument(
         "--qemu", default="qemu-x86_64", help="QEMU user-mode binary or path"
+    )
+    parser.add_argument(
+        "--blocks",
+        metavar="LLVM_READOBJ",
+        help="Train CLI and executor blocks from an unsplit build with block maps",
     )
     args = parser.parse_args()
     if args.output.exists():
         parser.error(f"Refusing to overwrite {args.output}")
     qemu = shutil.which(args.qemu)
-    if not qemu or not all(shutil.which(exe) for exe in ("llvm-nm", "uv")):
-        parser.error(
-            "Require qemu-x86_64, llvm-nm and uv (with evals/v8 dependencies cached)"
-        )
     package = args.package.resolve(strict=True)
+    server = (package / "bin/codex-app-server").is_file()
+    if not qemu or not shutil.which("llvm-nm"):
+        parser.error("Require qemu-x86_64 and llvm-nm")
+    qemu = os.path.abspath(qemu)
+    if not server and not args.blocks and not shutil.which("uv"):
+        parser.error("Require uv with evals/v8 dependencies cached")
     with TemporaryDirectory(prefix=".sen-footprint-train-", dir=Path.home()) as tmp:
-        train(package, args.output, qemu, Path(tmp))
-    print(f"Saved function orders in {args.output}")
+        work = Path(tmp)
+        if server and args.blocks:
+            parser.error("Block training needs the CLI package")
+        traces = (
+            trace_server(package, qemu, work)
+            if server
+            else trace_cli(package, qemu, work, blocks=bool(args.blocks))
+        )
+        train(package, args.output, work, traces, args.blocks)
+    print(f"Saved profiles in {args.output}")
 
 
 if __name__ == "__main__":

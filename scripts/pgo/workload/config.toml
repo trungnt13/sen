@@ -1,0 +1,66 @@
+model = "gpt-6.3-astra"
+model_provider = "fixture"
+model_catalog_json = "@HOME@/models.json"
+model_reasoning_effort = "low"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+max_child_fork_percent = 45
+subagent_model_list = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"]
+chatgpt_base_url = "@LOCAL@"
+analytics.enabled = false
+feedback.enabled = false
+cloud.skills.enabled = false
+
+[model_providers.fixture]
+name = "OpenAI"
+wire_api = "responses"
+base_url = "@PROVIDER@/v1"
+supports_websockets = true
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+
+[features]
+app_server_websocket_compression = true
+model_catalog_in_context = true
+api_key_model_discovery = false
+prevent_idle_sleep = false
+remote_plugin = false
+hooks = false
+memories = false
+step_model_switching = true
+token_budget = { enabled = true, use_history_notes_extension = true }
+context_management = { experimental_mode = true }
+multi_agent_v2 = { enabled = true, wait_agent_enabled = true, max_concurrent_threads_per_session = 3 }
+
+[system1]
+enabled = true
+profile = "fixture"
+min_effort = "medium"
+max_effort = "xhigh"
+decision_timeout_ms = 3000
+max_context_bytes = 8192
+update_on = ["turn_start","tool_result"]
+
+[system1.profiles.fixture]
+protocol = "typesafe"
+model = "jev-latest"
+endpoint = "@LOCAL@/v1/systemone"
+api_key_env = "PGO_DUMMY"
+
+[agents.default]
+description = "Handle a synthetic assignment."
+[agents.worker]
+description = "Process a fixture batch."
+[agents.reviewer]
+description = "Review fixture output."
+config_file = "reviewer.toml"
+fork_turns = "none"
+
+[projects."@WORK@"]
+trust_level = "trusted"
+
+[mcp_servers.fixture]
+command = "@PYTHON@"
+args = ["@HERE@/mcp_server.py"]

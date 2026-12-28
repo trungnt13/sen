@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -78,13 +79,13 @@ pub(crate) struct ExecProcessEventLog {
 struct ExecProcessEventLogInner {
     exit_reported: AtomicBool,
     history: StdMutex<ExecProcessEventHistory>,
-    live_tx: broadcast::Sender<ExecProcessEvent>,
     event_capacity: usize,
     byte_capacity: usize,
 }
 
 #[derive(Default)]
 struct ExecProcessEventHistory {
+    live_tx: Option<broadcast::Sender<ExecProcessEvent>>,
     events: VecDeque<ExecProcessEvent>,
     retained_bytes: usize,
 }
@@ -113,12 +114,10 @@ impl ExecProcessEvent {
 
 impl ExecProcessEventLog {
     pub(crate) fn new(event_capacity: usize, byte_capacity: usize) -> Self {
-        let (live_tx, _live_rx) = broadcast::channel(event_capacity);
         Self {
             inner: Arc::new(ExecProcessEventLogInner {
                 exit_reported: AtomicBool::new(false),
                 history: StdMutex::new(ExecProcessEventHistory::default()),
-                live_tx,
                 event_capacity,
                 byte_capacity,
             }),
@@ -152,22 +151,52 @@ impl ExecProcessEventLog {
                 .saturating_sub(evicted.retained_len());
         }
 
-        let _ = self.inner.live_tx.send(event);
+        if let Some(tx) = &history.live_tx {
+            let _ = tx.send(event);
+        }
     }
 
     pub(crate) fn subscribe(&self) -> ExecProcessEventReceiver {
-        let history = self
+        let mut history = self
             .inner
             .history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let live_rx = self.inner.live_tx.subscribe();
+        let live_rx = history
+            .live_tx
+            .get_or_insert_with(|| broadcast::Sender::new(self.inner.event_capacity))
+            .subscribe();
         let replay = history.events.iter().cloned().collect();
 
         ExecProcessEventReceiver {
             replay,
             live_rx,
+            _subscription: Some(Subscription(Arc::downgrade(&self.inner))),
             _keepalive: None,
+        }
+    }
+}
+
+// Retained process output needs replay, not an idle live channel. Release
+// the ring after the last receiver drops, under the same lock as subscribe.
+struct Subscription(Weak<ExecProcessEventLogInner>);
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let Some(inner) = self.0.upgrade() else {
+            return;
+        };
+        // A publish can wake a subscriber synchronously under this lock.
+        // Leave the ring for reuse rather than block output on cleanup.
+        let Ok(mut history) = inner.history.try_lock() else {
+            return;
+        };
+        if history
+            .live_tx
+            .as_ref()
+            .is_some_and(|tx| tx.receiver_count() == 0)
+        {
+            history.live_tx = None;
         }
     }
 }
@@ -175,6 +204,8 @@ impl ExecProcessEventLog {
 pub struct ExecProcessEventReceiver {
     replay: VecDeque<ExecProcessEvent>,
     live_rx: broadcast::Receiver<ExecProcessEvent>,
+    // Fields drop in order: unregister live_rx before checking receiver_count.
+    _subscription: Option<Subscription>,
     _keepalive: Option<broadcast::Sender<ExecProcessEvent>>,
 }
 
@@ -185,6 +216,7 @@ impl ExecProcessEventReceiver {
         Self {
             replay: VecDeque::new(),
             live_rx,
+            _subscription: None,
             _keepalive: Some(live_tx),
         }
     }
