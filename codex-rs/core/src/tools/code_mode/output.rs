@@ -217,7 +217,24 @@ impl CodeModeToolOutput {
 
 impl ToolOutput for CodeModeToolOutput {
     fn fallback_token_limit_override(&self) -> Option<usize> {
-        self.output.fallback_token_limit_override()
+        let limit = self.output.fallback_token_limit_override()?;
+        // Measure the final text, including host loss notices and the timing
+        // header. Mixed media still needs history's own admission accounting.
+        let mut tokens = 0;
+        let mut bytes = 0;
+        for item in &self.output.body {
+            let FunctionCallOutputContentItem::InputText { text } = item else {
+                return Some(limit);
+            };
+            bytes += text.len();
+            tokens += codex_utils_output_truncation::approx_token_count(text);
+        }
+        // Per-item rounding alone is not header overhead. Leave fragmented
+        // output to the normal history cap when the rendered bytes fit.
+        if bytes <= codex_utils_output_truncation::approx_bytes_for_tokens(limit) {
+            return Some(limit);
+        }
+        Some(limit.max(tokens))
     }
 
     fn output_budget_applied(&self) -> bool {
