@@ -252,16 +252,16 @@ pub(super) async fn after_claude_tools(
         ClaudeBatchDecision::ChangeEffort,
     );
     let sent = batch.reply.send(decision).is_ok();
+    let sent = sent && batch.applied.await.is_ok();
     if let Some(level) = change
         && sent
-        && batch.applied.await.is_ok()
     {
         if selected.is_some() {
             session.record_native_system1_effort_change();
         }
         checkpoint.adaptive_effort =
             Some(level).filter(|level| Some(level) != checkpoint.effort.as_ref());
-    } else if cancellation.is_cancelled() {
+    } else if !sent || cancellation.is_cancelled() {
         // Stop may have raced a native settings write. Let the owner finish
         // reconciling the interrupt, then confirm the next prompt's setting.
         *reconfirm_effort = true;
@@ -273,6 +273,8 @@ pub(super) async fn after_claude_tools(
     if let Some(level) = &applied {
         session.record_applied_effort(step, level).await;
     }
+    turn.fallback(mode.error.is_some() && checkpoint.adaptive_effort.is_none());
+    session.sampled(step, applied.clone());
     session
         .report_system1_effort(turn, applied.clone(), /*eligible*/ true)
         .await;

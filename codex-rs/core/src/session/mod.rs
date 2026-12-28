@@ -322,6 +322,8 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub use system1::recorder::Row as DecisionStep;
+pub use system1::recorder::decision_files;
 mod system1_evidence;
 mod system1_task;
 mod thread_settings;
@@ -3786,6 +3788,9 @@ impl Session {
             return;
         }
 
+        if let Some(mut rows) = turn_context.rows() {
+            self.write_steps(turn_context, &mut rows);
+        }
         let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(
                 &turn_context.session_source,
