@@ -4,9 +4,29 @@ Read the [porting guide](docs/porting-from-codex.md) first. Ask before changing 
 
 [Build](#build-the-binary-first) · [Validation](#choose-the-next-validation-step) · [Sync](#upstream-sync) · [Delivery](#delivery) · [Rust](#rust)
 
+## Principles
+SEN is an opinionated agent runtime. Optimize for my actual workflows, not hypothetical users, enterprise requirements or upstream parity. It follows principles of "free-hand" and bitter lessons in agent harness.
+
+- Keep what matters. Aggressively remove what does not. Push capability through simplicity, not complexity.
+- Do one thing and do it well. Maintain one implementation per capability. Evaluate alternatives continuously, migrate completely and delete the old.
+- Prefer strong defaults over configuration, reuse over reinvention and deterministic mechanisms over repeated model instructions.
+- Optimize in strict order: 1) RSS, 2) binary size, 3) latency, 4) durability.
+- Live model requets with representative end-to-end workloads, especially concurrent sessions and agents.
+- Treat context as a scarce resource. Preserve cached prefixes, strictly progressive disclousure, event-driven execution, minimize round trips and polling.
+- Keep core capabilities independent of providers, clients and hosted services.
+- Adopt upstream improvements on their merits. Preserve SEN's purpose rather than following upstream by default.
+
+### Architectural commitments
+- Code Mode Only for tool execution.
+- Memento (Notes and Recall) instead of context summarization.
+- Multi-agent V2, with no parallel legacy implementation.
+- Full Access by default, respecting explicit restrictions.
+- Local-first state, owner visibility and no unsolicited telemetry.
+- Platforms: Linux x86-64 v3 and Apple Silicon (optional).
+
 ## Transparency and information ownership
 
-Let the owner inspect SEN data, decisions, actions, state and history. You can collapse details, but do not hide records. Report gaps, limits and uncertainty. Never invent evidence.
+Keep data, decisions, actions, state and history inspectable even when the UI collapses details. Report gaps, limits and uncertainty. Never invent evidence.
 
 Keep personal and local data in the authorized environment. Owner access does not permit external disclosure. Never commit credentials or personal history.
 
@@ -25,7 +45,7 @@ Save important work before a provider or runtime switch. There is no automatic c
 
 Check disk space before Cargo. For large builds on `tn`, put target and intermediate files on task-owned ext4 storage. Override defaults to avoid root and other worktrees' volumes. For syncs and releases, record free space and safe removals. Ask if space is insufficient.
 
-Follow [sen-build](.agents/skills/sen-build/SKILL.md). Build and copy the CLI and Code Mode host from one checkout, target and profile. Keep the verified pair and hashes. Get approval before replacing installed binaries.
+Follow [sen-build](.agents/skills/sen-build/SKILL.md). Keep the verified CLI and Code Mode host pair and hashes as specified in the [build procedure](.agents/skills/sen-build/references/procedure.md). Get approval before replacing installed binaries.
 
 ### Cargo ownership and caches
 
@@ -40,12 +60,12 @@ Follow [sen-build](.agents/skills/sen-build/SKILL.md). Build and copy the CLI an
 
 ## Choose the next validation step
 
-| Required evidence | First action |
-| --- | --- |
+| Required evidence                        | First action                                                                |
+|------------------------------------------|-----------------------------------------------------------------------------|
 | CLI and host for a live check or handoff | Run `just build-dev` directly. Correct compile errors and repeat the build. |
-| Early diagnostics or separate coverage | Run `just check -p <crate>` with the required options. |
-| A focused test | Run the test directly. |
-| Prose only | Check wording, links and anchors. Run `git diff --check`. Do not run Cargo. |
+| Early diagnostics or separate coverage   | Run `just check -p <crate>` with the required options.                      |
+| A focused test                           | Run the test directly.                                                      |
+| Prose only                               | Check wording, links and anchors. Run `git diff --check`. Do not run Cargo. |
 
 Run all explicitly requested checks. Omit an optional check only if another required command covers its targets, features, profile and platform. For example, `just build-dev` covers the TUI library, not the `codex-tui` or `md-events` binaries.
 
@@ -55,18 +75,18 @@ For related, requested tests with known nextest binary IDs, batch them in one ch
 
 ### Validate narrowly
 
-Run checks locally. For upstream rebases, apply the [sync rules](#upstream-sync) instead of the default live check. Do not start, retry or wait for hosted CI during PR iteration. If no local Apple Silicon Mac is available, report the missing macOS checks.
+Run checks locally. For upstream rebases, apply the [sync rules](#upstream-sync) instead of the default live check. Use hosted CI only for final checks before merge, subject to [sync rules](#upstream-sync). Do not start, retry or wait for it during PR iteration. If no local Apple Silicon Mac is available, report the missing macOS checks.
 
 Check inputs, conflicts and fork interactions. Trace affected APIs, raw events (including experimental `rawResponseItem/*`), CLI arguments, configuration and saved sessions.
 
 - **Code:** Run `just fmt --files <paths>`, including Rust child modules. Use `--` before leading hyphens. Reserve `just fmt --rust` for broader changes. For large Rust changes, scope `just fix -p <crate>` to affected crates. Run [generators](#generated-files-and-build-inputs) again after conflicts or if uncertain.
 - **Scripts and workflows:** Exercise each changed script on a small case. Run `actionlint` on changed workflows. Build only for affected packaging or approved experiments.
-- **Runtime, UI or bundled data:** Pass a [live check](.agents/skills/sen-live-check/SKILL.md) with the verified pair before PR review. Trace streaming and completion. Confirm bundled changes. Skip inference for prose and tools without runtime effects.
+- **Runtime, UI or bundled data:** Pass a [live check](.agents/skills/sen-live-check/SKILL.md) with the verified pair before PR review. Trace streaming and completion. Confirm bundled changes. Skip inference for tools without runtime effects.
 - **Desktop SSH:** Follow [sen-desktop-ssh-test](.agents/skills/sen-desktop-ssh-test/SKILL.md). Isolate live checks. Preserve the normal backend. Verify [teardown](.agents/skills/sen-desktop-ssh-test/references/setup.md#teardown-gate) after each test.
 - **[Shared configuration](docs/porting-from-codex.md#shared-config-compatibility):** Use separate private `CODEX_HOME` directories. Verify SEN applies the setting and stock `config/read` returns a non-default file value. Startup alone proves neither.
 - **Shared history, caches or protocols:** Apply the [compatibility checks](#shared-compatibility-gate).
 
-State the expected live result. Run one small real scenario. Stop on success. Mocks and clean merges are insufficient. If output, errors, latency, memory or token use get worse, compare the base build. Within approved limits, add turns, agents, longer sessions, resume or other affected providers to isolate the cause. Correct the problem. Repeat both scenarios. Ask before further expansion. Use special builds only on request or to reproduce a problem.
+Follow the [live-check plan](.agents/skills/sen-live-check/SKILL.md#plan). Stop on success. If output, errors, latency, memory or token use get worse, compare the base build. Within approved limits, vary turns, agents, session length, resume or providers to isolate the cause. Fix the problem and repeat both scenarios. Ask before further expansion. Use special builds only on request or to reproduce a problem.
 
 Reuse evidence only if source, generated files, dependencies, toolchain, features, flags and binary origin still match. If a base or version change affects inputs, rebuild the pair and repeat affected checks before merge. Never copy fingerprints to simulate a current build.
 
@@ -96,7 +116,7 @@ Compare profiles such as [SEN Optimized](evals/harness/sen-optimized.toml) with 
 
 1. Verify [remote URLs and fork history](docs/porting-from-codex.md#upstream-sync) before you fetch. Follow [sen-upstream-sync](.agents/skills/sen-upstream-sync/SKILL.md). Record the baseline and target commits.
 2. Merge the full range for syncs, including routine rebase requests. Rebase only unpublished work unless the owner explicitly approves a history change. Use `git cherry-pick -x` for a specific port. Review reused conflict resolutions before staging.
-3. Follow the [catalog procedure](.agents/skills/sen-upstream-sync/references/procedure.md) for each sync. Compare the authenticated live catalog with bundled metadata. Report the private timestamped JSON path and changes or the blocker. Keep defaults unchanged.
+3. Follow the [catalog procedure](.agents/skills/sen-upstream-sync/references/procedure.md) for each sync. Report the private catalog path and changes or the blocker.
 4. Update the [baseline](docs/porting-from-codex.md#live-backend-model-catalog) only in a full sync PR. Verify commit metadata and ancestry first.
 5. For upstream rebases, run builds, generators and focused compatibility checks locally. Do not run provider inference by default. Include `[skip ci]` in each new sync PR head commit. Do not use hosted CI unless requested. Do not bypass branch protection. Ask before you expand the checks.
 
@@ -141,7 +161,7 @@ Check V1 producers separately from readers: `multi_agent_v1`, `create_spawn_agen
 4. Commit, push and open a review-ready PR against `main`. If blocked, commit finished work. Separate blockers from pending work. Keep logs private. Explain checks before builds. Specify which legacy sessions can fail and why.
 5. Report branch, commit, push status, PR URL, checks, omissions and gaps together. Verify CI before you report a pass. Complete authorized merges and cleanup before you report integration.
 
-Use hosted CI only for final checks before merge, subject to sync rules. Check affected packages separately. Limit postmerge CI to targeted checks. Report existing failures separately. Get approval for paid larger runners or other inherited workflow changes. Verify releases separately.
+Check affected packages separately. Limit postmerge CI to targeted checks. Report existing failures separately. Get approval for paid larger runners or other inherited workflow changes. Verify releases separately.
 
 ### Release and installation
 
@@ -176,7 +196,7 @@ Rust code is in `codex-rs`. Crate names start with `codex-`.
 - Do not extract small helpers for a single call.
 - Put `#[tracing::instrument(...)]` on async function definitions, not on futures at call sites. First check the callee and its immediate implementation for existing instrumentation.
 - For MCP tool changes and calls, use the abstractions in `codex-rs/codex-mcp/src/connection_manager.rs`. Avoid changes to unrelated layers.
-- Build model history incrementally. Do not rewrite it. Let incremental request checks determine session reuse. Avoid resets and context changes that invalidate the cache.
+- Append to model history without rewriting it. Let incremental request checks determine session reuse.
 - Do not instrument `start_companion_conversation` or `select_agent_thread_and_discard_side`. See [stack limits](docs/porting-from-codex.md#side-chats).
 
 ### Structure and change size
@@ -188,12 +208,12 @@ Rust code is in `codex-rs`. Crate names start with `codex-`.
 
 ### Generated files and build inputs
 
-| Change | Required action |
-| --- | --- |
-| `ConfigToml` or a nested configuration type | Run `just write-config-schema`. Include `codex-rs/core/config.schema.json`. |
-| Rust dependencies in `Cargo.toml` or `Cargo.lock` | Run `just bazel-lock-update` from the repository root. Include `MODULE.bazel.lock`. |
+| Change                                                                          | Required action                                                                                                           |
+|---------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------|
+| `ConfigToml` or a nested configuration type                                     | Run `just write-config-schema`. Include `codex-rs/core/config.schema.json`.                                               |
+| Rust dependencies in `Cargo.toml` or `Cargo.lock`                               | Run `just bazel-lock-update` from the repository root. Include `MODULE.bazel.lock`.                                       |
 | Compile-time reads such as `include_str!`, `include_bytes!` or `sqlx::migrate!` | Update `compile_data`, `build_script_data` or test data in the crate's `BUILD.bazel`. Cargo does not verify Bazel inputs. |
-| App-server API shape | Run `just write-app-server-schema`. Also use `--experimental` for affected experimental fixtures. |
+| App-server API shape                                                            | Run `just write-app-server-schema`. Also use `--experimental` for affected experimental fixtures.                         |
 
 ## Test conventions
 

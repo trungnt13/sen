@@ -1,8 +1,6 @@
 # SEN fork guide
 
-SEN is Trung Ngo's personal fork of OpenAI Codex. This guide identifies differences that an upstream change can remove or break. The rules below describe product behavior, not development procedures. They do not prove that a change shipped.
-
-See [AGENTS.md](../AGENTS.md) for work procedures, validation and delivery. [Issue #464](https://github.com/trungnt13/sen/issues/464) lists outstanding upstream work.
+This guide describes behavior that upstream changes can break. It does not prove that a change shipped. See [AGENTS.md](../AGENTS.md#principles) for design priorities and development procedures. [Issue #464](https://github.com/trungnt13/sen/issues/464) lists outstanding upstream work.
 
 [Baseline](#upstream-sync) · [Compatibility](#shared-compatibility-gate) · [Platforms](#platforms-and-ci) · [Runtime](#runtime-boundaries) · [System1](#system1) · [Context and tools](#context-and-tools) · [Agents](#agents-and-history) · [TUI](#tui-and-desktop)
 
@@ -38,7 +36,7 @@ Older stock readers can skip `Frame`, `TurnInputAccepted` and `SessionEndInputSa
 
 ## Platforms and CI
 
-SEN supports Apple Silicon macOS and x86-64 Linux for CI and releases. Mixed app-server and exec-server versions must remain compatible on these platforms. Windows support is best effort. Windows and Intel macOS builds are not required. Upstream changes to actions, toolchains, security or builds must not expand the matrix.
+For CI and release targets, see the [build matrix](#release-and-installation). Mixed app-server and exec-server versions must remain compatible on these platforms. Windows support is best effort. Windows and Intel macOS builds are not required. Upstream changes to actions, toolchains, security or builds must not expand the matrix.
 
 - [Blocking CI](../.github/workflows/blocking-ci.yml) and [postmerge CI](../.github/workflows/postmerge-ci.yml) use only manual `workflow_dispatch`. Neither is mandatory.
 - Blocking CI checks workspace formatting and production Clippy results. Both standard targets cover `codex-cli`, `codex-tui`, `codex-core` and `codex-config`. Keep `--lib --bin codex -- -D warnings`. Exclude test targets, `cargo shear` and warning suppression.
@@ -55,13 +53,9 @@ SEN supports Apple Silicon macOS and x86-64 Linux for CI and releases. Mixed app
 
 The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The [v3 package](../.agents/skills/sen-release/references/linux.md#linux-v3-package) builds each program separately with its own optimization levels and layout. Linux Bubblewrap uses neither PGO nor the size override. Both Linux variants use explicit LLD RELR packing, including Bubblewrap. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
 
-[Installation](../README.md#install-or-update-sen) defaults to the full CLI package. The `sen` and `codex` links point to the same executable. Server installations do not start services or change CLI links.
+See the [installation instructions](../README.md#install-or-update-sen) for package contents, commands and aliases. The standalone executor excludes Core. All packages bundle private `rg` and, on Linux, `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
 
-- `app-server` installs the complete headless package as `sen-app-server`.
-- `exec-server` installs `sen-exec-server` without Core, CLI, app-server or Code Mode host.
-- All three packages include private `rg` and the matching Linux `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
-
-SEN disables automatic checks, prompts, daemon update loops and upstream downloads. Only an explicit `sen update`, `sen-app-server update` or `sen-exec-server update` starts the embedded installer. It changes only the invoking package's `current` link to a verified newer Latest release. Running processes and visible links do not change. The [update skill](../codex-rs/skills/src/assets/samples/sen-update/SKILL.md) defaults to the shell host's package (`SEN_PACKAGE_BIN`).
+Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. The [update skill](../codex-rs/skills/src/assets/samples/sen-update/SKILL.md) identifies the shell host's package by `SEN_PACKAGE_BIN`.
 
 ### Release dependencies and resource limits
 
@@ -138,7 +132,7 @@ On Linux, TUI text copy uses OSC 52 with terminal clipboard support and availabl
 
 ### Full Access and restricted execution
 
-SEN defaults to [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) for new sessions, including local folders without projects. This sets `sandbox_mode = "danger-full-access"` and `approval_policy = "never"` at runtime. It does not write shared config or change protocol defaults. SEN prioritizes low startup and interactive latency, CPU use, RSS and binary size without reducing session durability or recovery.
+SEN defaults to [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) for new sessions, including local folders without projects. This sets `sandbox_mode = "danger-full-access"` and `approval_policy = "never"` at runtime. It does not write shared config or change protocol defaults.
 
 - Full Access runs commands with the host account’s privileges, subject to OS controls. With `never`, SEN runs allowed operations without an execution prompt. It rejects operations that still need approval. Account verification and requests for user input remain separate.
 - SEN keeps explicit settings, workspace restrictions and project distrust. Restricted profiles keep their approval defaults. The destination resolves implicit Full Access on TUI starts and on TUI or CLI forks. The source does not send an explicit grant.
@@ -150,13 +144,13 @@ SEN defaults to [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) for
 
 ### Catalog-bound model providers
 
-SEN keeps native inference separate from SEN tool execution. See [provider routing](model-providers.md#catalog-bound-model-providers) and [native runtime rules](model-providers.md#native-model-runtimes) for model selection, credentials, process ownership and transport limits.
+See [provider routing](model-providers.md#catalog-bound-model-providers) and [native runtime rules](model-providers.md#native-model-runtimes) for model selection, credentials, process ownership and transport limits.
 
 SEN continues interrupted native turns under the same conditions as HTTP turns. It continues automatically after a managed daemon restart. It also continues when Desktop sends an empty turn with trigger `resume_interrupted_task`. The native runtime owns its transcript, so SEN sends a short continuation prompt, not the original prompt.
 
 ### Minimal diagnostics
 
-SEN does not add or require optional diagnostics. It keeps existing app config and protocol shapes.
+Keep existing app config and protocol shapes.
 
 - The default is `diagnostic_log_capture = false`. This startup policy controls Rust stderr and file logs, persistent diagnostics, feedback ring and continuous tags, and other opt-in local capture. Neither `RUST_LOG` nor `log_dir` can override it.
 - `diagnostic_log_capture = true` enables capture after the affected processes restart. Existing filters still apply. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. The Code Mode helper uses this policy, not inherited helper settings. Standalone helpers without user config require explicit opt-in.
