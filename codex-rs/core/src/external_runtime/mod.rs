@@ -102,7 +102,7 @@ pub(crate) fn is_native_model(model: &str) -> bool {
 }
 
 #[tracing::instrument(skip_all)]
-pub(crate) async fn abort(session: &Session) {
+pub(crate) async fn abort(session: &Session, turn: &TurnContext) {
     let preserve = match RuntimeLease::take(&session.external_runtime) {
         Ok(lease)
             if lease
@@ -142,6 +142,9 @@ pub(crate) async fn abort(session: &Session) {
     // Forced cancellation leaves it dirty and must still dispose of the process.
     if !preserve {
         shutdown(session).await;
+    }
+    if let Err(error) = bridge::finish_rollover(session, turn, bridge::CellEnd::Stop).await {
+        tracing::warn!(%error, "Could not drain interrupted native context reset");
     }
 }
 
@@ -261,6 +264,19 @@ async fn run_turn_start(
             continuation::run(&session, &turn, continuation, &mut input, &cancellation).await
         }
         None => run_conversation(&session, &turn, &mut input, &cancellation).await,
+    };
+    let end = if result.is_ok() {
+        bridge::CellEnd::Complete
+    } else {
+        bridge::CellEnd::Stop
+    };
+    let result = match bridge::finish_rollover(&session, &turn, end).await {
+        Ok(()) => result,
+        Err(error) if result.is_ok() => Err(error),
+        Err(error) => {
+            tracing::warn!(%error, "Native context reset cleanup also failed");
+            result
+        }
     };
     let failure = result
         .as_ref()
@@ -492,6 +508,10 @@ async fn run_conversation(
             cancellation,
         )
         .await?;
+        if lease.runtime.is_some() {
+            // The queued input stays in the old window: ordinary response cleanup applies.
+            bridge::finish_rollover(session, turn, bridge::CellEnd::Complete).await?;
+        }
         *preserve = turn.extension_data.get::<context::FreshWindow>().is_some();
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.
@@ -714,7 +734,14 @@ async fn run_conversation(
                             } else {
                                 "SEN started a fresh context without a summary. If resuming unfinished work, continue from the available context without guessing at past actions."
                             };
-                            initial_context = Some(Value::String(message.to_owned()));
+                            let mut message = message.to_owned();
+                            if bridge::rollover_pending(turn) {
+                                let ids = session.services.code_mode_service.native_cell_ids();
+                                if !ids.is_empty() {
+                                    message.push_str(&format!(" Use wait to collect existing exec cell IDs: {}. Do not restart them.", ids.join(", ")));
+                                }
+                            }
+                            initial_context = Some(Value::String(message));
                         }
                         uuid::Uuid::new_v4().to_string()
                     } else if previous_window.is_none()

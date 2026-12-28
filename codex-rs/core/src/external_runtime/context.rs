@@ -219,6 +219,10 @@ pub(super) async fn after_claude_tools(
                 .get::<super::events::RequestContext>()
                 .is_some()
                 && session
+                    .services
+                    .code_mode_service
+                    .can_continue_native_cells(step)
+                && session
                     .native_rollover_due(turn, Some(checkpoint), /*pending_tokens*/ 0)
                     .await
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
@@ -465,6 +469,12 @@ pub(super) async fn before_prompt(
         turn.extension_data.insert(unread);
     }
     drop(history);
+    // Between prompts, do not invalidate results parked by a previous response.
+    if session.services.code_mode_service.has_active_cells()
+        && (!super::bridge::rollover_pending(turn) || lease.runtime.is_none())
+    {
+        return Ok(());
+    }
     // A cold Claude session can have a measured input count only in its checkpoint.
     let cold_claude = lease.runtime.is_none()
         && !turn.config.ephemeral
@@ -611,9 +621,7 @@ impl Session {
         let Some((input, window)) = usage else {
             return false;
         };
-        if self.idle_reset_due(turn, input, pending_tokens).await
-            && !self.services.code_mode_service.has_active_cells()
-        {
+        if self.idle_reset_due(turn, input, pending_tokens).await {
             return true;
         }
         if input < native_reset_limit(turn, window) {
@@ -621,7 +629,6 @@ impl Session {
             return false;
         }
         turn.extension_data.get::<FreshWindow>().is_none()
-            && !self.services.code_mode_service.has_active_cells()
             && !(note_status::fits_save(input.saturating_add(pending_tokens), window)
                 && self.awaiting_note(turn).await)
     }

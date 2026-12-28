@@ -42,6 +42,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::AgySteerReminder;
 use crate::tools::code_mode::ParkedCellCleanup;
 use crate::tools::context::ToolPayload;
@@ -86,6 +87,7 @@ struct BridgeState {
 }
 
 struct BridgeTurn {
+    runtime: NativeRuntime,
     session: Weak<Session>,
     stop: CancellationToken,
     step: Arc<StepContext>,
@@ -93,7 +95,7 @@ struct BridgeTurn {
     parent_cancel: CancellationToken,
     execution: Arc<Semaphore>,
     tracker: crate::tools::context::SharedTurnDiffTracker,
-    worker: Option<Mutex<crate::tools::code_mode::CodeModeDispatchWorker>>,
+    worker: Arc<Mutex<Option<crate::tools::code_mode::CodeModeDispatchWorker>>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -265,14 +267,29 @@ impl ExternalMessageBridge {
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
         }
-        let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
-        let worker = session.services.code_mode_service.start_turn_worker(
-            &session,
-            Arc::clone(&step),
-            Arc::clone(&tracker),
-        );
+        let (tracker, worker) = if let Some(previous) = step.turn.extension_data.get::<BridgeTurn>()
+        {
+            anyhow::ensure!(
+                step.tool_router.requires_code_mode_worker()
+                    && session
+                        .services
+                        .code_mode_service
+                        .can_continue_native_cells(&step),
+                "Native Code Mode scope changed during context reset"
+            );
+            (Arc::clone(&previous.tracker), Arc::clone(&previous.worker))
+        } else {
+            let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
+            let worker = session.services.code_mode_service.start_turn_worker(
+                &session,
+                Arc::clone(&step),
+                Arc::clone(&tracker),
+            );
+            (tracker, Arc::new(Mutex::new(worker)))
+        };
         self.session.get_or_init(|| Arc::downgrade(&session));
         *turn = Some(Arc::new(BridgeTurn {
+            runtime: self.state.runtime,
             session: Arc::downgrade(&session),
             stop: self.stop.clone(),
             step,
@@ -280,7 +297,7 @@ impl ExternalMessageBridge {
             parent_cancel: cancel,
             execution: Arc::new(Semaphore::new(/*permits*/ 1)),
             tracker,
-            worker: worker.map(Mutex::new),
+            worker,
         }));
         Ok(())
     }
@@ -331,76 +348,48 @@ impl ExternalMessageBridge {
         if let Some(turn) = turn {
             let retain = outcome
                 .is_some_and(|outcome| !outcome.interrupted && outcome.failure.is_none())
-                && !turn.cancel.is_cancelled()
-                && !turn.step.turn.reset_pending();
+                && !turn.cancel.is_cancelled();
             turn.cancel.cancel();
-            // Cancel live JavaScript and drain callbacks before a clean checkpoint.
-            // A finished cell's buffered result has no callback authority.
+            // No provider callback can enter after this point. Drain admitted calls
+            // before deciding whether the SEN execution will continue.
             let cleanup = async {
                 let _permit = turn.execution.acquire().await?;
-                let Some(worker) = &turn.worker else {
-                    return Ok(None);
-                };
                 let session = turn
                     .session
                     .upgrade()
                     .context("SEN thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
-                let cells = if retain
-                    && !turn.parent_cancel.is_cancelled()
-                    && !turn.step.turn.reset_pending()
+                let retain = retain && !turn.parent_cancel.is_cancelled();
+                // A steer can arrive during accounting. Keep eligible cells until
+                // the native loop decides whether there is another prompt and
+                // whether that prompt needs a fresh provider conversation.
+                if retain
+                    && (turn.step.turn.reset_pending()
+                        || self.state.runtime != NativeRuntime::CursorAgent)
+                    && code_mode.has_active_cells()
+                    && turn.step.tool_router.requires_code_mode_worker()
+                    && code_mode.can_continue_native_cells(&turn.step)
                 {
-                    code_mode.finish_native_cells(self.stop.clone()).await
+                    turn.step.turn.extension_data.insert_arc(Arc::clone(&turn));
+                    return Ok(());
+                }
+                let end = if retain && !turn.step.turn.reset_pending() {
+                    CellEnd::Complete
                 } else {
-                    code_mode.drain_active_cells().await.map(|()| None)
+                    CellEnd::Stop
                 };
-                worker
-                    .lock()
-                    .await
-                    .drain()
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-                let warning = cells.map_err(anyhow::Error::msg)?;
-                if retain && (turn.parent_cancel.is_cancelled() || turn.step.turn.reset_pending()) {
-                    code_mode
-                        .drain_active_cells()
-                        .await
-                        .map_err(anyhow::Error::msg)?;
-                    return Ok(None);
-                }
-                if warning.is_some()
-                    && code_mode
-                        .discard_parked_cells(ParkedCellCleanup::AdditionalGrants)
-                        .await
-                        .map_err(anyhow::Error::msg)?
-                {
-                    return Ok(Some("The native response ended with uncollected Code Mode cells. Completions with newly granted permissions and unobserved partial output from stopped scripts were discarded.".to_string()));
-                }
-                Ok(warning)
+                turn.finish_cells(&session, end).await
             };
-            // A retry must not start while the previous callbacks still own the turn.
-            let result = if retry_requires_drain {
-                cleanup.await
-            } else {
-                tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup)
-                    .await
-                    .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
-                    .and_then(std::convert::identity)
-            };
+            let result = turn.drain(cleanup).await;
             if let Some(mut slot) = retained_slot {
                 *slot = None;
             }
-            let warning = result.inspect_err(|_| self.stop.cancel())?;
+            result?;
             if let Some(session) = turn.session.upgrade() {
                 session
                     .external_runtime
                     .queued_input_count
                     .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
-                if let Some(message) = warning {
-                    session
-                        .send_event(&turn.step.turn, EventMsg::Warning(WarningEvent { message }))
-                        .await;
-                }
             }
         }
         Ok(())
@@ -434,6 +423,92 @@ impl ExternalMessageBridge {
             }
         }
         drained.and(discarded)
+    }
+}
+
+pub(super) enum CellEnd {
+    Complete,
+    Stop,
+}
+
+// Only a cancelled provider endpoint may hand its worker to the same SEN
+// execution. Keep the handle reachable even if interruption drops a drain.
+pub(super) fn rollover_pending(turn: &TurnContext) -> bool {
+    turn.extension_data.get::<BridgeTurn>().is_some()
+}
+
+#[tracing::instrument(level = "trace", skip_all, err)]
+pub(super) async fn finish_rollover(
+    session: &Session,
+    turn: &TurnContext,
+    end: CellEnd,
+) -> anyhow::Result<()> {
+    if let Some(previous) = turn.extension_data.get::<BridgeTurn>() {
+        previous.drain(previous.finish_cells(session, end)).await?;
+    }
+    Ok(())
+}
+
+impl BridgeTurn {
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    async fn drain(&self, cleanup: impl Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+        // A retry must not start while the previous callbacks still own the turn.
+        let result = match self.runtime {
+            NativeRuntime::CursorAgent | NativeRuntime::Agy => cleanup.await,
+            NativeRuntime::ClaudeCode => {
+                tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup)
+                    .await
+                    .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
+                    .and_then(std::convert::identity)
+            }
+        };
+        result.inspect_err(|_| {
+            self.stop.cancel();
+            self.step.turn.extension_data.remove::<BridgeTurn>();
+        })
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    async fn finish_cells(&self, session: &Session, end: CellEnd) -> anyhow::Result<()> {
+        let mut worker = self.worker.lock().await;
+        let Some(active) = worker.as_mut() else {
+            return Ok(());
+        };
+        let code_mode = &session.services.code_mode_service;
+        let turn = &self.step.turn;
+        let retain = matches!(end, CellEnd::Complete)
+            && !self.stop.is_cancelled()
+            && !self.parent_cancel.is_cancelled();
+        let cells = if retain {
+            code_mode
+                .finish_native_cells(self.stop.clone(), session.current_window_id().await)
+                .await
+        } else {
+            code_mode.drain_active_cells().await.map(|()| None)
+        };
+        let drained = active.drain().await;
+        *worker = None;
+        turn.extension_data.remove::<BridgeTurn>();
+        drained.map_err(anyhow::Error::msg)?;
+        let warning = cells.map_err(anyhow::Error::msg)?;
+        if retain && (self.parent_cancel.is_cancelled() || turn.reset_pending()) {
+            code_mode
+                .drain_active_cells()
+                .await
+                .map_err(anyhow::Error::msg)?;
+        } else if let Some(mut message) = warning {
+            if code_mode
+                .discard_parked_cells(ParkedCellCleanup::AdditionalGrants)
+                .await
+                .map_err(anyhow::Error::msg)?
+            {
+                message = "The native response ended with uncollected Code Mode cells. Completions with newly granted permissions and unobserved partial output from stopped scripts were discarded.".to_string();
+            }
+            session
+                .send_event(turn, EventMsg::Warning(WarningEvent { message }))
+                .await;
+        }
+        Ok(())
     }
 }
 

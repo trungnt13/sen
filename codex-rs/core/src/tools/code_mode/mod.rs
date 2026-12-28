@@ -94,6 +94,19 @@ fn has_additional_environment_grants(step: &StepContext) -> bool {
     })
 }
 
+fn same_native_scope(original: &StepContext, current: &StepContext) -> bool {
+    !has_additional_environment_grants(original)
+        && !has_additional_environment_grants(current)
+        && original.settings.model_info.slug == current.settings.model_info.slug
+        && original.environments.all_selections() == current.environments.all_selections()
+        && original
+            .turn
+            .permission_profile_for_environments(&original.environments)
+            == current
+                .turn
+                .permission_profile_for_environments(&current.environments)
+}
+
 pub(crate) enum ParkedCellCleanup {
     StoppedBridge,
     AdditionalGrants,
@@ -231,6 +244,28 @@ impl CodeModeService {
         !self.dispatch_broker.active_cell_ids().is_empty()
     }
 
+    pub(crate) fn native_cell_ids(&self) -> Vec<String> {
+        let mut ids = self
+            .dispatch_broker
+            .active_cell_ids()
+            .into_iter()
+            .filter(|id| self.dispatch_broker.parked_cell_scope(id).is_none())
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub(crate) fn can_continue_native_cells(&self, step: &StepContext) -> bool {
+        self.dispatch_broker.active_cell_ids().iter().all(|id| {
+            // The retiring bridge discards its own parked completions on shutdown.
+            self.dispatch_broker.parked_cell_scope(id).is_some()
+                || self.dispatch_broker.yielded_cell(id).is_some_and(|cell| {
+                    cell.step.turn.same_execution(&step.turn) && same_native_scope(&cell.step, step)
+                })
+        })
+    }
+
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain_active_cells(&self) -> Result<(), String> {
         self.close_cells(/*retain*/ None).await.map(|_| ())
@@ -274,14 +309,15 @@ impl CodeModeService {
     pub(crate) async fn finish_native_cells(
         &self,
         bridge_stop: CancellationToken,
+        window: String,
     ) -> Result<Option<String>, String> {
-        self.close_cells(Some(bridge_stop)).await
+        self.close_cells(Some((bridge_stop, window))).await
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     async fn close_cells(
         &self,
-        retain: Option<CancellationToken>,
+        retain: Option<(CancellationToken, String)>,
     ) -> Result<Option<String>, String> {
         let Some(session) = self.session.get() else {
             return Ok(None);
@@ -315,13 +351,18 @@ impl CodeModeService {
                         if slots == 0 || has_additional_environment_grants(&cell.step) {
                             return None;
                         }
+                        let (bridge_stop, window) = retain.as_ref()?;
+                        if !self
+                            .cell_originating_call(&cell_id)
+                            .is_some_and(|origin| origin.window_id == *window)
+                        {
+                            return None;
+                        }
                         slots -= 1;
-                        retain.as_ref().map(|bridge_stop| {
-                            Arc::new(ParkedCellScope {
-                                step: Arc::clone(&cell.step),
-                                bridge_stop: bridge_stop.clone(),
-                            })
-                        })
+                        Some(Arc::new(ParkedCellScope {
+                            step: Arc::clone(&cell.step),
+                            bridge_stop: bridge_stop.clone(),
+                        }))
                     });
                 async move {
                     match scope {

@@ -141,21 +141,10 @@ impl CodeModeWaitHandler {
                     let window = exec.session.current_window_id().await;
                     let original = &parked.step;
                     if parked.bridge_stop.is_cancelled()
-                        || super::has_additional_environment_grants(original)
-                        || super::has_additional_environment_grants(&step_context)
+                        || !super::same_native_scope(original, &step_context)
                         || !code_mode
                             .cell_originating_call(&cell_id)
                             .is_some_and(|origin| origin.window_id == window)
-                        || original.settings.model_info.slug
-                            != step_context.settings.model_info.slug
-                        || original.environments.all_selections()
-                            != step_context.environments.all_selections()
-                        || original
-                            .turn
-                            .permission_profile_for_environments(&original.environments)
-                            != exec
-                                .turn
-                                .permission_profile_for_environments(&step_context.environments)
                     {
                         match code_mode.terminate(cell_id.clone().into()).await {
                             Ok(_) => code_mode.finish_cell_dispatch(&cell_id),

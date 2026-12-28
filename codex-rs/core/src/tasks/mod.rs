@@ -1199,7 +1199,7 @@ impl Session {
         if task.kind == TaskKind::Regular
             && crate::external_runtime::is_native_model(&task.turn_context.model_info().slug)
         {
-            crate::external_runtime::abort(self).await;
+            crate::external_runtime::abort(self, &task.turn_context).await;
         }
         if task.kind == TaskKind::Review {
             review::abort_review(Arc::clone(self), Arc::clone(&task.turn_context)).await;
