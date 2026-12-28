@@ -186,10 +186,11 @@ impl Drop for Subscription {
         let Some(inner) = self.0.upgrade() else {
             return;
         };
-        let mut history = inner
-            .history
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A publish can wake a subscriber synchronously under this lock.
+        // Leave the ring for reuse rather than block output on cleanup.
+        let Ok(mut history) = inner.history.try_lock() else {
+            return;
+        };
         if history
             .live_tx
             .as_ref()

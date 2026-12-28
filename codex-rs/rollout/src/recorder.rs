@@ -154,6 +154,11 @@ pub enum RolloutRecorderParams {
     },
 }
 
+enum FlushBuffer {
+    Retain,
+    Release,
+}
+
 enum RolloutCmd {
     AddItems(Vec<RolloutItem>),
     ReadUnpersistedSessionMeta {
@@ -164,6 +169,7 @@ enum RolloutCmd {
     },
     /// Ensure all prior writes are processed; respond when flushed.
     Flush {
+        buffer: FlushBuffer,
         ack: oneshot::Sender<std::io::Result<()>>,
     },
     Shutdown {
@@ -1013,9 +1019,18 @@ impl RolloutRecorder {
     /// If the first writer attempt fails, the writer drops and reopens the file handle before
     /// retrying. This returns an error only when that retry also fails or the writer task is gone.
     pub async fn flush(&self) -> std::io::Result<()> {
+        self.flush_with_buffer(FlushBuffer::Retain).await
+    }
+
+    /// Flush as usual, then release the staging buffer for a thread that may stay idle.
+    pub async fn flush_and_release_buffer(&self) -> std::io::Result<()> {
+        self.flush_with_buffer(FlushBuffer::Release).await
+    }
+
+    async fn flush_with_buffer(&self, buffer: FlushBuffer) -> std::io::Result<()> {
         let (tx, rx) = oneshot::channel();
         self.tx
-            .send(RolloutCmd::Flush { ack: tx })
+            .send(RolloutCmd::Flush { buffer, ack: tx })
             .await
             .map_err(|e| {
                 self.writer_task.terminal_failure().unwrap_or_else(|| {
@@ -1882,15 +1897,6 @@ impl RolloutWriterState {
             }
             self.realtime_sync_pending = false;
         }
-        // A flushed rollout can stay open for the lifetime of a loaded thread.
-        // Keep the same descriptor, but release Tokio's largest-line buffer.
-        if let Some(writer) = self.writer.take() {
-            let file = match writer.file.try_into_std() {
-                Ok(file) => tokio::fs::File::from_std(file),
-                Err(file) => file,
-            };
-            self.writer = Some(JsonlWriter { file });
-        }
         Ok(())
     }
 
@@ -2051,8 +2057,21 @@ async fn rollout_writer(
             RolloutCmd::Persist { ack } => {
                 let _ = ack.send(state.persist().await);
             }
-            RolloutCmd::Flush { ack } => {
-                let _ = ack.send(state.flush().await);
+            RolloutCmd::Flush { buffer, ack } => {
+                let result = state.flush().await;
+                if result.is_ok()
+                    && matches!(buffer, FlushBuffer::Release)
+                    && let Some(writer) = state.writer.take()
+                {
+                    // Keep the open descriptor and append position. If Tokio still
+                    // owns an operation, keep its wrapper too.
+                    let file = match writer.file.try_into_std() {
+                        Ok(file) => tokio::fs::File::from_std(file),
+                        Err(file) => file,
+                    };
+                    state.writer = Some(JsonlWriter { file });
+                }
+                let _ = ack.send(result);
             }
             RolloutCmd::Discard { ack } => {
                 let _ = ack.send(());
