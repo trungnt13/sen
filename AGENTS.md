@@ -51,6 +51,8 @@ Run all explicitly requested checks. Omit an optional check only if another requ
 
 A recent check can trigger a build warning. A lock or previous success does not validate new edits.
 
+For related, requested tests with known nextest binary IDs, batch them in one checkout: `just test --batch codex-state codex-cli::login -- --exact NAME1 NAME2`. Use `package` for library tests, `package::target` for integration tests and `package::bin/name` for binary unit tests. Keep the same IDs across retries and vary only the test names after `--` to reuse compiled features. Names apply across the selected binaries. Keep separate runs when individual package features matter, or use ordinary `just test` when targets are unknown.
+
 ### Validate narrowly
 
 Run checks locally. For upstream rebases, apply the [sync rules](#upstream-sync) instead of the default live check. Do not start, retry or wait for hosted CI during PR iteration. If no local Apple Silicon Mac is available, report the missing macOS checks.
