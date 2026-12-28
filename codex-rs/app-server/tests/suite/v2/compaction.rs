@@ -114,6 +114,8 @@ async fn prediction_forks_do_not_auto_compact(
     .await;
     let codex_home = TempDir::new()?;
     compaction_config(&server.uri(), /*auto_compact_limit*/ 200_000)
+        // Temporary prediction forks intentionally have no persistent Board.
+        .disable_feature(Feature::AgentMessageBoard)
         .with_root_config(&format!(
             "model_post_turn_compact_threshold_percent = {post_turn_percent}"
         ))

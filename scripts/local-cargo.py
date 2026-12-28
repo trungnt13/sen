@@ -333,6 +333,43 @@ def main() -> int:
             )
         },
     }
+    # Narrow nextest runs do not build binaries owned by sibling packages.
+    commands = []
+    flags = {arg.partition("=")[0] for arg in cargo_args}
+    library_only = "--lib" in flags and not flags.intersection({"--test", "--tests", "--all-targets"})
+    skip_fixtures = {"--archive-file", "--binaries-metadata", "--unit-graph", "-h", "--help"}
+    if nextest and not library_only and flags.isdisjoint(skip_fixtures):
+        packages = set()
+        build = ["cargo", *toolchain, "build", "--target-dir", str(cache)]
+        options = iter(args[offset + 2 :])
+        for arg in options:
+            if arg == "--":
+                break
+            key, _, value = arg.partition("=")
+            if key in ("-p", "--package"):
+                packages.add(value or next(options, ""))
+            elif arg.startswith("-p"):
+                packages.add(arg[2:])
+            elif key in ("--cargo-profile", "--build-jobs", "--target", "--manifest-path", "--config"):
+                flag = {"--cargo-profile": "--profile", "--build-jobs": "--jobs"}.get(key, key)
+                build.extend([flag, value or next(options, "")])
+            elif key in ("--release", "-r", "--locked", "--offline", "--frozen"):
+                build.append(key)
+        if packages & {"codex-core", "codex-app-server", "codex-tui"}:
+            # Match the CLI/host pair and the test servers declared by these
+            # crates' BUILD.bazel files. Let Cargo validate freshness under the lock.
+            for package, binary in (
+                ("codex-cli", "codex"),
+                ("codex-code-mode-host", "codex-code-mode-host"),
+                ("codex-rmcp-client", "test_stdio_server"),
+            ):
+                build.extend(["-p", package, "--bin", binary])
+            if "codex-core" in packages:
+                build.extend(["--bin", "test_streamable_http_server"])
+            if packages & {"codex-core", "codex-app-server"}:
+                build.extend(["-p", "codex-message-board-mcp", "--bin", "codex-message-board-mcp"])
+            commands.append(build)
+    commands.append(["cargo", *args])
     print(f"Cargo diagnostics: {log_path}", file=sys.stderr)
     with (
         ownership,
@@ -394,14 +431,17 @@ def main() -> int:
             log.write(f"pruned={pruned}\n".encode())
             log.flush()
         cargo_started = time.monotonic()
-        with subprocess.Popen(
-            ["cargo", *args], env=env, stderr=subprocess.PIPE
-        ) as child:
-            for chunk in iter(lambda: child.stderr.read1(65536), b""):
-                log.write(chunk)
-                sys.stderr.buffer.write(chunk)
-                sys.stderr.buffer.flush()
-            result = child.wait()
+        for command_args in commands:
+            with subprocess.Popen(command_args, env=env, stderr=subprocess.PIPE) as child:
+                for chunk in iter(lambda: child.stderr.read1(65536), b""):
+                    log.write(chunk)
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.buffer.flush()
+                result = child.wait()
+            if command_args is commands[0] and len(commands) > 1:
+                fixture_seconds = time.monotonic() - cargo_started
+            if result:
+                break
         cargo_seconds = time.monotonic() - cargo_started
         if in_cache_root:
             lock_path.touch()  # Idle time starts when the build ends.
@@ -412,6 +452,8 @@ def main() -> int:
             "total_seconds": round(time.monotonic() - started, 6),
             "check_before_build": check_before_build,
         }
+        if len(commands) > 1:
+            timing["fixture_seconds"] = round(fixture_seconds, 6)
         log.write(f"\ntiming={json.dumps(timing)}\n".encode())
         log.write(f"\nexit_code={result}\n".encode())
         write_status(

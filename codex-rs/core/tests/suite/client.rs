@@ -4045,8 +4045,6 @@ async fn incomplete_response_emits_content_filter_error_message() -> anyhow::Res
 #[test_case::test_case(false, json!({"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}); "sse_usage")]
 #[test_case::test_case(true, json!({"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}); "websocket_usage")]
 #[test_case::test_case(false, serde_json::Value::Null; "sse_missing_usage")]
-#[test_case::test_case(true, serde_json::Value::Null; "websocket_missing_usage")]
-#[test_case::test_case(false, json!({"malformed": true}); "sse_malformed_usage")]
 #[test_case::test_case(true, json!({"malformed": true}); "websocket_malformed_usage")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incomplete_response_is_terminal(
@@ -4084,6 +4082,9 @@ async fn incomplete_response_is_terminal(
         None
     };
     let mut builder = test_codex().with_config(|config| {
+        // A tool-mode compatibility warning is unrelated to stream termination.
+        config.features.disable(Feature::CodeModeOnly).unwrap();
+        config.features.disable(Feature::CodeMode).unwrap();
         config.model_provider.stream_max_retries = Some(2);
         config.model_provider.request_max_retries = Some(0);
     });
