@@ -358,7 +358,7 @@ async fn harness_shares_runtime_and_honors_thread_auth_config() -> Result<()> {
     );
     for request in resumed_catalog {
         assert_eq!(request.headers["authorization"], "Bearer key-b");
-        assert!(!request.headers.contains_key("openai-agent-assertion"));
+        assert!(!request.headers.contains_key("x-openai-agent-assertion"));
     }
     let catalogs: Vec<_> = server
         .received_requests()
@@ -611,6 +611,7 @@ async fn exercise_harness(server_uri: String) -> Result<()> {
         rollout_path: Some(rollout),
     });
     let mut disabled = test.config.clone();
+    disabled.features.enable(Feature::ApiKeyModelDiscovery)?;
     disabled.model_catalog = None;
     disabled.model = None;
     disabled.model_provider.model_catalog_url =
@@ -627,7 +628,7 @@ async fn exercise_harness(server_uri: String) -> Result<()> {
         .await?;
     assert_eq!(
         resumed_off.session_configured.model,
-        "catalog-isolation-model"
+        parent.session_configured.model
     );
     resumed_off.thread.submit(Op::Shutdown).await?;
     wait_for_event(&resumed_off.thread, |e| {

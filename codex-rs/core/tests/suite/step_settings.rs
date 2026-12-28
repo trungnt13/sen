@@ -2441,7 +2441,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     "multi_agent_messages": multi_agent_messages,
                     "channel_post_description": channel_post["description"].as_str().expect("post description").lines().next(),
                     "channel_post_required": channel_post["parameters"]["required"],
-                    "exec_description": tool("exec")["description"],
+                    "exec_description": tool("exec")["description"].as_str().expect("exec description").lines().next(),
                     "wait_description": tool("wait")["description"],
                     "wait_parameters": tool("wait")["parameters"],
                 })
@@ -2454,10 +2454,21 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                 "async_parameters": async_parameters(model),
                 "multi_agent_messages": MULTI_AGENT_TOOLS
                     .map(|name| (name.to_string(), json!({
-                        "description": format!("{name} description for {model}."),
+                        "description": if name == "spawn_agent" {
+                            format!("{name} description for {model}.\n\nUse `fork_turns=\"none\"` when the parent or child uses a \
+                                native runtime or when their providers differ. Native runtime models use their native instructions, \
+                                tools and permissions. Cursor agents cannot call agent messaging tools; their final answer is still \
+                                returned.")
+                        } else {
+                            format!("{name} description for {model}.")
+                        },
                         "parameters": ({
                             let mut schema = parameters(model);
-                            if name == "wait_agent" {
+                            if name == "spawn_agent" {
+                                schema["properties"]["agent_type"] = json!({"type":"string","description":"Choose a role for every spawn. Use `default` for general tasks. The selected role applies regardless of how much parent history is inherited.\nAvailable roles:\ndefault: {\nDefault agent.\n}"});
+                                schema["properties"]["fork_turns"] = json!({"type":"string","description":"Use `none` to skip the parent transcript or `all` to fork it. The selected role may force `none`."});
+                                schema["required"] = json!(["target", "fork_turns", "agent_type"]);
+                            } else if name == "wait_agent" {
                                 schema["properties"]["reason"] = json!({"type":"string", "description":codex_tools::WAIT_REASON_DESCRIPTION});
                                 schema["required"] = json!(["target", "reason"]);
                             }
@@ -2468,7 +2479,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     .collect::<serde_json::Map<String, Value>>(),
                 "channel_post_description": format!("post description for {model}."),
                 "channel_post_required": ["text"],
-                "exec_description": format!("Exec description for {model}.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls."),
+                "exec_description": format!("Exec description for {model}."),
                 "wait_description": format!("Wait description for {model}."),
                 "wait_parameters": ({
                     let mut schema = wait_parameters(model);
@@ -2579,7 +2590,7 @@ async fn persistent_deadline_returns_to_the_turn_start_for_a_fixed_budget_model(
                     "wait",
                     "clock",
                     "sleep",
-                    r#"{"duration_ms":3600000}"#,
+                    r#"{"duration_ms":3600000,"reason":"Wait for budget renewal"}"#,
                 ),
                 ev_completed("resp-1"),
             ]),
@@ -2830,7 +2841,7 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
                     "exec-b",
                     "exec_command",
                     &json!({
-                        "cmd": command, "tty": true, "yield_time_ms": 10,
+                        "cmd": command, "tty": true, "yield_time_ms": 1_000,
                     })
                     .to_string(),
                 ),
@@ -2843,7 +2854,7 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
                     "stdin-c",
                     "write_stdin",
                     &json!({
-                        "session_id": 1000, "chars": "done\n", "yield_time_ms": 1000,
+                        "session_id": 1000, "chars": "done\n", "yield_time_ms": 1000, "reason": "Collect the remaining output",
                     })
                     .to_string(),
                 ),

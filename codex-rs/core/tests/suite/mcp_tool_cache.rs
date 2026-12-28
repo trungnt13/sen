@@ -616,7 +616,7 @@ async fn cached_http_mcp_starts_lazily_for_subagents(
     Ok(())
 }
 
-pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<Vec<Value>> {
+pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<()> {
     let responses_server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
     let environment_id = remote_aware_environment_id();
@@ -816,6 +816,15 @@ pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<Vec<Valu
         "cached tool definitions should not start an unused MCP process for a new chat"
     );
 
+    // The catalog must stay cached until first use, then reflect the live server.
+    for response in [&unused_response, &unused_done_response] {
+        assert_definition(
+            response,
+            &format!("Use the tools from {cached_process}."),
+            &format!("Echo from {cached_process}."),
+        );
+    }
+
     let cached_response = mount_sse_once(
         &responses_server,
         responses::sse(vec![
@@ -930,6 +939,15 @@ pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<Vec<Valu
         &cached_done_response,
         &format!("Use the tools from {second_process}."),
         &format!("Echo from {second_process}."),
+    );
+    let live = cached_done_response.single_request();
+    assert!(responses::namespace_child_tool(&live.body_json(), NAMESPACE, "cwd").is_none());
+    let denied = live.function_call_output("cached-app-only-call");
+    assert!(
+        denied["output"]
+            .to_string()
+            .contains("MCP tool `cached_rmcp/cwd` is not available to the model"),
+        "{denied}"
     );
     second_thread.shutdown_and_wait().await?;
     let mut filtered_config = fixture.config.clone();
@@ -1111,24 +1129,7 @@ pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<Vec<Valu
     );
     interrupted_thread.shutdown_and_wait().await?;
     responses_server.verify().await;
-    // Substitute stable names before the snapshot renderer hashes each tool definition.
-    [
-        unused_response,
-        unused_done_response,
-        cached_response,
-        cached_done_response,
-    ]
-    .iter()
-    .map(|response| {
-        let body = response
-            .single_request()
-            .body_json()
-            .to_string()
-            .replace(&cached_process, "cached-helper")
-            .replace(&second_process, "live-helper");
-        Ok(serde_json::from_str(&body)?)
-    })
-    .collect()
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

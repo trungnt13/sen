@@ -848,9 +848,9 @@ async fn step_world_state_gates_deferred_prompt_independently_of_host_config() -
             let builder = if host_config_present {
                 test_codex_with_wait_for_environment()
             } else {
-                test_codex().with_direct_tools()
+                test_codex()
             };
-            let mut builder = builder.with_config(move |config| {
+            let mut builder = builder.with_direct_tools().with_config(move |config| {
                 if deferred_executor_enabled {
                     assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
                 }

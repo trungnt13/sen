@@ -1075,6 +1075,10 @@ pub(super) async fn mcp_schema_max_bytes_scenario() -> Result<Vec<ResponsesReque
                 .features
                 .enable(Feature::CodeModeOnly)
                 .expect("enable Code Mode");
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .expect("show MCP definitions in the initial exec prompt");
             config.code_mode.tool_input_schema_max_bytes = Some(30_000);
             let mut servers = config.mcp_servers.get().clone();
             for (name, budget) in [("default_schema", None), ("expanded_schema", Some(60_000))] {

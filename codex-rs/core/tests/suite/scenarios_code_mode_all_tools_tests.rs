@@ -184,7 +184,40 @@ text({echo: (await tools[echo.name]({message: "catalog works"})).structuredConte
                 "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy."
             );
         } else {
-            assert!(exec.contains(declaration));
+            let documented_signature = if structured {
+                declaration
+            } else {
+                declaration
+                    .rsplit_once("\ndeclare const tools: { ")
+                    .and_then(|(_, signature)| signature.strip_suffix(" };\n```"))
+                    .context("legacy catalog shell signature")?
+            };
+            if name == "exec_command" {
+                // A model override keeps the documented schema inline.
+                assert!(exec.contains("### `exec_command`\nShell guidance."));
+                assert!(exec.contains(&format!(
+                    "declare const tools: {{ {documented_signature} }};"
+                )));
+            } else {
+                // Standard built-ins omit parameter comments from the prompt, not fields.
+                let signature = exec
+                    .lines()
+                    .find_map(|line| {
+                        line.trim_start()
+                            .strip_prefix("tools.")
+                            .filter(|line| line.starts_with("write_stdin("))
+                    })
+                    .and_then(|line| line.split_once(" // "))
+                    .map(|(signature, _)| signature)
+                    .context("inline write_stdin signature")?;
+                let expected_signature = documented_signature
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.starts_with("//"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(signature, expected_signature);
+            }
         }
         let lines = declaration.lines().collect::<Vec<_>>();
         let limit = lines

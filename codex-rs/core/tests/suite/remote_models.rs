@@ -219,6 +219,13 @@ async fn child_preserves_parent_catalog_after_cache_write_failure() -> Result<()
     )
     .await;
     let mut test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(
+                home.join("config.toml"),
+                "subagent_tools.dynamic_tools = true",
+            )
+            .expect("opt in to child dynamic tools");
+        })
         .with_direct_tools()
         .with_model(REMOTE_MODEL_SLUG)
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())

@@ -1972,12 +1972,13 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
             .count(),
         0
     );
+    let calendar_namespace =
+        format!("- {SEARCH_CALENDAR_NAMESPACE}: Plan events and manage your calendar.");
     assert!(
-        initial_request
-            .message_input_texts("developer")
+        tools_state_sections(initial_request)
             .iter()
-            .all(|text| !text.contains("<tools>")),
-        "No deferred namespaces should be advertised before Apps recovery"
+            .all(|text| !text.contains(SEARCH_CALENDAR_NAMESPACE)),
+        "The Calendar namespace should not be advertised before Apps recovery"
     );
 
     release_apps_recovery
@@ -2029,16 +2030,14 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
             .count(),
         1
     );
-    let recovered_tools_state = requests[1]
-        .message_input_texts("developer")
-        .into_iter()
-        .find(|text| text.contains("Deferred tool namespaces:"))
-        .expect("recovered request should contain a initial tools world state");
-    assert!(
-        recovered_tools_state.contains(&format!(
-            "- {SEARCH_CALENDAR_NAMESPACE}: Plan events and manage your calendar."
-        )),
-        "Calendar namespace and description should be added after recovery: {recovered_tools_state}"
+    let recovered_tools_state = tools_state_sections(&requests[1]);
+    assert_eq!(
+        recovered_tools_state
+            .iter()
+            .filter(|text| text.contains(&calendar_namespace))
+            .count(),
+        1,
+        "Calendar namespace and description should be added after recovery: {recovered_tools_state:?}"
     );
     let recovered_body = requests[1].body_json();
     assert!(

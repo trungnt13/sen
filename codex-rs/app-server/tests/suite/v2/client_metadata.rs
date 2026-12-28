@@ -374,7 +374,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
         .with_provider_config("supports_websockets = true")
         .with_provider_config("supports_standalone_web_search = true")
         .enable_feature(Feature::StandaloneWebSearch)
-        .with_root_config("web_search = \"live\"")
+        .with_root_config("web_search = \"live\"\nsubagent_tools.web_search = true")
         .with_extra_config("[features.multi_agent_v2]\nenabled = true")
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()

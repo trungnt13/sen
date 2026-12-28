@@ -2017,24 +2017,28 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         responses::ev_completed("turn-1"),
     ];
     let turn_during_discovery = scenario == PrewarmMcpScenario::TurnDuringDiscovery;
-    // Only a real turn invokes this callback, under the catalog lock and before
-    // waiting for the delayed MCP server to finish starting.
+    // Observe the regular task after it claims the startup worker but before it
+    // waits for the worker's MCP capture to finish.
     #[derive(Default)]
-    struct ForegroundStep(tokio::sync::Notify);
+    struct ForegroundTurn(tokio::sync::Notify);
 
-    impl codex_extension_api::TurnLifecycleContributor for ForegroundStep {
-        fn refresh_catalog_for_step<'a>(
+    impl codex_extension_api::TurnLifecycleContributor for ForegroundTurn {
+        fn turn_start_phase(
+            &self,
+            _: &codex_extension_api::ExtensionData,
+        ) -> codex_extension_api::TurnStartPhase {
+            codex_extension_api::TurnStartPhase::RegularTaskStart
+        }
+
+        fn on_turn_start<'a>(
             &'a self,
-            _: codex_extension_api::CatalogRefreshInput<'a>,
-        ) -> codex_extension_api::ExtensionFuture<'a, bool> {
-            Box::pin(async move {
-                self.0.notify_one();
-                false
-            })
+            _: codex_extension_api::TurnStartInput<'a>,
+        ) -> codex_extension_api::ExtensionFuture<'a, ()> {
+            Box::pin(async move { self.0.notify_one() })
         }
     }
 
-    let foreground = Arc::new(ForegroundStep::default());
+    let foreground = Arc::new(ForegroundTurn::default());
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     extensions.turn_lifecycle_contributor(foreground.clone());
     let requests = if turn_during_discovery {
@@ -2122,7 +2126,8 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         fixture.start_text_turn("hello").await?;
         tokio::time::timeout(Duration::from_secs(5), foreground.0.notified())
             .await
-            .context("the first turn should start its own capture while MCP startup is blocked")?;
+            .context("the first turn should claim startup while MCP discovery is blocked")?;
+        assert!(server.single_connection().is_empty());
     }
     std::fs::write(
         fixture.workspace_path("allow-prewarm-mcp-initialize"),
