@@ -77,7 +77,7 @@ impl Session {
             || idle_secs < i64::from(config.idle_reset_secs)
             || active_tokens <= i64::from(config.idle_reset_min_tokens)
             || config.ephemeral
-            || !turn.local_notes_available(&model)
+            || !turn.local_notes_available()
             || turn.session_source.is_non_root_agent()
         {
             return false;

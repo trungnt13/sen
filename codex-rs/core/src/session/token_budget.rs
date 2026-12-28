@@ -88,7 +88,7 @@ pub(super) fn resolve_token_budget(
 pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
     let guidance = step.token_budget.as_ref()?.guidance_message.as_deref();
     let turn = &step.turn;
-    if !turn.local_notes_available(&step.settings.model_info)
+    if !turn.local_notes_available()
         || turn
             .config
             .subagent_collaboration_disabled(&turn.session_source)
@@ -148,7 +148,7 @@ pub(crate) async fn claim_reminder(
     }
     let config = &step.turn.config;
     if fallback_due
-        || !step.turn.local_notes_available(&step.settings.model_info)
+        || !step.turn.local_notes_available()
         || !step
             .tool_router
             .exposes_tool(&ToolName::plain("new_context"))

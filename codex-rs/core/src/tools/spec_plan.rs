@@ -4,7 +4,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
-use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
@@ -75,7 +74,6 @@ use codex_features::SleepToolMode;
 use codex_login::AuthManager;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_message_board::MessageBoardTool;
-use codex_model_provider_info::WireApi;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::account::PlanType;
@@ -90,7 +88,6 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::NativeRuntime;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -131,11 +128,8 @@ struct CoreToolPlanContext<'a> {
 
 impl CoreToolPlanContext<'_> {
     fn exposure_when_discoverable(&self, registry: &ToolRegistry, name: &ToolName) -> ToolExposure {
-        let mode = effective_tool_mode(self.turn_context, self.model_info);
-        if exec_enabled(mode, registry) && !is_excluded_from_code_mode(self.turn_context, name) {
+        if exec_enabled(registry) && !is_excluded_from_code_mode(self.turn_context, name) {
             ToolExposure::Deferred
-        } else if mode != ToolMode::CodeModeOnly && self.can_defer_tools {
-            ToolExposure::DeferredModelOnly
         } else {
             ToolExposure::DirectModelOnly
         }
@@ -206,7 +200,6 @@ pub(crate) fn build_tool_router(
             model_info,
             registry,
             Vec::new(),
-            ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
         );
@@ -306,13 +299,11 @@ pub(crate) fn build_tool_router(
     Ok(router)
 }
 
-/// Use the effective mode because the model can override the thread's configured mode.
-fn code_mode_only_strict_3p_tools(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-    effective_tool_mode(turn_context, model_info) == ToolMode::CodeModeOnly
-        && turn_context
-            .config
-            .features
-            .enabled(Feature::CodeModeOnlyStrictThirdPartyTools)
+fn code_mode_only_strict_3p_tools(turn_context: &TurnContext) -> bool {
+    turn_context
+        .config
+        .features
+        .enabled(Feature::CodeModeOnlyStrictThirdPartyTools)
 }
 
 fn apply_mcp_tool_exposure_policy(
@@ -325,7 +316,7 @@ fn apply_mcp_tool_exposure_policy(
     let mut omitted_exposures_by_tool = HashMap::new();
     let apps_config = apps_config_from_layer_stack(&turn_context.config.config_layer_stack);
     let catalog = &mcp.config().mcp_server_catalog;
-    let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
+    let strict = code_mode_only_strict_3p_tools(turn_context);
     for tool in mcp.tools() {
         let tool_name = tool.canonical_tool_name();
         // Disabled, denied, app-only and over-budget MCP tools are absent from this set.
@@ -379,23 +370,16 @@ fn apply_mcp_exposures(
     omitted_exposures_by_tool: &HashMap<ToolName, ToolExposures>,
     registry: &mut ToolRegistry,
 ) {
-    let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
+    let strict = code_mode_only_strict_3p_tools(turn_context);
     let search_enabled = tool_search_enabled(turn_context, model_info, registry);
-    let mode = effective_tool_mode(turn_context, model_info);
-    let can_exec = exec_enabled(mode, registry);
+    let can_exec = exec_enabled(registry);
     for tool in registry.entries_mut() {
         let tool_name = tool.runtime.tool_name();
         let Some(omitted_exposures) = omitted_exposures_by_tool.get(&tool_name) else {
             continue;
         };
-        // Registration marks aggregate overflow model-only. Preserve the
-        // original catalog when top-level MCP search is unavailable.
-        let native_only = tool.exposure == ToolExposure::DeferredModelOnly;
-        if native_only
-            && (mode == ToolMode::CodeModeOnly
-                || !model_info.supports_search_tool
-                || !search_enabled)
-        {
+        // Registration marks aggregate overflow model-only. Code Mode cannot search it.
+        if tool.exposure == ToolExposure::DeferredModelOnly {
             tool.exposure = ToolExposure::Hidden;
             continue;
         }
@@ -423,12 +407,6 @@ fn apply_mcp_exposures(
             exposures = exposures.difference(ToolExposures::DEFERRED | ToolExposures::CODE_MODE);
         }
 
-        if native_only {
-            // Overflow may be searchable, but must never displace an admitted
-            // tool in the direct or Code Mode catalog.
-            exposures &= ToolExposures::DEFERRED;
-        }
-
         // The deferred namespace list skips `functions`, but Code Mode can still
         // advertise those tools through ALL_TOOLS.
         let needs_direct_hint = tool_name.is_default_namespace()
@@ -440,7 +418,7 @@ fn apply_mcp_exposures(
         exposures = if search_enabled
             && !prefer_direct
             && exposures.contains(ToolExposures::DEFERRED)
-            && (mode != ToolMode::CodeModeOnly || exposures.contains(ToolExposures::CODE_MODE))
+            && exposures.contains(ToolExposures::CODE_MODE)
         {
             exposures.difference(ToolExposures::DIRECT)
         } else {
@@ -555,17 +533,13 @@ pub(crate) fn finalize_tool_router(
 
     hosted_specs.retain(|spec| registry.tool_policy.allows(&ToolName::plain(spec.name())));
     apply_direct_model_only_namespace_overrides(turn_context, &mut registry);
-    enforce_strict_3p_tools(turn_context, model_info, &mut registry);
-    let tool_mode = effective_tool_mode(turn_context, model_info);
-    let code_mode_enabled = matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly);
-    if code_mode_enabled {
-        for tool_name in [
-            ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME),
-            ToolName::plain(codex_code_mode::WAIT_TOOL_NAME),
-        ] {
-            if registry.remove(&tool_name).is_some() {
-                registry.record_collision(tool_name);
-            }
+    enforce_strict_3p_tools(turn_context, &mut registry);
+    for tool_name in [
+        ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME),
+        ToolName::plain(codex_code_mode::WAIT_TOOL_NAME),
+    ] {
+        if registry.remove(&tool_name).is_some() {
+            registry.record_collision(tool_name);
         }
     }
     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
@@ -589,15 +563,14 @@ pub(crate) fn finalize_tool_router(
     } else {
         ToolExposure::Direct
     };
-    let discovery_hints = if tool_mode == ToolMode::CodeModeOnly
-        && exec_enabled(tool_mode, &registry)
+    let discovery_hints = if exec_enabled(&registry)
         && search_enabled
         && !search_owned
         && nested_search
         && search_route == ToolExposure::Direct
         && !is_excluded_from_code_mode(turn_context, &tool_search_name)
     {
-        deferred_builtins::apply(turn_context, model_info, &mut registry)
+        deferred_builtins::apply(turn_context, &mut registry)
     } else {
         Vec::new()
     };
@@ -608,7 +581,7 @@ pub(crate) fn finalize_tool_router(
         tool.is_trusted
             && namespace.is_some_and(|namespace| name.namespace.as_deref() == Some(namespace))
     };
-    let mut search_exposure = if search_enabled
+    let search_exposure = if search_enabled
         && registry.entries().any(|tool| {
             let name = tool.runtime.tool_name();
             !(name.is_default_namespace() && name.name == TOOL_SEARCH_TOOL_NAME)
@@ -645,41 +618,20 @@ pub(crate) fn finalize_tool_router(
         && !crate::guardian::is_basic_session_source(&turn_context.session_source)
         && !crate::external_runtime::is_native_model(&model_info.slug)
         // The index names the bare getter even on the search route.
-        && registry.registered_tool(&GetAdditionalContext::CodeMode.tool_name()).is_none()
+        && registry.registered_tool(&GetAdditionalContext.tool_name()).is_none()
     {
         let can_defer = |name: &ToolName, exposure| {
             registry.tool_policy.allows(name)
                 && tool_exposure_with_namespace_override(turn_context, name.clone(), exposure)
                     .is_deferred()
         };
-        let nested = GetAdditionalContext::CodeMode.tool_name();
+        let nested = GetAdditionalContext.tool_name();
         if turn_context.code_mode_available
-            && exec_enabled(tool_mode, &registry)
+            && exec_enabled(&registry)
             && !is_excluded_from_code_mode(turn_context, &nested)
             && can_defer(&nested, ToolExposure::Deferred)
         {
-            registry.add_with_exposure(GetAdditionalContext::CodeMode, ToolExposure::Deferred);
-        } else if tool_mode != ToolMode::CodeModeOnly && search_enabled && !search_owned {
-            let responses = turn_context.provider.info().wire_api == WireApi::Responses;
-            // Harness search reattaches discovered specs to top-level requests,
-            // not Responses Lite declarations already in history.
-            let supported = (responses && model_info.supports_search_tool)
-                || (super::harness_tool_search::enabled(turn_context, model_info)
-                    && !(responses && model_info.use_responses_lite));
-            let searched = GetAdditionalContext::ModelSearch.tool_name();
-            // Sharing the namespace can invalidate an otherwise valid client plan.
-            if supported
-                && can_defer(&searched, ToolExposure::DeferredModelOnly)
-                && !registry
-                    .entries()
-                    .any(|tool| tool.runtime.tool_name().namespace == searched.namespace)
-            {
-                registry.add_with_exposure(
-                    GetAdditionalContext::ModelSearch,
-                    ToolExposure::DeferredModelOnly,
-                );
-                search_exposure = Some(search_route);
-            }
+            registry.add_with_exposure(GetAdditionalContext, ToolExposure::Deferred);
         }
     }
     if search_exposure.is_some() {
@@ -740,7 +692,6 @@ pub(crate) fn finalize_tool_router(
         model_info,
         registry,
         hosted_specs,
-        tool_mode,
         code_mode_tool_names,
         exec_definitions,
     )
@@ -751,7 +702,6 @@ fn assemble_tool_router(
     model_info: &ModelInfo,
     registry: ToolRegistry,
     hosted_specs: Vec<ToolSpec>,
-    tool_mode: ToolMode,
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
 ) -> CodexResult<ToolRouter> {
@@ -825,13 +775,7 @@ fn assemble_tool_router(
         (specs, Vec::new())
     } else {
         (
-            build_model_visible_specs(
-                turn_context,
-                model_info,
-                &registry,
-                &code_mode_tool_names,
-                hosted_specs,
-            ),
+            build_model_visible_specs(model_info, &registry, hosted_specs),
             required_child_management_tool_names(turn_context, model_info),
         )
     };
@@ -843,7 +787,6 @@ fn assemble_tool_router(
     Ok(ToolRouter::from_parts(
         registry,
         model_visible_specs,
-        tool_mode,
         code_mode_tool_names,
         exec_definitions,
         tool_namespaces_info,
@@ -901,12 +844,8 @@ fn tool_exposure_with_namespace_override(
 }
 
 /// Run after namespace overrides so eligible third-party tools always remain deferred.
-fn enforce_strict_3p_tools(
-    turn_context: &TurnContext,
-    model_info: &ModelInfo,
-    registry: &mut ToolRegistry,
-) {
-    if !code_mode_only_strict_3p_tools(turn_context, model_info) {
+fn enforce_strict_3p_tools(turn_context: &TurnContext, registry: &mut ToolRegistry) {
+    if !code_mode_only_strict_3p_tools(turn_context) {
         return;
     }
 
@@ -927,16 +866,13 @@ fn enforce_strict_3p_tools(
 
 #[instrument(level = "trace", skip_all)]
 fn build_model_visible_specs(
-    turn_context: &TurnContext,
     model_info: &ModelInfo,
     registry: &ToolRegistry,
-    code_mode_tool_names: &BTreeMap<String, ToolName>,
     hosted_specs: Vec<ToolSpec>,
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
     // Async messaging can still need top-level discovery when exec has its own search.
     let needs_model_search = model_info.deferred_message_user_tools
-        && effective_tool_mode(turn_context, model_info) == ToolMode::CodeModeOnly
         && [
             REQUEST_USER_INPUT_ASYNC_TOOL_NAME,
             SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME,
@@ -957,7 +893,7 @@ fn build_model_visible_specs(
             && tool_name == ToolName::plain(TOOL_SEARCH_TOOL_NAME)
             && tool.exposure.is_direct()
             && matches!(tool.spec().as_ref(), ToolSpec::ToolSearch { .. });
-        let directly_visible = is_directly_visible(turn_context, model_info, tool);
+        let directly_visible = is_directly_visible(tool);
         if !directly_visible && !is_required_model_search {
             continue;
         }
@@ -965,14 +901,7 @@ fn build_model_visible_specs(
         if !directly_visible && let ToolSpec::ToolSearch { description, .. } = &mut spec {
             *description = "Search for deferred tools that are callable directly by the model. Use `exec` to discover tools available in Code Mode, including MCP tools.".to_string();
         }
-        specs.push(spec_for_model_request(
-            turn_context,
-            model_info,
-            tool,
-            &tool_name,
-            code_mode_tool_names,
-            spec,
-        ));
+        specs.push(spec);
     }
     specs.extend(hosted_specs);
 
@@ -981,41 +910,6 @@ fn build_model_visible_specs(
         .map(|(_, namespace)| namespace)
         .collect();
     merge_into_namespaces(specs, &mcp_namespaces)
-}
-
-fn spec_for_model_request(
-    turn_context: &TurnContext,
-    model_info: &ModelInfo,
-    tool: &RegisteredTool,
-    tool_name: &ToolName,
-    code_mode_tool_names: &BTreeMap<String, ToolName>,
-    mut spec: ToolSpec,
-) -> ToolSpec {
-    let tool_mode = effective_tool_mode(turn_context, model_info);
-    if matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
-        && tool.exposure.is_available_in_code_mode()
-        && !is_excluded_from_code_mode(turn_context, tool_name)
-        && codex_code_mode::is_code_mode_nested_tool(spec.name())
-        && code_mode_tool_names
-            .get(&codex_code_mode::normalize_code_mode_identifier(
-                &codex_tools::code_mode_name_for_tool_name(tool_name),
-            ))
-            .is_some_and(|winner| winner == tool_name)
-    {
-        let options = code_mode_schema_options(&turn_context.config);
-        // Mixed mode embeds the JavaScript declaration in the direct tool's description.
-        if let ToolSpec::Function(direct) = &mut spec
-            && let Some(nested) = tool.code_mode_spec_override()
-            && let ToolSpec::Function(augmented) =
-                codex_tools::augment_tool_spec_for_code_mode(nested, options)
-        {
-            direct.description = augmented.description;
-            return spec;
-        }
-        codex_tools::augment_tool_spec_for_code_mode(spec, options)
-    } else {
-        spec
-    }
 }
 
 #[instrument(level = "trace", skip_all)]
@@ -1189,29 +1083,16 @@ fn agent_type_description(
     }
 }
 
-pub(super) fn is_hidden_by_code_mode_only(
-    tool_mode: ToolMode,
-    tool_name: &ToolName,
-    exposure: ToolExposure,
-) -> bool {
-    tool_mode == ToolMode::CodeModeOnly
-        && exposure.is_available_in_code_mode()
+/// Nested tools are advertised through exec, never as separate model tools.
+pub(super) fn is_hidden_by_code_mode(tool_name: &ToolName, exposure: ToolExposure) -> bool {
+    exposure.is_available_in_code_mode()
         && codex_code_mode::is_code_mode_nested_tool(&codex_tools::code_mode_name_for_tool_name(
             tool_name,
         ))
 }
 
-fn is_directly_visible(
-    turn_context: &TurnContext,
-    model_info: &ModelInfo,
-    tool: &RegisteredTool,
-) -> bool {
-    tool.exposure.is_direct()
-        && !is_hidden_by_code_mode_only(
-            effective_tool_mode(turn_context, model_info),
-            &tool.runtime.tool_name(),
-            tool.exposure,
-        )
+fn is_directly_visible(tool: &RegisteredTool) -> bool {
+    tool.exposure.is_direct() && !is_hidden_by_code_mode(&tool.runtime.tool_name(), tool.exposure)
 }
 
 fn is_excluded_from_code_mode(turn_context: &TurnContext, tool_name: &ToolName) -> bool {
@@ -1225,11 +1106,10 @@ fn is_excluded_from_code_mode(turn_context: &TurnContext, tool_name: &ToolName) 
     })
 }
 
-fn exec_enabled(mode: ToolMode, registry: &ToolRegistry) -> bool {
-    matches!(mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
-        && registry
-            .tool_policy
-            .allows(&ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME))
+fn exec_enabled(registry: &ToolRegistry) -> bool {
+    registry
+        .tool_policy
+        .allows(&ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME))
 }
 
 fn tool_search_enabled(
@@ -1245,11 +1125,9 @@ fn tool_search_enabled(
 
 fn code_mode_tools<'a>(
     turn_context: &'a TurnContext,
-    model_info: &'a ModelInfo,
     registry: &'a ToolRegistry,
 ) -> impl Iterator<Item = (String, Arc<ToolSpec>, &'a RegisteredTool)> {
-    let tool_mode = effective_tool_mode(turn_context, model_info);
-    let enabled = exec_enabled(tool_mode, registry);
+    let enabled = exec_enabled(registry);
     let mut seen = HashSet::new();
     registry.entries().filter_map(move |tool| {
         if !enabled || !tool.exposure.is_available_in_code_mode() {
@@ -1259,8 +1137,7 @@ fn code_mode_tools<'a>(
         let tool_name = tool.runtime.tool_name();
         // Deferred third-party tools still need an exec route to be discoverable.
         if is_excluded_from_code_mode(turn_context, &tool_name)
-            && !(code_mode_only_strict_3p_tools(turn_context, model_info)
-                && tool.runtime.is_third_party_tool())
+            && !(code_mode_only_strict_3p_tools(turn_context) && tool.runtime.is_third_party_tool())
         {
             return None;
         }
@@ -1315,19 +1192,14 @@ fn register_code_mode_executors(
     BTreeMap<String, ToolName>,
     Option<Arc<codex_code_mode::ExecDefinitions>>,
 ) {
-    let tool_mode = effective_tool_mode(turn_context, model_info);
-    if !matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly) {
-        return (BTreeMap::new(), None);
-    }
-
     let model_messages = ResolvedModelMessages::from_model(model_info);
     let native = crate::external_runtime::is_native_model(&model_info.slug);
     let compact_native = native && model_messages.code_mode().is_none();
-    let compact_signatures = tool_mode == ToolMode::CodeModeOnly && !native;
+    let compact_signatures = !native;
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
-    for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
+    for (name, spec, tool) in code_mode_tools(turn_context, registry) {
         let tool_name = tool.runtime.tool_name();
         // The function wrapper is for direct provider calls, not the nested catalog.
         let spec = match spec.as_ref() {
@@ -1346,7 +1218,7 @@ fn register_code_mode_executors(
         };
         // Change only the prompt projection, never registration or the searchable spec.
         let deferred = tool.exposure == ToolExposure::Deferred;
-        if deferred || !compact_native && !is_directly_visible(turn_context, model_info, tool) {
+        if deferred || !compact_native && !is_directly_visible(tool) {
             if compact_signatures
                 && tool.is_trusted
                 && tool.model_spec.is_none()
@@ -1368,14 +1240,14 @@ fn register_code_mode_executors(
         code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
     }
 
-    let deferred_tool_discovery = if code_mode_nested_tool_specs
+    // Internal requests with every tool off, such as chat titles, get no executor.
+    if code_mode_tool_names.is_empty() {
+        return (code_mode_tool_names, None);
+    }
+
+    let ranked_search = code_mode_nested_tool_specs
         .iter()
-        .any(|(spec, _)| matches!(spec.as_ref(), ToolSpec::ToolSearch { .. }))
-    {
-        codex_code_mode::DeferredToolDiscovery::RankedSearch
-    } else {
-        codex_code_mode::DeferredToolDiscovery::Catalog
-    };
+        .any(|(spec, _)| matches!(spec.as_ref(), ToolSpec::ToolSearch { .. }));
     let mut namespace_descriptions = code_mode_namespace_descriptions(
         exec_prompt_tool_specs.iter().map(|(spec, _)| spec.as_ref()),
     );
@@ -1384,7 +1256,7 @@ fn register_code_mode_executors(
         exec_prompt_tool_specs.into_iter(),
         schema_options,
     );
-    if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch
+    if ranked_search
         && let Some(search) = enabled_tools
             .iter_mut()
             .find(|tool| tool.name == TOOL_SEARCH_TOOL_NAME)
@@ -1410,8 +1282,7 @@ fn register_code_mode_executors(
     let features = &turn_context.config.features;
     let incremental_exec_enabled = model_info.use_responses_lite
         && features.enabled(Feature::IncrementalTools)
-        && features.enabled(Feature::IncrementalExecTools)
-        && tool_mode == ToolMode::CodeModeOnly;
+        && features.enabled(Feature::IncrementalExecTools);
     let catalog_format = if model_info
         .code_mode_all_tools_schema
         .unwrap_or_else(|| features.enabled(Feature::CodeModeAllToolsSchema))
@@ -1460,7 +1331,7 @@ fn register_code_mode_executors(
             };
             description.push_str(&format!("\ntools.{name}({args})"));
         }
-        if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch {
+        if ranked_search {
             description.push_str("\n(await tools.tool_search({query:'...'})).tools returns matching declarations. Call known matches in the same cell.");
             for hint in discovery_hints {
                 description.push(' ');
@@ -1485,9 +1356,7 @@ fn register_code_mode_executors(
             /*_deferred_tools*/ &[],
             &namespace_descriptions,
             turn_context.config.code_mode.default_exec_yield_time_ms,
-            tool_mode == ToolMode::CodeModeOnly,
             image_detail_visibility,
-            deferred_tool_discovery,
             incremental_exec_enabled,
             catalog_format,
             schema_options.composition,
@@ -1735,64 +1604,60 @@ fn add_mcp_resource_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
     {
         return;
     }
-    if context.mcp.has_servers()
-        || effective_tool_mode(context.turn_context, context.model_info) == ToolMode::CodeModeOnly
-    {
-        let messages = ResolvedModelMessages::from_model(context.model_info).mcp_resources();
-        let include_environment_id = context.mcp.config().mcp_server_catalog.exposure()
-            == codex_mcp::McpServerExposure::EnvironmentQualified;
-        let namespace = if context
-            .model_info
-            .experimental_supported_tools
+    let messages = ResolvedModelMessages::from_model(context.model_info).mcp_resources();
+    let include_environment_id = context.mcp.config().mcp_server_catalog.exposure()
+        == codex_mcp::McpServerExposure::EnvironmentQualified;
+    let namespace = if context
+        .model_info
+        .experimental_supported_tools
+        .iter()
+        .any(|tool| tool == DEFERRED_MCP_RESOURCE_TOOLS)
+        && !context
+            .mcp
+            .tools()
             .iter()
-            .any(|tool| tool == DEFERRED_MCP_RESOURCE_TOOLS)
-            && !context
-                .mcp
-                .tools()
-                .iter()
-                .any(|tool| tool.callable_namespace == MCP_RESOURCE_NAMESPACE)
-        {
-            McpResourceToolNamespace::McpUtils
-        } else {
-            McpResourceToolNamespace::Functions
+            .any(|tool| tool.callable_namespace == MCP_RESOURCE_NAMESPACE)
+    {
+        McpResourceToolNamespace::McpUtils
+    } else {
+        McpResourceToolNamespace::Functions
+    };
+    let handlers: [Arc<dyn CoreToolRuntime>; 3] = [
+        Arc::new(ListMcpResourcesHandler::new(
+            namespace,
+            messages.and_then(|messages| messages.list_mcp_resources.as_ref()),
+            include_environment_id,
+        )),
+        Arc::new(ListMcpResourceTemplatesHandler::new(
+            namespace,
+            messages.and_then(|messages| messages.list_mcp_resource_templates.as_ref()),
+            include_environment_id,
+        )),
+        Arc::new(ReadMcpResourceHandler::new(
+            namespace,
+            messages.and_then(|messages| messages.read_mcp_resource.as_ref()),
+            include_environment_id,
+            context
+                .turn_context
+                .config
+                .features
+                .enabled(Feature::AppsResourceLinks)
+                && context
+                    .mcp
+                    .config()
+                    .mcp_server_catalog
+                    .server_by_name(CODEX_APPS_MCP_SERVER_NAME)
+                    .is_some(),
+        )),
+    ];
+    for handler in handlers {
+        let exposure = match namespace {
+            McpResourceToolNamespace::Functions => ToolExposure::Direct,
+            McpResourceToolNamespace::McpUtils => {
+                context.exposure_when_discoverable(registry, &handler.tool_name())
+            }
         };
-        let handlers: [Arc<dyn CoreToolRuntime>; 3] = [
-            Arc::new(ListMcpResourcesHandler::new(
-                namespace,
-                messages.and_then(|messages| messages.list_mcp_resources.as_ref()),
-                include_environment_id,
-            )),
-            Arc::new(ListMcpResourceTemplatesHandler::new(
-                namespace,
-                messages.and_then(|messages| messages.list_mcp_resource_templates.as_ref()),
-                include_environment_id,
-            )),
-            Arc::new(ReadMcpResourceHandler::new(
-                namespace,
-                messages.and_then(|messages| messages.read_mcp_resource.as_ref()),
-                include_environment_id,
-                context
-                    .turn_context
-                    .config
-                    .features
-                    .enabled(Feature::AppsResourceLinks)
-                    && context
-                        .mcp
-                        .config()
-                        .mcp_server_catalog
-                        .server_by_name(CODEX_APPS_MCP_SERVER_NAME)
-                        .is_some(),
-            )),
-        ];
-        for handler in handlers {
-            let exposure = match namespace {
-                McpResourceToolNamespace::Functions => ToolExposure::Direct,
-                McpResourceToolNamespace::McpUtils => {
-                    context.exposure_when_discoverable(registry, &handler.tool_name())
-                }
-            };
-            registry.register_trusted_with_exposure(handler, exposure);
-        }
+        registry.register_trusted_with_exposure(handler, exposure);
     }
 }
 
@@ -1916,10 +1781,6 @@ fn add_core_utility_tools(
             .iter()
             .chain(&code_mode.direct_only_tool_namespaces)
             .any(|name| name == ConfigTool::NAMESPACE)
-        && matches!(
-            effective_tool_mode(turn_context, context.model_info),
-            ToolMode::CodeMode | ToolMode::CodeModeOnly
-        )
     {
         registry.add_with_exposure(ConfigTool::List, ToolExposure::Deferred);
         if turn_context.supports_elicitation() {
@@ -1961,9 +1822,8 @@ fn add_core_utility_tools(
             .any(|tool| tool == "clock_on_demand")
     {
         let handler = CurrentTimeHandler;
-        let mode = effective_tool_mode(turn_context, context.model_info);
         let exposure = if features.enabled(Feature::DeferCurrentTimeTool)
-            && exec_enabled(mode, registry)
+            && exec_enabled(registry)
             && !is_excluded_from_code_mode(turn_context, &handler.tool_name())
         {
             ToolExposure::Deferred

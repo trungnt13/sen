@@ -95,7 +95,7 @@ impl FeatureConfig for CodeModeConfigToml {
 pub struct CodeModeHostConfigToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Keep code mode fail-closed when the standalone host is unavailable.
+    /// Accepted and ignored: tools never fall back when the host is unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disable_in_process_fallback: Option<bool>,
 }

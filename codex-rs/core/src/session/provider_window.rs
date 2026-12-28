@@ -151,7 +151,7 @@ impl Session {
             || !self.allows_auto_compaction()
             || turn.model_info().origin == ModelOrigin::Synthetic
             || (!side
-                && (!turn.local_notes_available(turn.model_info())
+                && (!turn.local_notes_available()
                     || (turn.model_info().resolved_context_window().is_none()
                         && !crate::external_runtime::is_native_model(&turn.model_info().slug))))
         {

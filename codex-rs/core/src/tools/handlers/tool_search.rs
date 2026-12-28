@@ -14,7 +14,7 @@ use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
-use crate::tools::spec_plan::is_hidden_by_code_mode_only;
+use crate::tools::spec_plan::is_hidden_by_code_mode;
 use bm25::Embedder;
 use bm25::EmbedderBuilder;
 use bm25::Language;
@@ -320,7 +320,7 @@ impl ToolSearchHandler {
         let router = &step_context.tool_router;
         let search_name = self.tool_name();
         let model_only = router.registered_tool(&search_name).is_some_and(|tool| {
-            is_hidden_by_code_mode_only(router.tool_mode(), &search_name, tool.exposure)
+            router.uses_code_mode() && is_hidden_by_code_mode(&search_name, tool.exposure)
         }) && router
             .model_visible_specs()
             .iter()

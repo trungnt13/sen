@@ -271,7 +271,6 @@ pub(crate) mod file_audio;
 pub(crate) use file_audio::FileAudioDurations;
 
 mod approved_plan;
-mod code_mode_warning;
 mod compaction_replacement;
 mod config_refresh;
 pub(crate) mod context_window;
@@ -336,7 +335,6 @@ pub(crate) use turn_input::PendingWorkTurnReservation;
 pub(crate) mod turn_recording;
 mod turn_suspension;
 mod world_state;
-use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
@@ -7126,7 +7124,7 @@ impl Session {
             }
             if retained_task || task_mail.is_some() || resumed.is_some() {
                 let model = &step_context.settings.model_info;
-                let notes_available = turn_context.local_notes_available(model);
+                let notes_available = turn_context.local_notes_available();
                 let message = if !retained_task && resumed.is_some() {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if !retained_task {

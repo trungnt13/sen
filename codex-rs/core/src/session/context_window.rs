@@ -76,7 +76,7 @@ impl Session {
         turn.extension_data
             .get::<RequestedReset>()
             .is_some_and(|request| request.1 == ContextTransitionActor::Agent)
-            && turn.local_notes_available(&turn.capture_current_model_info())
+            && turn.local_notes_available()
             && self.note_status().await.needs_save()
     }
 

@@ -52,7 +52,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
@@ -154,18 +153,14 @@ impl CodeModeService {
         self.availability.is_ok()
     }
 
-    pub(crate) fn take_unavailable_warning(&self, tool_mode: ToolMode) -> Option<String> {
+    pub(crate) fn take_unavailable_warning(&self) -> Option<String> {
         let error = self.availability.as_ref().err()?;
-        let behavior = match tool_mode {
-            ToolMode::Direct => "Falling back to direct tools",
-            ToolMode::CodeMode | ToolMode::CodeModeOnly => "Code mode will fail closed",
-        };
         (!self
             .unavailable_warning_emitted
             .swap(true, Ordering::Relaxed))
         .then(|| {
             format!(
-                "Code Mode is unavailable because {error}. {behavior}; enable `features.code_mode_host` and install `codex-code-mode-host`."
+                "Code Mode is unavailable because {error}. This chat cannot run tools. Reinstall SEN so that `codex-code-mode-host` is next to the CLI, and remove `features.code_mode_host = false` if it is set."
             )
         })
     }
@@ -406,7 +401,7 @@ impl CodeModeService {
         step_context: Arc<StepContext>,
         tracker: SharedTurnDiffTracker,
     ) -> Option<CodeModeDispatchWorker> {
-        if !step_context.tool_router.requires_code_mode_worker() {
+        if !step_context.tool_router.uses_code_mode() {
             return None;
         }
 

@@ -25,7 +25,7 @@ use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 #[cfg(test)]
 use crate::tools::spec_plan::finalize_tool_router;
-use crate::tools::spec_plan::is_hidden_by_code_mode_only;
+use crate::tools::spec_plan::is_hidden_by_code_mode;
 use crate::tools::spec_plan::is_native_agent_tool;
 use codex_otel::SessionTelemetry;
 use codex_otel::TOOL_REGISTRATIONS_METRIC;
@@ -34,7 +34,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::SearchToolCallParams;
 #[cfg(test)]
 use codex_protocol::openai_models::CatalogModel;
-use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -110,7 +109,6 @@ pub(crate) fn tool_log_payload<'a>(
 pub struct ToolRouter {
     registry: ToolRegistry,
     model_visible_specs: Arc<[ToolSpec]>,
-    tool_mode: ToolMode,
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
     tool_namespaces_info: Option<TurnToolNamespacesInfo>,
@@ -151,7 +149,6 @@ impl ToolRouter {
     pub(crate) fn from_parts(
         registry: ToolRegistry,
         model_visible_specs: Vec<ToolSpec>,
-        tool_mode: ToolMode,
         code_mode_tool_names: BTreeMap<String, ToolName>,
         exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
         tool_namespaces_info: Option<TurnToolNamespacesInfo>,
@@ -160,7 +157,6 @@ impl ToolRouter {
         let mut router = Self {
             registry,
             model_visible_specs: model_visible_specs.into(),
-            tool_mode,
             code_mode_tool_names,
             exec_definitions,
             tool_namespaces_info,
@@ -181,13 +177,10 @@ impl ToolRouter {
         self.exec_definitions.clone()
     }
 
-    pub(crate) fn tool_mode(&self) -> ToolMode {
-        self.tool_mode
-    }
-
     /// Code Mode still needs its dispatcher when the nested tool set is empty.
-    pub(crate) fn requires_code_mode_worker(&self) -> bool {
-        matches!(self.tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
+    /// Only sessions limited to client tools run without it.
+    pub(crate) fn uses_code_mode(&self) -> bool {
+        !self.registry.tool_policy.dynamic_tools_only
     }
 
     /// The normalized nested identities chosen after exclusions and collisions.
@@ -215,18 +208,13 @@ impl ToolRouter {
 
     /// Whether this plan provides a discoverable route to the built-in context getter.
     pub(crate) fn supports_additional_context(&self) -> bool {
-        let nested = GetAdditionalContext::CodeMode.tool_name();
-        let searched = GetAdditionalContext::ModelSearch.tool_name();
-        let trusted = |name| {
-            self.registered_tool(name)
-                .is_some_and(|tool| tool.is_trusted)
-        };
+        let nested = GetAdditionalContext.tool_name();
         // Only the winning JavaScript binding can be reached through ALL_TOOLS.
-        (trusted(&nested) && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
+        self.registered_tool(&nested).is_some_and(|tool| tool.is_trusted)
+            && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
             && self.model_visible_specs.iter().any(|spec| {
                 matches!(spec, ToolSpec::Freeform(tool) if tool.name == codex_code_mode::PUBLIC_TOOL_NAME)
-            }))
-            || (trusted(&searched) && self.exposes_tool(&searched))
+            })
     }
 
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {
@@ -240,7 +228,7 @@ impl ToolRouter {
         let name =
             ToolName::namespaced(MESSAGE_USER_NAMESPACE, SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME);
         let tool = self.registered_tool(&name).filter(|tool| tool.is_trusted)?;
-        if is_hidden_by_code_mode_only(self.tool_mode, &name, tool.exposure) {
+        if self.uses_code_mode() && is_hidden_by_code_mode(&name, tool.exposure) {
             return self
                 .code_mode_tool_names
                 .iter()
@@ -506,7 +494,8 @@ impl ToolRouter {
                 .registered_tool(&tool_name)
                 .is_some_and(|tool| {
                     tool.is_trusted
-                        && is_hidden_by_code_mode_only(self.tool_mode, &tool_name, tool.exposure)
+                        && self.uses_code_mode()
+                        && is_hidden_by_code_mode(&tool_name, tool.exposure)
                 })
         {
             let tool_name = codex_tools::code_mode_name_for_tool_name(&tool_name);
@@ -578,11 +567,6 @@ pub(crate) fn record_registration_metrics(
         }
     }
 
-    let tool_mode = match router.tool_mode {
-        ToolMode::Direct => "direct",
-        ToolMode::CodeMode => "code_mode",
-        ToolMode::CodeModeOnly => "code_mode_only",
-    };
     let incremental_tools = if incremental_tools { "true" } else { "false" };
     for (exposure, count) in [
         (EXPOSURE_DIRECT, direct),
@@ -598,7 +582,6 @@ pub(crate) fn record_registration_metrics(
             TOOL_REGISTRATIONS_METRIC_BUCKETS,
             &[
                 ("exposure", exposure),
-                ("tool_mode", tool_mode),
                 ("incremental_tools", incremental_tools),
             ],
         );

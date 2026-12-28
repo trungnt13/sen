@@ -841,12 +841,6 @@ impl Features {
 
     /// Apply a table of key -> bool toggles (e.g. from TOML).
     pub fn apply_map(&mut self, m: &BTreeMap<String, bool>) {
-        // An inherited Code Mode Only default must not undo an explicit opt-out.
-        if m.get(Feature::CodeMode.key()) == Some(&false)
-            && !m.contains_key(Feature::CodeModeOnly.key())
-        {
-            self.disable(Feature::CodeModeOnly);
-        }
         for (k, v) in m {
             match k.as_str() {
                 "web_search_request" => {
@@ -887,6 +881,10 @@ impl Features {
                 | "worktrees"
                 | "realtime_conversation"
                 | "defer_environment_context" => {
+                    continue;
+                }
+                // Tools always run through Code Mode.
+                "code_mode" | "code_mode_only" => {
                     continue;
                 }
                 "undo" => {
@@ -978,19 +976,12 @@ impl Features {
         }
 
         overrides.apply(&mut features);
-        features.normalize_dependencies();
 
         features
     }
 
     pub fn enabled_features(&self) -> Vec<Feature> {
         self.enabled.iter().copied().collect()
-    }
-
-    pub fn normalize_dependencies(&mut self) {
-        if self.enabled(Feature::CodeModeOnly) && !self.enabled(Feature::CodeMode) {
-            self.enable(Feature::CodeMode);
-        }
     }
 }
 
@@ -1505,7 +1496,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CodeMode,
         key: "code_mode",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
@@ -1595,7 +1586,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CodeModeOnly,
         key: "code_mode_only",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {

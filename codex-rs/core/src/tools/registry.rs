@@ -610,7 +610,7 @@ impl ToolRegistry {
             && !is_memo
             && !is_code_mode_control
             && !matches!(invocation.payload, ToolPayload::ToolSearch { .. });
-        if gated && turn.local_notes_available(&invocation.step_context.settings.model_info) {
+        if gated && turn.local_notes_available() {
             let guards = invocation.active_note_guards().await;
             if guards.saving.is_some()
                 && !(name.is_default_namespace() && name.name == "new_context")

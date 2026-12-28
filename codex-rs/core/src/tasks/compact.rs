@@ -50,7 +50,7 @@ impl SessionTask for CompactTask {
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
-            if ctx.local_notes_available(&step_context.settings.model_info)
+            if ctx.local_notes_available()
                 && session.note_status().await.needs_save()
                 && session
                     .has_room_to_save(

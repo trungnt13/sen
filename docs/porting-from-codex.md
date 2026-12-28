@@ -393,11 +393,11 @@ Optional `[memories] extract_reasoning_effort` and `consolidation_reasoning_effo
 
 ### Defer built-ins in Code Mode Only
 
-Direct-only Memento calls, Gemini’s direct default and Together’s mixed mode are gaps to close, not precedents for new tools.
+SEN runs tools only through Code Mode. Do not restore upstream direct or mixed modes in a sync. If the host is unavailable, warn that the chat cannot run tools. Never fall back to direct tools. Register no executor when no nested tool exists, as in chat-title requests, or when a session accepts only client tools.
 
-Enable `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools`, and `defer_image_generation` by default. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the Board as a side effect.
+Enable `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools`, and `defer_image_generation` by default. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the Board as a side effect.
 
-Keep model catalog overrides. Without an override, `code_mode_only = false` selects mixed mode. `code_mode = false` alone turns off both modes. Explicit `code_mode_only = true` still requires Code Mode.
+Accept and ignore `features.code_mode`, `features.code_mode_only`, `features.code_mode_host.disable_in_process_fallback` and the catalog’s `tool_mode`. Keep `tool_mode` on the wire because stock clients share the models cache. Settings in the `[features.code_mode]` table still apply.
 
 When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer these tools:
 

@@ -75,8 +75,6 @@ pub(crate) async fn start_temporary_thread(
     };
     let mut config = std::collections::HashMap::from([
         ("features.apps".to_string(), false.into()),
-        ("features.code_mode".to_string(), false.into()),
-        ("features.code_mode_only".to_string(), false.into()),
         ("features.context_management".to_string(), false.into()),
         ("features.current_time_reminder".to_string(), false.into()),
         ("features.deferred_executor".to_string(), false.into()),
@@ -100,6 +98,7 @@ pub(crate) async fn start_temporary_thread(
         ("features.unified_exec".to_string(), false.into()),
         ("features.view_image".to_string(), false.into()),
         ("cloud.skills.enabled".to_string(), false.into()),
+        ("mcp_resource_tools_enabled".to_string(), false.into()),
         ("skills.include_instructions".to_string(), false.into()),
         (
             "tools.experimental_request_user_input.enabled".to_string(),

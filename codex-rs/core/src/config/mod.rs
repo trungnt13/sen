@@ -1442,8 +1442,6 @@ pub struct CodeModeConfig {
     pub tool_input_schema_max_bytes: Option<usize>,
     pub excluded_tool_namespaces: Vec<String>,
     pub direct_only_tool_namespaces: Vec<String>,
-    /// Keep code mode fail-closed when the standalone host is unavailable.
-    pub disable_in_process_fallback: bool,
     pub heartbeat_interval_s: u32,
 }
 
@@ -1455,7 +1453,6 @@ impl Default for CodeModeConfig {
             tool_input_schema_max_bytes: None,
             excluded_tool_namespaces: Vec::new(),
             direct_only_tool_namespaces: Vec::new(),
-            disable_in_process_fallback: false,
             heartbeat_interval_s: 0,
         }
     }
@@ -3177,14 +3174,6 @@ fn resolve_feature_enabled(feature: Option<&codex_config::config_toml::FeatureTo
 
 fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
     let base = code_mode_toml_config(config_toml.features.as_ref());
-    let host = config_toml
-        .features
-        .as_ref()
-        .and_then(|features| features.code_mode_host.as_ref())
-        .and_then(|feature| match feature {
-            FeatureToml::Enabled(_) => None,
-            FeatureToml::Config(config) => Some(config),
-        });
 
     CodeModeConfig {
         default_exec_yield_time_ms: base
@@ -3203,9 +3192,6 @@ fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
         direct_only_tool_namespaces: base
             .and_then(|config| config.direct_only_tool_namespaces.as_ref())
             .cloned()
-            .unwrap_or_default(),
-        disable_in_process_fallback: host
-            .and_then(|config| config.disable_in_process_fallback)
             .unwrap_or_default(),
         heartbeat_interval_s: config_toml
             .code_mode

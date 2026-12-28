@@ -7,7 +7,6 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::NativeRuntime;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::openai_models::WebSearchToolType;
@@ -30,7 +29,6 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
     if native {
         model.shell_type = ConfigShellToolType::UnifiedExec;
         model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
-        model.tool_mode = Some(ToolMode::CodeModeOnly);
         model.supports_search_tool = false;
         model.use_responses_lite = false;
         model.node_repl_disabled = false;
@@ -63,9 +61,6 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
         model.use_responses_lite = false;
         model.supports_search_tool = false;
         model.supports_reasoning_effort_updates = false;
-    }
-    if chat_completions {
-        model.tool_mode = Some(ToolMode::CodeModeOnly);
     }
     if gemini_interactions {
         model.node_repl_disabled = true;

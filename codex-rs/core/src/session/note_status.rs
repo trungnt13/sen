@@ -307,7 +307,7 @@ impl TurnContext {
         message: impl Into<String>,
     ) -> String {
         let mut message = message.into();
-        if self.local_notes_available(model) {
+        if self.local_notes_available() {
             message = message
                 .replace("memo.write_file", "tools.memo__write_file inside exec")
                 .replace("memo.read_file", "tools.memo__read_file inside exec");
@@ -338,7 +338,7 @@ impl Session {
         let items = state.history.annotated_items();
         let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
         let save_turns = unanswered_save_turns(since_save);
-        turn.local_notes_available(&turn.capture_current_model_info())
+        turn.local_notes_available()
             && status.needs_save()
             && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
     }
@@ -350,7 +350,7 @@ impl Session {
         let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
         let save_turns = unanswered_save_turns(since_save);
         let mut requests = SaveRequests::of(turn);
-        if !turn.local_notes_available(model)
+        if !turn.local_notes_available()
             || !status.needs_save()
             || requests.exhausted(turn, state.model_responses, save_turns)
         {

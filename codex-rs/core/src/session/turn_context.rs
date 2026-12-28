@@ -32,7 +32,6 @@ use codex_file_system::EnvironmentAccess;
 use codex_file_system::FileSystemEnvironmentAccessor;
 use codex_file_system::FileSystemSandboxContext;
 use codex_model_provider::SharedModelProvider;
-use codex_model_provider_info::WireApi;
 use codex_models_manager::manager::ModelsManager;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -373,11 +372,9 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
-    pub(crate) fn local_notes_available(&self, model_info: &ModelInfo) -> bool {
+    pub(crate) fn local_notes_available(&self) -> bool {
         self.local_notes_backend_available
             && self.code_mode_available
-            && crate::tools::effective_tool_mode(self, model_info)
-                != codex_protocol::openai_models::ToolMode::Direct
             && !self
                 .config
                 .code_mode
@@ -397,7 +394,7 @@ impl TurnContext {
             self.config.token_budget.as_ref(),
             self.use_model_token_budget_defaults,
             model_info,
-            self.local_notes_available(model_info),
+            self.local_notes_available(),
         ))
     }
 
@@ -1582,23 +1579,7 @@ impl Session {
         }
 
         if !tc.code_mode_available
-            && matches!(
-                crate::tools::requested_tool_mode(&tc.config.features, tc.model_info()),
-                codex_protocol::openai_models::ToolMode::CodeMode
-                    | codex_protocol::openai_models::ToolMode::CodeModeOnly
-            )
-            && let Some(message) = self
-                .services
-                .code_mode_service
-                .take_unavailable_warning(crate::tools::effective_tool_mode(tc, tc.model_info()))
-        {
-            self.send_event(tc, EventMsg::Warning(WarningEvent { message }))
-                .await;
-        }
-
-        if tc.provider.info().wire_api != WireApi::GeminiInteractions
-            && let Some(message) =
-                unsupported_code_mode_warning(tc.model_info(), tc.config.features.get())
+            && let Some(message) = self.services.code_mode_service.take_unavailable_warning()
         {
             self.send_event(tc, EventMsg::Warning(WarningEvent { message }))
                 .await;
