@@ -64,15 +64,7 @@ async fn prepare(session: Arc<Session>) -> anyhow::Result<(PrintSession, File)> 
         .await?;
     let id = checkpoint.as_ref().map(|saved| saved.session_id.clone());
     let instructions = session.get_prompt_base_instructions().await.text;
-    let print = PrintSession::start(
-        &step,
-        Some(&path),
-        id,
-        instructions,
-        checkpoint.as_ref(),
-        /*warm*/ None,
-    )
-    .await?;
+    let print = PrintSession::start(&step, Some(&path), id, instructions, /*warm*/ None).await?;
     Ok((print, lock))
 }
 
@@ -83,7 +75,6 @@ impl PrintSession {
         path: Option<&Path>,
         conversation_id: Option<String>,
         system_instructions: String,
-        checkpoint: Option<&Checkpoint>,
         warm: Option<Self>,
     ) -> anyhow::Result<Self> {
         let settings = &step.turn.initial_settings;
@@ -91,12 +82,9 @@ impl PrintSession {
         else {
             bail!("not an Antigravity model");
         };
-        let baseline = settings
+        let effort = settings
             .effective_reasoning_effort()
             .map(|effort| effort.to_string());
-        let effort = checkpoint
-            .and_then(|saved| saved.retained_effort(&settings.model_info.slug, &baseline))
-            .or(baseline);
         let options = |bridge: &ExternalMessageBridge| AgyOptions {
             workspace: path.map_or_else(
                 || bridge.directory().join("agy-workspace"),

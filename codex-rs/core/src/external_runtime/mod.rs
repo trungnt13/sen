@@ -30,6 +30,7 @@ use events::record_assistant_frame;
 pub(crate) use handoff::prepare_handoff;
 pub(crate) use input::context_item;
 pub(crate) use input::validate_agy_attachments;
+pub(crate) use messages::has_prior_native_input;
 use messages::input_messages;
 use messages::input_messages_after;
 use messages::prompt_content;
@@ -88,51 +89,6 @@ pub(crate) struct NativeSideParent(pub(crate) ThreadId);
 
 /// The configured value, before a Claude Side turns off SEN's agent tools.
 pub(crate) struct SideAgentToolsDisabled(pub(crate) bool);
-
-/// Bootstrap instructions can be saved before a native process has accepted any input.
-pub(crate) fn has_prior_native_input<'a>(
-    mut items: impl Iterator<Item = &'a ResponseItem> + Clone,
-) -> anyhow::Result<bool> {
-    use codex_protocol::models::ContentItemNamespace;
-    use codex_protocol::models::ContentItemProvenance;
-
-    let previous_input = items.clone().filter(|item| {
-        !matches!(item, ResponseItem::Message {
-            role, content, internal_chat_message_metadata_passthrough: Some(metadata), ..
-        } if metadata.content_item_kinds.as_ref().is_some_and(|kinds| {
-            kinds.len() == 1 && kinds[0].as_str() == input::SHELL_CONTEXT_KIND
-        }) || (matches!(role.as_str(), "user" | "developer")
-            && !content.is_empty()
-            && content.iter().all(|part| matches!(part, codex_protocol::models::ContentItem::InputText { .. }))
-            && metadata.content_item_metadata.as_ref().is_some_and(|parts| {
-                parts.len() == content.len() && parts.iter().enumerate().all(|(index, part)| matches!(
-                    part.provenance,
-                    ContentItemProvenance::Harness { hook: false }
-                        | ContentItemProvenance::DeveloperInstructions { .. }
-                        | ContentItemProvenance::Skills
-                        | ContentItemProvenance::AgentsMd
-                ) || role == "developer" && metadata.content_item_kinds.as_ref()
-                    .and_then(|kinds| kinds.get(index)).is_some_and(|kind| {
-                        match &part.provenance {
-                            ContentItemProvenance::Tool { namespace: Some(ContentItemNamespace::ToolSearch) } => {
-                                kind.as_str() == "tools.deferred_namespaces"
-                            }
-                            ContentItemProvenance::Tool { .. } => matches!(kind.as_str(),
-                                "multi_agent.mode_instructions"
-                                    | codex_prompts::MultiAgentRoleInstructions::KIND
-                                    | codex_prompts::MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND),
-                            _ => false,
-                        }
-                    }))
-            })))
-    });
-    Ok(
-        input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
-            || items.any(
-                |item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant"),
-            ),
-    )
-}
 
 pub fn native_runtime_directory(codex_home: &Path) -> PathBuf {
     codex_home.join("native-runtime")
@@ -724,7 +680,10 @@ async fn run_conversation(
                     } else {
                         portable::inherited_prefix(original_history.annotated_items())?
                     };
-                    let local = original_history.raw_items().skip(inherited.len());
+                    let local = original_history
+                        .annotated_items()
+                        .iter()
+                        .skip(inherited.len());
                     if !fresh_window && has_prior_native_input(local)? {
                         if native_runtime == NativeRuntime::CursorAgent {
                             let config = session.thread_config_snapshot().await;
@@ -809,8 +768,8 @@ async fn run_conversation(
             };
             checkpoint.cwd.clone_from(&cwd);
             if agy {
-                checkpoint.adaptive_effort =
-                    checkpoint.retained_effort(&settings.model_info.slug, &effort);
+                // Older versions saved a System1 choice here. Use the manual effort instead.
+                checkpoint.adaptive_effort = None;
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.effort.clone_from(&effort);
@@ -925,7 +884,6 @@ async fn run_conversation(
                         saved_path.as_deref(),
                         id,
                         system_instructions,
-                        Some(&checkpoint),
                         candidate,
                     )
                     .or_cancel(cancellation)
@@ -1087,6 +1045,17 @@ async fn run_conversation(
                     })?;
                     drop(messages);
 
+                    if agy {
+                        if cancellation.is_cancelled() {
+                            bail!("turn interrupted");
+                        }
+                        if let Some((checkpoint, boundary, launch)) = launch_agy {
+                            *slot = Some(launch(checkpoint, boundary).await?);
+                        }
+                        turn.extension_data.remove::<AppliedEffort>();
+                        return Ok(());
+                    }
+
                     context::record_system1_inputs(session, turn, input);
                     let cursor_efforts;
                     let supported = match process {
@@ -1142,24 +1111,7 @@ async fn run_conversation(
                         }
                         Ok::<(), anyhow::Error>(())
                     };
-                    if let Some((mut checkpoint, boundary, launch)) = launch_agy {
-                        // Only a new conversation can change AGY's launch effort.
-                        let select = first_prompt && new_conversation && !keep_choice;
-                        if select {
-                            checkpoint.adaptive_effort = decision_effort
-                                .clone()
-                                .filter(|level| effort.as_deref().unwrap_or("medium") != level);
-                        }
-                        let runtime = launch(checkpoint, boundary).await?;
-                        if select && runtime.checkpoint.adaptive_effort.is_some() {
-                            session.record_native_system1_effort_change();
-                        }
-                        *slot = Some(runtime);
-                    }
                     let runtime = slot.as_mut().context("missing native runtime")?;
-                    if agy {
-                        return admitted(&runtime.checkpoint);
-                    }
                     let requested = if keep_choice {
                         runtime.checkpoint.native_effort().map(str::to_owned)
                     } else {

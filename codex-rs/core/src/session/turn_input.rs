@@ -985,7 +985,7 @@ impl Session {
         )
         .extending();
         if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
-            let input = self.render_native_additional_context(section);
+            let input = self.render_native_additional_context(section, /*source*/ None);
             task.pending_input.extend(input);
             return;
         }

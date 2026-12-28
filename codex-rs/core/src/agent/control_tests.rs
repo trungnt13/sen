@@ -5159,6 +5159,7 @@ async fn spawn_thread_subagent_uses_role_specific_nickname_candidates() {
             config_file: None,
             nickname_candidates: Some(vec!["Atlas".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let (parent_thread_id, _parent_thread) = harness.start_thread().await;
@@ -5210,6 +5211,7 @@ async fn resume_thread_subagent_restores_stored_metadata() {
             config_file: None,
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let thread_store = Arc::new(InMemoryThreadStore::default());

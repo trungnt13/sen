@@ -36,6 +36,7 @@ impl Session {
     pub(crate) fn render_native_additional_context(
         &self,
         section: AdditionalContextState,
+        source: Option<[u8; 20]>,
     ) -> Vec<TurnInput> {
         let updates = {
             let mut baseline = self
@@ -45,10 +46,13 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (snapshot, updates) = WorldState::render_section(
                 section,
-                baseline.rendered.as_deref(),
+                baseline.rendered.as_ref().map(|state| &state.snapshot),
                 std::iter::empty(),
             );
-            baseline.rendered = Some(Arc::new(snapshot));
+            baseline.rendered = Some(Arc::new(super::state::RenderedAdditionalContext {
+                snapshot,
+                source,
+            }));
             updates
         };
         self.annotated_additional_context_updates(updates)
@@ -68,7 +72,12 @@ pub(super) fn submitted_additional_context(
         &turn.session_telemetry,
         &session.context_ids,
     );
-    session.render_native_additional_context(section)
+    let source = matches!(
+        NativeRuntime::for_model(&turn.model_info().slug),
+        Some((NativeRuntime::Agy, _))
+    )
+    .then(|| super::state::context_fingerprint(context));
+    session.render_native_additional_context(section, source)
 }
 
 pub(super) struct PreparedContext {
