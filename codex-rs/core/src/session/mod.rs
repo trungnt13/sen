@@ -7153,8 +7153,10 @@ impl Session {
                     return true;
                 };
                 meta.deferred_native_mail = false;
-                meta.history_sequence
-                    .is_some_and(|seq| task.as_ref().is_some_and(|mail| mail.0.contains(&seq)))
+                meta.retain_across_windows == Some(true)
+                    || meta
+                        .history_sequence
+                        .is_some_and(|seq| task.as_ref().is_some_and(|mail| mail.0.contains(&seq)))
             });
             retained_client_items.extend(unread.0.clone());
         }

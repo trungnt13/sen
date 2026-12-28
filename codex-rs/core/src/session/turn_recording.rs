@@ -221,7 +221,8 @@ pub(crate) async fn record_input_entries(
             _ => None,
         };
         let is_deferred_mail = persist_context == PersistContext::Standard
-            && turn_context.config.multi_agent_v2.disable_native_tools
+            && (turn_context.config.multi_agent_v2.disable_native_tools
+                || crate::external_runtime::is_native_model(&model_info.slug))
             && matches!(
                 input_item.as_ref(),
                 TurnInput::ResponseItem(item) if item.metadata.is_none()
@@ -239,6 +240,9 @@ pub(crate) async fn record_input_entries(
             Ok(sequence) => {
                 if is_deferred_mail {
                     recorded.deferred_mail_sequence = sequence;
+                    if crate::external_runtime::is_native_model(&model_info.slug) {
+                        recorded.native_mail_sequence = sequence;
+                    }
                 } else if let Some(TurnInput::InterAgentCommunication(mail)) = decision_input
                     && mail.deferred_native_mail
                     && let Some(sequence) = sequence
@@ -297,7 +301,12 @@ pub(crate) async fn record_pending_input(
             .await?;
         }
         // Raw steers can imitate any context wrapper and have no verified source.
-        TurnInput::ResponseItem(item) => {
+        TurnInput::ResponseItem(mut item) => {
+            if persist_context == PersistContext::Standard
+                && crate::external_runtime::is_native_model(&model_info.slug)
+            {
+                super::inject::defer_injected_mail(&mut item);
+            }
             return sess
                 .record_input_item(turn_context, model_info, item, super::InputOrigin::UNKNOWN)
                 .await

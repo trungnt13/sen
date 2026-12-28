@@ -1151,6 +1151,10 @@ impl Session {
         let wake =
             self.has_outstanding_durable_sleep() || self.should_wake_on_agent_messages().await;
         let mut state = self.state.lock().await;
+        // A later prompt in this turn can drain a previously scheduled wake.
+        if state.pending_recorded_mail_sequence <= delivered {
+            state.pending_recorded_mail_sequence = 0;
+        }
         if state.pending_terminal_result_sequence <= delivered {
             state.pending_terminal_result_sequence = 0;
         }

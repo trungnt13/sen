@@ -440,7 +440,11 @@ pub(super) fn validate_pending_prompt(
     // Preview normalized pending input before recording it or advancing delivery.
     let items = pending
         .iter()
-        .filter(|item| !matches!(item, TurnInput::InterAgentCommunication(mail) if mail.deferred_native_mail))
+        .filter(|item| match item {
+            TurnInput::InterAgentCommunication(mail) => !mail.deferred_native_mail,
+            TurnInput::ResponseItem(item) => !is_deferred_mail(item),
+            TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => true,
+        })
         .map(|item| match item {
             TurnInput::UserInput { content, .. } => {
                 Cow::Owned(session.response_item_from_user_input(content))

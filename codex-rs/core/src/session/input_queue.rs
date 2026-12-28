@@ -706,10 +706,12 @@ impl Session {
             // Fit every queue-only message against the older backlog. Native
             // projection preserves its position relative to mandatory inputs.
             for entry in &mut pending {
-                if let TurnInput::InterAgentCommunication(mail) = &mut entry.input
-                    && !mail.trigger_turn
-                {
-                    mail.deferred_native_mail = true;
+                match &mut entry.input {
+                    TurnInput::InterAgentCommunication(mail) => {
+                        mail.deferred_native_mail = !mail.trigger_turn
+                    }
+                    TurnInput::ResponseItem(item) => super::inject::defer_injected_mail(item),
+                    TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => {}
                 }
             }
         }
@@ -735,6 +737,10 @@ impl Session {
                     pending.push_front(PendingMailboxCommunication::new(mail, TurnStartOptions::default()));
                 }
             }
+            // Raw injections have no mailbox handle. Keep them on the task
+            // for the next prompt or the interruption recorder.
+            task.pending_input
+                .extend(input.extract_if(.., |entry| entry.input.is_queue_only_mail()));
             return input;
         }
         self.input_queue.take_eligible(task)

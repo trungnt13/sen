@@ -423,7 +423,6 @@ pub(super) async fn before_prompt(
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
     let history = session.shared_history_items().await;
-    let mut pending_tokens = pending_tokens;
     if super::messages::unread_mail(&history, /*through*/ 0)
         .next()
         .is_some()
@@ -439,9 +438,6 @@ pub(super) async fn before_prompt(
                 .map_or(0, |saved| saved.mail_through)
         };
         let unread = UnreadNativeMail::capture(&history, through);
-        if !unread.0.is_empty() {
-            turn.extension_data.insert(MailBarrier);
-        }
         if turn.extension_data.get::<UnreadNativeMail>().is_none()
             && let Some(task) = turn
                 .extension_data
@@ -459,10 +455,10 @@ pub(super) async fn before_prompt(
                 turn.extension_data.insert(task);
             }
         }
-        for item in unread.0.values() {
-            pending_tokens = pending_tokens.saturating_add(
-                crate::context_manager::estimate_item_token_count(&item.item),
-            );
+        // The ordinary input count excludes mail. Keep automatic rollover
+        // blocked until the last deferred message joins a prompt.
+        if !unread.0.is_empty() {
+            turn.extension_data.insert(MailBarrier);
         }
         turn.extension_data.insert(unread);
     }
@@ -599,6 +595,7 @@ impl Session {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
             || !self.allows_auto_compaction()
+            || turn.extension_data.get::<MailBarrier>().is_some()
         {
             return false;
         }
