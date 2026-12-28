@@ -171,7 +171,7 @@ pub(super) async fn run_decision(
     let error = error.filter(|_| !cancellation.is_cancelled() && !guard.freshness.is_cancelled());
     if let DecisionTarget::System1 { turn, .. } = &target
         && let Some(turn) = turn.upgrade()
-        && turn.config.system1.compact
+        && turn.config.system1.record_decisions
     {
         turn.finish_decision(&api, disposition, error, selected.clone(), http_attempted);
     }

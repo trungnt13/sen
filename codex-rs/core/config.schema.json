@@ -5715,11 +5715,6 @@
     "System1Config": {
       "additionalProperties": false,
       "properties": {
-        "compact": {
-          "default": true,
-          "description": "Record compact local outcomes when System1 is active. Set false to opt out.",
-          "type": "boolean"
-        },
         "decision_every_n_steps": {
           "allOf": [
             {
@@ -5805,6 +5800,11 @@
           },
           "default": {},
           "type": "object"
+        },
+        "record_decisions": {
+          "default": true,
+          "description": "Record compact local outcomes when System1 is active. Set false to opt out.",
+          "type": "boolean"
         },
         "rubric_instructions": {
           "default": null,

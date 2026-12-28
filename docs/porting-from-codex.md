@@ -224,7 +224,7 @@ SEN saves the sampled effort and baseline separately from preferences. A manual 
 | Setting | Default | Validation |
 | --- | --- | --- |
 | `enabled` | `false` | Opt-in only |
-| `compact` | `true` | [Record System1 steps](#compact-system1-recorder) without general diagnostic capture |
+| `record_decisions` | `true` | [Record System1 steps](#compact-system1-recorder) without general diagnostic capture |
 | `profile` | Absent | A built-in or configured profile is required when enabled |
 | `profiles.<name>` | No overrides | Explicit `protocol` (`openai` or `typesafe`), ASCII identifier `api_key_env`; optional full `endpoint` URL |
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Not blank when specified |
@@ -321,7 +321,7 @@ Deadlines limit result eligibility and local publication, not API latency. Prese
 
 ### Compact System1 recorder
 
-System1 records step outcomes by default while it is active, including after a live toggle. Set `compact = false` under `[system1]` in the backend home to opt out. This setting does not enable System1 or general diagnostics. Older SEN builds can reject the key. Disabled System1 and ephemeral sessions do not start recordings.
+System1 records step outcomes by default while it is active, including after a live toggle. Set `record_decisions = false` under `[system1]` in the backend home to opt out. This setting does not enable System1 or general diagnostics. Older SEN builds can reject the key. Disabled System1 and ephemeral sessions do not start recordings.
 
 ```sh
 sen system1 report --since 7d --group-by model

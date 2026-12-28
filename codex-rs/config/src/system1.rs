@@ -126,7 +126,7 @@ pub struct System1ModelPolicy {
 #[serde(default, deny_unknown_fields)]
 pub struct System1Config {
     /// Record compact local outcomes when System1 is active. Set false to opt out.
-    pub compact: bool,
+    pub record_decisions: bool,
     pub enabled: bool,
     /// Adapt turns 1, 1 + N, 1 + 2N, ... independently in each agent.
     #[schemars(range(min = 1))]
@@ -161,7 +161,7 @@ pub struct System1Config {
 impl Default for System1Config {
     fn default() -> Self {
         Self {
-            compact: true,
+            record_decisions: true,
             enabled: false,
             decision_every_n_turns: 1,
             decision_every_n_steps: System1StepCadence::Adaptive(AdaptiveCadence::Adaptive),

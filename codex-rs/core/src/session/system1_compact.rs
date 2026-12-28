@@ -94,7 +94,7 @@ type Step = (
 
 impl Recorder {
     pub(in crate::session) fn for_turn(config: &crate::config::Config) -> Option<Arc<Mutex<Self>>> {
-        (config.system1.compact && !config.ephemeral).then(Arc::default)
+        (config.system1.record_decisions && !config.ephemeral).then(Arc::default)
     }
 
     // A steer or cancellation can replace an already completed decision before sampling.
