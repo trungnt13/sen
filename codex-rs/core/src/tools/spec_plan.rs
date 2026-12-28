@@ -1473,8 +1473,10 @@ fn register_code_mode_executors(
             ..Default::default()
         }
     });
+    let default_output_tokens = super::code_mode::default_output_tokens(model_info);
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
+            default_output_tokens,
             &enabled_tools,
             /*_deferred_tools*/ &[],
             &namespace_descriptions,
@@ -1495,6 +1497,7 @@ fn register_code_mode_executors(
     );
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
+        default_output_tokens,
         turn_context.config.code_mode.default_exec_yield_time_ms,
         model_messages.code_mode_wait_description_override().or(native.then_some(
             "Collect new output from a yielded exec cell. Use the cell ID an earlier exec result returned; never guess it or send wait with that exec. Repeat with the same ID only while running. terminate also stops commands the script is waiting on.",

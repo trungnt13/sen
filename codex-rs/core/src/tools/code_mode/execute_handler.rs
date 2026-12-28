@@ -93,6 +93,9 @@ impl CodeModeExecuteHandler {
     ) -> Result<CodeModeToolOutput, FunctionCallError> {
         let args =
             codex_code_mode::parse_exec_source(&code).map_err(FunctionCallError::RespondToModel)?;
+        let max_output_tokens = args
+            .max_output_tokens
+            .unwrap_or_else(|| super::default_output_tokens(&step_context.settings.model_info));
         let exec = ExecContext {
             session,
             turn: Arc::clone(&step_context.turn),
@@ -118,7 +121,7 @@ impl CodeModeExecuteHandler {
                     namespace_instructions: self.namespace_instructions.clone(),
                     source: args.code.clone(),
                     yield_time_ms: args.yield_time_ms,
-                    max_output_tokens: args.max_output_tokens,
+                    max_output_tokens: Some(max_output_tokens),
                 },
                 Arc::clone(&step_context),
             )
@@ -154,7 +157,7 @@ impl CodeModeExecuteHandler {
                 codex_code_mode::WaitOutcome::LiveCell(response),
                 &starting.waits,
                 args.yield_time_ms,
-                args.max_output_tokens,
+                Some(max_output_tokens),
                 &step_context,
                 started_at,
             )
@@ -188,7 +191,7 @@ impl CodeModeExecuteHandler {
         Ok(handle_runtime_response(
             &step_context.settings.model_info,
             response,
-            args.max_output_tokens,
+            max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
             &exec.turn,

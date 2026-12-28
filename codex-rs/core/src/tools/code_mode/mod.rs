@@ -50,7 +50,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
 use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
@@ -444,10 +443,16 @@ impl CodeModeService {
     }
 }
 
+pub(super) fn default_output_tokens(model: &codex_protocol::openai_models::ModelInfo) -> usize {
+    TruncationPolicy::from(model.truncation_policy)
+        .token_budget()
+        .saturating_mul(2)
+}
+
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
     turn: &TurnContext,
@@ -477,7 +482,6 @@ fn handle_runtime_response(
     let mut content_items = into_function_call_output_content_items(content_items);
     sanitize_image_detail_items(supports_original, &mut content_items);
     let success = error_text.is_none();
-    let max_output_tokens = max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL);
     if output_truncation == CodeModeOutputTruncation::Client {
         if let Some(error_text) = error_text {
             content_items.push(FunctionCallOutputContentItem::InputText {

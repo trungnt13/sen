@@ -318,6 +318,7 @@ pub enum DeferredToolDiscovery {
 /// Builds the full description and optionally collects stable entries in one rendering pass.
 #[allow(clippy::too_many_arguments)]
 pub fn build_exec_tool_description_and_definitions(
+    default_output_tokens: usize,
     enabled_tools: &[ToolDefinition],
     _deferred_tools: &[ToolDefinition],
     namespace_descriptions: &BTreeMap<String, ToolNamespaceDescription>,
@@ -346,7 +347,7 @@ pub fn build_exec_tool_description_and_definitions(
             .replace("{{ default_exec_yield_time_ms }}", &yield_time)
             .replace(
                 "{{ default_output_tokens }}",
-                &crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL.to_string(),
+                &default_output_tokens.to_string(),
             )
             .replace(IMAGE_HELPER_PLACEHOLDER, image_helper)
     };
@@ -519,7 +520,10 @@ fn helper_signature(helper: &str) -> Option<&str> {
         .map(|(signature, _)| signature)
 }
 
-pub fn build_wait_tool_description(default_yield_time_ms: u64) -> String {
+pub fn build_wait_tool_description(
+    default_yield_time_ms: u64,
+    default_output_tokens: usize,
+) -> String {
     WAIT_DESCRIPTION_TEMPLATE
         .replace(
             "{{ default_exec_yield_time_ms }}",
@@ -527,7 +531,7 @@ pub fn build_wait_tool_description(default_yield_time_ms: u64) -> String {
         )
         .replace(
             "{{ default_output_tokens }}",
-            &crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL.to_string(),
+            &default_output_tokens.to_string(),
         )
 }
 
@@ -983,6 +987,7 @@ mod tests {
     #[test]
     fn code_mode_only_description_includes_nested_tools() {
         let (description, definitions) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[ToolDefinition {
                 name: "foo".to_string(),
                 tool_name: ToolName::plain("foo"),
@@ -1015,6 +1020,7 @@ bar"
     #[test]
     fn exec_description_mentions_timeout_helpers() {
         let (description, _) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[],
             &[],
             &BTreeMap::new(),
@@ -1082,6 +1088,7 @@ bar"
             },
         ];
         let (description, definitions) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &enabled_tools,
             &[],
             &namespace_descriptions,
@@ -1131,6 +1138,7 @@ bar"
         plain_tool.name = "plain".to_string();
         plain_tool.tool_name = ToolName::plain("plain");
         let (description, interleaved_definitions) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[
                 enabled_tools[0].clone(),
                 plain_tool,
@@ -1168,6 +1176,7 @@ bar"
             },
         )]);
         let (description, _) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[ToolDefinition {
                 name: "mcp__sample__alpha".to_string(),
                 tool_name: ToolName::namespaced("mcp__sample__", "alpha"),
@@ -1280,6 +1289,7 @@ bar"
         let second_tool = augment_tool_definition(second_tool, SchemaComposition::Legacy);
 
         let (description, _) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[
                 ToolDefinition {
                     name: first_tool.name,
@@ -1345,6 +1355,7 @@ bar"
         };
 
         let (description, _) = build_exec_tool_description_and_definitions(
+            /*default_output_tokens*/ 20_000,
             &[],
             &[deferred_tool],
             &BTreeMap::new(),
@@ -1397,6 +1408,7 @@ bar"
                         &[]
                     };
                 let (description, _) = build_exec_tool_description_and_definitions(
+                    /*default_output_tokens*/ 20_000,
                     enabled_tools,
                     &deferred_tools,
                     &BTreeMap::new(),
@@ -1417,6 +1429,7 @@ bar"
                 );
 
                 let (empty_catalog_description, _) = build_exec_tool_description_and_definitions(
+                    /*default_output_tokens*/ 20_000,
                     enabled_tools,
                     &[],
                     &BTreeMap::new(),

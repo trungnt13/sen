@@ -223,6 +223,7 @@ async fn wait_handler_rejects_invalid_cell_id() -> anyhow::Result<()> {
     );
 
     let registry = ToolRegistry::with_handler_for_test(Arc::new(CodeModeWaitHandler::new(
+        /*default_output_tokens*/ 20_000,
         turn.config.code_mode.default_exec_yield_time_ms,
         /*description_override*/ None,
         /*parameters_override*/ None,
