@@ -210,6 +210,7 @@ enum Subcommand {
     Doctor(DoctorCommand),
 
     /// Inspect local System1 decisions.
+    #[command(subcommand)]
     System1(system1_cmd::System1Command),
 
     /// Run commands within a SEN-provided sandbox.

@@ -273,12 +273,12 @@ pub(super) async fn after_claude_tools(
     if let Some(level) = &applied {
         session.record_applied_effort(step, level).await;
     }
-    session
-        .report_system1_effort(step, applied.clone(), /*eligible*/ true)
-        .await;
     if mode.enabled && mode.error.is_some() && checkpoint.adaptive_effort.is_none() {
         turn.mark_fallback();
     }
+    session
+        .report_system1_effort(step, applied.clone(), /*eligible*/ true)
+        .await;
     session.record_system1_model_step(turn, applied);
 }
 

@@ -322,6 +322,8 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub use system1::DecisionStep;
+pub use system1::decision_files;
 mod system1_evidence;
 mod system1_task;
 mod thread_settings;
@@ -3750,12 +3752,6 @@ impl Session {
         } else {
             Box::pin(self.send_event_raw_with_persistence(event, persist, metadata, || ())).await;
         }
-        if matches!(
-            legacy_source,
-            EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
-        ) {
-            self.flush_system1_steps(turn_context);
-        }
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
         self.maybe_mirror_event_text_to_realtime(&legacy_source)
@@ -3792,6 +3788,7 @@ impl Session {
             return;
         }
 
+        self.flush_system1_steps(turn_context);
         let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(
                 &turn_context.session_source,

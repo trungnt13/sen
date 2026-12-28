@@ -46,6 +46,8 @@ use tokio_util::task::AbortOnDropHandle;
 #[path = "system1_recorder.rs"]
 mod recorder;
 pub(super) use recorder::Recorder;
+pub use recorder::Step as DecisionStep;
+pub use recorder::decision_files;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
@@ -663,7 +665,7 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .expect("system1 turn registered");
-        let cadence_skip = || {
+        let cadence_due = || {
             let mut cadence_state = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -678,7 +680,7 @@ impl Session {
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
             {
-                return Some("skip_quiet");
+                return turn.skip_decision("skip_quiet");
             }
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
@@ -693,7 +695,10 @@ impl Session {
                     && cadence_state.last_success_step.is_none_or(|step| {
                         cadence_state.step_index.saturating_sub(step) >= interval
                     }));
-            (!due).then_some("skip_cadence")
+            if !due {
+                return turn.skip_decision("skip_cadence");
+            }
+            Some(())
         };
         if !mode.enabled {
             return None;
@@ -766,9 +771,9 @@ impl Session {
             if allowed.clone().nth(1).is_none() {
                 return turn.skip_decision("skip_bounds");
             }
-            if let Some(reason) = cadence_skip() {
+            if cadence_due().is_none() {
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
-                return turn.skip_decision(reason);
+                return None;
             }
             if !config.update_on.contains(&trigger)
                 || cancellation.is_cancelled()
@@ -958,15 +963,8 @@ impl Session {
                 run_decision(client, request, cancellation, guard, target, attempt).await
             }
             Err((error, generation, guard)) => {
-                let classified = health::classify_error(error);
-                turn.finish_decision(
-                    &DecisionApiOutcome::Error(error),
-                    DecisionDisposition::TargetUnavailable,
-                    Some(classified),
-                    /*selected*/ None,
-                    /*http*/ false,
-                );
-                let error = classified;
+                let error = health::classify_error(error);
+                turn.record_failure(error);
                 self.publish_system1_error(
                     health::System1HealthUpdate::Decision(Some(error)),
                     Some(generation),

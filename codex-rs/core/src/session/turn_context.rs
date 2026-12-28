@@ -433,7 +433,7 @@ impl TurnContext {
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
             local_notes_available: self.local_notes_available,
-            recorder: super::system1::Recorder::for_turn(&config),
+            recorder: (config.system1.record_decisions && !config.ephemeral).then(Arc::default),
             config,
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
@@ -1172,7 +1172,8 @@ impl Session {
             trace_id: current_span_trace_id(),
             realtime_active: false,
             code_mode_available: true,
-            recorder: super::system1::Recorder::for_turn(&per_turn_config),
+            recorder: (per_turn_config.system1.record_decisions && !per_turn_config.ephemeral)
+                .then(Arc::default),
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults,
