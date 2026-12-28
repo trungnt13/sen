@@ -1729,11 +1729,8 @@ async fn dispatch_cli(
             .await?;
         }
         Some(Subcommand::System1(cmd)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "system1 report",
-            )?;
+            let remote = root_remote.or(root_remote_auth_token_env);
+            anyhow::ensure!(remote.is_none(), "local report only");
             cmd.run()?;
         }
         Some(Subcommand::Sandbox(SandboxCommand {
