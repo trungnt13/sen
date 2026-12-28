@@ -104,7 +104,14 @@ fn tool_dispatch_result(
             })
         }
         ToolCallSource::CodeMode { .. } => Some(ToolDispatchResult::CodeModeResponse {
-            value: result.code_mode_result(payload).into_json(),
+            value: if matches!(
+                invocation.tool_name.namespace.as_deref(),
+                Some("memo" | "recall")
+            ) {
+                serde_json::Value::Null
+            } else {
+                result.code_mode_result(payload).into_json()
+            },
         }),
     }
 }

@@ -6,6 +6,7 @@ use codex_app_server_protocol::ContextAuditSection as Section;
 use codex_app_server_protocol::ThreadContextAuditParams;
 use codex_app_server_protocol::ThreadContextAuditResponse as Response;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoNote;
 use codex_rollout::ContextCounts;
 use codex_rollout::ContextTransitionKind;
 use codex_rollout::RolloutLine;
@@ -295,6 +296,19 @@ impl History {
                 if context {
                     self.counts.record(owner, record);
                 }
+                for receipt in record.memo_receipts(owner) {
+                    let path = receipt.note.as_ref().map(|note| note.path.as_str());
+                    if context {
+                        self.note(time, receipt.record.activity, path);
+                    } else {
+                        self.page.push(&format!(
+                            "{time} · Confirmed nested {:?} · {} · {}",
+                            receipt.record.activity,
+                            receipt.call_id,
+                            path.unwrap_or("path unavailable"),
+                        ));
+                    }
+                }
                 let activity = record.memo_activity(owner);
                 match record.item.as_ref() {
                     ResponseItem::FunctionCall {
@@ -320,7 +334,14 @@ impl History {
                         let op = self.pending.remove(id);
                         if let Some(activity) = activity.filter(|a| *a != MemoActivity::Requested) {
                             if context {
-                                return self.note(time, activity, output.text_content());
+                                let note: Option<MemoNote> = output
+                                    .text_content()
+                                    .and_then(|text| serde_json::from_str(text).ok());
+                                return self.note(
+                                    time,
+                                    activity,
+                                    note.as_ref().map(|note| note.path.as_str()),
+                                );
                             }
                             self.page
                                 .push(&format!("{time} · Confirmed local result · {id}"));
@@ -342,18 +363,13 @@ impl History {
         }
     }
 
-    fn note(&mut self, time: &str, activity: MemoActivity, text: Option<&str>) {
-        // Only the receipt proves execution. Read the path for inspection, not classification.
-        #[derive(serde::Deserialize)]
-        struct Note {
-            path: String,
-        }
-        let Some(Note { path }) = text.and_then(|s| serde_json::from_str(s).ok()) else {
+    fn note(&mut self, time: &str, activity: MemoActivity, path: Option<&str>) {
+        let Some(path) = path else {
             self.page
                 .push(&format!("{time} · {activity:?} · path unavailable"));
             return;
         };
-        let pending = self.unread.remove(&path);
+        let pending = self.unread.remove(path);
         let label = match activity {
             MemoActivity::NoteRead if pending => "Read after reset",
             MemoActivity::NoteRead => "Note read",
@@ -363,7 +379,7 @@ impl History {
                     self.page
                         .push(&format!("Updated before a matching read · {path}"));
                 }
-                self.saved.insert(path.clone());
+                self.saved.insert(path.to_owned());
                 "✓ Notes updated"
             }
         };

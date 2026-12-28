@@ -21,7 +21,6 @@ use codex_extension_api::ToolPayload;
 use codex_history_notes_extension::install;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
-use codex_protocol::models::ResponseInputItem;
 use codex_protocol::openai_models::NotesToolMessages;
 use codex_protocol::openai_models::ToolMessage;
 use codex_protocol::protocol::SessionSource;
@@ -152,12 +151,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         }),
     );
     let output = read_file.handle(call.clone()).await?;
-    let ResponseInputItem::FunctionCallOutput { output, .. } =
-        output.to_response_item(&call.call_id, &call.payload)
-    else {
-        panic!("expected function-call output");
-    };
-    let result: serde_json::Value = serde_json::from_str(output.text_content().unwrap())?;
+    let result = output.code_mode_result(&call.payload).into_json();
     assert_eq!(result["text"], "line 1\nline 2\n");
 
     let hints = registry.context_contributors()[0]
@@ -209,7 +203,10 @@ fn tool_call(tool_name: ToolName, arguments: serde_json::Value) -> ToolCall<'sta
         model: "gpt-test".to_string(),
         codex_turn_metadata: None,
         truncation_policy: TruncationPolicy::Bytes(1024),
-        source: ToolCallSource::Direct,
+        source: ToolCallSource::CodeMode {
+            cell_id: "cell-1".to_string(),
+            runtime_tool_call_id: "call-read-file".to_string(),
+        },
         conversation_history: ConversationHistory::default(),
         turn_item_emitter: Arc::new(NoopTurnItemEmitter),
         attachment_store: codex_core::passthrough_image_store(),

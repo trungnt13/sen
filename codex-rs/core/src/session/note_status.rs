@@ -8,7 +8,7 @@ use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
-use codex_protocol::items::MemoDetail;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
@@ -20,7 +20,7 @@ const SAVE_REQUEST: &str =
 /// Room for the save request, the note and the model's reply.
 const SAVE_ROOM_TOKENS: i64 = 8_000;
 
-/// Present while an automatic reset waits for a note. Other direct tools wait too.
+/// Present while an automatic reset waits for a note. Other operations wait too.
 pub(crate) struct SavingNote;
 
 /// Present once the agent reads its notes while a reset waits.
@@ -72,14 +72,47 @@ impl NoteStatus {
         let mut status = Self::NoWork;
         // A refused reset is not work: it must not make the note stale.
         let mut resets = HashSet::new();
+        let mut current_nested_save = None;
         for item in items {
-            if saves_note(item, owner) {
+            let observed_save = item
+                .metadata
+                .as_ref()
+                .and_then(|m| m.observed_memo_save.as_deref());
+            if let Some(receipt) = item
+                .memo_receipts(owner)
+                .rfind(|r| r.record.activity == MemoActivity::NoteUpdated)
+            {
+                if receipt.record.saves_note() && observed_save == Some(receipt.call_id.as_str()) {
+                    status = Self::Current;
+                    current_nested_save = observed_save;
+                    continue;
+                }
+                status = Self::Stale;
+            } else if item.memo_record(owner).is_some_and(MemoRecord::saves_note) {
                 status = Self::Current;
+                current_nested_save = None;
+                continue;
+            } else if observed_save.is_some() && observed_save == current_nested_save {
+                // `wait` can observe the same completed save after an earlier yield.
                 continue;
             }
             let work = match item.item.as_ref() {
-                ResponseItem::FunctionCall { name, call_id, .. } if name == "new_context" => {
+                ResponseItem::FunctionCall {
+                    name,
+                    call_id,
+                    namespace,
+                    ..
+                } if namespace.as_deref().is_none_or(|ns| ns == "functions")
+                    && name == "new_context" =>
+                {
                     resets.insert(call_id.as_str());
+                    false
+                }
+                ResponseItem::FunctionCall {
+                    name, namespace, ..
+                } if namespace.as_deref().is_none_or(|ns| ns == "functions")
+                    && name == crate::tools::code_mode::WAIT_TOOL_NAME =>
+                {
                     false
                 }
                 ResponseItem::FunctionCallOutput {
@@ -96,6 +129,7 @@ impl NoteStatus {
                 message => crate::context::is_user_authorization_message(message),
             };
             if work {
+                current_nested_save = None;
                 status = match status {
                     Self::NoWork | Self::Missing => Self::Missing,
                     Self::Stale | Self::Current => Self::Stale,
@@ -112,23 +146,25 @@ impl NoteStatus {
     pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::NoWork | Self::Missing => {
-                "No note is saved in this window. Save one with memo.write_file. Writing replaces the whole file, so keep what still matters from earlier notes, including for later requests."
+                "No note is saved in this window. Save one with tools.memo__write_file inside exec. Writing replaces the whole file, so keep what still matters from earlier notes, including for later requests."
             }
-            Self::Stale => "Work has changed since your last note. Update it with memo.write_file.",
+            Self::Stale => {
+                "Work has changed since your last note. Update it with tools.memo__write_file inside exec."
+            }
             Self::Current => "Your note is current.",
         }
     }
 }
 
-/// A confirmed save of the agent's own note. An empty write or append saves nothing.
-pub(super) fn saves_note(item: &ResponseItemEnvelope, owner: ThreadId) -> bool {
-    item.memo_record(owner).is_some_and(|record| {
-        record.activity == MemoActivity::NoteUpdated
-            && !matches!(
-                record.detail,
-                Some(MemoDetail::Write { bytes: 0, .. } | MemoDetail::Append { bytes: 0, .. })
-            )
-    })
+/// The latest update on this observation. An empty update can erase an earlier checkpoint.
+pub(super) fn latest_note_update(
+    item: &ResponseItemEnvelope,
+    owner: ThreadId,
+) -> Option<MemoRecord> {
+    item.memo_receipts(owner)
+        .map(|receipt| receipt.record)
+        .chain(item.memo_record(owner))
+        .rfind(|record| record.activity == MemoActivity::NoteUpdated)
 }
 
 /// Turns in this window that asked for a note since the last save. Counting them from
@@ -137,12 +173,12 @@ fn unanswered_save_turns(owner: ThreadId, items: &[ResponseItemEnvelope]) -> usi
     items
         .iter()
         .rev()
-        .take_while(|item| !saves_note(item, owner))
+        .take_while(|item| !latest_note_update(item, owner).is_some_and(MemoRecord::saves_note))
         .filter(|item| {
             matches!(item.item.as_ref(), ResponseItem::Message { role, content, .. }
-                if role == "developer" && content.iter().any(|part| {
-                    matches!(part, ContentItem::InputText { text } if text.starts_with(SAVE_REQUEST))
-                }))
+            if role == "developer" && content.iter().any(|part| {
+                matches!(part, ContentItem::InputText { text } if text.starts_with(SAVE_REQUEST))
+            }))
         })
         .filter_map(|item| item.item.turn_id())
         .collect::<HashSet<_>>()
@@ -163,15 +199,20 @@ pub(crate) fn fits_save(tokens: i64, max: i64) -> bool {
 }
 
 impl TurnContext {
-    /// Native runtimes reach these tools only through `direct_tool`, so name that call.
-    pub(crate) fn with_note_tool_names(&self, message: impl Into<String>) -> String {
+    /// Keep the reset separate from the nested calls that save and restore notes.
+    pub(crate) fn with_note_tool_names(
+        &self,
+        model: &ModelInfo,
+        message: impl Into<String>,
+    ) -> String {
         let mut message = message.into();
-        if self.local_notes_available
-            && crate::external_runtime::is_native_model(&self.capture_current_model_info().slug)
-        {
-            message.push_str(
-                " Call these tools through direct_tool, with name memo__write_file, memo__read_file or new_context.",
-            );
+        if self.local_notes_available(model) {
+            message = message
+                .replace("memo.write_file", "tools.memo__write_file inside exec")
+                .replace("memo.read_file", "tools.memo__read_file inside exec");
+            if crate::external_runtime::is_native_model(&model.slug) {
+                message.push_str(" Call new_context separately via direct_tool.");
+            }
         }
         message
     }
@@ -195,19 +236,19 @@ impl Session {
         let state = self.state.lock().await;
         let items = state.history.annotated_items();
         let save_turns = unanswered_save_turns(self.thread_id(), items);
-        turn.local_notes_available
+        turn.local_notes_available(&turn.capture_current_model_info())
             && NoteStatus::of(self.thread_id(), items).needs_save()
             && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
-    pub(crate) async fn request_note(&self, turn: &TurnContext) -> SaveRequest {
+    pub(crate) async fn request_note(&self, turn: &TurnContext, model: &ModelInfo) -> SaveRequest {
         let state = self.state.lock().await;
         let items = state.history.annotated_items();
         let status = NoteStatus::of(self.thread_id(), items);
         let save_turns = unanswered_save_turns(self.thread_id(), items);
         let mut requests = SaveRequests::of(turn);
-        if !turn.local_notes_available
+        if !turn.local_notes_available(model)
             || !status.needs_save()
             || requests.exhausted(turn, state.model_responses, save_turns)
         {
@@ -220,7 +261,7 @@ impl Session {
         requests.0.push(state.model_responses);
         turn.extension_data.insert(requests);
         turn.extension_data.insert(SavingNote);
-        SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(format!(
+        SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(model, format!(
             "{SAVE_REQUEST} {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
             status.describe()
         ))))
@@ -265,7 +306,7 @@ impl Session {
             turn.extension_data.remove::<SavingNote>();
             return false;
         }
-        match self.request_note(turn).await {
+        match self.request_note(turn, next_model).await {
             SaveRequest::Ask(request) => {
                 self.record_conversation_items(
                     turn,

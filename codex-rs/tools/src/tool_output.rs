@@ -27,6 +27,21 @@ pub trait ToolOutput: Send {
         None
     }
 
+    /// The observed cell ran recovery tools only and did not print evidence.
+    fn memento_only_observation(&self) -> bool {
+        false
+    }
+
+    /// Confirmed operations from the observed Code Mode cell, separate from script output.
+    fn take_memo_receipts(&mut self) -> Vec<codex_protocol::items::MemoReceipt> {
+        Vec::new()
+    }
+
+    /// The saved receipt that a Code Mode observation reports without further work.
+    fn observed_memo_save(&self) -> Option<&str> {
+        None
+    }
+
     fn observed_failure(&self) -> bool {
         self.was_aborted() || !self.success_for_logging()
     }
@@ -96,6 +111,18 @@ where
 
     fn memo_record(&self) -> Option<codex_protocol::items::MemoRecord> {
         (**self).memo_record()
+    }
+
+    fn memento_only_observation(&self) -> bool {
+        (**self).memento_only_observation()
+    }
+
+    fn take_memo_receipts(&mut self) -> Vec<codex_protocol::items::MemoReceipt> {
+        (**self).take_memo_receipts()
+    }
+
+    fn observed_memo_save(&self) -> Option<&str> {
+        (**self).observed_memo_save()
     }
 
     fn observed_failure(&self) -> bool {

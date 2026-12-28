@@ -39,11 +39,20 @@ pub(super) fn apply(
 
     let mut hints = Vec::new();
     for tool in registry.entries_mut() {
-        if tool.exposure != ToolExposure::Direct || tool.runtime.is_third_party_tool() {
+        if tool.runtime.is_third_party_tool() {
             continue;
         }
         let name = tool.runtime.tool_name();
         if is_excluded_from_code_mode(turn, &name) {
+            continue;
+        }
+        if tool.exposure == ToolExposure::CodeModeOnly
+            && matches!(name.namespace.as_deref(), Some("memo" | "recall"))
+        {
+            tool.exposure = ToolExposure::Deferred;
+            continue;
+        }
+        if tool.exposure != ToolExposure::Direct {
             continue;
         }
         let agent_namespace = name.namespace == turn.config.multi_agent_v2.tool_namespace;
