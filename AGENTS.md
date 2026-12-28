@@ -47,13 +47,13 @@ Follow [sen-build](.agents/skills/sen-build/SKILL.md). Build and copy the CLI an
 | A focused test | Run the test directly. |
 | Prose only | Check wording, links and anchors. Run `git diff --check`. Do not run Cargo. |
 
-Omit a preliminary check only for identical target, feature, profile and platform coverage. For example, `just build-dev` compiles the TUI library. Check the separate `codex-tui` and `md-events` binaries when affected.
+Run all explicitly requested checks. Omit an optional check only if another required command covers its targets, features, profile and platform. For example, `just build-dev` covers the TUI library, not the `codex-tui` or `md-events` binaries.
 
-A build within five minutes of a successful check can trigger a warning. The wrapper still runs the build.
+A recent check can trigger a build warning. A lock or previous success does not validate new edits.
 
 ### Validate narrowly
 
-Run checks locally. During PR iteration, do not start, retry or wait for GitHub CI. Report missing macOS checks if no local Apple Silicon Mac is available.
+Run checks locally. For upstream rebases, apply the [sync rules](#upstream-sync) instead of the default live check. Do not start, retry or wait for hosted CI during PR iteration. If no local Apple Silicon Mac is available, report the missing macOS checks.
 
 Check inputs, conflicts and fork interactions. Trace affected APIs, raw events (including experimental `rawResponseItem/*`), CLI arguments, configuration and saved sessions.
 
@@ -62,7 +62,7 @@ Check inputs, conflicts and fork interactions. Trace affected APIs, raw events (
 - **Runtime, UI or bundled data:** Pass a [live check](.agents/skills/sen-live-check/SKILL.md) with the verified pair before PR review. Trace streaming and completion. Confirm bundled changes. Skip inference for prose and tools without runtime effects.
 - **Desktop SSH:** Follow [sen-desktop-ssh-test](.agents/skills/sen-desktop-ssh-test/SKILL.md). Isolate live checks. Preserve the normal backend. Verify [teardown](.agents/skills/sen-desktop-ssh-test/references/setup.md#teardown-gate) after each test.
 - **[Shared configuration](docs/porting-from-codex.md#shared-config-compatibility):** Use separate private `CODEX_HOME` directories. Verify SEN applies the setting and stock `config/read` returns a non-default file value. Startup alone proves neither.
-- **Shared history, caches or protocols:** Apply the [compatibility checks](#shared-compatibility-gate). For syncs, use the [sync rules](#upstream-sync).
+- **Shared history, caches or protocols:** Apply the [compatibility checks](#shared-compatibility-gate).
 
 State the expected live result. Run one small real scenario. Stop on success. Mocks and clean merges are insufficient. If output, errors, latency, memory or token use get worse, compare the base build. Within approved limits, add turns, agents, longer sessions, resume or other affected providers to isolate the cause. Correct the problem. Repeat both scenarios. Ask before further expansion. Use special builds only on request or to reproduce a problem.
 
@@ -136,7 +136,7 @@ Check V1 producers separately from readers: `multi_agent_v1`, `create_spawn_agen
 1. The lead owns all work and validation. Refresh the base before branch updates and merge. Preserve concurrent edits. Stage only completed changes. Inspect the staged diff.
 2. Use `Trung Ngo <1390402+trungnt13@users.noreply.github.com>`. Check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Ask before you rewrite published history solely for attribution.
 3. Disable automatic attribution. Exclude AI credits, co-author trailers, generated-by lines and session links from commits and PR/MR text. Check delegated and published work. Keep required notices. Discuss attribution only on request.
-4. Commit, push the task branch and open a review-ready PR against `main`. If blocked, commit finished work. Distinguish blockers from pending work. Keep wrapper logs private. Explain any check before a build. Identify affected legacy sessions.
+4. Commit, push and open a review-ready PR against `main`. If blocked, commit finished work. Separate blockers from pending work. Keep logs private. Explain checks before builds. Specify which legacy sessions can fail and why.
 5. Report branch, commit, push status, PR URL, checks, omissions and gaps together. Verify CI before you report a pass. Complete authorized merges and cleanup before you report integration.
 
 Use hosted CI only for final checks before merge, subject to sync rules. Check affected packages separately. Limit postmerge CI to targeted checks. Report existing failures separately. Get approval for paid larger runners or other inherited workflow changes. Verify releases separately.
@@ -147,8 +147,8 @@ Follow [sen-release](.agents/skills/sen-release/SKILL.md) and its [contract](.ag
 
 - Build the four [release programs](docs/porting-from-codex.md#release-and-installation) from one pinned candidate per target. Publish and verify matching V8 archives and bindings before changing pins.
 - Reuse the pinned profile. For [PGO training](.agents/skills/sen-release/references/linux.md#train-the-pgo-profile), require at least 0.5% lower median paired CPU time on the same commit. Use equivalent work and identical settings. Verify repeatability above noise and no material regression.
-- Publish each target as soon as it is ready. Run native smoke checks on the build runner. Check standard Linux on Ubuntu 22.04 and Alpine. Publish the six `sen-*.tar.gz` archives before the `SHA256SUMS-<target>` marker. Include the archives and common installer in the marker.
-- Set Latest after both standard sets are ready. Verify both published sets on Ubuntu and confirm Latest before you sync `main`. The v3 set is necessary for completion unless the owner approves an exception. It does not block Latest or the main sync.
+- Run native smoke checks before publishing each target marker. Check standard Linux on Ubuntu 22.04 and Alpine. Publish each verified target immediately, including v3. Follow the contract for archive and marker order.
+- Verify both published standard sets on Ubuntu before marking Latest. Confirm Latest before syncing `main`. Neither step requires v3. Release completion requires v3 unless the owner approves a skip.
 
 ### Post-merge cleanup
 
@@ -195,7 +195,7 @@ Rust code is in `codex-rs`. Crate names start with `codex-`.
 
 ## Test conventions
 
-Run tests only on request, for repairs or for affected snapshots. Add tests or coverage only on explicit request. For requested agent tests, prefer integration tests of behavior that users can see.
+Run tests only on explicit request, to repair existing test cases or to update affected snapshots. Add tests or coverage only on explicit request. For agent tests, prefer integration tests of user-visible behavior.
 
 Keep checks for retained behavior. Change existing cases only for compilation or required output. Remove only tests and exclusive snapshots for features that you intentionally remove. Delete unused helpers. Never weaken checks to hide regressions or avoid mocks.
 

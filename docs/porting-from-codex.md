@@ -24,7 +24,7 @@ New SEN settings belong at the top level. Extra keys in strict upstream tables c
 
 ### Shared compatibility gate
 
-- SEN preserves canonical rollouts, thread IDs and shared metadata. Legacy resume is not a release requirement. Some old sessions can become unreadable. SEN does not retain retired models, routes or adapters only for resume. It must never silently redirect saved history to another provider.
+- SEN preserves canonical rollouts, thread IDs and shared metadata. Legacy resume is not a release requirement. A session can fail to resume if it requires a retired model, route or adapter. A reader can also fail to display old records if it no longer supports their format. These limits do not permit deletion or alteration of saved history. SEN does not retain retired components solely for resume. SEN must never silently redirect saved history to another provider.
 - SEN-specific formats and migrations use separate versioned caches. A format conflict, migration number collision or checksum conflict requires a new SEN namespace. Applied migration checksums must not change.
 - Wire extensions require explicit, versioned capabilities. Neither `experimentalApi`, client names nor client versions indicate support. Clients without the capability retain the standard behavior.
 
