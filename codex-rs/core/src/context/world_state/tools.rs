@@ -113,6 +113,8 @@ impl RenderedNamespaces {
 }
 
 impl ToolsState {
+    pub(crate) const KIND: &str = "tools.deferred_namespaces";
+
     pub(crate) fn new(
         deferred_namespaces: impl IntoIterator<Item = (String, String)>,
         format: NamespaceFormat,
@@ -261,7 +263,7 @@ impl WorldStateSection for ToolsState {
                         (TOOLS_OPEN_TAG, TOOLS_CLOSE_TAG),
                         input_text(rendered.body),
                     ),
-                    content_kind: ContentItemKind("tools.deferred_namespaces".to_string()),
+                    content_kind: ContentItemKind(Self::KIND.to_string()),
                 }
                 .with_metadata(ContentItemMetadata::tool(Some(
                     ContentItemNamespace::ToolSearch,

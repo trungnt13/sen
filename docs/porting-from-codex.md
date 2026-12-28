@@ -99,7 +99,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `1febf8ac6c58811497013493c99c1983bc0ab2e7`, 2026-12-27. Subject: Let TypeScript SDK clients browse and rename saved threads (#71143).
+Last incorporated commit: `966b4b198f0ab6743ef3b98460abec5cd198d910`, 2026-12-27. Subject: Support checked binary file downloads over exec-server Noise connections (#71239).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 
@@ -293,6 +293,7 @@ Do not rewrite the prompt or restart a session to change effort. A settings rece
 
 - **OpenAI Responses**, including the public API: if the model supports [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation), keep request effort fixed. Append trusted changes at eligible steps.
 - **Fireworks and Together:** disable System1. Changing effort alone caused full cache misses on both. Warn at startup and handoff. Reject activation. Keep manual settings available. Check the active HTTP route, not an unused default.
+- **Antigravity (AGY):** disable System1, including the choice at conversation start. In every measured run, the first switch to an effort missed the prompt cache and re-read the whole conversation uncached. Warn at startup and handoff. Reject activation. Keep manual settings available. See the [measurements and conditions for revisiting this](model-providers.md#why-system1-is-disabled-on-antigravity).
 - **Other HTTP routes:** select once per context window. Keep this effort through turns, resume and compaction. Select again after successful compaction. Do not let speculative warmup select before the task arrives.
 
 Save the sampled effort and baseline separately from preferences. A manual selection takes precedence, even if the user reselects the same value before restart. Compact the old prefix at its original effort.
@@ -307,7 +308,7 @@ Save the sampled effort and baseline separately from preferences. A manual selec
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Nonblank when specified |
 | `profiles.<name>.include_images` | `false` | Allow current-turn user images at this endpoint |
 | `min_effort` / `max_effort` | `"low"` / `"max"` | Ordinary levels; `min_effort <= max_effort` |
-| `decision_timeout_ms` | `200` | 1–5000 ms |
+| `decision_timeout_ms` | `1000` | 1–5000 ms |
 | `max_context_bytes` | `8192` | 128–32768 UTF-8 bytes across all Decisions input items |
 | `update_on` | `["turn_start", "tool_result"]` | Only these triggers |
 | `decision_every_n_turns` / `decision_every_n_steps` | `1` / `"adaptive"` | Positive integers; the step interval also accepts `"adaptive"`. See [cadence rules](#space-decision-calls-by-turn-and-step). |
@@ -563,6 +564,7 @@ At startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AG
 ### Role configuration restrictions
 
 - In role TOML or `[agents.<role>]`, `fork_turns = "none"` forces a fresh child even for an otherwise valid full fork. Keep explicit retained items and the task message. Supply the role description directly or in the file. Start a new parent chat after changing fork policy.
+- Set `include_parent_user_messages = true` in a role file or `[agents.<role>]` to append a snapshot of the root’s own user text to fresh tasks and follow-ups. Off by default. Keep complete user text from the active history in conversation order, preferring recent messages within 32 KiB. Warn the recipient about missing or incomplete history without blocking delivery. Full forks already include the parent transcript.
 - Role files can disable search (`web_search = "disabled"`) or System1 (`[system1] enabled = false`); they cannot enable either against parent restrictions. Otherwise inherit the parent’s live mode. Preserve restrictions across reload.
 - Top-level role `collaboration = false` disables messaging, board and spawn tools for those children via `subagent_tools.collaboration`, not final result delivery. True or absent inherits.
 - Role `[system1]` bounds and rubric apply to the child across model changes and reload. Validate the merged ordinary range and nonblank rubric (4,096 UTF-8 bytes maximum). Respect higher-precedence inherited configuration. Restore non-role values before applying a nested child’s own role. See [effort selection](#effort-selection).

@@ -6,6 +6,7 @@ use crate::session::session::Session;
 use crate::session::session::SessionConfiguration;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::System1UpdatedEvent;
@@ -15,12 +16,18 @@ use std::sync::atomic::Ordering;
 impl SessionConfiguration {
     pub(in crate::session) fn system1_provider_block_reason(&self) -> Option<&'static str> {
         // Native runtimes do not use the thread's configured HTTP provider.
-        if matches!(
-            self.original_config_do_not_use.model_provider_id.as_str(),
-            "fireworks" | "together"
-        ) && !crate::external_runtime::is_native_model(
-            self.step_settings.collaboration_mode.model(),
-        ) {
+        let native = NativeRuntime::for_model(self.step_settings.collaboration_mode.model());
+        if matches!(native, Some((NativeRuntime::Agy, _))) {
+            return Some(
+                "System1 is disabled on Antigravity because changing reasoning effort can miss the prompt cache and re-read the whole conversation uncached. You can still set effort manually.",
+            );
+        }
+        if native.is_none()
+            && matches!(
+                self.original_config_do_not_use.model_provider_id.as_str(),
+                "fireworks" | "together"
+            )
+        {
             return Some(
                 "System1 is disabled on Fireworks and Together because changing reasoning effort can invalidate the prompt cache. You can still set effort manually.",
             );

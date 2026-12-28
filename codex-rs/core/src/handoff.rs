@@ -14,6 +14,7 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
@@ -606,4 +607,77 @@ fn is_legacy_realtime_wrapper(text: &str) -> bool {
                 || (tail.starts_with("  <transcript_delta>")
                     && tail.ends_with("</transcript_delta>\n"))
         })
+}
+
+/// Keep whole messages, newest first for budgeting, then restore conversation order.
+pub(crate) fn append_parent_user_messages(
+    history: &ContextManager,
+    output: &mut String,
+) -> Option<&'static str> {
+    const SEP: &str = "\n--- Parent user message ---\n";
+    const WARNING: &str = "Parent user history may be incomplete. Some messages may be unavailable, non-text, or too large to include verbatim.";
+    let mut remaining = 32 * 1024;
+    let mut messages = Vec::new();
+    let mut incomplete = history.history_version() != 0;
+    for envelope in history.annotated_items().iter().rev() {
+        let item = envelope.item.as_ref();
+        let ResponseItem::Message { role, content, .. } = item else {
+            continue;
+        };
+        let meta = envelope.metadata.as_ref();
+        if role != "user" || meta.is_some_and(|m| m.inherited_user_message || !is_transferable(m)) {
+            continue;
+        }
+        if meta.is_some_and(|m| {
+            m.source_incomplete
+                || m.retained_source
+                    .as_ref()
+                    .is_some_and(|source| !source.complete)
+        }) {
+            incomplete = true;
+            continue;
+        }
+        let source = item.internal_chat_message_metadata_passthrough();
+        let kinds = source.and_then(|m| m.content_item_kinds.as_ref());
+        let mut parts = Vec::new();
+        for (i, part) in crate::event_mapping::user_input_parts(content) {
+            let kind = kinds.and_then(|k| k.get(i)).map(ContentItemKind::as_str);
+            if kind == Some("user.native_selection") {
+                continue;
+            }
+            if is_authored(source, i) {
+                match part {
+                    ContentItem::InputText { text } if !is_legacy_realtime_wrapper(text) => {
+                        parts.push(text.as_str())
+                    }
+                    _ => incomplete = true,
+                }
+            } else if kind == Some("unknown") {
+                // A compaction marker can separate two fragments of one input.
+                parts.clear();
+                break;
+            }
+        }
+        if parts.is_empty() {
+            incomplete |= crate::context::is_user_authorization_message(item);
+            continue;
+        }
+        let bytes = SEP.len() + parts.iter().map(|s| s.len()).sum::<usize>();
+        if bytes <= remaining {
+            remaining -= bytes;
+            messages.push(parts.concat());
+        } else {
+            incomplete = true;
+        }
+    }
+    let warning = (incomplete || messages.is_empty()).then_some(WARNING);
+    if let Some(message) = warning {
+        output.push_str("\nWARNING: ");
+        output.push_str(message);
+    }
+    for message in messages.iter().rev() {
+        output.push_str(SEP);
+        output.push_str(message);
+    }
+    warning
 }

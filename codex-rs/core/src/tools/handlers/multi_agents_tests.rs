@@ -157,6 +157,7 @@ model_reasoning_effort = "minimal"
             config_file: Some(role_config_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     turn.config = Arc::new(config);

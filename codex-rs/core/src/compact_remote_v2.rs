@@ -1424,7 +1424,13 @@ mod tests {
         );
 
         assert_eq!(truncated.len(), 1);
-        assert_eq!(truncated[0].metadata, Some(CodexHarnessMetadata::default()));
+        assert_eq!(
+            truncated[0].metadata,
+            Some(CodexHarnessMetadata {
+                source_incomplete: true,
+                ..Default::default()
+            })
+        );
     }
 
     #[test]
