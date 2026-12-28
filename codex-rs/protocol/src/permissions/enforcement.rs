@@ -4,6 +4,7 @@ use super::FileSystemAccessMode;
 use super::FileSystemSandboxEntry;
 use super::FileSystemSandboxPolicy;
 use super::LocalPolicyContext;
+use super::ResolvedFileSystemEntry;
 use super::normalize_effective_absolute_path;
 use crate::protocol::WritableRoot;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -54,6 +55,7 @@ pub struct ResolvedFileSystemPermissions {
 
 impl FileSystemSandboxPolicy {
     /// Resolve the roots for one enforcement operation after binding executor-owned paths.
+    /// Reject uninspectable protected metadata unless the grant can be withheld entirely.
     pub fn resolve_for_enforcement(
         &self,
         cwd: &Path,
@@ -73,13 +75,41 @@ impl FileSystemSandboxPolicy {
                 .entries
                 .retain(|entry| !optional_read(entry));
         }
-        policy.resolve_for_enforcement_impl(cwd, projection)
+        let entries = policy.resolved_entries_with_cwd(cwd);
+        let mut resolved = policy.resolve_policy(cwd, projection, &entries)?;
+        for grant in &mut resolved.writable_roots {
+            // A regular file has no child metadata. A failed stat is not proof of a file.
+            if grant.root.as_path().is_file() {
+                continue;
+            }
+            for name in &grant.protected_metadata_names {
+                let Err(error) = grant.root.join(name).as_path().try_exists() else {
+                    continue;
+                };
+                // Seatbelt grants process scratch access independently. Exclude
+                // an implicit temp root from both grants, never an explicit one.
+                if projection == FileSystemPolicyProjection::PreserveMutableRoots
+                    && !entries.iter().any(|entry| {
+                        entry.access.can_write()
+                            && !entry.ambient_temp
+                            && projection.resolve_writable_path(entry.path.clone()) == grant.root
+                    })
+                {
+                    grant.read_only_subpaths.push(grant.root.clone());
+                    break;
+                }
+                return Err(error);
+            }
+        }
+        Ok(resolved)
     }
 
-    fn resolve_for_enforcement_impl(
+    /// Project access rules without the launch-only metadata checks.
+    pub(super) fn resolve_policy(
         &self,
         cwd: &Path,
         projection: FileSystemPolicyProjection,
+        entries: &[ResolvedFileSystemEntry],
     ) -> io::Result<ResolvedFileSystemPermissions> {
         let mut resolved = ResolvedFileSystemPermissions {
             has_full_disk_read_access: self.has_full_disk_read_access(),
@@ -95,7 +125,6 @@ impl FileSystemSandboxPolicy {
         if resolved.has_full_disk_read_access && resolved.has_full_disk_write_access {
             return Ok(resolved);
         }
-        let entries = self.resolved_entries_with_cwd(cwd);
         if entries.is_empty() {
             return Ok(resolved);
         }
@@ -106,18 +135,18 @@ impl FileSystemSandboxPolicy {
             .and_then(|context| self.prepare_local_matching(&context.as_context()).ok());
         if let Some(matching) = &matching {
             if !resolved.has_full_disk_read_access {
-                resolved.readable_roots = Self::readable_roots(&entries, matching, projection);
+                resolved.readable_roots = Self::readable_roots(entries, matching, projection);
             }
             if !resolved.has_full_disk_write_access
                 && entries.iter().any(|entry| entry.access.can_write())
             {
                 (resolved.writable_roots, resolved.unassigned_read_only_roots) =
-                    Self::writable_roots(cwd, &entries, matching, projection);
+                    Self::writable_roots(cwd, entries, matching, projection);
             }
         }
         // If the matcher couldn't be prepared, withhold grants but keep explicit denials.
         resolved.unreadable_roots =
-            Self::unreadable_roots(cwd, &entries, matching.as_ref(), projection);
+            Self::unreadable_roots(cwd, entries, matching.as_ref(), projection);
         Ok(resolved)
     }
 }
