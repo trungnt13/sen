@@ -593,7 +593,10 @@ async fn write_and_project(
             recorder.flush().await.map_err(thread_store_io_error)?;
         }
         RolloutWriteOp::Persist => recorder.persist().await.map_err(thread_store_io_error)?,
-        RolloutWriteOp::Flush => recorder.flush().await.map_err(thread_store_io_error)?,
+        RolloutWriteOp::Flush => recorder
+            .flush_and_release_buffer()
+            .await
+            .map_err(thread_store_io_error)?,
     }
     if project_now
         && matches!(history_mode, ThreadHistoryMode::Paginated)

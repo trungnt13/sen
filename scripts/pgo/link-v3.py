@@ -74,7 +74,7 @@ def bind(names, defined):
     return dict.fromkeys(chain(*matches)), matched
 
 
-def outline_cold(obj, hot):
+def outline_cold(obj, hot, binary):
     """Regenerate the Fat LTO object with repeated cold instructions shared.
 
     LLVM's outliner slows down code that runs often, and rustc can only turn it
@@ -91,7 +91,19 @@ def outline_cold(obj, hot):
         + [f"{stem}.bc", "-o", f"{stem}.hot.bc"],
         check=True,
     )
-    # Apart from the outliner, these match rustc, including traps on unreachable code.
+    split = []
+    clusters = None
+    if binary in ("codex", "codex-exec-server"):
+        if os.environ.get("SEN_V3_TRAIN_BLOCKS") == "1":
+            split = ["-basic-block-address-map"]
+        else:
+            profile = HERE / f"{binary}-v3.blocks.gz"
+            clusters = Path(f"{stem}.blocks")
+            clusters.write_bytes(gzip.decompress(profile.read_bytes()))
+            split = [
+                f"-basic-block-sections={clusters}",
+                "-bbsections-guided-section-prefix=false",
+            ]
     subprocess.run(
         [
             tools / "llc",
@@ -106,10 +118,69 @@ def outline_cold(obj, hot):
             "-no-trap-after-noreturn",
             "-enable-machine-outliner=always",
         ]
+        + split
         + [f"{stem}.hot.bc", "-o", f"{stem}.outlined.o"],
         check=True,
     )
-    return f"{stem}.outlined.o"
+    outlined = f"{stem}.outlined.o"
+    if clusters is not None:
+        # LLVM uses exact function names for block IDs, unlike the order list.
+        names = {
+            line[1:]
+            for line in clusters.read_text().splitlines()
+            if line.startswith("!_R")
+        }
+        matched = len(names & defined_symbols(outlined))
+        print(
+            f"{binary} blocks: matched {matched}/{len(names)} functions",
+            file=sys.stderr,
+        )
+        if not matched:
+            raise ValueError(
+                f"No matching block-profile functions for {binary}; refresh {profile}"
+            )
+    return outlined
+
+
+def order_constants(obj, order, script):
+    """Keep jump tables and constants used by trained code on adjacent pages."""
+    hot = {f".text.{name}" for name in order}
+    sections = set()
+    with subprocess.Popen(
+        ["objdump", "-r", obj],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    ) as dump:
+        selected = False
+        for line in dump.stdout:
+            if line.startswith("RELOCATION RECORDS FOR ["):
+                selected = line.partition("[")[2].rstrip("]:\n") in hot
+            elif selected and ".rodata." in line:
+                if match := re.search(r" (\.rodata\.(?:\.Lanon\.|_R)[.\w]+)", line):
+                    sections.add(match[1])
+        if dump.wait():
+            raise RuntimeError(f"Could not read relocations from {obj}")
+    if not sections:
+        print(
+            f"No hot constants found in {obj}; keeping function order only",
+            file=sys.stderr,
+        )
+        return []
+    script.write_text(
+        "SECTIONS { .rodata.hot : { *("
+        + "\n".join(sorted(sections))
+        + ") } } INSERT BEFORE .rodata;\n"
+    )
+    return ["-Xlinker", "-T", "-Xlinker", str(script)]
+
+
+def defined_symbols(obj):
+    return set(
+        subprocess.check_output(
+            ["nm", "--defined-only", "--format=just-symbols", obj], text=True
+        ).split()
+    )
 
 
 def main():
@@ -121,13 +192,21 @@ def main():
     profile = HERE / f"{binary}-v3.order.gz"
     if profile.exists():
         [obj] = [arg for arg in args if arg.endswith(".rcgu.o")]
-        defined = set(
-            subprocess.check_output(
-                ["nm", "--defined-only", "--format=just-symbols", obj], text=True
-            ).split()
-        )
+        defined = defined_symbols(obj)
         names = gzip.decompress(profile.read_bytes()).decode().split()
-        order, matched = bind(names, defined)
+        fragments = [name for name in names if name.endswith(".cold")]
+        functions = [name for name in names if not name.endswith(".cold")]
+        order, matched = bind(functions, defined)
+        index = args.index(obj)
+        if binary != "codex-app-server":
+            hot = [name for name in order if name in defined][:PROTECTED]
+            args[index] = outline_cold(obj, hot, binary)
+        if fragments:
+            # Demangling drops .cold. Never bind a fragment to its parent.
+            cold = {s for s in defined_symbols(args[index]) if s.endswith(".cold")}
+            placed, count = bind(fragments, cold)
+            order.update(placed)
+            matched += count
         print(
             f"{binary} layout: matched {matched}/{sum(s.startswith('_R') for s in names)} Rust names, {len(order)} symbols",
             file=sys.stderr,
@@ -135,9 +214,8 @@ def main():
         path = Path(os.environ["CARGO_TARGET_DIR"]) / f"{binary}-v3.order"
         path.write_text("\n".join(order) + "\n")
         extra += ["-Xlinker", f"--symbol-ordering-file={path}"]
-        args[args.index(obj)] = outline_cold(
-            obj, [name for name in order if name in defined][:PROTECTED]
-        )
+        if binary != "codex-code-mode-host":
+            extra += order_constants(args[index], order, path.with_suffix(".lds"))
     linker = os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]
     os.execv(linker, [linker, *args, *extra])
 

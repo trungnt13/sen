@@ -74,6 +74,12 @@ enum ToolSearchSource {
 }
 
 impl ToolSearchHandlerCache {
+    // Keep an index that a follow-up can reuse, not an unused catalog of schemas.
+    pub(crate) fn clear_unindexed(&self) {
+        self.cached()
+            .take_if(|cached| cached.handler.index.get().is_none());
+    }
+
     #[instrument(level = "trace", skip_all)]
     pub(crate) fn get_or_build(
         &self,

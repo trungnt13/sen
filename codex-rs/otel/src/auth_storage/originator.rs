@@ -31,8 +31,8 @@ impl AuthStorageOriginator {
         self.0
     }
 
-    pub async fn scope<F: Future>(self, future: F) -> F::Output {
-        CURRENT.scope(self, future).await
+    pub fn scope<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
+        CURRENT.scope(self, future)
     }
 
     pub fn sync_scope<R>(self, operation: impl FnOnce() -> R) -> R {

@@ -1,0 +1,9 @@
+# Role file (not root ConfigToml): role-only collaboration key.
+collaboration = false
+model_reasoning_effort = "high"
+web_search = "disabled"
+[system1]
+enabled = true
+min_effort = "medium"
+max_effort = "xhigh"
+rubric_instructions = "Select effort for the next synthetic review step."
