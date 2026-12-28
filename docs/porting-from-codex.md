@@ -45,19 +45,17 @@ For CI and release targets, see the [build matrix](#release-and-installation). M
 
 ### Release and installation
 
-If Apple Silicon would delay a release or cannot be built, use the [Linux-only procedure](../.agents/skills/sen-release/references/procedure.md) with approval for that candidate. Both Linux targets still require verification. The current workflow skips Latest promotion and main sync; skipping macOS does not waive those gates.
-
 | Target | Build | Optimization |
 | --- | --- | --- |
 | `aarch64-apple-darwin` | Hosted standard | No PGO |
 | `x86_64-unknown-linux-musl` | Hosted static build for Ubuntu 22.04 and Alpine | Thin LTO, 4 codegen units, PGO |
 | `x86_64-unknown-linux-musl-v3` | Independent local build | Fat LTO, 1 codegen unit, PGO |
 
-The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The [v3 package](../.agents/skills/sen-release/references/linux.md#linux-v3-package) builds each program separately with its own optimization levels and layout. Linux Bubblewrap uses neither PGO nor the size override. Both Linux variants use explicit LLD RELR packing, including Bubblewrap. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
+The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The v3 package builds each program separately with its own optimization levels and layout. Linux Bubblewrap uses neither PGO nor the size override. Both Linux variants use explicit LLD RELR packing, including Bubblewrap. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
 
 See the [installation instructions](../README.md#install-or-update-sen) for package contents, commands and aliases. The standalone executor excludes Core. All packages bundle private `rg` and, on Linux, `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
 
-Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. The [update skill](../codex-rs/skills/src/assets/samples/sen-update/SKILL.md) identifies the shell host's package by `SEN_PACKAGE_BIN`.
+Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. `SEN_PACKAGE_BIN` identifies the shell host’s package.
 
 ### Release dependencies and resource limits
 
