@@ -526,7 +526,7 @@ async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
             config.tool_registry.turn_metadata_includes_tool_info,
             turn_metadata_includes_tool_info
         );
-        assert!(!config.features.enabled(Feature::CodeMode));
+        assert!(config.features.enabled(Feature::CodeMode));
     }
 
     Ok(())

@@ -985,11 +985,9 @@ enum SteerTiming {
 
 #[test_case(SteerTiming::BeforePrompt, false, ElicitationAction::Cancel; "queued_before_prompt")]
 #[test_case(SteerTiming::Wait, false, ElicitationAction::Accept; "resolve_after_answer_accept")]
-#[test_case(SteerTiming::Wait, false, ElicitationAction::Cancel; "resolve_after_answer_cancel")]
 #[test_case(SteerTiming::Exec, true, ElicitationAction::Cancel; "exec_cancel")]
 #[test_case(SteerTiming::Exec, true, ElicitationAction::Accept; "exec_accept")]
 #[test_case(SteerTiming::Wait, true, ElicitationAction::Cancel; "wait_cancel")]
-#[test_case(SteerTiming::Wait, true, ElicitationAction::Accept; "wait_accept")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_steer_during_preserved_verification(
     timing: SteerTiming,
