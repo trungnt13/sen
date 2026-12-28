@@ -195,7 +195,7 @@ pub struct ExecDefinition {
 #[derive(Debug, Default)]
 pub struct ExecDefinitions {
     pub entries: Vec<ExecDefinition>,
-    /// Newline-separated helper signatures and catalog format markers used to refresh exec.
+    /// Newline-separated helper signatures and declaration refresh markers used to refresh exec.
     pub helper_signatures: String,
 }
 
@@ -341,12 +341,13 @@ pub fn build_exec_tool_description_and_definitions(
         crate::ToolCatalogFormat::Structured => (SIGNATURE_NESTED_TOOL_TYPES, SIGNATURE_ALL_TOOLS),
     };
     const IMAGE_HELPER_PLACEHOLDER: &str = "{{ image_helper }}";
+    const OUTPUT_TOKENS_PLACEHOLDER: &str = "{{ default_output_tokens }}";
     let yield_time = default_exec_yield_time_ms.to_string();
     let render = |template: &str| {
         template
             .replace("{{ default_exec_yield_time_ms }}", &yield_time)
             .replace(
-                "{{ default_output_tokens }}",
+                OUTPUT_TOKENS_PLACEHOLDER,
                 &default_output_tokens.to_string(),
             )
             .replace(IMAGE_HELPER_PLACEHOLDER, image_helper)
@@ -385,6 +386,14 @@ pub fn build_exec_tool_description_and_definitions(
         sections.push(helpers);
     }
     sections.push(EXEC_ORCHESTRATION_GUIDANCE.to_string());
+    // A resumed incremental catalog otherwise keeps the old exec declaration.
+    if incremental_exec_enabled
+        && description_override.is_none_or(|template| template.contains(OUTPUT_TOKENS_PLACEHOLDER))
+    {
+        definitions
+            .helper_signatures
+            .push_str(&format!("\nmax_output_tokens:{default_output_tokens}"));
+    }
     // The helper name is ALL_TOOLS in both formats. Only tag the new shape so
     // existing legacy snapshots keep their original refresh key on resume.
     if incremental_exec_enabled && catalog_format == crate::ToolCatalogFormat::Structured {

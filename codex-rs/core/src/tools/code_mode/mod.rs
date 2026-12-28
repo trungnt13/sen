@@ -503,13 +503,30 @@ fn handle_runtime_response(
     // Keep the observation intact in both live and replayed history. An explicit
     // tool_output_token_limit still takes precedence over the cell budget.
     let mut policy = TruncationPolicy::from(model_info.truncation_policy);
-    if turn.config.tool_output_token_limit.is_none() && max_output_tokens > policy.token_budget() {
+    let extend_history =
+        turn.config.tool_output_token_limit.is_none() && max_output_tokens > policy.token_budget();
+    if extend_history {
         policy = TruncationPolicy::Tokens(max_output_tokens);
+    }
+    // Preserve the producer's text preview and its notices. Keep the existing
+    // history path for mixed media and overrides above the configured limit.
+    let bounded_text = max_output_tokens <= policy.token_budget()
+        && output
+            .body
+            .iter()
+            .all(|item| matches!(item, FunctionCallOutputContentItem::InputText { .. }));
+    if bounded_text || extend_history {
         output.history_limit =
             std::num::NonZeroUsize::new(with_serialization_allowance(policy).token_budget());
     }
-    if let Some(message) = reminder {
-        output.append_wait_reminder(message, policy);
+    if let Some(text) = reminder {
+        if bounded_text {
+            output
+                .body
+                .push(FunctionCallOutputContentItem::InputText { text });
+        } else {
+            output.append_wait_reminder(text, policy);
+        }
     }
     CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
