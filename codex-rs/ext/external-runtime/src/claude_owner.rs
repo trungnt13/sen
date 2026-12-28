@@ -37,6 +37,7 @@ struct TurnRequest {
     cancel: CancellationToken,
     steering: Option<crate::SteeringReceiver>,
     batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+    before_write: Box<dyn FnOnce() -> Result<()> + Send + Sync>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
 }
 
@@ -266,6 +267,7 @@ impl ClaudeRuntime {
                                 request.cancel,
                                 request.steering,
                                 request.batches,
+                                request.before_write,
                             )
                             .await;
                         *cancellation
@@ -477,6 +479,7 @@ impl ClaudeRuntime {
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
         batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+        before_write: impl FnOnce() -> Result<()> + Send + Sync + 'static,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests
@@ -486,6 +489,7 @@ impl ClaudeRuntime {
                 cancel,
                 steering,
                 batches,
+                before_write: Box::new(before_write),
                 reply,
             }))
             .await

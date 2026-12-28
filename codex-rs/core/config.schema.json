@@ -5801,6 +5801,10 @@
           "default": {},
           "type": "object"
         },
+        "record_decisions": {
+          "default": true,
+          "type": "boolean"
+        },
         "rubric_instructions": {
           "default": null,
           "type": "string"

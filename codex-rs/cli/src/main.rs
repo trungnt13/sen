@@ -87,6 +87,7 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod state_db_recovery;
+mod system1_cmd;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -212,6 +213,8 @@ enum Subcommand {
     /// Diagnose local SEN installation, config, auth, and runtime health.
     Doctor(DoctorCommand),
 
+    #[command(subcommand, about = "Inspect local System1 decisions")]
+    System1(system1_cmd::System1Command),
     /// Run commands within a SEN-provided sandbox.
     Sandbox(SandboxCommand),
 
@@ -1727,6 +1730,11 @@ async fn dispatch_cli(
             )
             .await?;
         }
+        Some(Subcommand::System1(cmd)) => {
+            let remote = root_remote.or(root_remote_auth_token_env);
+            anyhow::ensure!(remote.is_none(), "local report only");
+            cmd.run()?;
+        }
         Some(Subcommand::Sandbox(SandboxCommand {
             host: mut sandbox_cli,
             subcommand,
@@ -2372,6 +2380,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Logout(_)) => Some("logout"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
+        Some(Subcommand::System1(_)) => Some("system1 report"),
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),
         Some(Subcommand::Debug(_)) => Some("debug"),
         Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),

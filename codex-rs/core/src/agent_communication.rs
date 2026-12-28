@@ -121,6 +121,8 @@ pub struct PendingAgentMessage {
     communication: InterAgentCommunication,
     #[serde(skip)]
     pub(crate) delivery: Option<MessageDelivery>,
+    #[serde(skip)]
+    pub(crate) deferred_native_mail: bool,
     /// Identifies the submission that offered to wake the idle recipient.
     #[serde(skip)]
     pub(crate) wake_submission_id: Option<String>,
@@ -166,6 +168,7 @@ impl PendingAgentMessage {
         Self {
             communication,
             delivery,
+            deferred_native_mail: false,
             wake_submission_id: None,
         }
     }

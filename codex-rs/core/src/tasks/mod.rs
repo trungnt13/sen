@@ -714,6 +714,10 @@ impl Session {
         // A late steer cannot reopen the stopped rollout after the turn loop has finished.
         let can_continue =
             regular_output.is_some() && self.may_continue_sampling(&turn_context).await;
+        let persist_deferred_mail = matches!(
+            NativeRuntime::for_model(&turn_context.model_info().slug),
+            Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _))
+        );
         let (sampling_interrupted, unadmitted_review);
         let (turn_state, finish_recording);
         let (pending_input, outcome_handoff, slot_released) = {
@@ -730,11 +734,14 @@ impl Session {
             unadmitted_review =
                 matches!(task.admission, TaskAdmission::Pending) && task.kind == TaskKind::Review;
             let FinishingTask {
-                task,
+                mut task,
                 state,
                 recorded,
                 ..
             } = active_turn.finish()?;
+            if persist_deferred_mail {
+                self.input_queue.finish_native_mail(&mut task.pending_input);
+            }
             (turn_state, finish_recording) = (state, recorded);
             task.handle.detach();
             (task.pending_input, task.outcome_handoff, task.slot_released)
@@ -781,12 +788,11 @@ impl Session {
         )
         .await;
         let recheck_deferred_mail = if !pending_input.is_empty()
-            && can_continue
+            && (can_continue || persist_deferred_mail)
             && !sampling_interrupted
             && let Ok(recorded) = &record_result
-            && let Some(sequence) = recorded.deferred_mail_sequence
         {
-            self.mark_deferred_mail_for_wake(&turn_context, sequence)
+            self.mark_deferred_mail_for_wake(&turn_context, recorded)
                 .await
         } else {
             false

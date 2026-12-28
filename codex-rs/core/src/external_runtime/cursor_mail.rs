@@ -303,7 +303,10 @@ impl NativeMailbox {
                 if deferred {
                     self.notify_wait();
                     notice = Some(DEFERRED_MAIL);
-                } else if self.runtime == NativeRuntime::Agy {
+                }
+                // A history barrier only blocks mail. The prefix check below
+                // still prevents steering past an earlier queued message.
+                if self.runtime == NativeRuntime::Agy {
                     // Loading can wait for an MCP server or the user. Never hold back
                     // input ahead of the selection; it can join the next result.
                     let front = if inputs.is_empty() {
@@ -350,7 +353,7 @@ impl NativeMailbox {
                         inputs.extend(steers);
                         if queue.has_user_input() && (failed || next.is_none()) {
                             notice = Some(DEFERRED_INPUT);
-                        } else if !inputs.is_empty() {
+                        } else if delivered_steer || (!deferred && !inputs.is_empty()) {
                             notice = None;
                         }
                     }
@@ -408,8 +411,7 @@ impl NativeMailbox {
                 }
             }
             session.flush_rollout().await?;
-            let messages = input_messages(session.clone_history().await.raw_items())?;
-            progress.input_count = Some(messages.len());
+            progress.input_count = Some(session.native_input_after(usize::MAX).await?.0);
         }
         if let Delivery::Callback {
             body, disconnected, ..
