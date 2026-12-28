@@ -125,7 +125,13 @@ pub(crate) enum NoteStatus {
 }
 
 impl NoteStatus {
-    pub(super) fn of(owner: ThreadId, items: &[ResponseItemEnvelope]) -> Self {
+    /// Return freshness and the history since the last certified checkpoint.
+    /// A receipt alone must not restart the automatic reset's retry allowance.
+    pub(super) fn scan(
+        owner: ThreadId,
+        items: &[ResponseItemEnvelope],
+    ) -> (Self, &[ResponseItemEnvelope]) {
+        let mut since_save = items;
         let mut status = Self::NoWork;
         // A refused reset is not work: it must not make the note stale.
         let mut resets = HashSet::new();
@@ -133,9 +139,10 @@ impl NoteStatus {
         // sequence of observations of the originating exec can certify that save.
         let mut active_exec = None;
         let mut pending_save = None;
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
             if item.memo_record(owner).is_some_and(MemoRecord::saves_note) {
                 status = Self::Current;
+                since_save = &items[index + 1..];
                 active_exec = None;
                 continue;
             }
@@ -204,6 +211,7 @@ impl NoteStatus {
                         && pending_save == metadata.and_then(|m| m.observed_memo_save.as_deref())
                     {
                         status = Self::Current;
+                        since_save = &items[index + 1..];
                         active_exec = None;
                         continue;
                     }
@@ -231,7 +239,7 @@ impl NoteStatus {
                 };
             }
         }
-        status
+        (status, since_save)
     }
 
     pub(crate) fn needs_save(self) -> bool {
@@ -264,11 +272,9 @@ pub(super) fn latest_note_update(
 
 /// Turns in this window that asked for a note since the last save. Counting them from
 /// history keeps the count across a cold resume.
-fn unanswered_save_turns(owner: ThreadId, items: &[ResponseItemEnvelope]) -> usize {
+fn unanswered_save_turns(items: &[ResponseItemEnvelope]) -> usize {
     items
         .iter()
-        .rev()
-        .take_while(|item| !latest_note_update(item, owner).is_some_and(MemoRecord::saves_note))
         .filter(|item| {
             matches!(item.item.as_ref(), ResponseItem::Message { role, content, .. }
             if role == "developer" && content.iter().any(|part| {
@@ -322,7 +328,7 @@ impl Session {
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn note_status(&self) -> NoteStatus {
         let state = self.state.lock().await;
-        NoteStatus::of(self.thread_id(), state.history.annotated_items())
+        NoteStatus::scan(self.thread_id(), state.history.annotated_items()).0
     }
 
     /// Whether an automatic reset still has to wait for a note.
@@ -330,9 +336,10 @@ impl Session {
     pub(crate) async fn awaiting_note(&self, turn: &TurnContext) -> bool {
         let state = self.state.lock().await;
         let items = state.history.annotated_items();
-        let save_turns = unanswered_save_turns(self.thread_id(), items);
+        let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
+        let save_turns = unanswered_save_turns(since_save);
         turn.local_notes_available(&turn.capture_current_model_info())
-            && NoteStatus::of(self.thread_id(), items).needs_save()
+            && status.needs_save()
             && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
     }
 
@@ -340,8 +347,8 @@ impl Session {
     pub(crate) async fn request_note(&self, turn: &TurnContext, model: &ModelInfo) -> SaveRequest {
         let state = self.state.lock().await;
         let items = state.history.annotated_items();
-        let status = NoteStatus::of(self.thread_id(), items);
-        let save_turns = unanswered_save_turns(self.thread_id(), items);
+        let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
+        let save_turns = unanswered_save_turns(since_save);
         let mut requests = SaveRequests::of(turn);
         if !turn.local_notes_available(model)
             || !status.needs_save()
