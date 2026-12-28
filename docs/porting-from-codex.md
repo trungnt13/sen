@@ -464,7 +464,7 @@ Put orchestration and patch-literal safety guidance in Code Mode `exec` after th
 
 Code Mode `exec` and `wait` share `features.code_mode.default_exec_yield_time_ms` (30 seconds by default). Keep explicit per-call limits, native bridge caps, and terminal tool defaults separate.
 
-Code Mode budgets combined output per observation (24,000 estimated tokens by default), independently of direct shell defaults. Preserve that budget through history and resume unless the user configured `tool_output_token_limit`. Use `{{ default_output_tokens }}` in custom exec descriptions. Nested command limits clip before JavaScript sees the result.
+Code Mode defaults to the configured `tool_output_token_limit` per observation. Otherwise use twice the active model’s truncation token budget for catalog models and 20,000 tokens for synthetic models. Keep direct shell defaults separate. Preserve the observation budget through history and resume unless the user configured a limit. Use `{{ default_output_tokens }}` in custom exec descriptions. Nested command limits clip before JavaScript sees the result.
 
 Native runtimes must pass `yield_time_ms` to `exec`. Do not describe limits and defaults in the native outer `exec` description. The bridge records the value as the script's `@exec` pragma. An explicit pragma takes precedence. Keep `wait` for scripts that exceed the limit, yield on their own, or are interrupted. Inside native `exec`, allow explicit non-TTY `exec_command` waits up to `background_terminal_max_timeout`. Describe that limit from the setting. Keep the shorter cap for TTY commands and other models. When a native model terminates a cell, also stop commands the cell is waiting for. Leave its other commands running.
 

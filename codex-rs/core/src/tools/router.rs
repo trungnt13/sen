@@ -33,7 +33,7 @@ use codex_otel::TOOL_REGISTRATIONS_METRIC_BUCKETS;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::SearchToolCallParams;
 #[cfg(test)]
-use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::DiscoverableTool;
@@ -133,7 +133,7 @@ impl ToolRouter {
     #[cfg(test)]
     pub(crate) fn from_registry(
         turn_context: &TurnContext,
-        model_info: &ModelInfo,
+        model_info: &CatalogModel,
         registry: ToolRegistry,
         hosted_specs: Vec<ToolSpec>,
         tool_search_handler_cache: &ToolSearchHandlerCache,
