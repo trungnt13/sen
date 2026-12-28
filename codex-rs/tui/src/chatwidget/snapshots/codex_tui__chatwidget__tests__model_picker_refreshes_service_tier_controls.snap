@@ -2,6 +2,7 @@
 source: tui/src/chatwidget/tests/popups_and_settings.rs
 expression: "normalize_snapshot_paths(render_bottom_popup(&chat, 80))"
 ---
+                                                                           Main
 › /fast
 
   54 def·/tmp/project

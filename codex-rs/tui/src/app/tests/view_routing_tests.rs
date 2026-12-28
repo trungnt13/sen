@@ -26,7 +26,7 @@ pub(in crate::app) async fn make_routed_test_app()
     Ok((app, tui, events))
 }
 
-async fn live_app() -> Result<(
+pub(super) async fn live_app() -> Result<(
     Box<App>,
     tui::Tui,
     AppServerSession,

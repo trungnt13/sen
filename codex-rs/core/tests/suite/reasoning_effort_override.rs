@@ -204,6 +204,11 @@ async fn prediction_fork_pins_effort_from_parent_with_overrides_disabled(
         })
         .with_request_country(RequestCountry::from_iso_code("US")?)
         .with_config(|config| {
+            // The ephemeral prediction must not need a Board or a new window hint.
+            config.features.disable(Feature::AgentMessageBoard).unwrap();
+            config.features.disable(Feature::TokenBudget).unwrap();
+            config.token_budget = None;
+            config.disable_history_notes();
             config
                 .features
                 .disable(Feature::ReasoningEffortOverride)

@@ -2137,7 +2137,8 @@ async fn terminal_turn_does_not_change_after_later_records() {
         .await
         .expect("append later records");
     recorder.flush().await.expect("flush unprojected history");
-    assert_eq!(metadata_source().await, Some((thread_id, 2)));
+    // Paginated reads project a durable suffix before choosing the metadata source.
+    assert_eq!(metadata_source().await, None);
     store
         .persist_thread(thread_id, PersistContext::Standard)
         .await

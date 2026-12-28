@@ -437,6 +437,7 @@ async fn executor_config_read_overlaps_discovery(discovery_method: &'static str)
     // This test needs a controlled remote executor regardless of the test runner's platform.
     let environment = TestEnv::local_with_exec_server_url(Some(executor.url.clone())).await?;
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config

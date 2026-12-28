@@ -246,6 +246,10 @@ fn format_labeled_requests_snapshot(
 }
 
 fn configure_mcp_only_deferred_tools(config: &mut Config) {
+    config
+        .features
+        .disable(Feature::AdditionalContextGetter)
+        .unwrap();
     config.experimental_request_user_input_enabled = false;
     config.update_plan_enabled = true;
     config.agents_enabled = false;
@@ -427,6 +431,10 @@ async fn check_configured_server_recovery(cancel: bool) -> Result<()> {
                 .features
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow code mode");
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             config.code_mode.direct_only_tool_namespaces = vec!["mcp__calendar".to_string()];
         })
         .build(&server)
@@ -552,6 +560,10 @@ impl CloudRefreshFixture {
                     .features
                     .enable(Feature::CodeModeOnly)
                     .expect("test config should allow code mode");
+                config
+                    .features
+                    .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                    .unwrap();
                 config.code_mode.direct_only_tool_namespaces =
                     vec!["mcp__calendar".to_string(), "mcp__local".to_string()];
             })
@@ -780,6 +792,10 @@ async fn deferred_mcp_reprojection_waits_for_turn_start_and_binds_refreshed_tool
                 .features
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow feature update");
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             config.code_mode.direct_only_tool_namespaces = vec!["mcp__refreshed".to_string()];
         });
     let test = builder.build_with_auto_env(&server).await?;
@@ -885,6 +901,10 @@ async fn root_reconciliation_reuses_pending_apps_startup() -> Result<()> {
                 .features
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow feature update");
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_string()];
         });
@@ -1410,6 +1430,7 @@ async fn elevated_apps_catalog_limit_requires_host_owned_registration() -> Resul
             .await;
 
         let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+            .with_direct_tools()
             .with_home(Arc::clone(&codex_home));
         if let Some(id) = extension_id {
             let mut extensions = ExtensionRegistryBuilder::new();
@@ -1483,6 +1504,10 @@ async fn code_mode_only_exposes_direct_model_only_mcp_namespaces() -> Result<()>
         .with_config(move |config| {
             config
                 .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
+            config
+                .features
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow feature update");
             config.code_mode.direct_only_tool_namespaces =
@@ -1554,6 +1579,10 @@ async fn code_mode_refreshes_direct_tool_routing_between_turns(
             model.use_responses_lite = use_responses_lite
         })
         .with_config(|config| {
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             config
                 .features
                 .enable(Feature::CodeModeOnly)
@@ -1649,6 +1678,7 @@ async fn deferred_tool_world_state_tracks_initial_unchanged_and_removed_namespac
     let apps_server = AppsTestServer::mount_searchable(&server).await?;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 3)).await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_direct_tools()
         .with_config(configure_mcp_only_deferred_tools);
     let test = builder.build_with_auto_env(&server).await?;
     wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
@@ -1777,6 +1807,7 @@ async fn deferred_tool_world_state_survives_resume_without_duplicate_updates() -
     let apps_server = AppsTestServer::mount_searchable(&server).await?;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 2)).await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_direct_tools()
         .with_config(configure_mcp_only_deferred_tools);
     let initial = builder.build_with_auto_env(&server).await?;
     wait_for_mcp_server(&initial.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
@@ -1810,6 +1841,7 @@ async fn deferred_tool_world_state_survives_resume_without_duplicate_updates() -
         })
     );
     let mut resume_builder = search_capable_apps_builder(apps_server.chatgpt_base_url)
+        .with_direct_tools()
         .with_config(configure_mcp_only_deferred_tools);
     let resumed = resume_builder.restart(&server, &initial).await?;
     drop(initial);
@@ -1896,8 +1928,13 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
     )
     .await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
+            config
+                .features
+                .disable(Feature::AdditionalContextGetter)
+                .unwrap();
             config.update_plan_enabled = true;
             config
                 .features
@@ -1935,12 +1972,13 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
             .count(),
         0
     );
+    let calendar_namespace =
+        format!("- {SEARCH_CALENDAR_NAMESPACE}: Plan events and manage your calendar.");
     assert!(
-        initial_request
-            .message_input_texts("developer")
+        tools_state_sections(initial_request)
             .iter()
-            .all(|text| !text.contains("<tools>")),
-        "No deferred namespaces should be advertised before Apps recovery"
+            .all(|text| !text.contains(SEARCH_CALENDAR_NAMESPACE)),
+        "The Calendar namespace should not be advertised before Apps recovery"
     );
 
     release_apps_recovery
@@ -1992,16 +2030,14 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
             .count(),
         1
     );
-    let recovered_tools_state = requests[1]
-        .message_input_texts("developer")
-        .into_iter()
-        .find(|text| text.contains("Deferred tool namespaces:"))
-        .expect("recovered request should contain a initial tools world state");
-    assert!(
-        recovered_tools_state.contains(&format!(
-            "- {SEARCH_CALENDAR_NAMESPACE}: Plan events and manage your calendar."
-        )),
-        "Calendar namespace and description should be added after recovery: {recovered_tools_state}"
+    let recovered_tools_state = tools_state_sections(&requests[1]);
+    assert_eq!(
+        recovered_tools_state
+            .iter()
+            .filter(|text| text.contains(&calendar_namespace))
+            .count(),
+        1,
+        "Calendar namespace and description should be added after recovery: {recovered_tools_state:?}"
     );
     let recovered_body = requests[1].body_json();
     assert!(
@@ -2203,7 +2239,7 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
     let finished = responses::mount_function_call_agent_response(
         &server,
         "finish",
-        &json!({"cell_id": cell_id, "yield_time_ms": 10_000}).to_string(),
+        &json!({"reason":"", "cell_id": cell_id, "yield_time_ms": 10_000}).to_string(),
         "wait",
     )
     .await;
@@ -2291,6 +2327,10 @@ async fn later_follow_up_uses_background_recovered_apps_after_mid_thread_startup
                 .features
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow feature update");
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_string()];
         });

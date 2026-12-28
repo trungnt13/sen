@@ -155,24 +155,21 @@ async fn model_switch_refreshes_catalog_role() -> Result<()> {
     submit_turn(&test.codex, "second model", /*effort*/ None).await?;
 
     let requests = responses.requests();
-    let developer_messages = requests[1].message_input_text_groups("developer");
+    let developer_messages = requests[1].message_input_texts("developer");
     let [first_role_position, second_role_position] =
         [FIRST_MODEL_ROOT_ROLE_TEXT, SECOND_MODEL_ROOT_ROLE_TEXT].map(|role| {
             developer_messages
                 .iter()
-                .position(|group| {
-                    matches!(
-                        group.as_slice(),
-                        [text] if text.starts_with("<multi_agent_role>")
-                            && text.ends_with("</multi_agent_role>")
-                            && text.contains(role)
-                    )
+                .position(|text| {
+                    text.starts_with("<multi_agent_role>")
+                        && text.ends_with("</multi_agent_role>")
+                        && text.contains(role)
                 })
-                .expect("catalog root role should be a standalone marked developer message")
+                .expect("catalog root role should be a marked developer fragment")
         });
     let warning = "only as direct tool calls";
-    assert!(!developer_messages[first_role_position][0].contains(warning));
-    assert!(developer_messages[second_role_position][0].contains(warning));
+    assert!(!developer_messages[first_role_position].contains(warning));
+    assert!(developer_messages[second_role_position].contains(warning));
     assert!(
         first_role_position < second_role_position,
         "catalog root roles should be appended in order: {developer_messages:?}"

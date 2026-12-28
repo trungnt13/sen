@@ -253,7 +253,7 @@ async fn catalog_approval_instruction_parts_are_sent_in_initial_permissions(
     let annotation = (
         json!("developer"),
         json!("permissions.instructions"),
-        json!({"provenance": {"type": "harness", "hook": false}}),
+        serde_json::Value::Null,
     );
     assert_eq!(permissions_texts(&request), vec![first.clone()]);
     assert_eq!(
@@ -749,7 +749,7 @@ async fn resume_replays_permissions_messages() -> Result<()> {
         sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
     )
     .await;
-    let _req2 = mount_sse_once(
+    let req2 = mount_sse_once(
         &server,
         sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
     )
@@ -802,10 +802,11 @@ async fn resume_replays_permissions_messages() -> Result<()> {
         .await?;
     wait_for_event(&resumed.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    let permissions = permissions_texts(&req3.single_request());
-    assert_eq!(permissions.len(), 3);
-    let unique = permissions.into_iter().collect::<HashSet<String>>();
-    assert_eq!(unique.len(), 2);
+    let before_resume = permissions_texts(&req2.single_request());
+    assert_eq!(before_resume.len(), 2);
+    assert_ne!(before_resume[0], before_resume[1]);
+    // Resume preserves the saved policy, so it replays both fragments without adding a third.
+    assert_eq!(permissions_texts(&req3.single_request()), before_resume);
 
     Ok(())
 }
@@ -1113,7 +1114,7 @@ async fn permissions_message_includes_writable_roots(
         vec![(
             json!("developer"),
             json!("permissions.instructions"),
-            json!({"provenance": {"type": "harness", "hook": false}}),
+            serde_json::Value::Null,
         )]
     );
     Ok(())

@@ -147,6 +147,7 @@ impl Fixture {
         };
         let release = startup.hold_next_successful_initialize();
         let seed = apps_enabled_builder(directory.chatgpt_base_url)
+            .with_direct_tools()
             .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
             .with_extensions(Arc::new(extensions.build()))
             .with_apps_tools_cache(CodexAppsToolsCache::with_persistence(host))

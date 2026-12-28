@@ -94,10 +94,15 @@ async fn image_edits_read_each_reference_from_its_named_environment(windows: boo
     let server = responses::start_mock_server().await;
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let test = test_codex()
+        .with_direct_tools()
         .with_extensions(image_generation_extensions(&auth, |_| None))
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_auth(auth)
         .with_config(|config| {
+            config
+                .features
+                .disable(Feature::DeferImageGeneration)
+                .unwrap();
             config
                 .features
                 .enable(Feature::PerEnvironmentContext)

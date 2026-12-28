@@ -429,7 +429,8 @@ enum FirstAction {
 #[test_case::test_case(FirstAction::AcceptReply; "accept before drop")]
 #[tokio::test]
 async fn permission_grant_commits_when_core_accepts_the_reply(first: FirstAction) {
-    let (session, turn, events) = make_session_and_context_with_rx().await;
+    let (session, turn, events) =
+        crate::session::tests::make_prompting_session_and_context_with_rx().await;
     let (thread, submissions) = super::tests::make_thread_for_session(
         Arc::clone(&session),
         &turn,
@@ -499,7 +500,8 @@ async fn permission_grant_commits_when_core_accepts_the_reply(first: FirstAction
 #[test_case::test_case(false; "finishing turn")]
 #[tokio::test]
 async fn invalid_permission_paths_preserve_the_turn_reservation(withdrawn: bool) {
-    let (session, turn, events) = make_session_and_context_with_rx().await;
+    let (session, turn, events) =
+        crate::session::tests::make_prompting_session_and_context_with_rx().await;
     *session.active_turn.lock().await = Some(ActiveTurn::default());
     let step = StepContext::for_test(Arc::clone(&turn));
     let mut request = Box::pin(session.request_permissions_for_environment(

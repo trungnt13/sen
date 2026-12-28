@@ -470,6 +470,7 @@ async fn prepare_startup_tooltip_override_persists_model_availability_nux_count(
     });
 
     let mut local_settings = crate::test_support::client_settings(&config);
+    local_settings.tui.show_tooltips = true;
     let stored = std::fs::read(&local_settings.user_config_path).ok();
     let hidden = prepare_startup_tooltip_override(
         &mut local_settings,

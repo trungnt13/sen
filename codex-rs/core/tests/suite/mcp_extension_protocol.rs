@@ -11,7 +11,6 @@ use std::time::Duration;
 use codex_api::AuthError;
 use codex_config::McpServerConfig;
 use codex_config::types::OAuthCredentialsStoreMode;
-use codex_core::GuardianMcpHandoffRecipient;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -24,9 +23,6 @@ use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
 use codex_features::Feature;
-use codex_guardian_context::GuardianRootMessage;
-use codex_login::CodexAuth;
-use codex_login::auth::BedrockApiKeyAuth;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpServerExposure;
 use codex_mcp::McpServerKey;
@@ -37,9 +33,6 @@ use codex_mcp::McpToolRequestMetaHook;
 use codex_mcp::McpToolRequestMetaProvider;
 use codex_mcp::ReadResourceRequestParams;
 use codex_mcp::ResolvedMcpCatalog;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
-use codex_model_provider_info::built_in_model_providers;
-use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::mcp::ClientMcpExtensions;
@@ -177,18 +170,18 @@ async fn check_prepared_requests(server: &MockServer) {
 }
 
 #[derive(Clone, Copy)]
-enum GuardianHandoffCase {
-    Approved,
-    NoOptIn,
-    NativeNamespaceSpoof,
+enum HandoffToolRegistration {
+    PrefixedExtension,
+    UnprefixedExtension,
+    Config,
 }
 
-#[test_case(GuardianHandoffCase::Approved; "approved extension")]
-#[test_case(GuardianHandoffCase::NoOptIn; "no host opt-in")]
-#[test_case(GuardianHandoffCase::NativeNamespaceSpoof; "config registration spoofing native namespace")]
+#[test_case(HandoffToolRegistration::PrefixedExtension; "prefixed extension")]
+#[test_case(HandoffToolRegistration::UnprefixedExtension; "unprefixed extension")]
+#[test_case(HandoffToolRegistration::Config; "config with collaboration namespace")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn guardian_handoff_requires_the_selected_extension_registration(
-    case: GuardianHandoffCase,
+async fn handoff_tool_routes_to_the_registered_mcp_server(
+    registration: HandoffToolRegistration,
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -205,15 +198,15 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
     let mcp: McpServerConfig = serde_json::from_value(
         json!({"url": format!("{}/repl", server.uri()), "default_tools_approval_mode": "approve"}),
     )?;
-    let spoof = matches!(case, GuardianHandoffCase::NativeNamespaceSpoof);
-    let unprefixed = !matches!(case, GuardianHandoffCase::Approved);
+    let from_config = matches!(registration, HandoffToolRegistration::Config);
+    let unprefixed = !matches!(registration, HandoffToolRegistration::PrefixedExtension);
     let (server_name, namespace) = if unprefixed {
         ("collaboration", "collaboration")
     } else {
         ("sample", "mcp__sample")
     };
     let mut extensions = ExtensionRegistryBuilder::new();
-    if !spoof {
+    if !from_config {
         extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
             McpServerContribution::set(server_name.into(), Box::new(mcp.clone())),
         ])));
@@ -222,10 +215,6 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
     let fixture = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
-            config
-                .features
-                .enable(Feature::GuardianRootHandoffContext)
-                .expect("enable Guardian handoff filtering");
             config.multi_agent_v2.disable_native_tools = true;
             if unprefixed {
                 config
@@ -234,7 +223,7 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
                     .expect("enable non-prefixed MCP names");
                 config.non_prefixed_mcp_tool_servers = Some(vec![server_name.into()]);
             }
-            if spoof {
+            if from_config {
                 config
                     .mcp_servers
                     .set(HashMap::from([(server_name.into(), config_mcp)]))
@@ -243,38 +232,14 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
         })
         .build_with_auto_env(&server)
         .await?;
-    if !matches!(case, GuardianHandoffCase::NoOptIn) {
-        fixture
-            .codex
-            .thread_extension_data()
-            .insert(GuardianMcpHandoffRecipient {
-                server_name: server_name.into(),
-                source: McpServerSource::Extension {
-                    id: "apps_protocol_test".into(),
-                    host_owned_apps: false,
-                },
-                transport: mcp.transport,
-            });
-    }
     wait_for_mcp_server(&fixture.codex, server_name).await?;
-    let mut context = [
-        "unrelated context",
-        "earlier context",
-        "recent context",
-        "handoff context",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, text)| responses::ev_assistant_message(&format!("ctx-{i}"), text))
-    .collect::<Vec<_>>();
-    context.push(responses::ev_completed("context"));
     let mut handoff = vec![responses::ev_function_call_with_namespace(
         "handoff",
         namespace,
         "send_message",
         r#"{"target":"/root/alpha","message":"Review this."}"#,
     )];
-    if spoof {
+    if from_config {
         handoff.push(responses::ev_function_call_with_namespace(
             "unregistered",
             namespace,
@@ -286,7 +251,6 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
     responses::mount_sse_sequence(
         &server,
         vec![
-            responses::sse(context),
             responses::sse(handoff),
             responses::sse(vec![
                 responses::ev_assistant_message("done", "done"),
@@ -295,18 +259,8 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
         ],
     )
     .await;
-    fixture.submit_turn("Prepare context").await?;
     fixture.submit_turn("Send the message").await?;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let evidence = fixture.codex.capture_guardian_root_evidence().await?;
-    let unrelated = GuardianRootMessage::Assistant("unrelated context".into());
-    let alpha = evidence.project(&AgentPath::try_from("/root/alpha").expect("valid path"))?;
-    let beta = evidence.project(&AgentPath::try_from("/root/beta").expect("valid path"))?;
-    assert!(beta.messages.contains(&unrelated));
-    assert_eq!(
-        alpha.messages.contains(&unrelated),
-        !matches!(case, GuardianHandoffCase::Approved)
-    );
     Ok(())
 }
 
@@ -471,13 +425,10 @@ async fn extension_protocol_mode_does_not_change_other_http_servers() -> anyhow:
     Ok(())
 }
 
-#[test_case(None, "priority", Some("priority"); "fast")]
-#[test_case(None, "default", None; "normal speed")]
-#[test_case(Some(AMAZON_BEDROCK_PROVIDER_ID), "custom-tier", Some("custom-tier"); "custom Bedrock tier")]
-#[test_case(Some(AMAZON_BEDROCK_PROVIDER_ID), "flex", None; "unadvertised Bedrock flex")]
+#[test_case("priority", Some("priority"); "fast")]
+#[test_case("default", None; "normal speed")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_service_tier_matches_model_request(
-    provider: Option<&'static str>,
     tier: &str,
     expected: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -496,23 +447,8 @@ async fn mcp_service_tier_matches_model_request(
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
         McpServerContribution::set("host".into(), Box::new(server.clone())),
     ])));
-    let mut builder = test_codex().with_extensions(Arc::new(extensions.build()));
-    if let Some(id) = provider {
-        builder = builder
-            .with_auth(CodexAuth::BedrockApiKey(BedrockApiKeyAuth {
-                api_key: "dummy".to_string(),
-                region: "us-west-2".to_string(),
-            }))
-            .with_config(move |config| {
-                let base_url = config.model_provider.base_url.clone();
-                config.model_provider_id = id.to_string();
-                config.model_provider = built_in_model_providers(/*openai_base_url*/ None)
-                    .remove(id)
-                    .expect("built-in Bedrock provider");
-                config.model_provider.base_url = base_url;
-            });
-    }
-    let fixture = builder
+    let fixture = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.4")
         .with_model_info_override("gpt-5.4", |model| {
             model.service_tiers = ["priority", "custom-tier"]
@@ -880,6 +816,65 @@ async fn hosted_verification_thread(
 const VERIFY_ACTION: &str = r#"// @exec: {"yield_time_ms": 1000}
 text((await tools.mcp__codex_apps__verify_action({})).content[0].text);"#;
 
+fn verification_cell_id(output: Value) -> String {
+    let body: FunctionCallOutputBody =
+        serde_json::from_value(output["output"].clone()).expect("verification tool output");
+    let text = body.to_text().expect("verification tool output text");
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Script running with cell ID "))
+        .filter(|cell_id| !cell_id.is_empty())
+        .unwrap_or_else(|| panic!("expected a running verification cell: {text}"))
+        .to_owned()
+}
+
+enum VerificationStep {
+    Reply(Vec<Value>),
+    Wait {
+        call_id: &'static str,
+        response_id: &'static str,
+        yield_time_ms: u64,
+        leading_events: Vec<Value>,
+    },
+}
+
+async fn mount_verification_steps(
+    model: &MockServer,
+    steps: Vec<VerificationStep>,
+) -> responses::ResponseMock {
+    let index = AtomicUsize::new(0);
+    responses::mount_response_handler(model, move |request| {
+        let index = index.fetch_add(1, Ordering::SeqCst);
+        let events = match &steps[index] {
+            VerificationStep::Reply(events) => events.clone(),
+            VerificationStep::Wait {
+                call_id,
+                response_id,
+                yield_time_ms,
+                leading_events,
+            } => {
+                let mut events = leading_events.clone();
+                // The gRPC host can generation-qualify cell IDs. Replay the ID seen by the model.
+                let cell_id = verification_cell_id(request.custom_tool_call_output("original"));
+                events.push(responses::ev_function_call(
+                    call_id,
+                    "wait",
+                    &json!({
+                        "cell_id": cell_id,
+                        "reason": "collect verification result",
+                        "yield_time_ms": yield_time_ms,
+                    })
+                    .to_string(),
+                ));
+                events.push(responses::ev_completed(response_id));
+                events
+            }
+        };
+        responses::sse_response(responses::sse(events))
+    })
+    .await
+}
+
 #[test_case(VerificationCall::Exec; "cancel_without_follow_up")]
 #[test_case(VerificationCall::BlockingExec(None); "unmarked_review")]
 #[test_case(VerificationCall::BlockingExec(Some(json!({
@@ -902,22 +897,20 @@ async fn code_mode_blocking_verification_resumes_on_cancel(
     )
     .await?;
     wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
-    let requests = responses::mount_sse_sequence(
+    let requests = mount_verification_steps(
         &model,
         vec![
-            responses::sse(vec![
+            VerificationStep::Reply(vec![
                 responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
                 responses::ev_completed("start"),
             ]),
-            responses::sse(vec![
-                responses::ev_function_call(
-                    "resume",
-                    "wait",
-                    r#"{"cell_id":"1","yield_time_ms":30000}"#,
-                ),
-                responses::ev_completed("resume-original"),
-            ]),
-            responses::sse(vec![
+            VerificationStep::Wait {
+                call_id: "resume",
+                response_id: "resume-original",
+                yield_time_ms: 30_000,
+                leading_events: Vec::new(),
+            },
+            VerificationStep::Reply(vec![
                 responses::ev_assistant_message("done", "Cancelled."),
                 responses::ev_completed("finish"),
             ]),
@@ -963,6 +956,7 @@ async fn code_mode_blocking_verification_resumes_on_cancel(
         .await?;
     wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
+    assert_eq!(requests.requests().len(), 3);
     assert_eq!(
         requests.requests()[1].body_contains_text(question),
         follow_up
@@ -1014,49 +1008,47 @@ async fn code_mode_steer_during_preserved_verification(
     let (fixture, thread) =
         hosted_verification_thread(&model, &apps, call, expected, outcome).await?;
     wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
-    let mut steps = vec![responses::sse(vec![
+    let mut steps = vec![VerificationStep::Reply(vec![
         responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
         responses::ev_completed("start"),
     ])];
     if during_wait {
-        steps.push(responses::sse(vec![
-            responses::ev_function_call(
-                "first-wait",
-                "wait",
-                r#"{"cell_id":"1","yield_time_ms":1000}"#,
-            ),
-            responses::ev_completed("waiting"),
-        ]));
+        steps.push(VerificationStep::Wait {
+            call_id: "first-wait",
+            response_id: "waiting",
+            yield_time_ms: 1_000,
+            leading_events: Vec::new(),
+        });
     }
     let follow_up_index = steps.len();
     let mut resume = Vec::new();
     if second_steer {
         resume.push(responses::ev_assistant_message("second-answer", "Five."));
     }
-    resume.push(responses::ev_function_call(
-        "resume",
-        "wait",
-        r#"{"cell_id":"1","yield_time_ms":30000}"#,
-    ));
-    resume.push(responses::ev_completed("resume-original"));
     steps.extend([
-        responses::sse(vec![
+        VerificationStep::Reply(vec![
             responses::ev_assistant_message("answer", "Four."),
             responses::ev_completed("follow-up"),
         ]),
-        responses::sse(resume),
-        responses::sse(vec![
+        VerificationStep::Wait {
+            call_id: "resume",
+            response_id: "resume-original",
+            yield_time_ms: 30_000,
+            leading_events: resume,
+        },
+        VerificationStep::Reply(vec![
             responses::ev_assistant_message("done", "Done."),
             responses::ev_completed("finish"),
         ]),
     ]);
     if decision == ElicitationAction::Cancel {
-        steps.push(responses::sse(vec![
+        steps.push(VerificationStep::Reply(vec![
             responses::ev_assistant_message("next", "Six."),
             responses::ev_completed("next-turn"),
         ]));
     }
-    let requests = responses::mount_sse_sequence(&model, steps).await;
+    let expected_requests = steps.len();
+    let requests = mount_verification_steps(&model, steps).await;
     let input = |text: &str| {
         TurnInputRequest::user_input(vec![UserInput::Text {
             text: text.into(),
@@ -1077,11 +1069,7 @@ async fn code_mode_steer_during_preserved_verification(
             requests.wait_for_request(/*index*/ 1),
         )
         .await?;
-        assert!(
-            yielded.custom_tool_call_output("original")["output"]
-                .to_string()
-                .contains("Script running with cell ID 1")
-        );
+        verification_cell_id(yielded.custom_tool_call_output("original"));
         open.send(())?;
     }
     let question = "While that is open, what is two plus two?";
@@ -1131,16 +1119,13 @@ async fn code_mode_steer_during_preserved_verification(
     .await;
     let follow_up = &requests.requests()[follow_up_index];
     assert!(follow_up.body_contains_text(question));
-    let running = if during_wait {
-        follow_up.function_call_output("first-wait")
-    } else {
-        follow_up.custom_tool_call_output("original")
-    };
-    assert!(
-        running["output"]
-            .to_string()
-            .contains("Script running with cell ID 1")
-    );
+    let cell_id = verification_cell_id(follow_up.custom_tool_call_output("original"));
+    if during_wait {
+        assert_eq!(
+            verification_cell_id(follow_up.function_call_output("first-wait")),
+            cell_id
+        );
+    }
     // A text-only answer must not end the turn and expire the outstanding prompt.
     assert!(
         timeout(
@@ -1205,6 +1190,7 @@ async fn code_mode_steer_during_preserved_verification(
         assert!(requests.requests()[follow_up_index + 3].body_contains_text(question));
         assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
     }
+    assert_eq!(requests.requests().len(), expected_requests);
     thread.shutdown_and_wait().await?;
     fixture.codex.shutdown_and_wait().await?;
     Ok(())

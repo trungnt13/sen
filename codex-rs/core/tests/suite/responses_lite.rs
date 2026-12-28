@@ -46,6 +46,14 @@ fn responses_extensions(auth: &CodexAuth) -> Arc<ExtensionRegistry<Config>> {
 }
 
 fn configure_responses_tools(config: &mut Config) {
+    // These cases assert direct standalone declarations, not nested discovery.
+    for feature in [
+        Feature::CodeModeOnly,
+        Feature::CodeMode,
+        Feature::DeferImageGeneration,
+    ] {
+        config.features.disable(feature).unwrap();
+    }
     assert!(config.web_search_mode.set(WebSearchMode::Live).is_ok());
     assert!(
         config
@@ -133,7 +141,7 @@ async fn base_instructions_use_input_items(responses_lite: bool) -> Result<()> {
             .as_str()
             .is_some_and(|id| id.starts_with("msg_"))
     );
-    let mut expected_instructions = serde_json::json!({
+    let expected_instructions = serde_json::json!({
         "id": instructions["id"],
         "type": "message",
         "role": "developer",
@@ -147,8 +155,6 @@ async fn base_instructions_use_input_items(responses_lite: bool) -> Result<()> {
     });
     let mut actual_instructions = instructions.clone();
     if responses_lite {
-        expected_instructions["internal_chat_message_metadata_passthrough"]["content_item_metadata"] =
-            serde_json::json!([{"provenance": {"type": "harness", "hook": false}}]);
         actual_instructions["internal_chat_message_metadata_passthrough"]
             .as_object_mut()
             .context("base instructions should carry content metadata")?

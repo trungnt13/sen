@@ -576,7 +576,8 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
     if matches!(scenario, TitleScenario::Automatic) {
         assert_ne!(request.body_json()["reasoning"]["effort"], "high");
     } else if matches!(scenario, TitleScenario::Fallback) {
-        assert_eq!(request.body_json()["reasoning"]["effort"], "high");
+        assert_eq!(request.body_json()["model"], "gpt-5.2");
+        assert!(request.body_json()["reasoning"]["effort"].is_null());
     }
     assert!(
         !request.body_json().to_string().contains("voice-canary"),

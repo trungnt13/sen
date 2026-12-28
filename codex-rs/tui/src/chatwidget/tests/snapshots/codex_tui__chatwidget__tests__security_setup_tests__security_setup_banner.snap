@@ -1,6 +1,5 @@
 ---
 source: tui/src/chatwidget/tests/security_setup_tests.rs
-assertion_line: 19
 expression: rendered
 ---
   Keep using Daybreak mode
@@ -12,7 +11,7 @@ expression: rendered
 
   Press a number to choose · esc to dismiss · type to continue
                                                                  Main
-› Ask Codex to do anything
+› Ask SEN to do anything
 
-  test-model-a default · /tmp/project
+  tes def·/tmp/project
   ? for shortcuts

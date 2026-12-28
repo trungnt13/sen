@@ -122,20 +122,6 @@ impl LifecycleTestHandler {
 
 impl CoreToolRuntime for LifecycleTestHandler {}
 
-impl codex_extension_api::ApprovalReviewContributor for LifecycleTestHandler {
-    fn decide<'a>(
-        &'a self,
-        _input: &'a codex_extension_api::ApprovalDecisionInput<'_>,
-    ) -> codex_extension_api::ExtensionFuture<'a, Option<codex_extension_api::ApprovalDecision>>
-    {
-        Box::pin(async {
-            Some(codex_extension_api::ApprovalDecision::Reviewed(
-                codex_protocol::protocol::ReviewDecision::denied("review denied"),
-            ))
-        })
-    }
-}
-
 fn test_spec(tool_name: &codex_tools::ToolName) -> codex_tools::ToolSpec {
     codex_tools::ToolSpec::Function(codex_tools::ResponsesApiTool {
         name: tool_name.name.clone(),
@@ -499,7 +485,13 @@ fn mcp_audio_producer_limit_is_transient_until_history_admission(file_backed_too
 
 #[tokio::test]
 async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyhow::Result<()> {
-    let (mut session, turn) = crate::session::tests::make_session_and_context().await;
+    let (mut session, mut turn) = crate::session::tests::make_session_and_context().await;
+    let config = Arc::make_mut(&mut turn.config);
+    config
+        .permissions
+        .approval_policy
+        .set(codex_protocol::protocol::AskForApproval::OnRequest)?;
+    config.approvals_reviewer = codex_protocol::config_types::ApprovalsReviewer::AutoReview;
     turn.turn_metadata_state
         .set_root_turn_id("root-turn".to_string());
     let records = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -532,7 +524,6 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         tool_name: reviewed_tool.clone(),
         result: LifecycleTestResult::Err,
     });
-    builder.approval_review_contributor(reviewed_handler.clone());
     session.services.extensions = Arc::new(builder.build());
     let mut registry = ToolRegistry::from_tools([ok_handler, failing_handler, partial_handler]);
     registry.register_trusted_with_native_review(
@@ -599,7 +590,7 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         .await;
     assert_eq!(
         denied.err().expect("review must deny").to_string(),
-        "review denied"
+        "Guardian review is not supported in SEN"
     );
 
     let expected = vec![

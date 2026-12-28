@@ -5,8 +5,9 @@ expression: "crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
                                                                                                                        │ reviewer      ×                                      +  ›
   >_ SEN (v<VER>)                                                                                                      │esc close · Watch only
      /tmp/project                                                                                                      │
-                                                                                                                       │  >_ SEN (v<VER>)
-• Started `/root/reviewer`                                                                                             │     /
+  permissions: YOLO mode                                                                                               │  >_ SEN (v<VER>)
+                                                                                                                       │     /
+• Started `/root/reviewer`                                                                                             │  permissions: YOLO mode
                                                                                                                        │
                                                                                                                        │
                                                                                                                        │› Review result
@@ -17,8 +18,7 @@ expression: "crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
                                                                                                                        │
                                                                                                                        │
                                                                                                                        │
-                                                                                                                       │
 ›                                                                                                                      │
                                                                                                                        │
-  ast63 def·/tmp/project                                                                                               │
+  ast63 def·/tmp/project·Ctx0%·N0/0·R0·S0                                                                              │
                                                                                                                        │↑/↓ read · f3 find · ⌃x [ select

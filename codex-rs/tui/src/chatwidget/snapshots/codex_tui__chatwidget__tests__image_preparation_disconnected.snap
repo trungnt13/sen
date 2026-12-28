@@ -5,8 +5,8 @@ expression: "normalize_snapshot_paths(render_bottom_popup(&chat, 80)).replace('�
 • Queued follow-up inputs
   ↳ x
     ⇧← edit last queued message
-
+                                                                           Main
 › describe
 
-  GPT-5.6-Sol default · /tmp/project
+  sol56 def·/tmp/project
   ⌃r reconnect · ⌃c quit

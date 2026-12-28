@@ -214,7 +214,11 @@ async fn fork_fails_when_the_source_mapping_is_unavailable() {
     let error = manager
         .fork_thread_from_history(
             ForkSnapshot::Interrupted,
-            StartThreadOptions::new(config),
+            StartThreadOptions {
+                // A same-provider fork copies aliases. The synthetic source has no provider.
+                fork_source_provider: Some(config.model_provider_id.clone()),
+                ..StartThreadOptions::new(config)
+            },
             history,
         )
         .await
