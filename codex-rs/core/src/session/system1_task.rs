@@ -84,6 +84,7 @@ pub(super) async fn run_decision(
     }
     let started = Instant::now();
     let timeout = guard.deadline.saturating_duration_since(started);
+    let mut http_attempted = false;
     let (api, disposition, selected, error) = tokio::select! {
         biased;
         _ = cancellation.cancelled() => (DecisionApiOutcome::Cancelled, DecisionDisposition::Cancelled, None, None),
@@ -111,6 +112,7 @@ pub(super) async fn run_decision(
                     instructions_bytes = request.instructions.len(),
                     "System1 request started"
                 );
+                http_attempted = true;
                 if let Some(attempt) = &mut attempt {
                     attempt.mark_http_attempted(client.backend_name());
                 }
@@ -167,6 +169,12 @@ pub(super) async fn run_decision(
         }
     };
     let error = error.filter(|_| !cancellation.is_cancelled() && !guard.freshness.is_cancelled());
+    if let DecisionTarget::System1 { turn, .. } = &target
+        && let Some(turn) = turn.upgrade()
+        && turn.config.system1.compact
+    {
+        turn.finish_decision(&api, disposition, error, selected.clone(), http_attempted);
+    }
     if let DecisionTarget::System1 { started, .. } = target
         && !matches!(
             api,

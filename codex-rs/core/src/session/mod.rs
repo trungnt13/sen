@@ -3750,6 +3750,12 @@ impl Session {
         } else {
             Box::pin(self.send_event_raw_with_persistence(event, persist, metadata, || ())).await;
         }
+        if matches!(
+            legacy_source,
+            EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
+        ) {
+            self.flush_system1_steps(turn_context);
+        }
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
         self.maybe_mirror_event_text_to_realtime(&legacy_source)

@@ -292,7 +292,11 @@ impl Drop for DecisionAttempt {
     }
 }
 
-fn open_private_log(log_dir: &Path, thread_id: ThreadId) -> io::Result<File> {
+pub(super) fn open_private_log(
+    log_dir: &Path,
+    thread_id: Option<ThreadId>,
+    name: &str,
+) -> io::Result<File> {
     let mut directories = std::fs::DirBuilder::new();
     directories.recursive(/*recursive*/ true);
     let mut options = OpenOptions::new();
@@ -320,7 +324,7 @@ fn open_private_log(log_dir: &Path, thread_id: ThreadId) -> io::Result<File> {
     // The configured root is trusted; canonicalize normal OS aliases such as macOS /var.
     // Reject links only in the private directories and file owned by this logger.
     let parent = log_dir.canonicalize()?.join("system1");
-    let directory = parent.join(thread_id.to_string());
+    let directory = thread_id.map_or_else(|| parent.clone(), |id| parent.join(id.to_string()));
     for child in [&parent, &directory] {
         match std::fs::symlink_metadata(child) {
             Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
@@ -332,7 +336,7 @@ fn open_private_log(log_dir: &Path, thread_id: ThreadId) -> io::Result<File> {
         }
         directories.create(child)?;
     }
-    let path = directory.join("decision.jsonl");
+    let path = directory.join(name);
     if std::fs::symlink_metadata(&path)
         .is_ok_and(|metadata| !metadata.is_file() || metadata.file_type().is_symlink())
     {
@@ -383,7 +387,7 @@ fn write_records(
     receiver: mpsc::Receiver<Vec<u8>>,
     stopping: &AtomicBool,
 ) -> io::Result<()> {
-    let mut file = open_private_log(log_dir, thread_id)?;
+    let mut file = open_private_log(log_dir, Some(thread_id), "decision.jsonl")?;
     let mut bytes = file.metadata()?.len();
     let mut drain_started = None;
     loop {

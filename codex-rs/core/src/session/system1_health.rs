@@ -234,6 +234,7 @@ impl Session {
         }) {
             return settings;
         }
+        turn.mark_fallback();
         if settings.reasoning_effort() == effort.as_ref() {
             return settings;
         }

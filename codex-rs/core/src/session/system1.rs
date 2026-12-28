@@ -43,6 +43,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+#[path = "system1_compact.rs"]
+mod compact;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
@@ -642,6 +644,7 @@ impl Session {
         cancellation: &CancellationToken,
         native_efforts: Option<&[&str]>,
     ) -> Option<ReasoningEffort> {
+        self.begin_decision(turn, trigger);
         let config = &turn.config.system1;
         let session = self
             .services
@@ -653,7 +656,7 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .expect("system1 turn registered");
-        let cadence_due = || {
+        let cadence_skip = || {
             let mut cadence_state = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -668,7 +671,7 @@ impl Session {
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
             {
-                return false;
+                return Some("skip_quiet");
             }
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
@@ -678,21 +681,22 @@ impl Session {
                     _ => 4,
                 },
             };
-            reenabled
+            let due = reenabled
                 || (cadence_state.turn_index % config.decision_every_n_turns == 0
                     && cadence_state.last_success_step.is_none_or(|step| {
                         cadence_state.step_index.saturating_sub(step) >= interval
-                    }))
+                    }));
+            (!due).then_some("skip_cadence")
         };
         if !mode.enabled {
-            return None;
+            return turn.skip_decision("skip_disabled");
         }
         let started = Instant::now();
         let deadline = started + Duration::from_millis(config.decision_timeout_ms);
         let mut _probe = None;
         let prepared = {
             let Ok(_settings_guard) = self.thread_settings_persistence.try_acquire() else {
-                return None;
+                return turn.skip_decision("skip_busy");
             };
             let expected = turn.next_step_settings.load_full();
             if !self.system1_model_supported(config, &expected.model_info)
@@ -700,25 +704,27 @@ impl Session {
                     .effective_reasoning_effort()
                     .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
             {
-                return None;
+                return turn.skip_decision("skip_unsupported");
             }
             let turn_state = {
-                let active = self.active_turn.try_lock().ok()?;
+                let Ok(active) = self.active_turn.try_lock() else {
+                    return turn.skip_decision("skip_busy");
+                };
                 let slot = active.as_ref()?;
                 let task = slot.task_for(turn)?;
                 if task.cancellation_token.is_cancelled() {
-                    return None;
+                    return turn.skip_decision("cancelled");
                 }
                 Arc::downgrade(&slot.turn_state)
             };
             let Some(evidence) = turn.extension_data.get::<StdMutex<System1Evidence>>() else {
-                return None;
+                return turn.skip_decision("skip_no_evidence");
             };
             let Ok(evidence) = evidence.try_lock() else {
-                return None;
+                return turn.skip_decision("skip_busy");
             };
             let Ok(state) = self.state.try_lock() else {
-                return None;
+                return turn.skip_decision("skip_busy");
             };
             if self.shutting_down.is_cancelled()
                 || !ordinary_agent_session(
@@ -726,7 +732,7 @@ impl Session {
                     state.session_configuration.thread_source.as_ref(),
                 )
             {
-                return None;
+                return turn.skip_decision("skip_ineligible");
             }
             // Do not pay for a decision we cannot apply without changing the
             // cached prefix. Successful compaction clears the request pin.
@@ -737,7 +743,7 @@ impl Session {
                     .is_some()
                 && !self.request_supports_updates(&expected)
             {
-                return None;
+                return turn.skip_decision("skip_pinned");
             }
             let last_step = turn.extension_data.get::<System1ModelStepStarted>();
             let allow_max = !opening_max_only(&expected.model_info)
@@ -750,18 +756,24 @@ impl Session {
                         && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
                 });
             if allowed.clone().nth(1).is_none() {
-                return None;
+                return turn.skip_decision("skip_bounds");
             }
-            if !cadence_due() {
+            if let Some(reason) = cadence_skip() {
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
-                return None;
+                return turn.skip_decision(reason);
             }
             if !config.update_on.contains(&trigger)
                 || cancellation.is_cancelled()
                 || self.system1_paused()
                 || Instant::now() >= deadline
             {
-                return None;
+                return turn.skip_decision(if cancellation.is_cancelled() {
+                    "cancelled"
+                } else if Instant::now() >= deadline {
+                    "timeout_preparation"
+                } else {
+                    "skip_trigger"
+                });
             }
             if evidence.encrypted_task_unavailable
                 || (!evidence.has_task_text()
@@ -771,7 +783,7 @@ impl Session {
                     tracing::debug!(thread.id = %self.thread_id(), reason = "encrypted_task_unavailable",
                     "System1 skipped");
                 }
-                return None;
+                return turn.skip_decision("skip_no_evidence");
             }
             {
                 let mut recovery = session
@@ -784,7 +796,13 @@ impl Session {
                         .next_probe
                         .is_some_and(|deadline| Instant::now() < deadline)
                 {
-                    return None;
+                    return turn.skip_decision(if recovery.blocked {
+                        "skip_blocked"
+                    } else if recovery.in_flight {
+                        "skip_in_flight"
+                    } else {
+                        "skip_cooldown"
+                    });
                 }
                 recovery.in_flight = true;
                 _probe = Some(System1Probe {
@@ -802,7 +820,7 @@ impl Session {
             };
             let text = evidence.render(state.history.annotated_items(), config.max_context_bytes);
             if Instant::now() >= deadline {
-                return None;
+                return turn.skip_decision("timeout_preparation");
             }
             drop(state);
             let tier = Tier::for_model(&expected.model_info.slug);
@@ -906,7 +924,7 @@ impl Session {
                         attempt,
                     ))
                 }
-                Ok(_) => return None,
+                Ok(_) => return turn.skip_decision("skip_no_evidence"),
                 Err(error) => {
                     let mut stats = session
                         .stats
@@ -932,7 +950,15 @@ impl Session {
                 run_decision(client, request, cancellation, guard, target, attempt).await
             }
             Err((error, generation, guard)) => {
-                let error = health::classify_error(error);
+                let classified = health::classify_error(error);
+                turn.finish_decision(
+                    &DecisionApiOutcome::Error(error),
+                    DecisionDisposition::TargetUnavailable,
+                    Some(classified),
+                    /*selected*/ None,
+                    /*http*/ false,
+                );
+                let error = classified;
                 self.publish_system1_error(
                     health::System1HealthUpdate::Decision(Some(error)),
                     Some(generation),

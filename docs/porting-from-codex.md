@@ -156,7 +156,7 @@ SEN continues interrupted native turns under the same conditions as HTTP turns. 
 
 ### Minimal diagnostics
 
-SEN does not add or require optional diagnostics. It keeps existing app config and protocol shapes.
+SEN does not require diagnostics. The [compact System1 recorder](#compact-system1-recorder) has a separate, explicit opt-in.
 
 - The default is `diagnostic_log_capture = false`. This startup policy controls Rust stderr and file logs, persistent diagnostics, feedback ring and continuous tags, and other opt-in local capture. Neither `RUST_LOG` nor `log_dir` can override it.
 - `diagnostic_log_capture = true` enables capture after the affected processes restart. Existing filters still apply. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. The Code Mode helper uses this policy, not inherited helper settings. Standalone helpers without user config require explicit opt-in.
@@ -224,6 +224,7 @@ SEN saves the sampled effort and baseline separately from preferences. A manual 
 | Setting | Default | Validation |
 | --- | --- | --- |
 | `enabled` | `false` | Opt-in only |
+| `compact` | `false` | [Record System1 steps](#compact-system1-recorder) without general diagnostic capture |
 | `profile` | Absent | A built-in or configured profile is required when enabled |
 | `profiles.<name>` | No overrides | Explicit `protocol` (`openai` or `typesafe`), ASCII identifier `api_key_env`; optional full `endpoint` URL |
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Not blank when specified |
@@ -317,6 +318,24 @@ The default step policy, `"adaptive"`, starts at interval 1. After three matchin
 With `diagnostic_log_capture = true`, SEN appends sanitized credential failure, API outcome and acceptance metadata to the session’s `decision.jsonl`. It does not log evidence, rubric, bodies or authentication headers. With capture off, SEN creates no file or writer. Buffers and storage are bounded. The decision path does not wait for disk. SEN reports dropped records and writer failures separately. A crash can leave attempts without end records.
 
 Deadlines limit result eligibility and local publication, not API latency. Preserved prefixes do not guarantee cache hits.
+
+### Compact System1 recorder
+
+Set `compact = true` under `[system1]` in the backend home. This does not enable System1 or general diagnostic logging. Leave the key out for older SEN builds that reject unknown System1 fields. Ephemeral sessions do not write compact records.
+
+```sh
+sen system1 report --since 7d --group-by model
+sen system1 report --since 24h --group-by backend
+sen system1 report --thread <thread-uuid> --since 30d
+```
+
+The report reads only local `$CODEX_HOME/system1/v1-YYYY-MM-DD.jsonl` files. It does not resume a thread, call a provider or modify history. Each batch identifies the thread, turn, executing model, selector backend and deadline. Steps record the decision start time, trigger, outcome, elapsed milliseconds, baseline, prior, selected and effective efforts, HTTP attempt and fallback. No prompts, responses, URLs or credentials are recorded. Protect these files as local activity metadata.
+
+- Count ordinary request captures, not completions, transport retries or warmups. Native runtimes expose prompt and supported Claude tool-batch boundaries, not all internal calls. A decision replaced or interrupted before sampling is labeled unsampled. It contributes to outcome counts, not step or effort totals. An accepted selection can differ from the effort actually used.
+- A timeout and subsequent cooldown skips are separate outcomes. Fallback means recovery used the baseline, even if the effort did not change. Latencies for HTTP-attempted decisions include preparation and publication, not just network time. The deadline can censor slow calls.
+- Up to 16 steps per turn batch go to the shared blocking pool on a full batch, model change or turn completion. One process-wide writer drains at most 16 queued batches. Files rotate by UTC day. Writes prune old days after 30 days or 32 MiB total. If today alone fills the limit, recording stops for the day.
+- Recording is best effort. A live warning reports the first write or queue failure per loaded thread. Its next successful batch can report dropped steps. A crash, eviction or final failed write can leave an unreported gap. The report flags unreadable files and malformed records but cannot prove completeness. No records before opt-in can be reconstructed.
+
 
 ## Context and tools
 

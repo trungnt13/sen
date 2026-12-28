@@ -5715,6 +5715,11 @@
     "System1Config": {
       "additionalProperties": false,
       "properties": {
+        "compact": {
+          "default": false,
+          "description": "Record compact local decision outcomes independently of verbose diagnostic logs.",
+          "type": "boolean"
+        },
         "decision_every_n_steps": {
           "allOf": [
             {
