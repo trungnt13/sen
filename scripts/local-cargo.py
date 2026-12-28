@@ -335,7 +335,8 @@ def main() -> int:
     }
     # Narrow nextest runs do not build binaries owned by sibling packages.
     commands = []
-    if nextest and not {"--lib", "--archive-file", "--help"}.intersection(cargo_args):
+    skip_fixtures = {"--lib", "--archive-file", "--binaries-metadata", "--unit-graph", "-h", "--help"}
+    if nextest and not any(arg.partition("=")[0] in skip_fixtures for arg in cargo_args):
         packages = set()
         build = ["cargo", *toolchain, "build", "--target-dir", str(cache)]
         options = iter(args[offset + 2 :])
@@ -345,8 +346,8 @@ def main() -> int:
             key, _, value = arg.partition("=")
             if key in ("-p", "--package"):
                 packages.add(value or next(options, ""))
-            elif key in ("--cargo-profile", "--target", "--manifest-path", "--config"):
-                flag = "--profile" if key == "--cargo-profile" else key
+            elif key in ("--cargo-profile", "--build-jobs", "--target", "--manifest-path", "--config"):
+                flag = {"--cargo-profile": "--profile", "--build-jobs": "--jobs"}.get(key, key)
                 build.extend([flag, value or next(options, "")])
             elif key in ("--release", "-r", "--locked", "--offline", "--frozen"):
                 build.append(key)
