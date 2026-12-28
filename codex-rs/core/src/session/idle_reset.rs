@@ -3,6 +3,7 @@
 //! full price for the whole context. The saved note and a transcript replace it.
 use super::SubmittedAdditionalContext;
 use super::context_window::TaskMail;
+use super::note_status::NoteStatus;
 use super::note_status::latest_note_update;
 use super::session::Session;
 use super::turn_context::TurnContext;
@@ -94,6 +95,11 @@ impl Session {
         else {
             return false;
         };
+        // A mixed observation can contain work after the save. Starting the
+        // transcript after it would silently lose that work (or a delayed wait).
+        if NoteStatus::of(owner, &items[..=note]) != NoteStatus::Current {
+            return false;
+        }
         // Mail that wakes this turn is retained as its task instead.
         let task_mail = turn.extension_data.get::<TaskMail>();
         let unread = turn

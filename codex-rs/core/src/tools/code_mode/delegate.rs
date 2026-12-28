@@ -55,7 +55,7 @@ pub(super) struct CodeModeCellDelegate {
 // until both the dispatch gate and any in-flight observers have released it.
 pub(super) struct YieldedCell {
     session: Weak<Session>,
-    call_id: String,
+    pub(super) call_id: String,
     cell_id: CellId,
     pub(super) step: Arc<StepContext>,
     pub(super) collected: AtomicBool,

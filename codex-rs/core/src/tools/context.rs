@@ -1,4 +1,5 @@
 use crate::original_image_detail::sanitize_original_image_detail;
+use crate::session::note_status::NoteGuardScope;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnEnvironment;
@@ -113,6 +114,7 @@ pub(crate) struct ToolCallOrigin {
     /// retain their known window ID.
     pub(crate) item_id: Option<ResponseItemId>,
     pub(crate) window_id: String,
+    pub(crate) note_guards: NoteGuardScope,
 }
 
 impl ToolInvocation {
@@ -144,7 +146,21 @@ impl ToolInvocation {
         Some(ToolCallOrigin {
             item_id,
             window_id: self.session.current_window_id().await,
+            note_guards: NoteGuardScope::capture(&self.step_context.turn),
         })
+    }
+
+    pub(crate) async fn active_note_guards(&self) -> NoteGuardScope {
+        let active = NoteGuardScope::capture(&self.step_context.turn);
+        if active.is_empty() || !matches!(self.source, ToolCallSource::CodeMode { .. }) {
+            return active;
+        }
+        if let Some(origin) = self.originating_call().await
+            && origin.window_id == self.session.current_window_id().await
+        {
+            return origin.note_guards.retain_active(&active);
+        }
+        NoteGuardScope::default()
     }
 }
 

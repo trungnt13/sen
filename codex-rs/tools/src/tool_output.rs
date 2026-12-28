@@ -37,6 +37,11 @@ pub trait ToolOutput: Send {
         Vec::new()
     }
 
+    /// The original exec whose result was collected by this wait.
+    fn waited_exec(&self) -> Option<&str> {
+        None
+    }
+
     /// The saved receipt that a Code Mode observation reports without further work.
     fn observed_memo_save(&self) -> Option<&str> {
         None
@@ -119,6 +124,10 @@ where
 
     fn take_memo_receipts(&mut self) -> Vec<codex_protocol::items::MemoReceipt> {
         (**self).take_memo_receipts()
+    }
+
+    fn waited_exec(&self) -> Option<&str> {
+        (**self).waited_exec()
     }
 
     fn observed_memo_save(&self) -> Option<&str> {

@@ -28,7 +28,6 @@ use codex_code_mode::RuntimeResponse;
 use codex_code_mode::SharedExecuteRequest;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
-use codex_protocol::items::MemoActivity;
 use codex_protocol::items::MemoNote;
 use codex_protocol::items::MemoReceipt;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -42,9 +41,6 @@ use crate::config::CodeModeConfig;
 use crate::function_tool::FunctionCallError;
 use crate::original_image_detail::can_request_original_image_detail;
 use crate::original_image_detail::sanitize_original_image_detail as sanitize_image_detail_items;
-use crate::session::note_status::ReadNoteFirst;
-use crate::session::note_status::SavingNote;
-use crate::session::note_status::UnreadNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -479,6 +475,13 @@ fn handle_runtime_response(
     {
         turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
+    let completed = matches!(
+        &response,
+        RuntimeResponse::Result {
+            error_text: None,
+            ..
+        }
+    );
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
     let host_duration = response
@@ -534,7 +537,9 @@ fn handle_runtime_response(
             output.append_wait_reminder(text, policy);
         }
     }
-    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
+    let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
+    result.completed = completed;
+    result
 }
 
 // Leave 30 seconds for bridge admission and result delivery.
@@ -663,7 +668,6 @@ fn submit_nested_tool(
     let is_write_stdin =
         call.tool_name.is_default_namespace() && call.tool_name.name == "write_stdin";
     let is_memento = matches!(call.tool_name.namespace.as_deref(), Some("memo" | "recall"));
-    let turn = Arc::clone(&step_context.turn);
     let result = tool_runtime.handle_tool_call_with_source(
         step_context,
         call,
@@ -695,18 +699,14 @@ fn submit_nested_tool(
         });
         if let Some(waits) = waits.as_mut() {
             waits.pending_nested_calls -= 1;
+            // Even a failed or aborted operation can have committed partial work.
+            waits.last_memo_save = None;
         }
         let output = output?;
         let aborted = output.result.was_aborted();
         let receipt = output.result.memo_record();
         let result_id = receipt.is_some().then(|| output.call_id.to_string());
         let result = output.code_mode_result();
-        if receipt.is_some_and(|receipt| receipt.activity == MemoActivity::NoteRead) {
-            if turn.extension_data.get::<SavingNote>().is_some() {
-                turn.extension_data.insert(ReadNoteFirst);
-            }
-            turn.extension_data.remove::<UnreadNote>();
-        }
         if !aborted && let Some(mut waits) = waits {
             if let Some((record, call_id)) = receipt.zip(result_id) {
                 let note = match &result {
@@ -727,8 +727,6 @@ fn submit_nested_tool(
                     record,
                     note,
                 });
-            } else {
-                waits.last_memo_save = None;
             }
         }
         match result {

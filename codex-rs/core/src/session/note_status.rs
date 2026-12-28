@@ -13,6 +13,9 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 const SAVE_REQUEST: &str =
     "This context has reached its limit and must be replaced by a fresh window.";
@@ -21,13 +24,64 @@ const SAVE_REQUEST: &str =
 const SAVE_ROOM_TOKENS: i64 = 8_000;
 
 /// Present while an automatic reset waits for a note. Other operations wait too.
-pub(crate) struct SavingNote;
+#[derive(Default)]
+pub(crate) struct SavingNote(AtomicBool);
 
-/// Present once the agent reads its notes while a reset waits.
-pub(crate) struct ReadNoteFirst;
+/// One refusal is available in a fresh window until the agent reads its note.
+#[derive(Default)]
+pub(crate) struct UnreadNote(AtomicBool);
 
-/// Present in a fresh window until the agent reads its note or one other tool call is refused.
-pub(crate) struct UnreadNote;
+/// A cell is subject only to the recovery guards that were active when it started.
+#[derive(Clone, Default)]
+pub(crate) struct NoteGuardScope {
+    pub(crate) saving: Option<Arc<SavingNote>>,
+    unread: Option<Arc<UnreadNote>>,
+}
+
+impl NoteGuardScope {
+    pub(crate) fn capture(turn: &TurnContext) -> Self {
+        Self {
+            saving: turn.extension_data.get(),
+            unread: turn
+                .extension_data
+                .get::<UnreadNote>()
+                .filter(|guard| !guard.0.load(Ordering::Relaxed)),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.saving.is_none() && self.unread.is_none()
+    }
+
+    pub(crate) fn retain_active(mut self, active: &Self) -> Self {
+        self.saving = self.saving.filter(|original| {
+            active
+                .saving
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, original))
+        });
+        self.unread = self.unread.filter(|original| {
+            active
+                .unread
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, original))
+        });
+        self
+    }
+
+    pub(crate) fn consume_unread(&self) -> bool {
+        self.unread
+            .as_ref()
+            .is_some_and(|guard| !guard.0.swap(true, Ordering::Relaxed))
+    }
+
+    pub(crate) fn confirm_read(&self) {
+        if let Some(guard) = &self.saving {
+            guard.0.store(true, Ordering::Relaxed);
+        }
+        self.consume_unread();
+    }
+}
 
 /// Reset without a note after this many ignored requests, so a turn cannot get stuck.
 /// Reading a note before updating it earns one more, however many reads there are.
@@ -51,7 +105,10 @@ impl SaveRequests {
         if self.0.is_empty() && save_turns >= MAX_SAVE_REQUESTS {
             return true;
         }
-        let read_note = turn.extension_data.get::<ReadNoteFirst>().is_some();
+        let read_note = turn
+            .extension_data
+            .get::<SavingNote>()
+            .is_some_and(|guard| guard.0.load(Ordering::Relaxed));
         self.0.len() >= MAX_SAVE_REQUESTS + usize::from(read_note)
             && self.0.last() != Some(&response)
     }
@@ -68,32 +125,18 @@ pub(crate) enum NoteStatus {
 }
 
 impl NoteStatus {
-    fn of(owner: ThreadId, items: &[ResponseItemEnvelope]) -> Self {
+    pub(super) fn of(owner: ThreadId, items: &[ResponseItemEnvelope]) -> Self {
         let mut status = Self::NoWork;
         // A refused reset is not work: it must not make the note stale.
         let mut resets = HashSet::new();
-        let mut current_nested_save = None;
+        // A wait can deliver a save long after it happened. Only an unbroken
+        // sequence of observations of the originating exec can certify that save.
+        let mut active_exec = None;
+        let mut pending_save = None;
         for item in items {
-            let observed_save = item
-                .metadata
-                .as_ref()
-                .and_then(|m| m.observed_memo_save.as_deref());
-            if let Some(receipt) = item
-                .memo_receipts(owner)
-                .rfind(|r| r.record.activity == MemoActivity::NoteUpdated)
-            {
-                if receipt.record.saves_note() && observed_save == Some(receipt.call_id.as_str()) {
-                    status = Self::Current;
-                    current_nested_save = observed_save;
-                    continue;
-                }
-                status = Self::Stale;
-            } else if item.memo_record(owner).is_some_and(MemoRecord::saves_note) {
+            if item.memo_record(owner).is_some_and(MemoRecord::saves_note) {
                 status = Self::Current;
-                current_nested_save = None;
-                continue;
-            } else if observed_save.is_some() && observed_save == current_nested_save {
-                // `wait` can observe the same completed save after an earlier yield.
+                active_exec = None;
                 continue;
             }
             let work = match item.item.as_ref() {
@@ -115,21 +158,73 @@ impl NoteStatus {
                 {
                     false
                 }
+                ResponseItem::FunctionCall {
+                    name,
+                    namespace,
+                    call_id,
+                    ..
+                }
+                | ResponseItem::CustomToolCall {
+                    name,
+                    namespace,
+                    call_id,
+                    ..
+                } if namespace.as_deref().is_none_or(|ns| ns == "functions")
+                    && name == crate::tools::code_mode::PUBLIC_TOOL_NAME =>
+                {
+                    active_exec = Some(call_id.as_str());
+                    pending_save = None;
+                    true
+                }
                 ResponseItem::FunctionCallOutput {
                     call_id: Some(call_id),
                     ..
-                } => !resets.contains(call_id.as_str()),
+                }
+                | ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    if resets.contains(call_id.as_str()) {
+                        continue;
+                    }
+                    let metadata = item.metadata.as_ref();
+                    let origin = metadata
+                        .and_then(|m| m.waited_exec.as_deref())
+                        .unwrap_or(call_id.as_str());
+                    if let Some(receipt) = item
+                        .memo_receipts(owner)
+                        .rfind(|r| r.record.activity == MemoActivity::NoteUpdated)
+                    {
+                        status = Self::Stale;
+                        pending_save = receipt
+                            .record
+                            .saves_note()
+                            .then_some(receipt.call_id.as_str());
+                    }
+                    if active_exec != Some(origin) {
+                        active_exec = None;
+                    } else if pending_save.is_some()
+                        && pending_save == metadata.and_then(|m| m.observed_memo_save.as_deref())
+                    {
+                        status = Self::Current;
+                        active_exec = None;
+                        continue;
+                    }
+                    true
+                }
                 ResponseItem::FunctionCall { .. }
                 | ResponseItem::CustomToolCall { .. }
-                | ResponseItem::CustomToolCallOutput { .. }
                 | ResponseItem::LocalShellCall { .. }
                 | ResponseItem::WebSearchCall { .. }
                 | ResponseItem::ImageGenerationCall { .. }
-                | ResponseItem::AgentMessage { .. } => true,
-                message => crate::context::is_user_authorization_message(message),
+                | ResponseItem::AgentMessage { .. } => {
+                    active_exec = None;
+                    true
+                }
+                message if crate::context::is_user_authorization_message(message) => {
+                    active_exec = None;
+                    true
+                }
+                _ => false,
             };
             if work {
-                current_nested_save = None;
                 status = match status {
                     Self::NoWork | Self::Missing => Self::Missing,
                     Self::Stale | Self::Current => Self::Stale,
@@ -260,7 +355,7 @@ impl Session {
         }
         requests.0.push(state.model_responses);
         turn.extension_data.insert(requests);
-        turn.extension_data.insert(SavingNote);
+        turn.extension_data.get_or_init(SavingNote::default);
         SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(model, format!(
             "{SAVE_REQUEST} {} Do this now, as your only action: record the goal, decisions, progress, evidence pointers and next steps. Other tools wait until the reset. After the save succeeds, call new_context. The current request continues in the fresh window.",
             status.describe()

@@ -191,6 +191,8 @@ pub(super) struct CodeModeToolOutput {
     output: FunctionToolOutput,
     status: String,
     host_duration: Option<Duration>,
+    pub(super) completed: bool,
+    pub(super) waited_exec: Option<String>,
     observed_memo_save: Option<String>,
     memento_only_observation: bool,
     memo_receipts: Vec<MemoReceipt>,
@@ -200,7 +202,7 @@ impl CodeModeToolOutput {
     pub(super) fn collect_memo_receipts(&mut self, waits: &Mutex<CellWaits>) {
         let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
         // A yielded cell can still be running work after writing the note.
-        if waits.pending_nested_calls == 0 {
+        if self.completed && waits.pending_nested_calls == 0 {
             self.observed_memo_save.clone_from(&waits.last_memo_save);
         }
         self.memo_receipts = std::mem::take(&mut waits.memo_receipts);
@@ -233,6 +235,8 @@ impl CodeModeToolOutput {
             output,
             status,
             host_duration,
+            completed: false,
+            waited_exec: None,
             observed_memo_save: None,
             memento_only_observation: false,
             memo_receipts: Vec::new(),
@@ -247,6 +251,10 @@ impl ToolOutput for CodeModeToolOutput {
 
     fn take_memo_receipts(&mut self) -> Vec<MemoReceipt> {
         std::mem::take(&mut self.memo_receipts)
+    }
+
+    fn waited_exec(&self) -> Option<&str> {
+        self.waited_exec.as_deref()
     }
 
     fn observed_memo_save(&self) -> Option<&str> {

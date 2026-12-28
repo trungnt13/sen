@@ -72,7 +72,7 @@ impl SessionTask for CompactTask {
                         &[ContextualUserFragment::into(request)],
                     )
                     .await;
-                ctx.extension_data.insert(SavingNote);
+                ctx.extension_data.insert(SavingNote::default());
                 RegularTask::sample(
                     Arc::clone(&session),
                     Arc::clone(&ctx),
