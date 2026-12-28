@@ -73,7 +73,7 @@ def coverage(trace, entry, starts, ends):
 
 
 def write_blocks(binary, output, traces, entry, readobj):
-    """Emit LLVM basic-block clusters for a matching unsplit executor build."""
+    """Emit LLVM basic-block clusters for a matching unsplit build."""
     # A translated run can cross a machine block boundary without another PC
     # line. Include all instruction bytes, not just the first one.
     seen = set()
@@ -116,7 +116,7 @@ def write_blocks(binary, output, traces, entry, readobj):
         if cold_bytes >= 64 and hot and hot[0] == 0:
             clusters.append(f"!{name}\n!!{' '.join(map(str, hot))}\n")
     if not clusters:
-        raise ValueError("No matching blocks; check the executor build and traces")
+        raise ValueError("No matching blocks; check the training build and traces")
     with output.open("x") as file:
         file.writelines(clusters)
 
@@ -185,7 +185,7 @@ def main():
     parser.add_argument(
         "--blocks",
         metavar="LLVM_READOBJ",
-        help="Write executor clusters instead of a function order",
+        help="Write block clusters instead of a function order",
     )
     args = parser.parse_args()
     traces = defaultdict(list)

@@ -37,18 +37,26 @@ host with a same-method A/A control, not a single pair.
 ## Refresh v3 layout and outlining protection
 
 Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
-keeps the symbols. With `llvm-nm`, `qemu-x86_64` and `uv` on `PATH` (and the
-locked `evals/v8` dependencies already cached for offline operation), run:
+keeps the symbols. For the CLI package, have `llvm-nm`, `qemu-x86_64`, `bwrap`,
+`openssl` and `uv` on `PATH`, and cache the locked `evals/v8` dependencies for
+offline operation. Prepare a Python 3.11+ environment for the scripted workloads:
 
 ```sh
-python3 evals/footprint/train.py --package /path/to/unstripped-v3 \
+uv venv ~/.cache/sen-layout-venv --python 3.11
+uv pip install --python ~/.cache/sen-layout-venv/bin/python \
+  aiohttp==3.14.3 zstandard==0.26.0
+~/.cache/sen-layout-venv/bin/python evals/footprint/train.py \
+  --package /path/to/unstripped-v3 \
   --output /path/to/new-orders
 ```
 
-The trainer records which functions run under QEMU; its timings mean nothing.
-History comes last in the CLI list, after the shorter cases. The executor gets
-separate idle and request traces, and the Code Mode host runs the
-`evals/v8/run.py --smoke` cases.
+The trainer uses QEMU translation coverage, not timings. The CLI orders cases
+as app idle, short turns, [the six scripted workloads](../../scripts/pgo/workload/README.md),
+children, TUI idle, short headless exec and history. Each case contributes its
+largest QEMU process trace; the `store` case combines its two largest traces as
+one case. The executor gets separate idle and request traces, and the Code Mode
+host runs the `evals/v8/run.py --smoke` cases. The standalone app-server trainer
+needs only QEMU, `llvm-nm` and the footprint scenarios.
 
 To adopt the lists, write each with `gzip -9n` to
 `scripts/pgo/<binary>-v3.order.gz`, rebuild, and compare the new package with
@@ -59,19 +67,22 @@ the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
 explains what the lists do and when to refresh them. For existing QEMU traces,
 use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.
 
-### Refresh executor blocks
+### Refresh CLI and executor blocks
 
 After a Rust or LLVM update, first build with `SEN_V3_STRIP=none` and
-`SEN_V3_TRAIN_EXECUTOR=1` in a fresh output directory without a shared cache.
-This emits an unsplit executor with a basic-block address map. Use the same
-Rust toolchain's `llvm-readobj` and QEMU with raw `OBJD-T` output:
+`SEN_V3_TRAIN_BLOCKS=1` in a fresh output directory without a shared cache.
+This emits unsplit CLI and executor binaries with basic-block address maps.
+Use the same Rust toolchain's `llvm-readobj` and QEMU with raw `OBJD-T` output:
 
 ```sh
 python3 evals/footprint/train.py --package /path/to/unsplit-v3 \
-  --executor-blocks /path/to/llvm-readobj --output /tmp/executor.blocks
-gzip -9nc /tmp/executor.blocks > scripts/pgo/codex-exec-server-v3.blocks.gz
+  --blocks /path/to/llvm-readobj --output /tmp/v3-blocks
+for bin in codex codex-exec-server; do
+  gzip -9nc "/tmp/v3-blocks/$bin.blocks" > "scripts/pgo/$bin-v3.blocks.gz"
+done
 ```
 
-Unset `SEN_V3_TRAIN_EXECUTOR`, rebuild with symbols, then refresh the function
-orders above. The second pass places the split fragments used by the executor.
+Block training uses only the footprint scenarios, not the scripted workloads.
+Unset `SEN_V3_TRAIN_BLOCKS`, rebuild with symbols, then refresh the function
+orders above. The second pass places the split fragments used by each binary.
 Compare the stripped package against the baseline. Do not ship the training build.

@@ -150,12 +150,10 @@ applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 - For the CLI, executor and Code Mode host, LLVM shares repeated instruction
   sequences in cold code. The first 22,197 listed functions are protected to
   avoid slowing down frequent code.
-- For the CLI, LLVM moves rarely used branches to separate sections. The trainer
-  records the `.cold` fragments that the workloads still use. The linker orders
-  these after the main functions. They do not count toward the protection limit.
-- The executor uses a separate block list trained on idle and request traces.
-  After compiler changes, [refresh the blocks](../../../../evals/footprint/README.md#refresh-executor-blocks)
-  before the function lists. Its v3 allocator uses one arena and caps thread
+- For the CLI and executor, LLVM groups frequently used basic blocks within
+  each function and puts the remaining blocks in separate sections. After
+  compiler changes, [refresh the blocks](../../../../evals/footprint/README.md#refresh-cli-and-executor-blocks)
+  before the function lists. Both v3 allocators use one arena and cap thread
   caches at 16 objects per small size class. Check concurrent requests too.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
@@ -170,13 +168,16 @@ Refresh the lists when fewer than 99% of the Rust names match, and after V8 or c
 updates or large code changes. New lists invalidate the v3 build cache.
 
 To refresh them, build once with `SEN_V3_STRIP=none`, then follow
-[the footprint evaluation](../../../../evals/footprint/README.md). It runs its
-scenarios under QEMU and writes the CLI, executor and Code Mode host lists.
+[the footprint trainer](../../../../evals/footprint/README.md#refresh-v3-layout-and-outlining-protection).
+It combines footprint and offline multi-session traces for the CLI list. The
+executor and Code Mode host keep their separate QEMU scenarios. This does not
+change the pinned compiler PGO profile.
 Run the same trainer again with `--package` pointing to the unpacked standalone
 server package (with `bin/codex-app-server`) and a separate output directory
 for the fourth list. The trainer uses QEMU `-0 sen` to avoid re-exec and records app-idle,
-turns, children and history, in that order. Compare the new package with
-the previous release before adopting them. Do not train or run QEMU during packaging.
+turns, children and history, in that order for the standalone server. Compare
+the new package with the previous release on independent workloads before
+adopting the lists. Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source

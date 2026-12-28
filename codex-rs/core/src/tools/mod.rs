@@ -26,6 +26,7 @@ mod user_messaging;
 
 use std::borrow::Cow;
 
+use crate::config::ManagedFeatures;
 use crate::session::turn_context::TurnContext;
 pub(crate) use approvals::ApprovalContext;
 pub(crate) use approvals::ApprovalResolution;
@@ -64,11 +65,11 @@ pub(crate) fn flat_tool_name(tool_name: &ToolName) -> Cow<'_, str> {
     }
 }
 
-pub(crate) fn requested_tool_mode(turn_context: &TurnContext, model_info: &ModelInfo) -> ToolMode {
+pub(crate) fn requested_tool_mode(features: &ManagedFeatures, model_info: &ModelInfo) -> ToolMode {
     model_info.tool_mode.unwrap_or_else(|| {
-        if turn_context.config.features.enabled(Feature::CodeModeOnly) {
+        if features.enabled(Feature::CodeModeOnly) {
             ToolMode::CodeModeOnly
-        } else if turn_context.config.features.enabled(Feature::CodeMode) {
+        } else if features.enabled(Feature::CodeMode) {
             ToolMode::CodeMode
         } else {
             ToolMode::Direct
@@ -77,7 +78,7 @@ pub(crate) fn requested_tool_mode(turn_context: &TurnContext, model_info: &Model
 }
 
 pub(crate) fn effective_tool_mode(turn_context: &TurnContext, model_info: &ModelInfo) -> ToolMode {
-    let requested_tool_mode = requested_tool_mode(turn_context, model_info);
+    let requested_tool_mode = requested_tool_mode(&turn_context.config.features, model_info);
     if !turn_context.code_mode_available
         && requested_tool_mode == ToolMode::CodeMode
         && !turn_context.config.code_mode.disable_in_process_fallback

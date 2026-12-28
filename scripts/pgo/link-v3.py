@@ -91,20 +91,12 @@ def outline_cold(obj, hot, binary):
         + [f"{stem}.bc", "-o", f"{stem}.hot.bc"],
         check=True,
     )
-    # Split the CLI's unexecuted PGO blocks. The footprint traces also reach
-    # some of these fragments, so the linker orders them after code generation.
     split = []
-    if binary == "codex":
-        split = [
-            "-split-machine-functions",
-            "-enable-split-machine-functions",
-            "-mfs-count-threshold=1",
-        ]
-    elif binary == "codex-exec-server":
-        if os.environ.get("SEN_V3_TRAIN_EXECUTOR") == "1":
+    if binary in ("codex", "codex-exec-server"):
+        if os.environ.get("SEN_V3_TRAIN_BLOCKS") == "1":
             split = ["-basic-block-address-map"]
         else:
-            profile = HERE / "codex-exec-server-v3.blocks.gz"
+            profile = HERE / f"{binary}-v3.blocks.gz"
             clusters = Path(f"{stem}.blocks")
             clusters.write_bytes(gzip.decompress(profile.read_bytes()))
             split = [
