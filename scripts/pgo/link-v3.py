@@ -74,7 +74,7 @@ def bind(names, defined):
     return dict.fromkeys(chain(*matches)), matched
 
 
-def outline_cold(obj, hot):
+def outline_cold(obj, hot, binary):
     """Regenerate the Fat LTO object with repeated cold instructions shared.
 
     LLVM's outliner slows down code that runs often, and rustc can only turn it
@@ -91,7 +91,17 @@ def outline_cold(obj, hot):
         + [f"{stem}.bc", "-o", f"{stem}.hot.bc"],
         check=True,
     )
-    # Apart from the outliner, these match rustc, including traps on unreachable code.
+    # Split the CLI's unexecuted PGO blocks. The footprint traces also reach
+    # some of these fragments, so the linker orders them after code generation.
+    split = (
+        [
+            "-split-machine-functions",
+            "-enable-split-machine-functions",
+            "-mfs-count-threshold=1",
+        ]
+        if binary == "codex"
+        else []
+    )
     subprocess.run(
         [
             tools / "llc",
@@ -106,6 +116,7 @@ def outline_cold(obj, hot):
             "-no-trap-after-noreturn",
             "-enable-machine-outliner=always",
         ]
+        + split
         + [f"{stem}.hot.bc", "-o", f"{stem}.outlined.o"],
         check=True,
     )
@@ -145,6 +156,14 @@ def order_constants(obj, order, script):
     return ["-Xlinker", "-T", "-Xlinker", str(script)]
 
 
+def defined_symbols(obj):
+    return set(
+        subprocess.check_output(
+            ["nm", "--defined-only", "--format=just-symbols", obj], text=True
+        ).split()
+    )
+
+
 def main():
     binary = os.environ["CARGO_BIN_NAME"]
     args = sys.argv[1:]
@@ -154,13 +173,21 @@ def main():
     profile = HERE / f"{binary}-v3.order.gz"
     if profile.exists():
         [obj] = [arg for arg in args if arg.endswith(".rcgu.o")]
-        defined = set(
-            subprocess.check_output(
-                ["nm", "--defined-only", "--format=just-symbols", obj], text=True
-            ).split()
-        )
+        defined = defined_symbols(obj)
         names = gzip.decompress(profile.read_bytes()).decode().split()
-        order, matched = bind(names, defined)
+        fragments = [name for name in names if name.endswith(".cold")]
+        functions = [name for name in names if not name.endswith(".cold")]
+        order, matched = bind(functions, defined)
+        index = args.index(obj)
+        if binary != "codex-app-server":
+            hot = [name for name in order if name in defined][:PROTECTED]
+            args[index] = outline_cold(obj, hot, binary)
+        if fragments:
+            # Demangling drops .cold. Never bind a fragment to its parent.
+            cold = {s for s in defined_symbols(args[index]) if s.endswith(".cold")}
+            placed, count = bind(fragments, cold)
+            order.update(placed)
+            matched += count
         print(
             f"{binary} layout: matched {matched}/{sum(s.startswith('_R') for s in names)} Rust names, {len(order)} symbols",
             file=sys.stderr,
@@ -168,12 +195,7 @@ def main():
         path = Path(os.environ["CARGO_TARGET_DIR"]) / f"{binary}-v3.order"
         path.write_text("\n".join(order) + "\n")
         extra += ["-Xlinker", f"--symbol-ordering-file={path}"]
-        index = args.index(obj)
-        if binary != "codex-app-server":
-            args[index] = outline_cold(
-                obj, [name for name in order if name in defined][:PROTECTED]
-            )
-        if binary in ("codex-app-server", "codex-exec-server"):
+        if binary != "codex-code-mode-host":
             extra += order_constants(args[index], order, path.with_suffix(".lds"))
     linker = os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]
     os.execv(linker, [linker, *args, *extra])

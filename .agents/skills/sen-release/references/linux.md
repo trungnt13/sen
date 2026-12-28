@@ -144,12 +144,15 @@ backtraces are gone. For all four SEN binaries it also
 applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 
 - LLD places the listed functions first, which keeps rarely used code out of memory.
-- For the standalone app-server and executor, the linker also groups read-only
+- For the CLI, standalone app-server and executor, the linker groups read-only
   constants and jump tables referenced by those functions. This uses the
   current object's relocations, not a second training profile.
 - For the CLI, executor and Code Mode host, LLVM shares repeated instruction
   sequences in cold code. The first 22,197 listed functions are protected to
   avoid slowing down frequent code.
+- For the CLI, LLVM moves rarely used branches to separate sections. The trainer
+  records the `.cold` fragments that the workloads still use. The linker orders
+  these after the main functions. They do not count toward the protection limit.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
 
