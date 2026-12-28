@@ -114,16 +114,17 @@ impl Session {
     /// Seal idle input before exposing its wake to the ordinary mailbox scheduler.
     pub(crate) async fn checkpoint_client_injection(
         self: &Arc<Self>,
-        recorded_mail: Option<u64>,
+        recorded_mail: Option<(u64, MultiAgentVersion)>,
     ) -> std::io::Result<()> {
         self.try_ensure_rollout_materialized(PersistContext::ThreadPreparation)
             .await?;
-        if let Some(recorded_through) = recorded_mail.filter(|sequence| *sequence > 0) {
+        if let Some((recorded_through, version)) =
+            recorded_mail.filter(|(sequence, _)| *sequence > 0)
+        {
             let eligible = if self.get_config().await.multi_agent_v2.disable_native_tools {
                 self.hosted_mail_can_wake_root()
             } else {
-                self.multi_agent_version()
-                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                version.uses_v2_runtime()
             };
             if !eligible {
                 return Ok(());
