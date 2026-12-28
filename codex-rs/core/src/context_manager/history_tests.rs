@@ -2392,7 +2392,17 @@ async fn drop_last_n_user_turns_preserves_prefix() {
                 },
             ),
         };
-        history.record_items([&message], TruncationPolicy::Tokens(10_000));
+        let order = history.reserve_input_order();
+        history.record_annotated_items(
+            &mut [ResponseItemEnvelope {
+                item: message.into(),
+                metadata: Some(CodexHarnessMetadata {
+                    user_input_order: Some(order),
+                    ..Default::default()
+                }),
+            }],
+            TruncationPolicy::Tokens(10_000),
+        );
         if id == "restriction" {
             history.record_retained_context(&codex_history::RetainedContextEvent::VerifiedAnswer {
                 answer: codex_history::VerifiedAnswer {

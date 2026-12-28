@@ -487,6 +487,9 @@ async fn worker_keeps_offline_workspace_across_spawn_and_resume(
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let apps = AppsTestServer::mount(&server).await?;
     let mut builder = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_pre_build_hook(|home| {
+            fs::write(home.join("config.toml"), "[subagent_tools]\napps = true\n").unwrap();
+        })
         // V3 worker completion does not resample the parent.
         .with_model_info_override("gpt-5.6-sol", |model| {
             model.multi_agent_version = Some(MultiAgentVersion::V3);

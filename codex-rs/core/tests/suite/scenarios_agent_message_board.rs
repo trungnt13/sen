@@ -676,8 +676,12 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
             responses::namespace_child_tool(&request, "agents", "send_message").is_some(),
             !disable_direct_message,
         );
+        let is_root = request["client_metadata"]["x-codex-parent-thread-id"].is_null();
+        assert_eq!(
+            responses::namespace_child_tool(&request, "agents", "spawn_agent").is_some(),
+            is_root
+        );
         for name in [
-            "spawn_agent",
             "followup_task",
             "wait_agent",
             "interrupt_agent",
