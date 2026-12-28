@@ -312,6 +312,8 @@ mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
+pub(crate) mod idle_reset;
+pub(crate) mod note_status;
 mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
@@ -336,7 +338,7 @@ use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
-use self::handlers::StandaloneCompaction;
+pub(crate) use self::handlers::StandaloneCompaction;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
@@ -2858,6 +2860,7 @@ impl Session {
                 },
             );
             state.set_previous_turn_settings(previous_turn_settings.clone());
+            state.last_turn_ended_at = idle_reset::last_turn_ended_at(rollout_items);
         }
         let prefix_tokens = if matches!(
             turn_context.config.model_auto_compact_token_limit_scope,
@@ -7066,9 +7069,12 @@ impl Session {
         );
         // A pre-turn reset runs before admitting new input. A deferred mail wake
         // can already be in history, but the previous turn's task must not be replayed.
-        // Never turn a manual or agent reset into a replay.
+        // Never turn a manual reset into a replay.
         let mut continuation = None;
-        if actor == ContextTransitionActor::Auto {
+        let idle = turn_context
+            .extension_data
+            .remove::<idle_reset::IdleTranscript>();
+        if actor != ContextTransitionActor::Manual {
             let task_mail = turn_context
                 .extension_data
                 .get::<context_window::TaskMail>();
@@ -7089,13 +7095,20 @@ impl Session {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if !retained_task {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
+                } else if idle.is_some() {
+                    "Continue with the retained message that woke this turn."
+                } else if actor == ContextTransitionActor::Agent {
+                    "You opened this fresh window partway through the request above. Before any other action, use memo.read_file to read your newest note. Then continue from where it stops, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
                 } else {
-                    "The context limit interrupted this turn. Continue the retained task, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                    "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
                 let mut notice: ResponseItem =
-                    ContextualUserFragment::into(DeveloperInstructions::new(message));
+                    ContextualUserFragment::into(DeveloperInstructions::new(turn_context.with_note_tool_names(message)));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
+                if turn_context.local_notes_available {
+                    turn_context.extension_data.insert(note_status::UnreadNote);
+                }
             }
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)
@@ -7110,6 +7123,14 @@ impl Session {
             crate::context_manager::updates::merge_world_state_updates(context_updates)
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
+                .chain(idle.map(|idle| {
+                    ResponseItemEnvelope::new(ContextualUserFragment::into(
+                        crate::context::InternalModelContextFragment::new(
+                            crate::context::InternalContextSource::from_static("idle_reset"),
+                            idle.0.clone(),
+                        ),
+                    ))
+                }))
                 .chain(retained_client_items.into_values())
                 .chain(continuation)
                 .collect();

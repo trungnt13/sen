@@ -326,7 +326,7 @@ impl ToolOutput for ToolSearchOutput {
 pub struct FunctionToolOutput {
     pub body: Vec<FunctionCallOutputContentItem>,
     pub success: Option<bool>,
-    history_limit: Option<std::num::NonZeroUsize>,
+    pub(super) history_limit: Option<std::num::NonZeroUsize>,
 }
 
 impl FunctionToolOutput {

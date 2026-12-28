@@ -17,28 +17,27 @@ Settings:
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (6; hash=a85918cc78ff0124):
-        - namespace/functions; hash=e8a9058f7666fba7
+00:additional_tools/developer (6; hash=902ed5be0da30d90):
+        - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command
           - function/write_stdin
           - function/view_image
-          - function/list_agent_models
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
         - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
           - function/request_permissions
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=0fa86590d898695f
-          - function/close_agent
-          - function/resume_agent
-          - function/send_input
+        - namespace/agents: Tools for spawning and managing sub-agents.; hash=8e9cc509d51fb17b
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
           - function/spawn_agent
           - function/wait_agent
         - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
           - function/create_goal
           - function/get_goal
           - function/update_goal
-        - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
+        - namespace/web: Tools in the web namespace.; hash=761b61d159519617
           - function/run
 01:message/developer:
     Retain these base instructions.
@@ -52,6 +51,7 @@ Settings:
         ### Available skills
         - imagegen: (file: r0/imagegen/SKILL.md)
         - openai-docs: (file: r0/openai-docs/SKILL.md)
+        - sen-update: (file: r0/sen-update/SKILL.md)
         - skill-creator: (file: r0/skill-creator/SKILL.md)
         - skill-installer: (file: r0/skill-installer/SKILL.md)
         </skills_instructions>
@@ -68,41 +68,62 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-04:message/user:
-    Initial turn
--- request 2 (turn) --
-05:reasoning:summary=Check the release.:encrypted=true
-06:message/assistant:
-    Done
+04:message/developer:
+    <current_agent role="root" model="gpt-5.4"/>
+05:message/developer:
+    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+
+    You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
+
+    Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task`...k. Use `interrupt_agent` to interrupt a running turn. [hash=e525094964ca722d]
+
+    If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
+
+    In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime expo... direct entry point. Do not assume a fixed namespace. [hash=8341daf44a8ed683]
+
+    All agents share the same directory. In detail:
+    - All agents have access to the same container and filesystem as you.
+    - All agents use the same current working directory.
+    - As a result, edits made by one agent are immediately visible to all other agents.
+
+    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling. Before waiting, do indep...rker that reports only the result.</multi_agent_role> [hash=74cdde693f8ae262]
+06:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
+    Initial turn
+08:configuration_update:reasoning={"effort":"high"}
+-- request 2 (turn) --
+09:reasoning:summary=Check the release.:encrypted=true
+10:message/assistant:
+    Done
+11:message/user:
     Continue identically
-08:configuration_update:reasoning={"effort":"medium"}
+12:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (6; hash=a85918cc78ff0124):
-        - namespace/functions; hash=e8a9058f7666fba7
+00:additional_tools/developer (6; hash=902ed5be0da30d90):
+        - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command
           - function/write_stdin
           - function/view_image
-          - function/list_agent_models
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
         - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
           - function/request_permissions
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=0fa86590d898695f
-          - function/close_agent
-          - function/resume_agent
-          - function/send_input
+        - namespace/agents: Tools for spawning and managing sub-agents.; hash=8e9cc509d51fb17b
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
           - function/spawn_agent
           - function/wait_agent
         - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
           - function/create_goal
           - function/get_goal
           - function/update_goal
-        - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
+        - namespace/web: Tools in the web namespace.; hash=761b61d159519617
           - function/run
 01:message/developer:
     Retain these base instructions.
@@ -116,6 +137,7 @@ Settings: same as window 1
         ### Available skills
         - imagegen: (file: r0/imagegen/SKILL.md)
         - openai-docs: (file: r0/openai-docs/SKILL.md)
+        - sen-update: (file: r0/sen-update/SKILL.md)
         - skill-creator: (file: r0/skill-creator/SKILL.md)
         - skill-installer: (file: r0/skill-installer/SKILL.md)
         </skills_instructions>
@@ -132,40 +154,61 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-04:message/user:
-    Initial turn
-05:reasoning:summary=Check the release.:encrypted=true
-06:message/assistant:
-    Done
+04:message/developer:
+    <current_agent role="root" model="gpt-5.4"/>
+05:message/developer:
+    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+
+    You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
+
+    Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task`...k. Use `interrupt_agent` to interrupt a running turn. [hash=e525094964ca722d]
+
+    If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
+
+    In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime expo... direct entry point. Do not assume a fixed namespace. [hash=8341daf44a8ed683]
+
+    All agents share the same directory. In detail:
+    - All agents have access to the same container and filesystem as you.
+    - All agents use the same current working directory.
+    - As a result, edits made by one agent are immediately visible to all other agents.
+
+    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling. Before waiting, do indep...rker that reports only the result.</multi_agent_role> [hash=74cdde693f8ae262]
+06:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
+    Initial turn
+08:configuration_update:reasoning={"effort":"high"}
+09:reasoning:summary=Check the release.:encrypted=true
+10:message/assistant:
+    Done
+11:message/user:
     Continue identically
-08:configuration_update:reasoning={"effort":"medium"}
+12:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (6; hash=a85918cc78ff0124):
-        - namespace/functions; hash=e8a9058f7666fba7
+00:additional_tools/developer (6; hash=902ed5be0da30d90):
+        - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command
           - function/write_stdin
           - function/view_image
-          - function/list_agent_models
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
         - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
           - function/request_permissions
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=0fa86590d898695f
-          - function/close_agent
-          - function/resume_agent
-          - function/send_input
+        - namespace/agents: Tools for spawning and managing sub-agents.; hash=8e9cc509d51fb17b
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
           - function/spawn_agent
           - function/wait_agent
         - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
           - function/create_goal
           - function/get_goal
           - function/update_goal
-        - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
+        - namespace/web: Tools in the web namespace.; hash=761b61d159519617
           - function/run
 01:message/developer:
     Retain these base instructions.
@@ -179,6 +222,7 @@ Settings: same as window 1
         ### Available skills
         - imagegen: (file: r0/imagegen/SKILL.md)
         - openai-docs: (file: r0/openai-docs/SKILL.md)
+        - sen-update: (file: r0/sen-update/SKILL.md)
         - skill-creator: (file: r0/skill-creator/SKILL.md)
         - skill-installer: (file: r0/skill-installer/SKILL.md)
         </skills_instructions>
@@ -195,11 +239,33 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-04:message/user:
-    Initial turn
-05:reasoning:summary=Check the release.:encrypted=true
-06:message/assistant:
-    Done
+04:message/developer:
+    <current_agent role="root" model="gpt-5.4"/>
+05:message/developer:
+    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+
+    You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
+
+    Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task`...k. Use `interrupt_agent` to interrupt a running turn. [hash=e525094964ca722d]
+
+    If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
+
+    In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime expo... direct entry point. Do not assume a fixed namespace. [hash=8341daf44a8ed683]
+
+    All agents share the same directory. In detail:
+    - All agents have access to the same container and filesystem as you.
+    - All agents use the same current working directory.
+    - As a result, edits made by one agent are immediately visible to all other agents.
+
+    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling. Before waiting, do indep...rker that reports only the result.</multi_agent_role> [hash=74cdde693f8ae262]
+06:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
+    Initial turn
+08:configuration_update:reasoning={"effort":"high"}
+09:reasoning:summary=Check the release.:encrypted=true
+10:message/assistant:
+    Done
+11:message/user:
     Continue identically
-08:configuration_update:reasoning={"effort":"medium"}
+12:configuration_update:reasoning={"effort":"medium"}

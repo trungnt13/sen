@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use crate::session::note_status::ReadNoteFirst;
+use crate::session::note_status::SaveRequests;
+use crate::session::note_status::SavingNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use codex_history::ContextTransitionActor;
@@ -25,5 +28,8 @@ pub(crate) async fn run_context_reset(
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
     sess.start_new_context_window(step_context, world_state, actor)
         .await?;
+    turn_context.extension_data.remove::<SavingNote>();
+    turn_context.extension_data.remove::<SaveRequests>();
+    turn_context.extension_data.remove::<ReadNoteFirst>();
     Ok(true)
 }

@@ -12,13 +12,18 @@ Scenario: Pre-turn compaction during model switch (without pre-sampling model-sw
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/developer:
     <current_agent role="root" model="gpt-5.4"/>
-04:message/user:
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     BEFORE_SWITCH_USER
 
 ## Window 2 (after request 1: settings changed (model, parallel_tool_calls, reasoning, text, tools))
@@ -29,17 +34,22 @@ Scenario: Pre-turn compaction during model switch (without pre-sampling model-sw
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/developer:
     <current_agent role="root" model="gpt-5.4"/>
-04:message/user:
-    BEFORE_SWITCH_USER
-05:message/assistant:
-    BEFORE_SWITCH_REPLY
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 06:message/user:
+    BEFORE_SWITCH_USER
+07:message/assistant:
+    BEFORE_SWITCH_REPLY
+08:message/user:
     <SUMMARIZATION_PROMPT>
 
 ## Window 3 (after request 2: input diverged at item 01, settings changed (parallel_tool_calls, tools))
@@ -57,10 +67,14 @@ Scenario: Pre-turn compaction during model switch (without pre-sampling model-sw
     <ENVIRONMENT_CONTEXT>
 03:message/developer:
     <current_agent role="root" model="gpt-5.2"/>
-04:message/user:
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     BEFORE_SWITCH_USER
-05:message/user:
+07:message/user:
     <COMPACTION_SUMMARY>
     PRETURN_SWITCH_SUMMARY
-06:message/user:
+08:message/user:
     AFTER_SWITCH_USER

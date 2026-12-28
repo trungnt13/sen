@@ -113,7 +113,7 @@ pub enum CodeModeOutputTruncation {
     #[default]
     Client,
     /// The host applies the exec, wait, or terminate observation's budget before
-    /// transmitting output (10,000 tokens by default). Clients must not truncate
+    /// transmitting output (see `DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL`). Clients must not truncate
     /// it again or append the script error: status and error metadata remain separate.
     ///
     /// A complete observation keeps up to [`crate::host::BOUNDED_OUTPUT_MAX_BYTES`]
