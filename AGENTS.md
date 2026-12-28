@@ -56,27 +56,11 @@ Check inputs, conflicts and fork interactions. Trace affected APIs, raw events (
 - **Scripts and workflows:** Exercise each changed script on a small case. Run `actionlint` on changed workflows. Build only for affected packaging or approved experiments.
 - **Runtime, UI or bundled data:** Pass a live check with the verified CLI and Code Mode host before PR review. Skip inference for tools without runtime effects.
 - **[Shared configuration](docs/porting-from-codex.md#shared-config-compatibility):** Use separate private `CODEX_HOME` directories. Verify SEN applies the setting and stock `config/read` returns a non-default file value. Startup alone proves neither.
-- **Shared history, caches or protocols:** Apply the [compatibility checks](#shared-compatibility-gate).
+- **Shared history, caches or protocols:** Apply the [compatibility gate](docs/porting-from-codex.md#shared-compatibility-gate) to these changes and every upstream sync, even without conflicts.
 
 Reuse evidence only if source, generated files, dependencies, toolchain, features, flags and binary origin still match. If a base or version change affects inputs, rebuild the pair and repeat affected checks before merge. Never copy fingerprints to simulate a current build.
 
 Run evaluation suites and their shared infrastructure only on request. Exclude live matrices from routine checks and CI.
-
-### Shared compatibility gate
-
-Apply [compatibility limits](docs/porting-from-codex.md#shared-compatibility-gate) to each sync, even without conflicts, and to saved-cache or wire changes. This does not authorize extra tests or paid matrices.
-
-1. Identify all writers and readers, including stock clients. Trace caches, migrations, serialization, app-server responses, raw events and live notifications. For mandatory handshakes, inspect clients, fixtures and reconnects.
-2. Verify default behavior. If affected, run clients with and without opt-in concurrently.
-3. Before resume or cache warmup, check timeline, search, turn and item reads in separate private homes. Include new history from changed writers. Give a bounded sample to an independent supported stock reader.
-4. Check read, resume, warm reuse, paging directions, hidden-only rows and cursors. Verify voice separately. Resume does not prove cold reads, replay or rendering.
-5. Record backend and client executables, versions, hashes, hosts and `CODEX_HOME`. Identify unchecked platforms and readers. A launcher version does not identify the backend. Provider calls and package checks do not prove interoperability.
-
-Stop for missing evidence or open findings. Apply only the documented legacy resume and stock cold-history exceptions. For the latter, verify exact SEN cold reads, stock resume and warm reopen. Verify that original rollout bytes did not change. Report the limitation, not a pass. No new approval is necessary if these checks pass. Ask if behavior changes or evidence is incomplete.
-
-For stock cache contamination by old ASM writers, recover manually. Verify reader, host, version, hash and home. Stop all writers. Back up the database and WAL/SHM. Isolate and rebuild only that cache. Preserve history and shared state. Never reuse the old writer there.
-
-Check V1 producers separately from readers: `multi_agent_v1`, `create_spawn_agent_tool_v1`, `SpawnConfigVersion`, `spawn_agent_with_source`, `close_agent` and `resume_agent`. Check plaintext messages for `with_encrypted`, schema markers and `AgentMessage::Encrypted` producers.
 
 ## Delivery
 

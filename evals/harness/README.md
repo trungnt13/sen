@@ -3,7 +3,7 @@
 From the repository root on Linux x86-64, use uv, Git, curl, Docker Engine with
 Compose v2, and a Linux SEN or upstream Codex CLI with its matching
 `codex-code-mode-host`. Upstream runs were checked with Codex CLI 0.180.0.
-Use a dedicated local Docker daemon. Do not mount a personal SEN home.
+Use a dedicated local Docker daemon.
 Use the results for local comparisons only.
 
 ```sh
@@ -21,12 +21,10 @@ evals/harness/run --tasks deepswe --models gpt-6.2-sol \
 The default is [SEN Optimized](sen-optimized.toml): standard tier, adaptive
 System1 effort (Medium fallback), and one direct child at a time, inheriting the
 model. [Six tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 24
-attempts. System1 uses JEV `jev-latest` via `JEV_API_KEY`.
+attempts.
 [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1 and
 delegation off. [OpenAI Decisions](openai-decisions.toml) is an optional selector
-comparator using `gpt-6-luna` instead of JEV. `jev-latest` can change. To pin
-it, copy SEN Optimized and set `system1.profiles.jev.model` to a versioned JEV
-model. Record the model, config hash and binary hashes with the results.
+comparator.
 
 `--configs FILE [FILE ...]` takes absolute paths or paths relative to `evals/harness/`.
 The first file is the reference. To compare files, select one model and one binary.
@@ -61,15 +59,9 @@ binary comparison add `--baseline /other/codex --models gpt-6-luna`.
 
 ## Authentication
 
-Inference defaults to the Codex ChatGPT login at `$CODEX_HOME/auth.json`
-(default `~/.codex/auth.json`); `--oauth` requests it explicitly. The access token
-must outlast the attempt; the runner does not refresh it or modify your login.
+See [shared authentication and selector settings](../infra/README.md#authentication-and-selectors).
 Use `--env NAME` with a scoped OpenAI API key to opt out of OAuth. Do not combine
 `--oauth` and `--env` or set `SEN_EVAL_AUTH` for this suite.
-
-The JEV selector needs `JEV_API_KEY` in either mode. The OpenAI Decisions
-comparator uses `OPENAI_API_KEY` with OAuth inference, or reuses the inference
-key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 ## Preparation and isolation
 
@@ -150,16 +142,13 @@ directory, including earlier receipts and any partial costs. Review:
   when a task stops early. Never treat a timed-out solution as an on-time pass.
 
 The runner sends credentials over stdin and excludes keys from tool environments.
-OAuth's temporary auth file omits the original ID and refresh tokens. Use only
-trusted tasks and binaries: code in the task container can access the temporary
-credentials. System1 sends bounded task and conversation evidence to its selected
-provider; use only data you are authorized to send there. Redaction, credential
+Redaction, credential
 scans and isolation reduce risk but are not a security boundary against
 malicious code in the CLI's own container. Supplemental rollouts can be tampered with; abrupt host or container
 loss can interrupt collection. Review the submitted changes against the
 [starter](tasks/) and verifier evidence, not just the recorded score.
 
-See [shared metrics](../system1/README.md#shared-behavior-metrics) and
+See [shared metrics](../infra/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). The report shows root usage and System1 decisions;
 cost estimates omit child agents and Decisions. OAuth runs do not report
 estimated USD and do not accept `--rates`. Missing usage is not zero cost.

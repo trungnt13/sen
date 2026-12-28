@@ -1,6 +1,6 @@
 # SEN fork guide
 
-This guide describes behavior that upstream changes can break. It does not prove that a change shipped. See [AGENTS.md](../AGENTS.md#principles) for design priorities and development procedures. [Issue #464](https://github.com/trungnt13/sen/issues/464) lists outstanding upstream work.
+This guide describes behavior that upstream changes can break. It does not prove that a change shipped. [Issue #464](https://github.com/trungnt13/sen/issues/464) lists outstanding upstream work.
 
 [Baseline](#upstream-sync) · [Compatibility](#shared-compatibility-gate) · [Platforms](#platforms-and-ci) · [Runtime](#runtime-boundaries) · [System1](#system1) · [Context and tools](#context-and-tools) · [Agents](#agents-and-history) · [TUI](#tui-and-desktop)
 
@@ -28,11 +28,27 @@ New SEN settings belong at the top level. Extra keys in strict upstream tables c
 
 #### Known upstream cold-history limitation
 
-For ordinary text, stock Codex can find a thread but return empty timeline, turn or item pages before resume. The [compatibility checks](../AGENTS.md#shared-compatibility-gate) define the narrow exception. It excludes voice, data loss, SEN regressions and other failures.
+Stock Codex can find a thread but return empty timeline, turn or item pages before resume. Accept this limitation only for ordinary text. Verify exact SEN cold reads, stock resume and warm reopen, and unchanged rollout bytes. Report the limitation, not a pass. Never extend it to voice, data loss, SEN regressions or other failures.
 
 #### Upstream voice-history reader boundary
 
 Older stock readers can skip `Frame`, `TurnInputAccepted` and `SessionEndInputSaved`. Exact voice interchange requires an independent reader with [upstream `5943d7acdf`](https://github.com/openai/codex/commit/5943d7acdf01b293c950397844dd37aa70779df4) or later. Saved records must not change to fit an older reader.
+
+#### Compatibility checks
+
+These checks do not authorize extra tests or paid matrices.
+
+1. Identify all writers and readers, including stock clients. Trace caches, migrations, serialization, app-server responses, raw events and live notifications. For mandatory handshakes, inspect clients, fixtures and reconnects.
+2. Verify default behavior. If affected, run clients with and without opt-in concurrently.
+3. Before resume or cache warmup, check timeline, search, turn and item reads in separate private homes. Include new history from changed writers. Give a bounded sample to an independent supported stock reader.
+4. Check read, resume, warm reuse, paging directions, hidden-only rows and cursors. Verify voice separately. Resume does not prove cold reads, replay or rendering.
+5. Record backend and client executables, versions, hashes, hosts and `CODEX_HOME`. Identify unchecked platforms and readers. A launcher version does not identify the backend. Provider calls and package checks do not prove interoperability.
+
+Stop for missing evidence or open findings. Ask if behavior changes or evidence is incomplete. Only legacy resume and the stock cold-history limitation above qualify for exceptions. If the checks pass, no further approval is needed.
+
+For stock cache contamination by old ASM writers, recover manually. Verify reader, host, version, hash and home. Stop all writers. Back up the database and WAL/SHM. Isolate and rebuild only that cache. Preserve history and shared state. Never reuse the old writer there.
+
+Check V1 producers separately from readers: `multi_agent_v1`, `create_spawn_agent_tool_v1`, `SpawnConfigVersion`, `spawn_agent_with_source`, `close_agent` and `resume_agent`. Check plaintext messages for `with_encrypted`, schema markers and `AgentMessage::Encrypted` producers.
 
 ## Platforms and CI
 
@@ -53,7 +69,7 @@ For CI and release targets, see the [build matrix](#release-and-installation). M
 
 The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The v3 package builds each program separately with its own optimization levels and layout. Linux Bubblewrap uses neither PGO nor the size override. Both Linux variants use explicit LLD RELR packing, including Bubblewrap. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
 
-See the [installation instructions](../README.md#install-or-update-sen) for package contents, commands and aliases. The standalone executor excludes Core. All packages bundle private `rg` and, on Linux, `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
+The standalone executor excludes Core. All packages bundle private `rg` and, on Linux, `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
 
 Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. `SEN_PACKAGE_BIN` identifies the shell host’s package.
 
@@ -144,8 +160,6 @@ SEN defaults to [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) for
 
 ### Catalog-bound model providers
 
-See [provider routing](model-providers.md#catalog-bound-model-providers) and [native runtime rules](model-providers.md#native-model-runtimes) for model selection, credentials, process ownership and transport limits.
-
 SEN continues interrupted native turns under the same conditions as HTTP turns. It continues automatically after a managed daemon restart. It also continues when Desktop sends an empty turn with trigger `resume_interrupted_task`. The native runtime owns its transcript, so SEN sends a short continuation prompt, not the original prompt.
 
 ### Minimal diagnostics
@@ -162,7 +176,7 @@ Keep existing app config and protocol shapes.
 
 Linux HTTP clients [reuse decoded system certificates](../codex-rs/http-client/src/native_roots.rs) while the identity, size and timestamps of certificate files and directories match. Each new client checks this metadata and reloads the certificates if it finds a change. It does not cache a new result if it cannot check the metadata or if the metadata changed in the last two seconds. Configured CA bundles bypass the cache. This cache is Linux-only.
 
-NFS can return stale metadata for a certificate file, directory or symlink target that changed on another host. New clients can continue to trust a removed CA until the change becomes visible. The two-second check applies when a client stores certificates, not when it reuses them. A local system trust store avoids this NFS risk. An explicit CA bundle bypasses the cache.
+NFS can return stale metadata for a certificate file, directory or symlink target that changed on another host. New clients can continue to trust a removed CA until the change becomes visible. The two-second check applies when a client stores certificates, not when it reuses them. A local system trust store avoids this NFS risk.
 
 ### WebSocket startup and warmup
 
@@ -197,7 +211,7 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 System1 selects reasoning effort for the next eligible request. It does not change the model, service tier, permissions or saved defaults. It runs in the shared backend, not the TUI. A client must use that backend. See [settings and default descriptions](../codex-rs/config/src/system1.rs) and [runtime eligibility](../codex-rs/core/src/session/system1.rs).
 
 - Opt-in requires a selected `[system1]` profile, `features.step_model_switching` and `features.reasoning_effort_override`. Decisions uses HTTP, not the Responses WebSocket.
-- System1 adapts ordinary roots and spawned children, not internal workers. All eligible routes use the same selector and limits. See [native runtime rules](model-providers.md#native-system1-adaptation).
+- System1 adapts ordinary roots and spawned children, not internal workers. All eligible routes use the same selector and limits.
 - Ultra/Persistent and manual settings remain unchanged. System1 skips adaptation and warmup when fewer than two supported choices are within bounds. System1 does not clamp manual or fallback effort.
 
 SEN accepts former `[adaptive_reasoning]` config, including deny-only roles. On resume, it accepts former rollout fields. It emits only canonical names and keeps layer precedence across spellings. Both tables in one layer cause rejection. Before a canonical write, SEN renames the old table if present. It rejects a conflicting write without changing the file.
@@ -207,9 +221,11 @@ SEN accepts former `[adaptive_reasoning]` config, including deny-only roles. On 
 System1 does not rewrite the prompt or restart a session to change effort. A settings receipt does not prove cache reuse.
 
 - **OpenAI Responses**, including the public API: When the model supports [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation), request effort stays fixed. Trusted changes enter as appended updates at eligible steps.
-- **Fireworks and Together:** System1 is disabled on both routes. A change to effort alone caused full cache misses on both. SEN checks the active HTTP route, not an unused default. It warns at startup and handoff, rejects activation and keeps manual settings available.
-- **Antigravity (AGY):** System1 is disabled, including the choice at conversation start. In all measured runs, the first switch to an effort missed the prompt cache and read the complete conversation without the cache. SEN warns at startup and handoff, rejects activation and keeps manual settings available. See the [measurements and conditions for revisiting this](model-providers.md#why-system1-is-disabled-on-antigravity).
+- **Fireworks and Together:** System1 is disabled on both routes. A change to effort alone caused full cache misses on both. SEN checks the active HTTP route, not an unused default.
+- **Antigravity (AGY):** System1 is disabled, including the choice at conversation start. In all measured runs, the first switch to an effort missed the prompt cache and read the complete conversation without the cache.
 - **Other HTTP routes:** System1 selects effort once per context window. It keeps that effort through turns, resume and compaction. After successful compaction, it selects effort again. Speculative warmup cannot select effort before the task arrives.
+
+On Fireworks, Together and Antigravity, warn at startup and handoff, reject System1 activation and keep manual effort controls available.
 
 SEN saves the sampled effort and baseline separately from preferences. A manual selection takes precedence even if the user selects the same value again before restart. Compaction uses the original effort of the old prefix.
 
@@ -354,7 +370,7 @@ The target for every provider is token budgeting with Memento. Budget-off summar
 - Disable Claude's native summarizer for saved chats with rollover on. Check for rollover at safe foreground tool batches, independently of System1. Antigravity and Cursor can compact inside a provider turn. Report observed native compaction, invalidate stale usage, and enable the reminders again. Do not report a SEN reset. Do not retry an overflow with a summary or a replay. The Claude process owner must reject retirement if a continuation is waiting or activity has advanced beyond the recorded generation. Do not install a fresh window after an uncertain drain. Reject unsupported Antigravity attachments before rotating, including queued input.
 - Record native reminders immediately before submission, as for HTTP. Never replay reminders. The record does not prove delivery: a launch canceled before submission can leave an undelivered reminder. Advise an orderly Memento reset before the next long step, not repeated saves instead of reset.
 - In Claude, use measured main-request input and the pinned launch target for reminders and rollover before the first result verifies capacity. Keep reported headroom independent. Report the native boundary. Use the root compaction hook to restore the most recent admitted AGENTS.md snapshot. If it is empty, revoke earlier instructions explicitly, including instructions in a native summary. Do not inject a new user message or replay history.
-- Report native headroom against the latest verified request and its effective window, not cumulative spending. Return unknown without a usable sample. Root chats use the catalog window unless explicitly configured. See [provider details](model-providers.md#external-runtime-boundary).
+- Report native headroom against the latest verified request and its effective window, not cumulative spending. Return unknown without a usable sample. Root chats use the catalog window unless explicitly configured.
 - When the token budget, local notes, recall, and `new_context` are available, send a cost reminder once per window when active context reaches top-level `context_cost_reminder_tokens` (default 256,000; 0 disables). Use verified native usage for native runtimes. Skip the reminder if rollover would discard it or if a headroom reminder or fallback is due or already sent. The cost reminder does not consume either warning.
 - With the same tools, send a task-boundary reminder each time active context reaches another multiple of top-level `task_boundary_reminder_tokens` (default 128,000; 0 disables). Send one reminder after a jump over multiple thresholds. Ask for a checkpoint if it is missing or stale, and a fresh window when the agent switches focus or completes part of the task. This advice does not block work. Use the same usage source and skip rules as for the cost reminder. If both are due, send only the cost reminder, which gives the same advice.
 - Give every fork a separate window ID, live and on cold resume. Append a new hint if the last hint the model saw names another window. Unlike upstream, keep inherited hints unchanged to preserve the cached prefix. Keep older root forks readable when their first checkpoint names the source window.
@@ -377,7 +393,7 @@ Optional `[memories] extract_reasoning_effort` and `consolidation_reasoning_effo
 
 ### Defer built-ins in Code Mode Only
 
-The [architectural target](../AGENTS.md#architectural-commitments) applies to all providers and recovery tools. Direct-only Memento calls, Gemini’s direct default and Together’s mixed mode are gaps to close, not precedents for new tools.
+Direct-only Memento calls, Gemini’s direct default and Together’s mixed mode are gaps to close, not precedents for new tools.
 
 Enable `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools`, and `defer_image_generation` by default. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the Board as a side effect.
 
@@ -482,7 +498,7 @@ Discover persistent user sessions across clients. Keep the creation client as me
 
 - Keep V1 config and version decoding, collaboration events, canonical rollouts, projections, and transcript readers. Do not restore V1 registrations, schemas, handlers, or close and resume adapters. A V1 session exposes no V1 tools.
 - Default new sessions to the [V2 runtime](../codex-rs/protocol/src/protocol.rs) and local Board. Honor the catalog's version selection. V2 and V3 share the runtime but have different behavior. Default to the `agents` namespace and three concurrent threads, including the root. Show spawn metadata, model overrides, and `wait_agent`. Show the standard `spawn_agent`, `followup_task`, and `wait_agent` signatures in compact native `exec` unless the catalog overrides them. Keep the effective signatures in `ALL_TOOLS`.
-- When `wait_agent` is on, give each agent that can delegate the same [wait policy](../codex-rs/prompts/src/multi_agent_instructions.rs). Tell the agent to do independent work first, wait in minutes, and delegate long waits to a lower-cost worker when context is large. Do not include model names. The minimum, default, and maximum wait times are 30 seconds, 5 minutes, and 1 hour. Fit unset limits to configured ones. Hide direct messages and service-tier overrides. Keep `followup_task` and passive Board posts.
+- When `wait_agent` is on, give each agent that can delegate the same [wait policy](../codex-rs/prompts/src/multi_agent_instructions.rs). Tell the agent to do independent work first, wait in minutes, and delegate long waits to a lower-cost worker when context is large. Do not include model names. The minimum, default, and maximum wait times are 30 seconds, 5 minutes, and 1 hour. Fit unset limits to configured ones.
 - Keep recorded versions, canonical bytes, and V1 resumes without metadata. Only explicit `features.multi_agent_v2 = true` upgrades V1. A new thread that starts with V2 off stays disabled. A temporary opt-out on resume must not replace the saved version in turn records or compaction checkpoints.
 - `agents.enabled = false`, `--no-subagents`, and `features.multi_agent_v2 = false` disable subagent tools and the automatic Board. `features.agent_message_board = false` disables only the native Board. Keep explicit host connections separate.
 - Keep mailbox, residency, tree shutdown, native runtimes, and [suspended descendant loading](../codex-rs/core/src/agent/control/suspended.rs) independent of retired V1 execution.
@@ -515,7 +531,7 @@ On startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AG
 
 ### Subagent context windows, reasoning defaults, service tiers, and picker
 
-- Resolve explicit spawn `model`, then role model, then inheritance. Select effort and runtime after model resolution. Keep `agent_type`, constraints, and role effort. Reject incompatible settings without switching runtimes. Spawned subagents can select or inherit [Antigravity](model-providers.md#external-runtime-boundary) only with fresh history and a local environment. Without Full Access, warn and continue. Keep root-only capabilities restricted.
+- Resolve explicit spawn `model`, then role model, then inheritance. Select effort and runtime after model resolution. Keep `agent_type`, constraints, and role effort. Reject incompatible settings without switching runtimes. Spawned subagents can select or inherit Antigravity only with fresh history and a local environment. Without Full Access, warn and continue. Keep root-only capabilities restricted.
 - V2 `spawn_agent` requires `fork_turns="none"` or `"all"`. Legacy positive integer strings request all. Only SEN-managed models on the same provider route support full history. Reject unsupported full forks before launch. Do not downgrade them or copy portable context. Mark incompatible destinations in the catalog and check admission again at spawn. Use `"none"` and a self-contained assignment for an eligible fresh child.
 - Top-level `max_child_fork_percent` (1–100, omitted by default) compares inherited history after compaction and rollback to the destination's usable window after overrides and headroom. Reject unknown windows or forks over the limit. Compact first or give a fresh child the task. This setting applies in a new parent chat. It does not limit billing.
 - Top-level `require_spawn_agent_model` defaults to true. False permits inheritance. The default requires an explicit model only for the V2 tool with `expose_spawn_agent_model_overrides`, not for RPC or internal spawns. Stock rejects this key in `[features.multi_agent_v2]`.
@@ -548,7 +564,7 @@ Keep `spawn_agent`, `send_message`, and `followup_task` messages plaintext in th
 
 Keep encryption for reasoning, compaction, replay, and old ciphertext. Raw items, transcripts, and tool-result logs can show plaintext outside `collaboration`. Keep typed `interAgentMessage` display separate from generic tool rendering and model context.
 
-In V2 and V3, `disable_direct_message` hides `send_message`, including in Code Mode. Keep `followup_task` when agent tools are on. It delivers the assignment text without Board access. Keep Board `post` notifications passive. Preserve V3 stop, automatic child completion results, and durable explicit parent-message delivery where configured.
+In V2 and V3, the default `disable_direct_message` setting hides `send_message`, including in Code Mode. Keep `followup_task` when agent tools are on. It delivers the assignment text without Board access. Keep Board `post` notifications passive. Preserve V3 stop, automatic child completion results, and durable explicit parent-message delivery where configured.
 
 - In parent-owned child transcripts, display full plaintext assignments and messages in both directions, live and on replay. Never display ciphertext. Keep main summaries. Use the known role in the header and dim `key: value` rows for supplied non-message arguments. Store display metadata locally. Do not infer missing values or parse assignment text.
 - After initialization, `asmTranscript/enable` version 1 enables display for that connection. The TUI opts in before reading and after reconnect. Otherwise, omit `interAgentMessage` from snapshots, pages, and notifications. Keep normal history, summaries, and storage cursors. Skip filtered pages until a visible row or EOF. Never render communications as user messages.
@@ -558,7 +574,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 Keep [history migrations](../codex-rs/state/thread_history_migrations/) in SEN's `asm_thread_history_3.sqlite`, separate from stock `thread_history_1.sqlite` and older ASM caches. Migrations 0010–0013 cover communication projection, spawn arguments, caller turn IDs, and item revision checkpoints. Version 3 adds note receipt rows. Older SEN binaries keep version 2 because they do not write those rows or hide them from ordinary clients. Rebuild only derived data. Keep [turn metadata](../codex-rs/app-server/src/turn_metadata.rs) in `asm_turn_metadata_4.sqlite`, not in the history store or Memento.
 
-Catch up only visited segments and newer turn-shadowing dependencies. Serialize per segment. Retry on failure and cancellation. Require matching source revision and SQLite checkpoint before reuse. A committed batch alone is not sufficient. Do not decode unchanged compressed data. Do not invent outgoing display records or missing incoming turn metadata. See the [compatibility gate](../AGENTS.md#shared-compatibility-gate) for recovery.
+Catch up only visited segments and newer turn-shadowing dependencies. Serialize per segment. Retry on failure and cancellation. Require matching source revision and SQLite checkpoint before reuse. A committed batch alone is not sufficient. Do not decode unchanged compressed data. Do not invent outgoing display records or missing incoming turn metadata. For a contaminated stock cache, follow the [recovery steps](#compatibility-checks).
 
 ## TUI and Desktop
 
@@ -570,7 +586,7 @@ Provide one read-only `/context-audit` for the selected thread. Show current ins
 - Show loaded configuration and source paths separately from historical AGENTS.md snapshots and changes and attributed developer or system messages. Neither proves submission or provider receipt.
 - Only a successful local note operation produces a receipt in history-only result metadata. Bind receipts to the calling thread, including permitted operations on another agent's notes. Use the same receipt for the live indicator and audit. A saved call and JSON result alone are unverified, including in older sessions. Report unmatched reads per file. A read of one note does not prove access to another.
 - Persist transition kind, initiator, and thread-scoped cumulative counts with the existing compaction checkpoint. Flush reset completion in the same batch before publishing it live. Never count attempts, generic completion notifications, audio evictions, or native SDK state saves as summaries. Do not infer hidden transitions from changes in token usage.
-- Show successful local note writes, appends, nonempty reads, installed Memento resets, and manual, automatic, or agent summaries live. A reset does not prove a save. Use the existing native activity format in the TUI. In Desktop, use display-only async messages for note operations and resets because Desktop collapses tool rows. Do not add these messages to saved history or model context. Do not make an MCP request. Keep Desktop's native summary row. Show the operation, its extent and the note title. Examples: “✓ Note appended (2 lines, 310 B) · plan.md” or “✓ Note read (line 2 of 3) · plan.md”. Never show note text. Get read ranges from the saved result. Keep write mode, write size, and read offset in the host-only receipt, not in the model-visible result. Older write receipts show “✓ Notes updated”.
+- Show successful local note writes, appends, nonempty reads, and manual, automatic, or agent summaries live. A reset does not prove a save. Use the existing native activity format in the TUI. In Desktop, use display-only async messages for note operations and resets because Desktop collapses tool rows. Do not add these messages to saved history or model context. Do not make an MCP request. Keep Desktop's native summary row. Show the operation, its extent and the note title. Examples: “✓ Note appended (2 lines, 310 B) · plan.md” or “✓ Note read (line 2 of 3) · plan.md”. Never show note text. Get read ranges from the saved result. Keep write mode, write size, and read offset in the host-only receipt, not in the model-visible result. Older write receipts show “✓ Notes updated”.
 - In the TUI and stock Desktop, show a confirmed reset once as “New context started · Memento”, live and on reopen. Do not start a compaction timer or show a generic compaction row for that reset. Keep native compaction behavior for summaries. On reopen, rebuild note rows from saved receipts of confirmed operations with the same projection as the live rows. Do not store a separate display record. Hide note rows from ordinary clients and from thread tool output that a model reads.
 - Keep the native boundary in storage and for ordinary clients. Reserve a reset-specific opaque item ID so UI projections can identify the boundary without a history scan. In legacy event-only replay, use the matching typed checkpoint in the same turn. Keep unmarked boundaries generic. Desktop gets only standard item types. Its identity does not give it audit access.
 - Include `Ctx32%·N4/3·R2·S0` automatically on the built-in TUI status line: context usage, note writes and reads, resets, and summaries. Count each confirmed write or append on the left and each nonempty `memo.read_file` result on the right, regardless of filename. Exclude searches, listings, and failed calls. Older filename-specific totals do not prove the note count. Count only SEN-confirmed activity, including native bridge operations. Do not count provider-internal changes. Show `?` for unknown totals. Respect hidden and provider-rendered footers. Restore counts during normal context reconstruction, then update them incrementally. Never scan history for the footer. If a stock boundary omits totals, the existing resume reader can look back up to 8 MiB in that segment for the last confirmed counts. Mark these with `*` and exclude unclassified transitions. Show unknown without a verified baseline. Invalidate cached totals and pending requests on revert. Scan original history only for explicit inspection. Never use a display cursor for model recovery.
@@ -592,8 +608,8 @@ The TUI does not show optional Daybreak setup reminders, even on refresh or reco
 - An idle saved local root with readable Memento can start a fresh window in the same thread. This is necessary for a change of HTTP provider or native runtime. It also applies to switches between HTTP and native execution, and to Claude or Cursor model changes. Preserve same-route model changes that already work in place. Confirm in the picker. Use standalone `thread/settings/update` with the catalog model and optional effort and service tier. Never switch runtimes through steering, turn overrides, or resume. Require existing permissions. An unconfirmed native turn does not block the switch.
 - Keep the session, agent tree, Board, notes, recall, and cumulative spending. Close the old native process before committing the window. Start with destination instructions. Do not use a summary, transcript replay, or old provider conversation. No implicit model call writes a checkpoint. Use a separate portable fork when the user requests one or the picker cannot offer an in-place switch.
 - Use the same layout for the initial prefix, `new_context`, and provider windows. Put changing window IDs and note hints after reusable instructions. Preserve client context order when a submission includes extra context. Handoff starts without the old provider's client map. The client must submit any values it needs at the destination. Preserve session cache routing, not a guarantee of cache hits.
-- Resolve explicitly selected models as for child agents. Use native execution, the catalog binding, or the configured base HTTP provider when leaving a bound catalog. Publish the destination client and catalog together. Do not reuse the previous provider's transport or credentials. Persist the selected route with the empty window. Cold resume keeps that route after a binding edit, even before the first destination turn. Drop the old provider's rate limits. Show none if the destination reports none.
-- Ordinary same-provider root forks keep the effective parent prompt-cache routing key. Shared routing does not guarantee a cache hit. Portable handoffs use new keys and destination instructions and permissions. Never execute inherited tools.
+- Resolve explicitly selected models as for child agents. Publish the destination client and catalog together. Do not reuse the previous provider's transport or credentials. Persist the selected route with the empty window. Cold resume keeps that route after a binding edit, even before the first destination turn. Drop the old provider's rate limits. Show none if the destination reports none.
+- Ordinary same-provider root forks keep the effective parent prompt-cache routing key. Portable handoffs use new keys and destination instructions and permissions. Never execute inherited tools.
 - For portable manual forks and model handoffs, use retained, attributable user and assistant messages after compaction and rollback. Keep roles, order, and supported inline images. Reject unsupported authored attachments. Exclude private runtime state, encryption, reasoning, tool calls and results, and source instructions.
 - `[handoff].max_history_bytes` defaults to 64,000 serialized bytes. Try the latest user message, latest assistant message, earliest user message, then newest remaining messages. Skip whole messages that do not fit. Send the selection in time order, or start empty. Keep the originals unchanged. This budget does not apply to a native fork, subagent, or new request. Do not add per-transfer prompts or provider lists.
 

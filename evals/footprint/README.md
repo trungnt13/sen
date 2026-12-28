@@ -31,6 +31,10 @@ host with a same-method A/A control, not a single pair.
 
 ## Refresh v3 layout and outlining protection
 
+Refresh the lists when fewer than 99% of Rust names match in the build log,
+after V8 or compiler updates, or after large code changes. New lists invalidate
+the v3 build cache.
+
 Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
 keeps the symbols. With `llvm-nm`, `qemu-x86_64` and `uv` on `PATH` (and the
 locked `evals/v8` dependencies already cached for offline operation), run:
@@ -50,6 +54,5 @@ To adopt the lists, write each with `gzip -9n` to
 the previous one here, including workloads the training did not cover. New lists
 change what the compiler inlines, so train once more on the rebuild and append
 the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
-[The release guide](../../.agents/skills/sen-release/references/linux.md#linux-v3-package)
-explains what the lists do and when to refresh them. For existing QEMU traces,
+For existing QEMU traces,
 use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.

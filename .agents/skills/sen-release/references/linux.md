@@ -80,7 +80,7 @@ supply the archive, bindings, checksum file, and
 only tracked Cargo configuration and a private release cache.
 It ignores host compiler flags and uses the tag's Bubblewrap source.
 
-Follow the [host checks](procedure.md#before-local-release-work). Use
+Follow the [host checks](contract.md#before-local-release-work). Use
 `SEN_V3_JOBS=1` for constrained builds. Keep the PGO validation report and
 check its job count against the selected setting. Do not change optimization.
 
@@ -155,13 +155,7 @@ updates still change names; the linker wrapper then matches them by crate and pa
 build log reports `<binary> layout: matched n/m Rust names`. Functions that no longer
 match lose their place and protection, and each one can keep 64 KB of rarely used code
 in memory: the CLI used 4 to 6 MB more with 2% unplaced, and 12 MB more with 10%.
-Refresh the lists when fewer than 99% of the Rust names match, and after V8 or compiler
-updates or large code changes. New lists invalidate the v3 build cache.
-
-To refresh them, build once with `SEN_V3_STRIP=none`, then follow
-[the footprint evaluation](../../../../evals/footprint/README.md). It runs its
-scenarios under QEMU and writes the three lists. Compare the new package with
-the previous release before adopting them. Do not train or run QEMU during packaging.
+Follow the [refresh criteria and training procedure](../../../../evals/footprint/README.md#refresh-v3-layout-and-outlining-protection). Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
