@@ -140,12 +140,16 @@ build also compiles the pinned ripgrep, for x86-64-v3 and without unwind tables.
 
 [The linker wrapper](../../../../scripts/pgo/link-v3.py) removes unwind tables
 from every executable. Panics still print their file and line, but crash
-backtraces are gone. For the CLI, the executor and the Code Mode host it also
+backtraces are gone. For all four SEN binaries it also
 applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 
 - LLD places the listed functions first, which keeps rarely used code out of memory.
-- LLVM shares repeated instruction sequences in the rest of the code. This would
-  slow down frequent code, so the first 22,197 listed functions are protected.
+- For the standalone app-server, the linker also groups read-only
+  constants and jump tables referenced by those functions. This uses the
+  current object's relocations, not a second training profile.
+- For the CLI, executor and Code Mode host, LLVM shares repeated instruction
+  sequences in cold code. The first 22,197 listed functions are protected to
+  avoid slowing down frequent code.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
 
@@ -160,7 +164,11 @@ updates or large code changes. New lists invalidate the v3 build cache.
 
 To refresh them, build once with `SEN_V3_STRIP=none`, then follow
 [the footprint evaluation](../../../../evals/footprint/README.md). It runs its
-scenarios under QEMU and writes the three lists. Compare the new package with
+scenarios under QEMU and writes the CLI, executor and Code Mode host lists.
+Run the same trainer again with `--package` pointing to the unpacked standalone
+server package (with `bin/codex-app-server`) and a separate output directory
+for the fourth list. The trainer uses QEMU `-0 sen` to avoid re-exec and records app-idle,
+turns, children and history, in that order. Compare the new package with
 the previous release before adopting them. Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual

@@ -112,6 +112,39 @@ def outline_cold(obj, hot):
     return f"{stem}.outlined.o"
 
 
+def order_constants(obj, order, script):
+    """Keep jump tables and constants used by trained code on adjacent pages."""
+    hot = {f".text.{name}" for name in order}
+    sections = set()
+    with subprocess.Popen(
+        ["objdump", "-r", obj],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    ) as dump:
+        selected = False
+        for line in dump.stdout:
+            if line.startswith("RELOCATION RECORDS FOR ["):
+                selected = line.partition("[")[2].rstrip("]:\n") in hot
+            elif selected and ".rodata." in line:
+                if match := re.search(r" (\.rodata\.(?:\.Lanon\.|_R)[.\w]+)", line):
+                    sections.add(match[1])
+        if dump.wait():
+            raise RuntimeError(f"Could not read relocations from {obj}")
+    if not sections:
+        print(
+            f"No hot constants found in {obj}; keeping function order only",
+            file=sys.stderr,
+        )
+        return []
+    script.write_text(
+        "SECTIONS { .rodata.hot : { *("
+        + "\n".join(sorted(sections))
+        + ") } } INSERT BEFORE .rodata;\n"
+    )
+    return ["-Xlinker", "-T", "-Xlinker", str(script)]
+
+
 def main():
     binary = os.environ["CARGO_BIN_NAME"]
     args = sys.argv[1:]
@@ -135,9 +168,12 @@ def main():
         path = Path(os.environ["CARGO_TARGET_DIR"]) / f"{binary}-v3.order"
         path.write_text("\n".join(order) + "\n")
         extra += ["-Xlinker", f"--symbol-ordering-file={path}"]
-        args[args.index(obj)] = outline_cold(
-            obj, [name for name in order if name in defined][:PROTECTED]
-        )
+        if binary == "codex-app-server":
+            extra += order_constants(obj, order, path.with_suffix(".lds"))
+        else:
+            args[args.index(obj)] = outline_cold(
+                obj, [name for name in order if name in defined][:PROTECTED]
+            )
     linker = os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]
     os.execv(linker, [linker, *args, *extra])
 

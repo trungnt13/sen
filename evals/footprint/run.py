@@ -27,6 +27,7 @@ from tempfile import TemporaryDirectory
 from fixture import responses
 
 BINARIES = ("codex", "codex-exec-server", "codex-code-mode-host")
+SERVER_CASES = ("app-idle", "turns", "children", "history")
 IDLE = {
     "app-idle": "initialized",
     "turns": "finished",
@@ -406,7 +407,13 @@ def config(home, work, port, case):
 
 
 def workload(
-    package, case, *, history_idle, measured=False, prefix=(), executor_idle_only=False
+    package,
+    case,
+    *,
+    history_idle,
+    measured=False,
+    prefix=(),
+    executor_idle_only=False,
 ):
     record = Record(measured)
     before = os.getloadavg()
@@ -432,6 +439,7 @@ def workload(
         }
         config(home, work, fixture.server_port, case)
         cli = [*prefix, str(package / "bin/codex"), "--no-daemon"]
+        app_server = package / "bin/codex-app-server"
         executor = [*prefix, str(package / "bin/codex-exec-server")]
         errpath = root / "stderr.txt"
         with errpath.open("wb") as stderr:
@@ -465,7 +473,12 @@ def workload(
                             record.elapsed("exec/wall", start)
                 else:
                     standalone = case == "exec-server"
-                    cmd = executor if standalone else [*cli, "app-server"]
+                    if standalone:
+                        cmd = executor
+                    elif app_server.is_file():
+                        cmd = [*prefix, str(app_server)]
+                    else:
+                        cmd = [*cli, "app-server"]
                     started = time.monotonic_ns()
                     with child(
                         [*cmd, "--listen", "stdio://"], cwd=work, env=env, stderr=stderr
@@ -510,9 +523,9 @@ def workload(
     }
 
 
-def stage(source, dest):
+def stage(source, dest, binaries):
     if not (source / "codex-package.json").is_file() or not all(
-        (source / "bin" / name).is_file() for name in BINARIES
+        (source / "bin" / name).is_file() for name in binaries
     ):
         raise ValueError(f"Not a standalone SEN package: {source}")
     # Do not follow a link out of the given package, or advise an installed inode.
@@ -524,7 +537,7 @@ def stage(source, dest):
         if path.is_file():
             files.append(path)
     identities = {}
-    for name in BINARIES:
+    for name in binaries:
         path = dest / "bin" / name
         with path.open("rb") as file:
             identities[name] = {
@@ -598,14 +611,20 @@ def main():
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="New JSON report")
-    parser.add_argument(
-        "--scenarios", nargs="+", choices=tuple(IDLE), default=list(IDLE)
-    )
+    parser.add_argument("--scenarios", nargs="+", choices=tuple(IDLE))
     parser.add_argument("--runs", type=int, default=5, help="Pairs per scenario")
     parser.add_argument(
         "--history-idle", type=float, default=60, help="Seconds before history unload"
     )
     args = parser.parse_args()
+    server = (args.baseline / "bin/codex-app-server").is_file()
+    if server != (args.candidate / "bin/codex-app-server").is_file():
+        parser.error("Compare packages of the same kind")
+    binaries = ("codex-app-server", *BINARIES[1:]) if server else BINARIES
+    if not args.scenarios:
+        args.scenarios = SERVER_CASES if server else list(IDLE)
+    if server and not set(args.scenarios).issubset(SERVER_CASES):
+        parser.error("Standalone app-server supports only " + ", ".join(SERVER_CASES))
     if (
         args.runs < 1
         or args.history_idle < 0
@@ -622,7 +641,9 @@ def main():
         prefix=".sen-footprint-package-", dir=Path.home()
     ) as location:
         staged = {arm: Path(location) / arm for arm in sources}
-        identities = {arm: stage(src, staged[arm]) for arm, src in sources.items()}
+        identities = {
+            arm: stage(src, staged[arm], binaries) for arm, src in sources.items()
+        }
         for number in range(args.runs):
             for i, case in enumerate(args.scenarios):
                 order = ("A", "B") if (number + i) % 2 == 0 else ("B", "A")

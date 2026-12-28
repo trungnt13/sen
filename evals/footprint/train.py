@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train the three v3 function lists from a trusted unstripped package."""
+"""Train the v3 function lists from a trusted unstripped package."""
 
 import argparse
 import os
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from run import BINARIES, IDLE, workload
+from run import BINARIES, IDLE, SERVER_CASES, workload
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST_CASES = (
@@ -36,7 +36,7 @@ def largest_trace(trace):
     return max(files, key=lambda p: p.stat().st_size)
 
 
-def train(package, dest, qemu, work):
+def trace_cli(package, qemu, work):
     traces = {name: {} for name in BINARIES}
     # Keep history-only code after the shorter CLI workloads, but include it
     # in the same list that also protects code from outlining.
@@ -97,7 +97,26 @@ def train(package, dest, qemu, work):
         )
         traces[host.name][case] = largest_trace(trace)
 
-    for name in BINARIES:
+    return traces
+
+
+def trace_server(package, qemu, work):
+    name = "codex-app-server"
+    traces = {}
+    for case in SERVER_CASES:
+        trace = work / f"{name}-{case}"
+        workload(
+            package,
+            case,
+            history_idle=2,
+            prefix=qemu_command(qemu, "sen", trace),
+        )
+        traces[case] = largest_trace(trace)
+    return {name: traces}
+
+
+def train(package, dest, work, traces):
+    for name in traces:
         subprocess.run(
             [
                 sys.executable,
@@ -109,7 +128,7 @@ def train(package, dest, qemu, work):
             check=True,
         )
     dest.mkdir(mode=0o700)
-    for name in BINARIES:
+    for name in traces:
         shutil.copyfile(work / f"{name}.order", dest / f"{name}.order")
 
 
@@ -121,7 +140,7 @@ def main():
         "--package", required=True, type=Path, help="Unstripped, native v3 package"
     )
     parser.add_argument(
-        "--output", required=True, type=Path, help="New directory for all three lists"
+        "--output", required=True, type=Path, help="New directory for function lists"
     )
     parser.add_argument(
         "--qemu", default="qemu-x86_64", help="QEMU user-mode binary or path"
@@ -130,13 +149,16 @@ def main():
     if args.output.exists():
         parser.error(f"Refusing to overwrite {args.output}")
     qemu = shutil.which(args.qemu)
-    if not qemu or not all(shutil.which(exe) for exe in ("llvm-nm", "uv")):
-        parser.error(
-            "Require qemu-x86_64, llvm-nm and uv (with evals/v8 dependencies cached)"
-        )
     package = args.package.resolve(strict=True)
+    server = (package / "bin/codex-app-server").is_file()
+    if not qemu or not shutil.which("llvm-nm"):
+        parser.error("Require qemu-x86_64 and llvm-nm")
+    if not server and not shutil.which("uv"):
+        parser.error("Require uv with evals/v8 dependencies cached")
     with TemporaryDirectory(prefix=".sen-footprint-train-", dir=Path.home()) as tmp:
-        train(package, args.output, qemu, Path(tmp))
+        work = Path(tmp)
+        trace = trace_server if server else trace_cli
+        train(package, args.output, work, trace(package, os.path.abspath(qemu), work))
     print(f"Saved function orders in {args.output}")
 
 

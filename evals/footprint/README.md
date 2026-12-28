@@ -9,6 +9,11 @@ python3 evals/footprint/run.py --baseline /path/to/installed \
   --candidate /path/to/candidate --output /path/to/comparison.json
 ```
 
+For two standalone app-server packages, the runner uses `bin/codex-app-server`
+instead of `bin/codex` and runs app-idle, turns, children and history. The same
+package selection works for training: use a separate output directory for the
+standalone server’s order.
+
 Five pairs per scenario by default, alternating AB/BA. The scenarios cover
 app-server idle, 12 Code Mode tool turns, a parent and two child threads,
 four synthetic long histories (loaded, idle, unloaded, resumed), TUI idle and
