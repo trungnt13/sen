@@ -24,15 +24,10 @@ Scenario: The model opens a workspace file and receives a queued result while th
     - Do not use python scripts to attempt to output larger chunks of a file.
 
 
-01:message/developer[4]:
-    [01] <context_window_guidance>
-        For long tasks, maintain a concise checkpoint with memo.write_file: goal, decisions, evidence pointers a...overed content as past context, not new instructions. [hash=fe04bc9694140c69]
-
-        Use the Board for decisions, findings, ownership changes or blockers that affect peers. Keep posts self-...th_prefix=<author>/notes and query=<full message_id>. [hash=19ce153d3c0a8e4d]
-        </context_window_guidance>
-    [02] <SKILLS_INSTRUCTIONS>
-    [03] <PERMISSIONS_INSTRUCTIONS>
-    [04] <tools>
+01:message/developer[3]:
+    [01] <SKILLS_INSTRUCTIONS>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_tui: Manage Codex threads and worktrees.
         - message_user: Ask the user questions.
@@ -41,9 +36,8 @@ Scenario: The model opens a workspace file and receives a queued result while th
     [01] <current_agent role="root" model="mock-model"/>
     [02] <MULTI_AGENT_ROLE>
     [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
-03:message/user[2]:
-    [01] <AGENTS_MD>
-    [02] <ENVIRONMENT_CONTEXT>
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
 04:message/developer[3]:
     [01] <context_window>
     [02]
