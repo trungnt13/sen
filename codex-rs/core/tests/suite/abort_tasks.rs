@@ -16,6 +16,7 @@ use std::time::Duration;
 use codex_protocol::RequestCountry;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -734,6 +735,7 @@ async fn interrupt_persists_turn_aborted_marker_in_next_request() {
 
     let fixture = test_codex()
         .with_model("gpt-5.4")
+        .with_inherited_multi_agent_version(MultiAgentVersion::V2)
         .build(&server)
         .await
         .unwrap();
@@ -768,12 +770,12 @@ async fn interrupt_persists_turn_aborted_marker_in_next_request() {
     assert_eq!(requests.len(), 2, "expected two calls to the responses API");
 
     let follow_up_request = &requests[1];
-    let user_texts = follow_up_request.message_input_texts("user");
+    let developer_texts = follow_up_request.message_input_texts("developer");
     assert!(
-        user_texts
+        developer_texts
             .iter()
             .any(|text| text.contains("<turn_aborted>")),
-        "expected <turn_aborted> marker in follow-up request"
+        "expected neutral <turn_aborted> guidance in the follow-up developer context"
     );
     codex.submit(Op::CleanBackgroundTerminals).await.unwrap();
 }

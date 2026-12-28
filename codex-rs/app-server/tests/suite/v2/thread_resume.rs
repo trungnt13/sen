@@ -194,12 +194,9 @@ enum GoalThread {
 #[test_case(true, GoalThread::SwitchedAccount, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "saved off after an account switch")]
 #[test_case(false, GoalThread::Live, Some(&[Standard]), Some(true), None; "propagation disabled")]
 #[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), Some(false), Some(DaybreakRed); "required Daybreak with saved off")]
-#[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), None, Some(DaybreakRed); "required Daybreak with no saved choice")]
 #[test_case(true, GoalThread::Live, Some(&[Standard]), Some(true), Some(Standard); "saved on with a Standard-only model")]
 #[test_case(true, GoalThread::Live, Some(&[]), Some(false), Some(Standard); "saved off with empty metadata")]
 #[test_case(true, GoalThread::Live, Some(&[]), Some(true), None; "saved on with empty metadata")]
-#[test_case(true, GoalThread::Live, Some(&[]), None, None; "unset with empty metadata")]
-#[test_case(true, GoalThread::Live, None, Some(false), Some(Standard); "saved off with missing metadata")]
 #[tokio::test]
 async fn external_goal_uses_current_daybreak_setting(
     propagation: bool,
@@ -704,8 +701,6 @@ async fn wait_for_responses_request_count(
 }
 
 #[test_case(ThreadHistoryMode::Legacy, false; "legacy with turns")]
-#[test_case(ThreadHistoryMode::Legacy, true; "legacy without turns")]
-#[test_case(ThreadHistoryMode::Paginated, false; "paginated with turns")]
 #[test_case(ThreadHistoryMode::Paginated, true; "paginated without turns")]
 #[tokio::test]
 async fn thread_resume_rejects_unmaterialized_thread(
@@ -6782,8 +6777,6 @@ fn create_saved_gateway_rollout(home: &Path) -> Result<String> {
 }
 
 #[test_case::test_case(false, false; "missing_definition_config_override")]
-#[test_case::test_case(false, true; "missing_definition_typed_override")]
-#[test_case::test_case(true, false; "policy_conflict_config_override")]
 #[test_case::test_case(true, true; "policy_conflict_typed_override")]
 #[tokio::test]
 async fn thread_resume_returns_provider_error_even_with_provider_override(

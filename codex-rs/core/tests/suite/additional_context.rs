@@ -908,6 +908,10 @@ async fn additional_context_values_are_truncated_before_model_input(
     .await;
     let test = test_codex()
         .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::AdditionalContextGetter)
+                .expect("measure eager context delivery rather than deferred retrieval");
             config.include_environment_context = false;
             config
                 .features
@@ -1090,6 +1094,10 @@ async fn additional_context_metrics_record_submitted_sizes_and_truncation(
     let test = test_codex()
         .with_model("gpt-6-sol")
         .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::AdditionalContextGetter)
+                .expect("measure eager context delivery rather than deferred retrieval");
             config
                 .features
                 .set_enabled(Feature::UntrustedAsToolOutput, tool_outputs)
