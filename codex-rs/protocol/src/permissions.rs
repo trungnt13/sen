@@ -2230,7 +2230,11 @@ impl FileSystemSandboxPolicy {
     }
 
     fn semantic_signature(&self, cwd: &Path) -> io::Result<ResolvedFileSystemPermissions> {
-        let resolved = self.resolve_for_enforcement(cwd, FileSystemPolicyProjection::Native)?;
+        let resolved = self.resolve_policy(
+            cwd,
+            FileSystemPolicyProjection::Native,
+            &self.resolved_entries_with_cwd(cwd),
+        )?;
         Ok(ResolvedFileSystemPermissions {
             readable_roots: sorted_absolute_paths(resolved.readable_roots),
             writable_roots: sorted_writable_roots(resolved.writable_roots),
