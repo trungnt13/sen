@@ -198,7 +198,9 @@ def main() -> int:
         start = cargo_args.index("--batch")
         if any(arg.startswith(("-E", "--filterset")) for arg in cargo_args[:start]):
             raise SystemExit("use test names after -- instead of -E with --batch")
-        args[start : len(cargo_args)] = batch_targets(cargo_args[start + 1 :])
+        targets = batch_targets(cargo_args[start + 1 :])
+        args[start : len(cargo_args)] = targets
+        cargo_args = args[: start + len(targets)]
     option = "--cargo-profile" if nextest else "--profile"
     if (
         not show_status
@@ -364,8 +366,16 @@ def main() -> int:
     # Narrow nextest runs do not build binaries owned by sibling packages.
     commands = []
     flags = {arg.partition("=")[0] for arg in cargo_args}
-    library_only = "--lib" in flags and not flags.intersection({"--test", "--tests", "--all-targets"})
-    skip_fixtures = {"--archive-file", "--binaries-metadata", "--unit-graph", "-h", "--help"}
+    library_only = "--lib" in flags and not flags.intersection(
+        {"--test", "--tests", "--all-targets"}
+    )
+    skip_fixtures = {
+        "--archive-file",
+        "--binaries-metadata",
+        "--unit-graph",
+        "-h",
+        "--help",
+    }
     if nextest and not library_only and flags.isdisjoint(skip_fixtures):
         packages = set()
         build = ["cargo", *toolchain, "build", "--target-dir", str(cache)]
@@ -378,8 +388,16 @@ def main() -> int:
                 packages.add(value or next(options, ""))
             elif arg.startswith("-p"):
                 packages.add(arg[2:])
-            elif key in ("--cargo-profile", "--build-jobs", "--target", "--manifest-path", "--config"):
-                flag = {"--cargo-profile": "--profile", "--build-jobs": "--jobs"}.get(key, key)
+            elif key in (
+                "--cargo-profile",
+                "--build-jobs",
+                "--target",
+                "--manifest-path",
+                "--config",
+            ):
+                flag = {"--cargo-profile": "--profile", "--build-jobs": "--jobs"}.get(
+                    key, key
+                )
                 build.extend([flag, value or next(options, "")])
             elif key in ("--release", "-r", "--locked", "--offline", "--frozen"):
                 build.append(key)
@@ -395,7 +413,14 @@ def main() -> int:
             if "codex-core" in packages:
                 build.extend(["--bin", "test_streamable_http_server"])
             if packages & {"codex-core", "codex-app-server"}:
-                build.extend(["-p", "codex-message-board-mcp", "--bin", "codex-message-board-mcp"])
+                build.extend(
+                    [
+                        "-p",
+                        "codex-message-board-mcp",
+                        "--bin",
+                        "codex-message-board-mcp",
+                    ]
+                )
             commands.append(build)
     commands.append(["cargo", *args])
     print(f"Cargo diagnostics: {log_path}", file=sys.stderr)
@@ -460,7 +485,9 @@ def main() -> int:
             log.flush()
         cargo_started = time.monotonic()
         for command_args in commands:
-            with subprocess.Popen(command_args, env=env, stderr=subprocess.PIPE) as child:
+            with subprocess.Popen(
+                command_args, env=env, stderr=subprocess.PIPE
+            ) as child:
                 for chunk in iter(lambda: child.stderr.read1(65536), b""):
                     log.write(chunk)
                     sys.stderr.buffer.write(chunk)
