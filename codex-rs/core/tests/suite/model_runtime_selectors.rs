@@ -512,6 +512,8 @@ async fn migrating_only_the_project_agent_setting_preserves_agent_version_select
         std::fs::write(project_dir.join(CONFIG_TOML_FILE), project_settings)?;
         let mut loaded = builder.build().await?;
         loaded.features.disable(Feature::AgentMessageBoard)?;
+        loaded.features.disable(Feature::CodeModeOnly)?;
+        loaded.features.disable(Feature::CodeMode)?;
         let mut model = remote_model("project-agent-selector");
         model.multi_agent_version = model_version;
         let body = response_body_for_remote_model(model, move |fixture| {
@@ -575,6 +577,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
     .await;
 
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_pre_build_hook(move |home| {
             if explicitly_enable_v2 {

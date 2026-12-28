@@ -49,12 +49,14 @@ async fn current_settings_offer_model_permissions_and_status_layouts() {
         "model-name".into(),
     ]);
     chat.local_settings.tui.status_line_use_colors = false;
+    chat.set_approval_policy(AskForApproval::OnRequest);
     chat.set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
         PermissionProfile::workspace_write(),
         ActivePermissionProfile::new(":workspace"),
     ))
     .unwrap();
 
+    while events.try_recv().is_ok() {}
     chat.open_quick_dial_prefills();
 
     assert_chatwidget_snapshot!(

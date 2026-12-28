@@ -52,6 +52,13 @@ async fn host_spawn_fixture(
     // demonstrates the direct host hook, while runtime calls still use the host controller.
     let controller = Arc::new(TestAgentControl::new(root_id));
     let mut test = builder
+        .with_pre_build_hook(|home| {
+            std::fs::write(
+                home.join("config.toml"),
+                "[subagent_tools]\ndynamic_tools = true\n",
+            )
+            .unwrap();
+        })
         .with_model("gpt-6-astra")
         .with_config(move |config| {
             configure_scenario_catalog(config);

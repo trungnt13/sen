@@ -478,6 +478,7 @@ async fn rendered_catalogs_for_turns(
     let (extensions, event_rx) =
         catalog_extensions(executor_catalog(executor_skills), !host_skills.is_empty());
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_home(Arc::clone(&codex_home))
         .with_extensions(extensions)
         .with_model_info_override("gpt-5.5", move |model_info| {
@@ -3502,6 +3503,7 @@ async fn production_turn_warns_and_omits_unreadable_host_skill() -> Result<()> {
     let (extensions, _) =
         catalog_extensions(SkillCatalog::default(), /*include_host_provider*/ true);
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_home(Arc::clone(&codex_home))
         .with_extensions(extensions)
         .with_config(configure_catalog_test);

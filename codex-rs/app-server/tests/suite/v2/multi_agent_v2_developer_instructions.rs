@@ -26,6 +26,7 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
+use codex_features::Feature;
 use codex_protocol::ThreadId;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::SessionSource;
@@ -45,7 +46,7 @@ use tokio::time::timeout;
 const READ_TIMEOUT: Duration = Duration::from_secs(25);
 #[cfg(not(windows))]
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-const NAMESPACE: &str = "collaboration";
+const NAMESPACE: &str = "agents";
 const PARENT_INSTRUCTIONS: &str = "parent-only developer instructions";
 const CHILD_INSTRUCTIONS: &str = "child-only developer instructions";
 const ROLE_INSTRUCTIONS: &str = "configured role developer instructions";
@@ -568,6 +569,7 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
     let spawn_args = json!({
         "agent_type": agent_type.unwrap_or("default"),
         "message": INITIAL_TASK,
+        "model": "gpt-5.5",
         "task_name": "worker",
         "fork_turns": "none",
         "reasoning_effort": "low",
@@ -610,7 +612,12 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
         },
         responses::sse(vec![
             responses::ev_response_created("initial-parent-wait"),
-            responses::ev_function_call_with_namespace(WAIT_CALL_ID, NAMESPACE, "wait_agent", "{}"),
+            responses::ev_function_call_with_namespace(
+                WAIT_CALL_ID,
+                NAMESPACE,
+                "wait_agent",
+                r#"{"reason":"wait for the worker"}"#,
+            ),
             responses::ev_completed("initial-parent-wait"),
         ]),
     )
@@ -647,6 +654,9 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
     }
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
+        // Inspect the shell declaration directly when checking the configured role.
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
         .with_root_config(&format!(
             "developer_instructions = {PARENT_INSTRUCTIONS:?}\nmodel_reasoning_effort = \"high\""
         ))
@@ -678,11 +688,7 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
             }),
         )
         .await??;
-        let initial_child_request = initial_child_request
-            .requests()
-            .into_iter()
-            .find(|request| !request.inputs_of_type("agent_message").is_empty())
-            .expect("initial worker model request");
+        let initial_child_request = initial_child_request.single_request();
         assert_developer_instructions(&initial_child_request, "initial");
         assert_eq!(
             initial_child_request.body_json()["reasoning"]["effort"],

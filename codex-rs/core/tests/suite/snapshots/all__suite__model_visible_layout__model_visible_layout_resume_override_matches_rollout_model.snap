@@ -15,16 +15,26 @@ Scenario: First post-resume turn where pre-turn override sets model to rollout m
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.2"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="root" model="gpt-5.2"/>
-04:message/user:
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
     seed resume history
 -- request 2 (turn; First Request After Resume + Override) --
-05:message/assistant:
+06:message/assistant:
     recorded before resume
-06:message/user:
-    <ENVIRONMENT_CONTEXT>
 07:message/user:
+    <ENVIRONMENT_CONTEXT>
+08:message/user:
     first resumed turn after model override

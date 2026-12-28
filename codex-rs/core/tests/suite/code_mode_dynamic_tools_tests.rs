@@ -75,7 +75,11 @@ text(JSON.stringify(results));
             &server,
             sse(vec![
                 ev_response_created("resp-wait"),
-                responses::ev_function_call("call-wait", "wait", r#"{"cell_id":"1"}"#),
+                responses::ev_function_call(
+                    "call-wait",
+                    "wait",
+                    r#"{"cell_id":"1","reason":"collect pending lookups"}"#,
+                ),
                 ev_completed("resp-wait"),
             ]),
         )

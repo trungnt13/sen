@@ -3916,9 +3916,15 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
             break;
         }
     }
+    app.sidebar_mut().show(
+        sidebar::SidebarContent::Chooser,
+        sidebar::PaneFocus::Sidebar,
+    );
     let frame = side_frame(&mut app, &mut tui, size)?;
     assert!(
-        frame.lines().next().unwrap().contains("New name"),
+        frame.lines().any(|line| line
+            .split_once('│')
+            .is_some_and(|(_, sidebar)| sidebar.contains("New name"))),
         "{frame}"
     );
     let saved = server
@@ -3931,8 +3937,29 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
             .and_then(|chat| chat.name.as_deref()),
         Some("New name")
     );
-    app.select_agent_thread(&mut tui, &mut server, child)
-        .await?;
+    let target = sidebar_loading::Target {
+        backend_id: server.backend_id(),
+        parent,
+        child,
+    };
+    boxed_future!(app.open_saved_chat(&mut tui, &mut server, target)).await?;
+    time::timeout(Duration::from_secs(/*secs*/ 5), async {
+        while app.current_displayed_thread_id() != Some(child) {
+            assert!(
+                app.wants_saved_chat(target),
+                "saved Side opening was retired"
+            );
+            let event = app
+                .saved_openings
+                .next_event(&mut events)
+                .await
+                .expect("saved chat attachment");
+            boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
+        }
+        Ok::<_, color_eyre::Report>(())
+    })
+    .await??;
+    assert_eq!(app.active_side_parent_thread_id(), Some(parent));
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     let archive = KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL);
     boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(archive))).await?;

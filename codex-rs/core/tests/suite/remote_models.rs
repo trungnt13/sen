@@ -120,6 +120,7 @@ async fn child_loads_remote_tool_search_with_thread_provider_headers(
         .mount_as_scoped(&server)
         .await;
     let mut test = test_codex()
+        .with_direct_tools()
         .with_model(REMOTE_MODEL_SLUG)
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_catalog_settings(catalog_settings)
@@ -218,6 +219,7 @@ async fn child_preserves_parent_catalog_after_cache_write_failure() -> Result<()
     )
     .await;
     let mut test = test_codex()
+        .with_direct_tools()
         .with_model(REMOTE_MODEL_SLUG)
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_catalog_settings(ModelCatalogSettings::with_cache(cache.clone()))
@@ -304,7 +306,7 @@ async fn assert_child_retains_tool_search(test: &mut TestCodex, server: &MockSer
                     "spawn-child",
                     "agents",
                     "spawn_agent",
-                    &json!({"agent_type": "default", "message": "Say done.", "task_name": "worker", "fork_turns": "none"})
+                    &json!({"agent_type": "default", "message": "Say done.", "model": REMOTE_MODEL_SLUG, "task_name": "worker", "fork_turns": "none"})
                         .to_string(),
                 ),
                 ev_completed("parent-spawn"),
@@ -518,6 +520,7 @@ async fn unknown_model_sends_builtin_instructions() -> Result<()> {
     )
     .await;
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_model("future-custom-model")
         .with_config(|config| config.update_plan_enabled = true);
     let test = builder.build_with_auto_env(&server).await?;
@@ -1049,6 +1052,7 @@ async fn remote_models_remote_model_uses_unified_exec() -> Result<()> {
         .await;
 
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model = Some("gpt-5.4".to_string());
@@ -2055,6 +2059,7 @@ async fn failed_catalog_refresh_preserves_tool_search_on_the_next_turn() -> Resu
     .await;
     let catalog_url = format!("{}/codex/models", server.uri());
     let test = test_codex()
+        .with_direct_tools()
         .with_auth(CodexAuth::from_api_key("gateway-api-key"))
         .with_model("gateway-model")
         .with_config(move |config| {

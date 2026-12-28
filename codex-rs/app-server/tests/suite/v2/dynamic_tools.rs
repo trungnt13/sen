@@ -401,7 +401,7 @@ async fn thread_start_rejects_invalid_dynamic_tool_inputs() -> Result<()> {
 #[tokio::test]
 async fn dynamic_tool_call_round_trip_sends_text_content_items_to_model() -> Result<()> {
     let call_id = "dyn-call-1";
-    let tool_namespace = "codex_app";
+    let tool_namespace = "ticket_client";
     let tool_name = "demo_tool";
     let tool_args = json!({ "city": "Paris" });
     let tool_call_arguments = serde_json::to_string(&tool_args)?;
@@ -427,7 +427,10 @@ async fn dynamic_tool_call_round_trip_sends_text_content_items_to_model() -> Res
     let server = create_mock_responses_server_sequence_unchecked(responses).await;
 
     let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    MockResponsesConfig::new(&server.uri())
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
+        .write(codex_home.path())?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())

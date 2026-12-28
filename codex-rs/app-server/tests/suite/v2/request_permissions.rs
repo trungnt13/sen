@@ -324,7 +324,7 @@ text(await tools.apply_patch("*** Begin Patch\n*** Add File: next.txt\n+next tur
                         "wait-original",
                         "wait",
                         &json!({
-                            "cell_id": cell_id, "yield_time_ms": 60000,
+                            "cell_id": cell_id, "yield_time_ms": 60000, "reason": "collect the original cell",
                         })
                         .to_string(),
                     ),
@@ -601,7 +601,7 @@ await tools.permissions__request_permissions({{permissions: {{file_system: {{wri
         responses::ev_function_call(
             "wait-background",
             "wait",
-            &json!({"cell_id": cell_id, "yield_time_ms": 60000}).to_string(),
+            &json!({"cell_id": cell_id, "yield_time_ms": 60000, "reason": "collect the original cell"}).to_string(),
         ),
         responses::ev_completed("wait-background"),
     ]));

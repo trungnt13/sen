@@ -377,8 +377,8 @@ async fn interrupt_during_completion_preserves_running_status(
         .with_config(move |config| {
             config
                 .features
-                .disable(Feature::MultiAgentV2)
-                .expect("select runtime from model metadata");
+                .enable(Feature::MultiAgentV2)
+                .expect("allow the model-selected runtime");
             match setting {
                 AgentMessageWake::Enabled => config.features.enable(Feature::WakeOnAgentMessages),
                 AgentMessageWake::Disabled => config.features.disable(Feature::WakeOnAgentMessages),
@@ -389,7 +389,10 @@ async fn interrupt_during_completion_preserves_running_status(
         .await?;
     let turn_id = match setting {
         AgentMessageWake::Enabled => {
-            assert_eq!(test.codex.multi_agent_version(), None);
+            assert_eq!(
+                test.codex.multi_agent_version(),
+                Some(MultiAgentVersion::V2)
+            );
             test.codex
                 .inject_response_items(vec![
                     InterAgentCommunication::new(

@@ -227,8 +227,14 @@ async fn temporary_thread_usage_failures_have_bounded_retries() {
     chat.refresh_status_line();
 
     for attempt in 0..=THREAD_USAGE_RETRY_DELAYS.len() {
-        let request_id = match rx.try_recv() {
-            Ok(AppEvent::RefreshThreadUsage { request_id, .. }) => request_id,
+        let event = std::iter::from_fn(|| rx.try_recv().ok()).find(|event| {
+            !matches!(
+                event,
+                AppEvent::ContextAudit(crate::app::context_audit::Event::Counts(..))
+            )
+        });
+        let request_id = match event {
+            Some(AppEvent::RefreshThreadUsage { request_id, .. }) => request_id,
             event => panic!("expected retry attempt {attempt}, got {event:?}"),
         };
         assert!(chat.finish_thread_usage_refresh(

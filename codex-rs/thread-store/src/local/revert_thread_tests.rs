@@ -128,9 +128,8 @@ async fn revert_keeps_thread_id_and_hides_suffix_across_repeated_reverts() {
             .expect("read replacement image owner"),
         codex_rollout::RolloutImageOwner::new(thread_id.into(), thread_id)
     );
-    assert_eq!(reverted_turn_ids(&store, thread_id).await, vec!["turn-1"]);
-
-    // Simulate an older binary replacing the rollout without the creator fields it does not know.
+    // Simulate an older binary writing the replacement without creator fields before
+    // the reader projects the new file and checkpoints its byte offsets.
     let rollout = tokio::fs::read_to_string(&first_replacement_path)
         .await
         .expect("read replacement rollout");
@@ -148,7 +147,6 @@ async fn revert_keeps_thread_id_and_hides_suffix_across_repeated_reverts() {
     )
     .await
     .expect("write legacy replacement rollout");
-    // Finish the legacy writer fixture before a read snapshots its immutable byte offsets.
     assert_eq!(reverted_turn_ids(&store, thread_id).await, vec!["turn-1"]);
 
     for (user, expected) in [("creator-user", true), ("other-user", false)] {

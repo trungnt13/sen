@@ -1103,6 +1103,8 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
             } else {
                 "[features.token_budget]\nenabled = true\n".to_string()
             };
+            // The first step captures user guidance, not the catalog's remote notes instructions.
+            let config = format!("{config}guidance_message = \"Use local checkpoints.\"\n");
             std::fs::write(home.join("config.toml"), config)
                 .expect("write token-budget preferences");
         })
@@ -1266,45 +1268,19 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
             );
         }
     }
-    let initial_guidance = format!("Use {MODEL_A} token-budget guidance.");
-    let initial_guidance_expected =
-        !explicit_default_template && context_window_model != Some(MODEL_B);
-    assert_eq!(
-        requests[0].body_contains_text(&initial_guidance),
-        initial_guidance_expected
+    let local_guidance = format!(
+        "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\nUse local checkpoints.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
     );
-    let mut expected_guidance = Vec::new();
-    if initial_guidance_expected {
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{initial_guidance}\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    }
-    if !explicit_default_template
-        && destination_has_guidance
-        && context_window_model != Some(MODEL_A)
-    {
-        let replacement_notice = if initial_guidance_expected {
-            "This context-window guidance replaces all previously provided context-window guidance.\n\n"
-        } else {
-            ""
-        };
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{replacement_notice}Use {MODEL_B} token-budget guidance.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    } else if initial_guidance_expected {
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\nThe previously provided context-window guidance no longer applies.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    }
-    for request in &requests[1..] {
+    for request in &requests {
         let guidance = request
             .message_input_texts("developer")
             .into_iter()
             .filter(|text| text.starts_with(CONTEXT_WINDOW_GUIDANCE_OPEN_TAG))
             .collect::<Vec<_>>();
         assert_eq!(
-            guidance, expected_guidance,
-            "preserve history and append the guidance transition only once"
+            guidance,
+            vec![local_guidance.as_str()],
+            "preserve captured local guidance exactly once across model switches"
         );
     }
 
@@ -1387,9 +1363,12 @@ async fn active_model_switch_updates_multi_agent_policy_from_captured_effort(
     assert_eq!(requests[0].body_json()["model"], MODEL_A);
     assert_eq!(requests[1].body_json()["model"], MODEL_B);
     assert_eq!(requests[1].body_json()["reasoning"]["effort"], "xhigh");
-    let proactive_text = "Proactive multi-agent delegation is active.";
-    assert!(!requests[0].body_contains_text(proactive_text));
-    assert!(requests[1].body_contains_text(proactive_text));
+    // SEN maps Ultra to the highest supported wire effort without a separate delegation mode.
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "low");
+    assert_eq!(
+        test.codex.multi_agent_version(),
+        Some(codex_protocol::protocol::MultiAgentVersion::V2)
+    );
 
     Ok(())
 }
@@ -2354,6 +2333,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
             config.ephemeral = false;
             config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
             config.multi_agent_v2.non_code_mode_only = true;
+            config.multi_agent_v2.disable_direct_message = false;
             config.code_mode.disable_in_process_fallback = true;
             for model in &mut config
                 .model_catalog

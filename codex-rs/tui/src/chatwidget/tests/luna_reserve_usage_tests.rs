@@ -113,13 +113,12 @@ async fn luna_reserve_status_tracks_the_active_model() {
         /*primary_used*/ 25, /*weekly_used*/ 60,
     )));
     assert!(
-        !normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
-            .contains("Luna Reserve")
+        !normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80)).contains("lun def")
     );
 
     chat.set_model("gpt-reserve");
     let rendered = normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80));
-    assert!(rendered.contains("Luna Reserve default"));
+    assert!(rendered.contains("lun def"));
     insta::assert_snapshot!("luna_reserve_usage_wide", rendered);
     insta::assert_snapshot!(
         "luna_reserve_usage_narrow",
@@ -128,13 +127,10 @@ async fn luna_reserve_status_tracks_the_active_model() {
 
     chat.set_model("gpt-5.6-sol");
     assert!(
-        !normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
-            .contains("Luna Reserve")
+        !normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80)).contains("lun def")
     );
     chat.set_model("gpt-reserve");
-    assert!(
-        normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80)).contains("Luna Reserve")
-    );
+    assert!(normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80)).contains("lun def"));
 }
 
 #[tokio::test]

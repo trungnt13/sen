@@ -3,6 +3,7 @@
 use super::*;
 use codex_core::ThreadEvictionOutcome;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -25,6 +26,13 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let mut test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(core_test_support::enable_optional_agent_tools)
+        .with_pre_build_hook(|home| {
+            std::fs::write(
+                home.join("config.toml"),
+                "[subagent_tools]\ndynamic_tools = true\n",
+            )
+            .expect("configure dynamic tool inheritance");
+        })
         .with_config(|config| {
             configure_scenario_catalog(config);
             // This scenario uses client_echo; omit platform-specific shell schemas.
@@ -52,6 +60,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         })
         .with_model_info_override("gpt-5.6-sol", move |model| {
             model.multi_agent_version = Some(version);
+            model.tool_mode = Some(ToolMode::Direct);
         })
         .build_with_auto_env(&server)
         .await?;
@@ -118,6 +127,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
             "spawn_agent",
             json!({
                 "agent_type": "default",
+                "model": "gpt-5.6-sol",
                 "task_name": "worker", "fork_turns": "none",
                 "message": "Check who owns the API migration."
             }),
@@ -305,19 +315,19 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         replies,
         [json!([{"type":"output_text","text":first_answer}])]
     );
-    let mailbox =
-        responses::strip_metadata_from_json(responses::strip_response_item_ids_from_json(
-            serde_json::Value::Array(resumed.inputs_of_type("agent_message")),
-        ));
+    let sender_label = "Message from /root to /root/worker:\n";
+    let mailbox = resumed
+        .message_input_text_groups("user")
+        .into_iter()
+        .filter(|group| group.first().is_some_and(|text| text == sender_label))
+        .collect::<Vec<_>>();
     let mail = |kind: &str, payload: &str| {
-        json!({
-            "type": "agent_message",
-            "author": "/root",
-            "recipient": "/root/worker",
-            "content": [{"type": "input_text", "text": format!(
+        vec![
+            sender_label.to_string(),
+            format!(
                 "Message Type: {kind}\nTask name: /root/worker\nSender: /root\nPayload:\n{payload}"
-            )}],
-        })
+            ),
+        ]
     };
     let assignment = mail("NEW_TASK", "Check who owns the API migration.");
     let expected = if version == MultiAgentVersion::V3 {
@@ -329,7 +339,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
             mail("NEW_TASK", wake_message),
         ]
     };
-    assert_eq!(mailbox, serde_json::Value::Array(expected));
+    assert_eq!(mailbox, expected);
     test.thread_manager
         .shutdown_all_threads_bounded(Duration::from_secs(5))
         .await;

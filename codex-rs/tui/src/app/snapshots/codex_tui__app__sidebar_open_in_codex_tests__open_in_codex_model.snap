@@ -41,9 +41,8 @@ Scenario: The model opens a workspace file and receives a queued result while th
     [01] <current_agent role="root" model="mock-model"/>
     [02] <MULTI_AGENT_ROLE>
     [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
-03:message/user[2]:
-    [01] <AGENTS_MD>
-    [02] <ENVIRONMENT_CONTEXT>
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
 04:message/developer[3]:
     [01] <context_window>
     [02]

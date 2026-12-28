@@ -658,6 +658,7 @@ async fn mcp_namespace_instructions_are_preserved_without_hiding_tools() -> anyh
     .await;
     let command = remote_aware_stdio_server_bin()?;
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             insert_mcp_server(
@@ -956,6 +957,7 @@ async fn environment_mcp_policy_filters_runtime_config_and_model_tools(
         )?;
     }
     let fixture = test_codex()
+        .with_direct_tools()
         .with_home(codex_home)
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
@@ -1143,6 +1145,7 @@ async fn future_environment_mcp_policy_applies_on_the_next_turn() -> anyhow::Res
     let command = remote_aware_stdio_server_bin()?;
     let allowed_command = command.clone();
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
@@ -1713,6 +1716,7 @@ async fn mcp_pagination_preserves_valid_tools_and_rejects_oversized_cursors(
     let final_mock = mount_sse_once(&server, responses::sse_completed("resp-2")).await;
     let command = remote_aware_stdio_server_bin()?;
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
@@ -2048,6 +2052,7 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     let command = stdio_server_bin()?;
     let service_tier = ServiceTier::Fast.request_value();
     let fixture = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -4708,6 +4713,7 @@ async fn next_turn_recovers_failed_http_startup_and_keeps_ready_server() -> anyh
         "healthy": {"url": endpoint(&healthy), "environment_id": env},
     }))?;
     let mut fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config.mcp_optional_startup_grace = Duration::ZERO;

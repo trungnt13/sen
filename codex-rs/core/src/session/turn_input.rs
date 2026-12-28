@@ -24,7 +24,6 @@ use super::thread_settings;
 use super::turn_context::NewTurnContextOptions;
 use super::turn_context::TurnContext;
 use crate::WithTurnExtensionData;
-use crate::agent::helper_daybreak::goal::GoalDaybreakAdmission;
 use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::ContextualUserFragment;
@@ -117,8 +116,7 @@ impl TurnStartKind {
 struct PreparedTurnInputSettings {
     thread_settings_update: Option<SessionSettingsUpdate>,
     start_options: TurnStartOptions,
-    goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
-    queued_daybreak: Option<Arc<DaybreakTurnAdmission>>,
+    idle_admission: Option<Arc<DaybreakTurnAdmission>>,
 }
 
 impl PreparedTurnInputSettings {
@@ -149,8 +147,7 @@ impl PreparedTurnInputSettings {
         Ok(Self {
             thread_settings_update,
             start_options,
-            goal_daybreak: None,
-            queued_daybreak: None,
+            idle_admission: None,
         })
     }
 
@@ -178,11 +175,14 @@ impl PreparedTurnInputSettings {
             inherited_client_metadata,
         } = self.start_options;
         // Child turns may inherit the queue trigger, but never the queue attachment.
-        let queued_input = self.queued_daybreak.is_some();
+        let queued_input = matches!(
+            self.idle_admission.as_deref(),
+            Some(DaybreakTurnAdmission::Queue(_))
+        );
         let daybreak_admission = if kind == TurnStartKind::User && !queued_input {
             DaybreakTurnAdmission::for_helper(session).map(Arc::new)
         } else {
-            self.queued_daybreak
+            self.idle_admission
         };
         let emit_thread_settings_applied = self.thread_settings_update.is_some();
         let _settings_guard = if emit_thread_settings_applied {
@@ -200,7 +200,6 @@ impl PreparedTurnInputSettings {
             prompt_cache_ttl,
             cyber_access_program,
             daybreak_admission,
-            goal_daybreak: self.goal_daybreak.map(|admission| admission.0.clone()),
         };
         let turn_context = match kind {
             TurnStartKind::User | TurnStartKind::Recovery => Some(
@@ -316,21 +315,12 @@ pub(super) struct RealtimeAdmission<'a> {
 pub(super) async fn admit(
     session: &Arc<Session>,
     dispatch_span: &tracing::Span,
-    mut request: WithTurnExtensionData<TurnInputRequest>,
+    request: WithTurnExtensionData<TurnInputRequest>,
     mode: TurnInputMode,
     submission_id: String,
     realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> CodexResult<TurnInputSubmission> {
     session.conversation.check_history_recovery()?;
-    let goal_daybreak = request
-        .turn_extension_init
-        .as_mut()
-        .and_then(codex_extension_api::ExtensionDataInit::remove::<GoalDaybreakAdmission>);
-    if goal_daybreak.is_some() {
-        // Only Core's goal-specific idle entry point can supply this attachment.
-        // It supplies no other data, so consuming it must not clear host defaults.
-        request.turn_extension_init = None;
-    }
     if request.request.start.service_tier.is_some()
         && let Some(reason) = crate::agent::host::service_tier_override_rejection(session)
     {
@@ -386,7 +376,6 @@ pub(super) async fn admit(
                 kind,
                 /*expected_previous_turn_id*/ None,
                 realtime_admission,
-                goal_daybreak.filter(|_| kind == TurnStartKind::Automatic),
             )
             .await
         }
@@ -417,7 +406,6 @@ pub(super) async fn admit(
                 TurnStartKind::Recovery,
                 Some(expected_previous_turn_id),
                 realtime_admission,
-                /*goal_daybreak*/ None,
             )
             .await
         }
@@ -473,7 +461,6 @@ pub(super) async fn handle_recovery(
         TurnStartKind::Recovery,
         /*expected_previous_turn_id*/ None,
         /*realtime_admission*/ None,
-        /*goal_daybreak*/ None,
     )
     .await;
     if let Ok(TurnInputSubmission::Started { turn_id, .. }) = &result {
@@ -770,17 +757,16 @@ async fn start_if_idle(
     kind: TurnStartKind,
     expected_previous_turn_id: Option<String>,
     realtime_admission: Option<RealtimeAdmission<'_>>,
-    goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         mut turn_extension_init,
     } = request;
-    let queued_daybreak = turn_extension_init
+    let idle_admission = turn_extension_init
         .as_mut()
         .and_then(codex_extension_api::ExtensionDataInit::remove::<DaybreakTurnAdmission>);
-    if queued_daybreak.is_some() {
-        // The queue attaches only a one-shot preference, not new thread defaults.
+    if idle_admission.is_some() {
+        // Goals and queued messages attach only a one-shot preference, not new thread defaults.
         turn_extension_init = None;
     }
     let input_metadata =
@@ -886,8 +872,13 @@ async fn start_if_idle(
             return Err(error);
         }
     };
-    settings.goal_daybreak = goal_daybreak;
-    settings.queued_daybreak = queued_daybreak.filter(|_| kind == TurnStartKind::User);
+    settings.idle_admission = idle_admission.filter(|admission| {
+        matches!(
+            (kind, admission.as_ref()),
+            (TurnStartKind::User, DaybreakTurnAdmission::Queue(_))
+                | (TurnStartKind::Automatic, DaybreakTurnAdmission::Goal(_))
+        )
+    });
     let turn_context = match settings
         .apply_started(session, submission_id.clone(), kind)
         .await

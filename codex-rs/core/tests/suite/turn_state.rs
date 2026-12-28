@@ -245,7 +245,12 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
     }])
     .await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .permissions
+            .set_permission_profile(codex_protocol::models::PermissionProfile::read_only())
+            .unwrap();
+    });
     let test = builder.build_with_websocket_server(&server).await?;
     // Phase 1: startup prewarm uses the connection without generating a response.
     // Wait before submitting a turn, which changes the session's sandbox policy.
