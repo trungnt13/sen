@@ -170,7 +170,7 @@ Follow [sen-release](.agents/skills/sen-release/SKILL.md) and its [contract](.ag
 - Build the four [release programs](docs/porting-from-codex.md#release-and-installation) from one pinned candidate per target. Publish and verify matching V8 archives and bindings before changing pins.
 - Reuse the pinned profile. For [PGO training](.agents/skills/sen-release/references/linux.md#train-the-pgo-profile), require at least 0.5% lower median paired CPU time on the same commit. Use equivalent work and identical settings. Verify repeatability above noise and no material regression.
 - Run native smoke checks before publishing each target marker. Check standard Linux on Ubuntu 22.04 and Alpine. Publish each verified target immediately, including v3. Follow the contract for archive and marker order.
-- Verify both published standard sets on Ubuntu before marking Latest. Confirm Latest before syncing `main`. Neither step requires v3. Release completion requires v3 unless the owner approves a skip.
+- Follow the [publication gates](.agents/skills/sen-release/references/contract.md#reuse-and-publish) or the [Linux-only path](docs/porting-from-codex.md#release-and-installation). Release completion requires v3 unless the owner approves a skip.
 
 ### Post-merge cleanup
 
