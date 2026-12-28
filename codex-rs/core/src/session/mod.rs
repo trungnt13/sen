@@ -1693,7 +1693,7 @@ impl Session {
             environments: environment_selections,
             model_info_overrides,
             developer_instructions: config.developer_instructions.clone(),
-            base_instructions,
+            base_instructions: base_instructions.into(),
             permission_profile_state: session_permission_profile_state_from_config(&config)?,
             allow_login_shell: config.permissions.allow_login_shell,
             shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -2407,7 +2407,7 @@ impl Session {
     pub(crate) async fn get_base_instructions(&self) -> BaseInstructions {
         let state = self.state.lock().await;
         BaseInstructions {
-            text: state.session_configuration.base_instructions.clone(),
+            text: state.session_configuration.base_instructions.to_string(),
             provenance: state.base_instructions_provenance.clone(),
         }
     }

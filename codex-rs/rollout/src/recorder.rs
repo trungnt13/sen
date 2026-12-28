@@ -1882,6 +1882,15 @@ impl RolloutWriterState {
             }
             self.realtime_sync_pending = false;
         }
+        // A flushed rollout can stay open for the lifetime of a loaded thread.
+        // Keep the same descriptor, but release Tokio's largest-line buffer.
+        if let Some(writer) = self.writer.take() {
+            let file = match writer.file.try_into_std() {
+                Ok(file) => tokio::fs::File::from_std(file),
+                Err(file) => file,
+            };
+            self.writer = Some(JsonlWriter { file });
+        }
         Ok(())
     }
 

@@ -137,6 +137,13 @@ impl CodeModeService {
         }
     }
 
+    pub(crate) fn clear_prepared_catalog(&self) {
+        self.prepared_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     /// Prewarming alone creates no state. An executed cell can leave store() values behind.
     pub(crate) fn has_executed(&self) -> bool {
         self.executed.load(Ordering::Relaxed)

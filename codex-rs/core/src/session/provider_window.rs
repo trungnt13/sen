@@ -235,7 +235,7 @@ impl Session {
             Some(codex_protocol::models::BaseInstructionsProvenance::Model { .. })
         ) {
             configuration.base_instructions =
-                codex_prompts::render_model_instructions(turn.model_info());
+                codex_prompts::render_model_instructions(turn.model_info()).into();
         }
         if let Some(prewarm) = self.take_session_startup_prewarm().await {
             prewarm.abort().await;
