@@ -168,12 +168,13 @@ def main():
         path = Path(os.environ["CARGO_TARGET_DIR"]) / f"{binary}-v3.order"
         path.write_text("\n".join(order) + "\n")
         extra += ["-Xlinker", f"--symbol-ordering-file={path}"]
-        if binary == "codex-app-server":
-            extra += order_constants(obj, order, path.with_suffix(".lds"))
-        else:
-            args[args.index(obj)] = outline_cold(
+        index = args.index(obj)
+        if binary != "codex-app-server":
+            args[index] = outline_cold(
                 obj, [name for name in order if name in defined][:PROTECTED]
             )
+        if binary in ("codex-app-server", "codex-exec-server"):
+            extra += order_constants(args[index], order, path.with_suffix(".lds"))
     linker = os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]
     os.execv(linker, [linker, *args, *extra])
 

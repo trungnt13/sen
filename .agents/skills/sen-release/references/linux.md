@@ -144,7 +144,7 @@ backtraces are gone. For all four SEN binaries it also
 applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 
 - LLD places the listed functions first, which keeps rarely used code out of memory.
-- For the standalone app-server, the linker also groups read-only
+- For the standalone app-server and executor, the linker also groups read-only
   constants and jump tables referenced by those functions. This uses the
   current object's relocations, not a second training profile.
 - For the CLI, executor and Code Mode host, LLVM shares repeated instruction
