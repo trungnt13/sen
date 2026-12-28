@@ -75,7 +75,6 @@ fn page_context_part(item: &ResponseItem) -> Option<PageContextPart> {
         return None;
     };
     let context;
-    // Earlier rollouts name ASM.
     let text = if let Some((name, json)) = ["SEN", "ASM"].into_iter().find_map(|name| {
         text.strip_prefix(&format!(
             "{name} supplied context (not the user's message); JSON data follows:\n"
@@ -280,9 +279,15 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
         }
         _ => bail!("unsupported injected item for the native runtime"),
     };
+    // Other releases find saved Page context by its original wrapper.
+    let name = if page_context_part(original).is_some() {
+        "ASM"
+    } else {
+        "SEN"
+    };
     Ok(context_message(
         format!(
-            "SEN supplied context (not the user's message); JSON data follows:\n{}\nEnd of SEN supplied context.",
+            "{name} supplied context (not the user's message); JSON data follows:\n{}\nEnd of {name} supplied context.",
             serde_json::to_string(&context)?
         ),
         kind,
