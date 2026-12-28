@@ -93,6 +93,8 @@ pub(crate) struct SessionState {
     pub(crate) history: ContextManager,
     /// Durable injected mail awaiting an ordinary mailbox wake; never re-enqueued as input.
     pub(crate) pending_recorded_mail_sequence: u64,
+    /// Unsampled terminal results finish admitted work even after being persisted.
+    pub(crate) pending_terminal_result_sequence: u64,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
@@ -160,6 +162,7 @@ impl SessionState {
             history,
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
+            pending_terminal_result_sequence: 0,
             latest_rate_limits: None,
             context_counts: Default::default(),
             latest_token_usage_record: None,
@@ -241,6 +244,7 @@ impl SessionState {
                 self.turn_attribution = None;
                 self.restored_turn_routing = None;
                 self.pending_recorded_mail_sequence = 0;
+                self.pending_terminal_result_sequence = 0;
                 self.history.replace_annotated(items);
             }
         }

@@ -267,6 +267,7 @@ impl CursorRuntime {
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
         mut steering: SteeringReceiver,
+        before_write: impl FnOnce() -> Result<()> + Send,
     ) -> Result<ExternalTurnOutcome> {
         ensure!(self.usable, "Cursor SDK session is no longer usable");
         ensure!(
@@ -282,9 +283,12 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => bail!("Cursor turn cancelled during submission"),
-                result = timeout(SETUP_TIMEOUT, self.process.write_frame(frame)) => {
-                    result.context("Cursor SDK prompt submission timed out")??;
-                }
+                result = async {
+                    // After this boundary even a failed write may have reached the helper.
+                    before_write()?;
+                    timeout(SETUP_TIMEOUT, self.process.write_frame(frame)).await
+                        .context("Cursor SDK prompt submission timed out")?
+                } => result?,
             }
             tokio::select! {
                 biased;

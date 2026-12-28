@@ -126,6 +126,11 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub realtime_session_end_input: bool,
 
+    /// This agent message was recorded after the native prompt closed. It remains
+    /// unread only while its input position is beyond the provider checkpoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred_native_mail: bool,
+
     /// Thread-local append sequence. Compaction keeps the identities of retained inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_sequence: Option<u64>,

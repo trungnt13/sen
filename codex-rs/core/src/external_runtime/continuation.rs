@@ -377,7 +377,9 @@ pub(super) async fn submit_steering(
     }
     let history = session.clone_history().await;
     let injections = selections.iter().flat_map(|loaded| &loaded.injections);
-    let messages = super::input_messages(history.raw_items().chain(injections))?;
+    let messages = super::input_messages(
+        super::messages::ordinary_history(history.annotated_items()).chain(injections),
+    )?;
     drop(history);
     // Stop can leave several unread steers for the next prompt. Validate both
     // this frame and the combined suffix before either enters durable history.
@@ -414,7 +416,7 @@ pub(super) async fn submit_steering(
         )
         .await?;
     }
-    let messages = super::input_messages(session.clone_history().await.raw_items())?;
+    let messages = session.native_input_after(/*delivered*/ 0).await?.1;
     let prompt = super::prompt_content(&messages[checkpoint.input_count..])?;
     starts.push(checkpoint.input_count);
     checkpoint.input_count = messages.len();
