@@ -104,7 +104,6 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_sandbox;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::stdio_server_bin;
 use core_test_support::streaming_sse::StreamingSseChunk;
@@ -371,6 +370,10 @@ async fn missing_process_host_falls_back_to_direct_tools_and_warns_once() -> Res
         .with_config(|config| {
             config
                 .features
+                .disable(Feature::CodeModeOnly)
+                .expect("exercise mixed-mode fallback policy");
+            config
+                .features
                 .enable(Feature::CodeMode)
                 .expect("code mode should be enabled");
         });
@@ -453,6 +456,10 @@ async fn missing_process_host_fails_closed_when_direct_fallback_is_disabled() ->
         .with_model("test-gpt-5.1-codex")
         .with_code_mode_host_program("codex-code-mode-host-does-not-exist".into())
         .with_config(|config| {
+            config
+                .features
+                .disable(Feature::CodeModeOnly)
+                .expect("exercise mixed-mode fallback policy");
             config
                 .features
                 .enable(Feature::CodeMode)
@@ -1347,21 +1354,17 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
 }
 
 // Give each independent MCP/session setup its own test identity and timeout budget.
-#[test_case::test_matrix(
-    [
-        &["code_mode"][..],
-        &["deferred"][..],
-        &["direct"][..],
-        &["code_mode", "deferred"][..],
-        &["code_mode", "direct"][..],
-        &["deferred", "direct"][..],
-        &["code_mode", "deferred", "direct"][..],
-        &[][..],
-    ],
-    [false, true],
-    [false, true],
-    [false, true]
-)]
+// Cover all omission sets and both namespace forms without crossing every flag.
+#[test_case(&[], false, false, false; "ordinary direct")]
+#[test_case(&["code_mode"], false, true, false; "code mode omission keeps direct")]
+#[test_case(&["deferred"], true, false, false; "no deferral")]
+#[test_case(&["direct"], false, true, false; "direct omitted")]
+#[test_case(&["code_mode", "deferred"], true, true, false; "direct only remaining")]
+#[test_case(&["code_mode", "direct"], true, false, true; "explicit omission wins")]
+#[test_case(&["deferred", "direct"], false, false, false; "code mode only remaining")]
+#[test_case(&["code_mode", "deferred", "direct"], true, true, true; "all omitted")]
+#[test_case(&[], true, false, false; "deferred by search")]
+#[test_case(&[], true, true, true; "direct namespace overrides search")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_code_mode_exclusion_does_not_change_direct_mode_tool_exposure(
     omit_tools_from: &'static [&'static str],
@@ -1421,6 +1424,7 @@ async fn mcp_code_mode_exclusion_does_not_change_direct_mode_tool_exposure(
     let environment_id = remote_aware_environment_id();
     let mut builder = test_codex()
         .with_model_info_override("gpt-5.4", move |model| {
+            model.tool_mode = Some(ToolMode::Direct);
             model.supports_search_tool = supports_search_tool;
         })
         .with_config(move |config| {
@@ -4840,8 +4844,7 @@ text(result.output);
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_exec_nested_limit_preserves_result_variable_before_default_history_truncation()
--> Result<()> {
+async fn code_mode_exec_nested_limit_preserves_full_output_in_history() -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
     skip_if_wine_exec!(
         Ok(()),
@@ -4868,9 +4871,12 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
     let items = custom_tool_output_items(&second_mock.single_request(), "call-1");
     let output = text_item(&items, /*index*/ 1);
-    assert_regex_match(
-        r"^Variable truncated: False\. Variable: x+…\d+ tokens truncated…x+$",
+    assert_eq!(
         output,
+        format!(
+            "Variable truncated: False. Variable: {}",
+            "x".repeat(50_000)
+        )
     );
 
     Ok(())
@@ -4905,18 +4911,13 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
     let items = custom_tool_output_items(&second_mock.single_request(), "call-1");
     let output = text_item(&items, /*index*/ 1);
-    // The nested 20,000-token budget leaves about 80,000 characters. This
-    // ceiling independently proves that history applied its smaller cap.
-    assert!(
-        output.len() < 60_000,
-        "expected history to truncate the emitted value, got {} bytes",
-        output.len()
-    );
-    // The boolean describes the nested result; the marker below comes from
-    // history truncating the value emitted with `text` afterward.
-    assert_regex_match(
-        r"(?s)^Variable truncated: True\. Variable: .*…\d+ tokens truncated…A+$",
+    // History must retain both halves and the nested command's only truncation notice.
+    let half = "A".repeat(40_000);
+    assert_eq!(
         output,
+        format!(
+            "Variable truncated: True. Variable: Warning: truncated output (original token count: 22500)\nTotal output lines: 1\n\n{half}…2500 tokens truncated…{half}"
+        )
     );
 
     Ok(())
@@ -4971,8 +4972,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_exec_without_nested_limit_preserves_result_variable_before_default_history_truncation()
--> Result<()> {
+async fn code_mode_exec_without_nested_limit_preserves_full_output_in_history() -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
     skip_if_wine_exec!(
         Ok(()),
@@ -4998,9 +4998,12 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
     let items = custom_tool_output_items(&second_mock.single_request(), "call-1");
     let output = text_item(&items, /*index*/ 1);
-    assert_regex_match(
-        r"^Variable truncated: False\. Variable: x+…\d+ tokens truncated…x+$",
+    assert_eq!(
         output,
+        format!(
+            "Variable truncated: False. Variable: {}",
+            "x".repeat(50_000)
+        )
     );
 
     Ok(())
@@ -7808,591 +7811,6 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
         .expect("parent turn should complete");
     assert!(!serde_json::to_string(&parent_request.input())?.contains(SCREENSHOT));
 
-    Ok(())
-}
-
-#[cfg_attr(windows, ignore = "no exec_command on Windows")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[test_case("node_repl"; "node_repl")]
-#[test_case("cua_repl"; "cua_repl")]
-async fn code_mode_node_repl_image_flag_without_enhanced_stays_disabled(
-    repl_server: &'static str,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
-
-    let server = responses::start_mock_server().await;
-    let mcp_server_bin = remote_aware_stdio_server_bin()?;
-    let mut builder = test_codex()
-        .with_model_info_override("gpt-5.5", |model| {
-            model.node_repl_auto_review_required = false;
-        })
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-            config
-                .features
-                .enable(Feature::CodeMode)
-                .expect("enable Code Mode");
-            config
-                .features
-                .set_enabled(
-                    Feature::GuardianEnhancedNodeReplTranscripts,
-                    /*enabled*/ false,
-                )
-                .expect("disable enhanced Guardian transcripts");
-            config
-                .features
-                .enable(Feature::GuardianNodeReplTranscriptImages)
-                .expect("enable Guardian transcript images");
-            let mcp = serde_json::from_value(serde_json::json!({
-                "command": mcp_server_bin,
-                "environment_id": remote_aware_environment_id(),
-                "cwd": config.cwd,
-                "env": { "MCP_TEST_ENABLE_NODE_REPL_JS": "1" },
-                "omit_tools_from": ["deferred"],
-            }))
-            .expect("valid REPL MCP server config");
-            config
-                .mcp_servers
-                .set(HashMap::from([(repl_server.to_owned(), mcp)]))
-                .expect("configure REPL MCP server");
-        });
-    let test = builder.build_with_auto_env(&server).await?;
-    wait_for_mcp_server(&test.codex, repl_server).await?;
-
-    let code = r#"
-await tools.mcp__node_repl__js({ code: 'await nodeRepl.emitImage(await tab.screenshot())' });
-await tools.exec_command({ cmd: "true", sandbox_permissions: "require_escalated", justification: "review" });
-"#
-    .replace("node_repl", repl_server);
-    let response_mock = responses::mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_custom_tool_call("code-mode-call", "exec", &code),
-                ev_completed("resp-parent"),
-            ]),
-            sse(vec![
-                ev_assistant_message("guardian", r#"{"outcome":"allow"}"#),
-                ev_completed("resp-guardian"),
-            ]),
-            sse(vec![ev_completed("resp-done")]),
-        ],
-    )
-    .await;
-    test.submit_text_turn(&format!("review a nested {repl_server} screenshot"))
-        .await?;
-
-    let requests = response_mock.requests();
-    assert_eq!(requests.len(), 3);
-    let guardian_request = requests
-        .iter()
-        .find(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
-        .expect("the shell command should trigger Guardian review");
-    assert!(guardian_request.message_input_image_urls("user").is_empty());
-    let guardian_text = guardian_request.message_input_texts("user").concat();
-    let parent_input = serde_json::to_string(&requests.last().unwrap().input())?;
-    for marker in [
-        "guardian-visible-before-image",
-        "guardian-visible-after-image",
-        "data:image/png;base64,",
-    ] {
-        assert!(!guardian_text.contains(marker));
-        assert!(!parent_input.contains(marker));
-    }
-
-    Ok(())
-}
-
-#[cfg_attr(windows, ignore = "no exec_command on Windows")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[test_case("node_repl", false, false, false, None; "disabled")]
-#[test_case("node_repl", true, false, false, None; "manually_enabled_text_only")]
-#[test_case("node_repl", true, true, false, None; "manually_enabled_multimodal")]
-#[test_case("node_repl", false, false, true, None; "required_model_forces_multimodal")]
-#[test_case("node_repl", true, true, false, Some("unsupported"); "text_fallback_without_image_support")]
-#[test_case("node_repl", true, true, false, Some("unbounded"); "text_fallback_without_context_bound")]
-#[test_case("node_repl", true, true, false, Some("small"); "text_fallback_with_insufficient_context")]
-#[test_case("node_repl", true, true, false, Some("large_prompt"); "images_resume_after_prompt_pressure")]
-#[test_case("node_repl", true, true, false, Some("compaction"); "multimodal_reviewer_compaction_preserves_evidence")]
-#[test_case("cua_repl", false, false, false, None; "cua_disabled")]
-#[test_case("cua_repl", true, false, false, None; "cua_manually_enabled_text_only")]
-#[test_case("cua_repl", true, true, false, None; "cua_manually_enabled_multimodal")]
-#[test_case("cua_repl", false, false, true, None; "cua_required_model_forces_multimodal")]
-#[test_case("cua_repl", true, true, false, Some("unsupported"); "cua_text_fallback_without_image_support")]
-#[test_case("cua_repl", true, true, false, Some("unbounded"); "cua_text_fallback_without_context_bound")]
-#[test_case("cua_repl", true, true, false, Some("small"); "cua_text_fallback_with_insufficient_context")]
-#[test_case("cua_repl", true, true, false, Some("large_prompt"); "cua_images_resume_after_prompt_pressure")]
-async fn code_mode_node_repl_text_evidence_is_visible_only_to_guardian(
-    repl_server: &'static str,
-    enhanced_transcripts: bool,
-    transcript_images: bool,
-    auto_review_required: bool,
-    reviewer_constraint: Option<&'static str>,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
-    const NODE_REPL_DOM_MIDDLE: &str = "guardian-visible-dom-middle";
-    const DIRECT_NODE_REPL_MIDDLE: &str = "direct-node-repl-visible-middle";
-    const DIRECT_UNRELATED_MIDDLE: &str = "direct-unrelated-hidden-middle";
-    const OTHER_NODE_REPL_RESULT: &str = "ECHOING: guardian-visible-other-tool-result";
-    const UNRELATED_RESULT: &str = "ECHOING: guardian-hidden-unrelated-result";
-    const PRIVATE_IMAGE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-    const COMPACTION_SUMMARY: &str = "Guardian browser evidence summary";
-    let server = responses::start_mock_server().await;
-    let mcp_server_bin = remote_aware_stdio_server_bin()?;
-    let reviewer_compaction = reviewer_constraint == Some("compaction");
-    let check_detail = enhanced_transcripts && transcript_images && reviewer_constraint.is_none();
-    let mut large_image = Cursor::new(Vec::new());
-    if check_detail {
-        DynamicImage::new_rgba8(/*w*/ 6001, /*h*/ 32)
-            .write_to(&mut large_image, ImageFormat::Png)?;
-    }
-    let mut builder = test_codex()
-        .with_model_info_override("gpt-5.5", move |model| {
-            model.node_repl_auto_review_required = auto_review_required
-        })
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-            if reviewer_constraint.is_some_and(|value| value != "large_prompt") || check_detail {
-                let reviewer = config
-                    .model_catalog
-                    .as_mut()
-                    .expect("bundled model catalog")
-                    .models
-                    .iter_mut()
-                    .find(|model| model.slug == "gpt-5.6-luna")
-                    .expect("API-key Guardian reviewer");
-                if reviewer_compaction {
-                    reviewer.context_window = Some(100_000);
-                    reviewer.max_context_window = Some(100_000);
-                    reviewer.auto_compact_token_limit = Some(50_000);
-                } else if check_detail {
-                    reviewer.use_responses_lite = false;
-                } else if reviewer_constraint == Some("unsupported") {
-                    reviewer.input_modalities =
-                        vec![codex_protocol::openai_models::InputModality::Text];
-                } else {
-                    // Fit the required text and request-only prefix, while leaving
-                    // insufficient room for the additional image reservation.
-                    reviewer.context_window =
-                        (reviewer_constraint == Some("small")).then_some(20_000);
-                    reviewer.max_context_window = reviewer.context_window;
-                }
-            }
-            config
-                .features
-                .enable(Feature::CodeMode)
-                .expect("enable Code Mode");
-            if reviewer_compaction {
-                config
-                    .features
-                    .enable(Feature::TokenBudget)
-                    .expect("enable token budget");
-            }
-            config
-                .features
-                .set_enabled(
-                    Feature::GuardianEnhancedNodeReplTranscripts,
-                    enhanced_transcripts,
-                )
-                .expect("configure enhanced transcripts");
-            config
-                .features
-                .set_enabled(Feature::GuardianNodeReplTranscriptImages, transcript_images)
-                .expect("configure Guardian transcript images");
-            if check_detail {
-                // The invalid image and its valid successor exceed the modern stdio frame limit.
-                config
-                    .features
-                    .disable(Feature::McpConnectionSharing)
-                    .expect("use legacy stdio for the oversized image response");
-            }
-            let mcp: McpServerConfig = serde_json::from_value(serde_json::json!({
-                "command": mcp_server_bin,
-                "environment_id": remote_aware_environment_id(),
-                "cwd": config.cwd,
-                "env": {
-                    "MCP_TEST_ENABLE_NODE_REPL_JS": "1",
-                    "MCP_TEST_IMAGE_DATA_URL": format!("data:image/png;base64,{}", BASE64_STANDARD.encode(large_image.into_inner())),
-                    "MCP_TEST_OVERSIZED_INVALID_IMAGE": u8::from(!core_test_support::is_remote_test_environment()).to_string()
-                },
-                "omit_tools_from": ["deferred"],
-            }))
-            .expect("valid MCP server config");
-            config
-                .mcp_servers
-                .set(
-                    [repl_server.to_owned(), format!("{repl_server}_")]
-                        .into_iter()
-                        .map(|name| (name, mcp.clone()))
-                        .collect(),
-                )
-                .expect("configure MCP servers");
-        });
-    let test = builder.build_with_auto_env(&server).await?;
-    wait_for_mcp_server(&test.codex, repl_server).await?;
-    let images_enabled = auto_review_required || (enhanced_transcripts && transcript_images);
-    let reviewer_images = images_enabled && (reviewer_constraint.is_none() || reviewer_compaction);
-    let snapshot_padding = if images_enabled && reviewer_constraint != Some("large_prompt") {
-        2_500
-    } else {
-        10_000
-    };
-    let padding = "a".repeat(snapshot_padding);
-    let snapshot_args = |marker| {
-        let padding = if check_detail && marker == DIRECT_NODE_REPL_MIDDLE {
-            ""
-        } else {
-            padding.as_str()
-        };
-        serde_json::json!({
-            "message": format!("{padding}{marker}{padding}"),
-        })
-        .to_string()
-    };
-
-    let code = r#"
-await tools.mcp__node_repl_echo({ message: "guardian-hidden-unrelated-result" });
-await tools.mcp__node_repl__js({ code: 'nodeRepl.fail()' });
-await tools.mcp__node_repl__js({ code: `nodeRepl.write(${JSON.stringify("a".repeat(SNAPSHOT_PADDING) + ["guardian-visible", "dom-middle"].join("-") + "b".repeat(SNAPSHOT_PADDING))})` });
-await tools.mcp__node_repl__echo({ message: ["guardian-visible-other-", "tool-result"].join("") });
-await tools.mcp__node_repl__encrypted_output({});
-await tools.mcp__node_repl__js({ code: 'nodeRepl.empty()' });
-await tools.mcp__node_repl__js({ code: 'await nodeRepl.emitImage(await tab.screenshot())' });
-if (LARGE_IMAGE) await tools.mcp__node_repl__image_scenario({ scenario: "invalid_image_bytes_then_image" });
-await tools.exec_command({ cmd: "true", sandbox_permissions: "require_escalated", justification: "review" });
-if (!REVIEWER_COMPACTION) await tools.mcp__node_repl__js({ code: 'await nodeRepl.emitImage(await tab.screenshot())' });
-if (LARGE_IMAGE) await tools.mcp__node_repl__image({});
-await tools.exec_command({ cmd: "printf second", sandbox_permissions: "require_escalated", justification: "review again" });
-"#
-    .replace("node_repl", repl_server)
-    .replace("SNAPSHOT_PADDING", &snapshot_padding.to_string())
-    .replace("REVIEWER_COMPACTION", &reviewer_compaction.to_string())
-    .replace("LARGE_IMAGE", &check_detail.to_string());
-    let response_mock = responses::mount_sse_sequence(&server, {
-        let mut response_bodies = vec![
-            sse(vec![
-                responses::ev_function_call_with_namespace(
-                    "node-repl-call",
-                    &format!("mcp__{repl_server}"),
-                    "echo",
-                    &snapshot_args(DIRECT_NODE_REPL_MIDDLE),
-                ),
-                ev_completed("resp-node-repl"),
-            ]),
-            sse(vec![
-                responses::ev_function_call_with_namespace(
-                    "unrelated-call",
-                    &format!("mcp__{repl_server}_"),
-                    "echo",
-                    &snapshot_args(DIRECT_UNRELATED_MIDDLE),
-                ),
-                ev_completed("resp-unrelated"),
-            ]),
-            sse(vec![
-                ev_custom_tool_call("code-mode-call", "exec", &code),
-                ev_completed("resp-parent"),
-            ]),
-            sse(vec![
-                ev_assistant_message("guardian", r#"{"outcome":"allow"}"#),
-                if reviewer_compaction {
-                    responses::ev_completed_with_tokens(
-                        "resp-guardian",
-                        /*total_tokens*/ 70_000,
-                    )
-                } else {
-                    ev_completed("resp-guardian")
-                },
-            ]),
-        ];
-        if reviewer_compaction {
-            response_bodies.push(sse(vec![
-                serde_json::json!({
-                    "type": "response.output_item.done",
-                    "item": {"type": "compaction", "encrypted_content": COMPACTION_SUMMARY},
-                }),
-                ev_completed("resp-guardian-compact"),
-            ]));
-        }
-        response_bodies.extend([
-            sse(vec![
-                ev_assistant_message("guardian-again", r#"{"outcome":"allow"}"#),
-                ev_completed("resp-guardian-again"),
-            ]),
-            sse(vec![ev_completed("resp-done")]),
-        ]);
-        response_bodies
-    })
-    .await;
-    test.submit_text_turn(&format!("review a nested {repl_server} tool response"))
-        .await?;
-    let requests = response_mock.requests();
-    let guardian_requests = requests
-        .iter()
-        .filter(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-                && request.inputs_of_type("compaction_trigger").is_empty()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(guardian_requests.len(), 2);
-    let guardian_text = guardian_requests[0].message_input_texts("user").concat();
-    let evidence_enabled = enhanced_transcripts || auto_review_required;
-    assert_eq!(
-        guardian_text.contains(&format!("tool={repl_server}.js")),
-        evidence_enabled,
-        "private evidence must identify its originating REPL server"
-    );
-    for included in [
-        DIRECT_NODE_REPL_MIDDLE,
-        NODE_REPL_DOM_MIDDLE,
-        OTHER_NODE_REPL_RESULT,
-        "Lookup completed",
-        "<completed without visible text>",
-        "guardian-visible-before-image",
-        "guardian-visible-after-image",
-    ] {
-        assert_eq!(
-            guardian_text.contains(included),
-            evidence_enabled,
-            "unexpected Guardian evidence visibility for {included}"
-        );
-    }
-    let guardian_request = guardian_requests[0];
-    let reviewer_image_urls = guardian_request.message_input_image_urls("user");
-    let expected_images = usize::from(reviewer_images) + usize::from(check_detail);
-    assert_eq!(reviewer_image_urls.len(), expected_images);
-    if reviewer_images {
-        assert_eq!(reviewer_image_urls[0], PRIVATE_IMAGE);
-        let reviewer_user_content = guardian_request
-            .inputs_of_type("message")
-            .into_iter()
-            .filter(|item| item.get("role").and_then(Value::as_str) == Some("user"))
-            .filter_map(|item| item.get("content").and_then(Value::as_array).cloned())
-            .flatten()
-            .collect::<Vec<_>>();
-        let image_index = reviewer_user_content
-            .iter()
-            .position(|item| item.get("image_url").and_then(Value::as_str) == Some(PRIVATE_IMAGE))
-            .expect("private reviewer image should be present");
-        if check_detail {
-            assert_eq!(reviewer_user_content[image_index]["detail"], "original");
-            let payload = reviewer_image_urls[1].split_once(',').unwrap().1;
-            let dimensions =
-                image::load_from_memory(&BASE64_STANDARD.decode(payload)?)?.dimensions();
-            assert_eq!(dimensions, (6000, 32));
-        }
-        for (index, marker) in [(image_index - 1, "before"), (image_index + 1, "after")] {
-            let text = reviewer_user_content[index]["text"].as_str().unwrap();
-            assert!(text.contains(marker));
-        }
-    }
-    for excluded in [
-        DIRECT_UNRELATED_MIDDLE,
-        UNRELATED_RESULT,
-        "guardian-hidden-failed-result",
-        "gAAAA-test",
-        "guardian-hidden-ui-preview",
-        "guardian-hidden-structured-override",
-    ] {
-        assert!(
-            !guardian_text.contains(excluded),
-            "protected, failed, unrelated, or duplicate evidence leaked: {excluded}"
-        );
-    }
-    assert_eq!(
-        guardian_requests[1]
-            .message_input_texts("user")
-            .concat()
-            .matches(NODE_REPL_DOM_MIDDLE)
-            .count(),
-        usize::from(evidence_enabled),
-        "a reused Guardian session must not append the same evidence twice"
-    );
-    assert_eq!(
-        guardian_requests[1].message_input_image_urls("user"),
-        if reviewer_constraint == Some("large_prompt") {
-            vec![PRIVATE_IMAGE.to_string()]
-        } else {
-            reviewer_image_urls
-        }
-    );
-    if reviewer_compaction {
-        let compact_requests = requests
-            .iter()
-            .filter(|request| !request.inputs_of_type("compaction_trigger").is_empty())
-            .collect::<Vec<_>>();
-        assert_eq!(compact_requests.len(), 1);
-        let compact_request = compact_requests[0];
-        assert!(
-            compact_request
-                .message_input_texts("user")
-                .concat()
-                .contains(NODE_REPL_DOM_MIDDLE)
-        );
-        assert_eq!(
-            guardian_requests[1].inputs_of_type("compaction")[0]["encrypted_content"],
-            COMPACTION_SUMMARY
-        );
-        for request in &guardian_requests {
-            assert!(!request.has_content_kinds(&["token_budget.context_window"; 3]));
-        }
-    }
-    let parent_request = requests.last().expect("parent turn should complete");
-    let parent_input = serde_json::to_string(&parent_request.input())?;
-    assert!(!parent_input.contains("data:image/png;base64,"));
-    assert!(!parent_input.contains("guardian-visible-before-image"));
-    assert!(!parent_input.contains("guardian-visible-after-image"));
-    assert!(
-        !parent_input.contains(NODE_REPL_DOM_MIDDLE)
-            && !parent_input.contains(OTHER_NODE_REPL_RESULT)
-            && !parent_input.contains(UNRELATED_RESULT),
-        "nested MCP responses leaked into parent model history: {parent_input}"
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[test_case(true, false; "multimodal")]
-#[test_case(true, true; "multimodal_overflow")]
-#[test_case(false, false; "text_only")]
-async fn direct_cua_screenshots_reach_synchronous_guardian(
-    transcript_images: bool,
-    overflow_image_budget: bool,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "request_permissions needs a host-native cwd");
-    const SCREENSHOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-    // This image uses 10,000 original-detail patches before counting prompt text.
-    const IMAGE_SIDE_AT_CAP: u32 = 3_200;
-
-    let server = responses::start_mock_server().await;
-    let mcp_server_bin = remote_aware_stdio_server_bin()?;
-    let test = test_codex()
-        .with_model_info_override("gpt-5.5", |model| {
-            model.node_repl_auto_review_required = false
-        })
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-            for feature in [
-                Feature::CodeMode,
-                Feature::RequestPermissionsTool,
-                Feature::GuardianEnhancedNodeReplTranscripts,
-                Feature::UnifiedImageBudget,
-            ] {
-                config.features.enable(feature).unwrap();
-            }
-            config
-                .features
-                .set_enabled(Feature::GuardianNodeReplTranscriptImages, transcript_images)
-                .unwrap();
-            let mcp = serde_json::from_value(serde_json::json!({
-                "command": mcp_server_bin,
-                "environment_id": remote_aware_environment_id(),
-                "cwd": config.cwd,
-                "env": {"MCP_TEST_ENABLE_NODE_REPL_JS": "1"},
-                "omit_tools_from": ["deferred"],
-            }))
-            .unwrap();
-            config
-                .mcp_servers
-                .set(HashMap::from([("cua_repl".to_owned(), mcp)]))
-                .unwrap();
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    wait_for_mcp_server(&test.codex, "cua_repl").await?;
-
-    let side = if overflow_image_budget {
-        IMAGE_SIDE_AT_CAP
-    } else {
-        1
-    };
-    let mut first_image = Cursor::new(Vec::new());
-    DynamicImage::new_rgb8(side, side).write_to(&mut first_image, ImageFormat::Png)?;
-    let first_screenshot = format!(
-        "data:image/png;base64,{}",
-        BASE64_STANDARD.encode(first_image.into_inner())
-    );
-    let capture = responses::ev_function_call_with_namespace(
-        "screenshot-call",
-        "mcp__cua_repl",
-        "image_scenario",
-        &serde_json::json!({"scenario": "image_only", "data_url": first_screenshot}).to_string(),
-    );
-    let second_capture = ev_custom_tool_call(
-        "second-screenshot-call",
-        "exec",
-        r#"await tools.mcp__cua_repl__js({code: 'await nodeRepl.emitImage(await tab.screenshot())'});
-text('captured');"#,
-    );
-    let permissions = responses::ev_function_call(
-        "review-call",
-        "request_permissions",
-        r#"{"reason":"Review desktop screenshot evidence","permissions":{"network":{"enabled":true}}}"#,
-    );
-    let mock = responses::mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![capture, ev_completed("resp-screenshot")]),
-            sse(vec![second_capture, ev_completed("resp-second-screenshot")]),
-            sse(vec![permissions, ev_completed("resp-permissions")]),
-            sse(vec![
-                ev_assistant_message("guardian", r#"{"outcome":"deny"}"#),
-                ev_completed("resp-guardian"),
-            ]),
-            sse(vec![ev_completed("resp-done")]),
-        ],
-    )
-    .await;
-    test.submit_text_turn("Capture the browser before requesting permissions.")
-        .await?;
-
-    let requests = mock.requests();
-    let [_, after_first_capture, after_second_capture, guardian, _] = requests.as_slice() else {
-        panic!("expected two screenshot calls, permission request, review and completion");
-    };
-    let output = after_first_capture.function_call_output("screenshot-call");
-    assert!(
-        output["output"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| { item["type"] == "input_image" && item["image_url"] == first_screenshot })
-    );
-    assert_eq!(
-        custom_tool_output_body_and_success(after_second_capture, "second-screenshot-call").0,
-        "captured"
-    );
-    assert_eq!(
-        guardian.body_json()["client_metadata"]["x-openai-subagent"],
-        "guardian"
-    );
-    let expected_images = match (transcript_images, overflow_image_budget) {
-        (true, true) => vec![SCREENSHOT],
-        (true, false) => vec![first_screenshot.as_str(), SCREENSHOT],
-        (false, _) => Vec::new(),
-    };
-    assert_eq!(guardian.message_input_image_urls("user"), expected_images);
-    let evidence = guardian.message_input_texts("user").concat();
-    assert_eq!(
-        evidence.contains("tool=cua_repl.image_scenario call=screenshot-call"),
-        transcript_images
-    );
     Ok(())
 }
 

@@ -678,7 +678,7 @@ async fn invoke_message_tool(
     if name == "direct_tool" {
         let direct = tools.iter().filter(|tool| !tool.is_code_mode());
         let arguments = &params["arguments"];
-        let local_result = match arguments["name"].as_str() {
+        let local_result = match arguments["name"].as_str().filter(|name| !name.is_empty()) {
             None => {
                 let catalog = json!({
                     "tools": direct.map(|tool| {

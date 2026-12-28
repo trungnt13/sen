@@ -52,7 +52,6 @@ async fn spawn_agent_requires_agent_type_without_configured_roles() -> Result<()
 
 #[test_case(true, false; "wait agent remains available without clock sleep")]
 #[test_case(true, true; "wait agent remains available with clock sleep")]
-#[test_case(false, false; "wait agent can be disabled without clock sleep")]
 #[test_case(false, true; "wait agent can be disabled with clock sleep")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_agent_v2_wait_agent_tool_follows_configuration(

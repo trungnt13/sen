@@ -55,7 +55,7 @@ use core_test_support::apps_test_server::configure_search_capable_apps;
 use core_test_support::apps_test_server::configure_search_capable_model;
 use core_test_support::apps_test_server::recorded_apps_tool_call_by_call_id;
 use core_test_support::apps_test_server::recorded_apps_tool_calls;
-use core_test_support::apps_test_server::search_capable_apps_builder as configured_builder;
+use core_test_support::apps_test_server::search_capable_apps_builder;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -94,6 +94,16 @@ const SEARCH_TOOL_DESCRIPTION_SNIPPETS: [&str; 2] = [
     "- Calendar: Plan events and manage your calendar.",
 ];
 const TOOL_SEARCH_TOOL_NAME: &str = "tool_search";
+
+// These cases exercise top-level Responses tool search, not nested Code Mode search.
+fn use_direct_search(config: &mut Config) {
+    config.features.disable(Feature::CodeModeOnly).unwrap();
+    config.features.disable(Feature::CodeMode).unwrap();
+}
+
+fn configured_builder(url: String) -> core_test_support::test_codex::TestCodexBuilder {
+    search_capable_apps_builder(url).with_config(use_direct_search)
+}
 
 fn tool_names(body: &Value) -> Vec<String> {
     body.get("tools")
@@ -244,6 +254,7 @@ async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
     .await;
     let test = apps_enabled_builder(apps.chatgpt_base_url)
         .with_model("future-model")
+        .with_config(use_direct_search)
         .with_config(|config| {
             config
                 .model_provider
@@ -305,6 +316,7 @@ async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: boo
             Some(ToolRestriction::Remove(Arc::clone(&policy)))
         })));
     let test = test_codex()
+        .with_config(use_direct_search)
         .with_extensions(Arc::new(extensions))
         .with_config(move |config| {
             config.features.enable(Feature::MultiAgentV2).unwrap();
@@ -343,7 +355,7 @@ async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
     let policy = Arc::new(ToolPolicy {
         allowed_tools: Some(vec![
             ToolName::namespaced(SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL),
-            ToolName::namespaced("multi_agent_v1", "spawn_agent"),
+            ToolName::namespaced("agents", "spawn_agent"),
         ]),
         ..Default::default()
     });
@@ -355,7 +367,7 @@ async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
         .with_extensions(Arc::new(extensions))
         .with_config(|config| {
             config.features.enable(Feature::Collab).unwrap();
-            config.features.disable(Feature::MultiAgentV2).unwrap();
+            config.features.enable(Feature::MultiAgentV2).unwrap();
         })
         .build_with_auto_env(&server)
         .await?;
@@ -365,7 +377,7 @@ async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
     assert!(
         namespace_child_tool(&body, SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL).is_some()
     );
-    assert!(namespace_child_tool(&body, "multi_agent_v1", "spawn_agent").is_some());
+    assert!(namespace_child_tool(&body, "agents", "spawn_agent").is_some());
     Ok(())
 }
 
@@ -1130,7 +1142,8 @@ async fn tool_search_returns_deferred_custom_tool_and_routes_follow_up_call() ->
     extensions.tool_contributor(Arc::new(DeferredCustomTool));
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(configure_search_capable_model);
+        .with_config(configure_search_capable_model)
+        .with_config(use_direct_search);
     let test = builder.build_with_auto_env(&server).await?;
     test.submit_turn("Find and run the custom echo tool")
         .await?;
@@ -1256,7 +1269,9 @@ async fn tool_search_returns_deferred_dynamic_tool_and_routes_follow_up_call() -
         defer_loading: false,
     });
 
-    let mut builder = test_codex().with_config(configure_search_capable_model);
+    let mut builder = test_codex()
+        .with_config(configure_search_capable_model)
+        .with_config(use_direct_search);
     let base_test = builder.build_with_auto_env(&server).await?;
     let new_thread = base_test
         .thread_manager
@@ -1919,7 +1934,9 @@ async fn tool_search_matches_dynamic_tools_by_name_description_namespace_and_sch
         )],
     });
 
-    let mut builder = test_codex().with_config(configure_search_capable_model);
+    let mut builder = test_codex()
+        .with_config(configure_search_capable_model)
+        .with_config(use_direct_search);
     let base_test = builder.build_with_auto_env(&server).await?;
     let new_thread = base_test
         .thread_manager

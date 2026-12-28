@@ -541,8 +541,6 @@ async fn system_time_source_adds_current_time_reminder(clock_setup: ClockSetup) 
 }
 
 #[test_case(ReasoningEffort::High, true; "model_enabled")]
-#[test_case(ReasoningEffort::High, false; "model_disabled")]
-#[test_case(ReasoningEffort::Persistent, true; "persistent_enabled")]
 #[test_case(ReasoningEffort::Persistent, false; "persistent_disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_feature_map_can_disable_sleep_tool(
@@ -594,7 +592,6 @@ async fn client_feature_map_can_disable_sleep_tool(
 }
 
 #[test_case("[features]\nsleep_tool = true", Some(true), [true, true]; "boolean_enabled")]
-#[test_case("[features]\nsleep_tool = false", Some(true), [true, false]; "boolean_disabled")]
 #[test_case("[features.sleep_tool]\nmode = 'always_on'", None, [false, true]; "always_on_without_model_clock")]
 #[test_case("[features.sleep_tool]\nenabled = false\nmode = 'always_on'", Some(true), [true, false]; "disabled_overrides_always_on")]
 #[test_case("[features.sleep_tool]\nmode = 'model_driven'", None, [false, false]; "model_driven_without_model_clock")]

@@ -5,11 +5,11 @@ description: Use for every SEN real-provider check, including PR validation, fai
 
 # Live check
 
-Follow the [fork guide](../../../docs/porting-from-codex.md). For Desktop SSH checks, also use `sen-desktop-ssh-test`.
+For Desktop SSH checks, also use `sen-desktop-ssh-test`.
 
 ## Plan
 
-- Use the [validation rules](../../../docs/porting-from-codex.md#validate-narrowly) to decide when a live check is required.
+- Use the [validation rules](../../../AGENTS.md#validate-narrowly) to decide when a live check is required.
 - Select the smallest scenario that exercises the implementation changes and relevant fork interactions. Include the necessary turns and agents. For example, use multiple turns and agents to check cache changes that affect them. State the expected result. Builds, offline checks, and mocks do not replace a required live check.
 - Choose the cheapest available compatible model from any provider. Use current prices and include required helper calls. Do not select the interactive model only because it is configured.
 - Use the lowest adequate reasoning effort and standard speed. Apply overrides only in isolated test state. Do not change personal defaults.
@@ -17,7 +17,7 @@ Follow the [fork guide](../../../docs/porting-from-codex.md). For Desktop SSH ch
 - Use existing sign-in only as authorized. Necessary checks and retries need no separate spend approval when they use the cheapest compatible model. Earlier standing spend and run limits do not restrict this authorization. Respect later task-specific limits and managed policy.
 - When credential reuse is authorized, prefer copying a valid OAuth access token into the private test `CODEX_HOME` if the test can use it without refresh. Copy only the access token and required account metadata, never the refresh token or the whole auth file. Keep the copy owner-only and out of logs, prompts, and command arguments. If no suitable token is available, sign in separately to the test account instead.
 - Before copying the token, arm automatic cleanup for **20 minutes from installation**, independent of the test or chat staying open. Clean up immediately on success, failure, or cancellation; the timer is a fallback, not extra model-call time. Remove the copy, restore any previous test credentials, and stop or restart any test process that cached it. Verify cleanup without revoking the source login or touching the normal backend.
-- Start with that one scenario. On unexpected degradation, follow the [escalation steps](../../../docs/porting-from-codex.md#validate-narrowly): compare with the base build, then broaden and deepen the scenarios until the cause and extent are clear. Set new limits for each added run.
+- Start with that one scenario. On unexpected degradation, follow the [escalation steps](../../../AGENTS.md#validate-narrowly): compare with the base build, then broaden and deepen the scenarios until the cause and extent are clear. Set new limits for each added run.
 - Do not run unrelated retries, warmups, Decisions calls, or extra subagents. Without degradation, do not use broad replays, model matrices, benchmarks, or repeated cold builds.
 
 ## Run

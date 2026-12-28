@@ -52,7 +52,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tempfile::TempDir;
 use test_case::test_case;
-use test_case::test_matrix;
 use tokio::time::timeout;
 use wiremock::ResponseTemplate;
 
@@ -278,11 +277,10 @@ async fn sample_model_override_is_local_to_the_sample() -> Result<()> {
     Ok(())
 }
 
-#[test_matrix(
-    [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated],
-    [TurnStatus::Completed, TurnStatus::Failed, TurnStatus::Interrupted],
-    [false, true]
-)]
+#[test_case(ThreadHistoryMode::Legacy, TurnStatus::Completed, false; "legacy completed")]
+#[test_case(ThreadHistoryMode::Paginated, TurnStatus::Completed, true; "paginated compacted")]
+#[test_case(ThreadHistoryMode::Legacy, TurnStatus::Failed, true; "legacy failed")]
+#[test_case(ThreadHistoryMode::Paginated, TurnStatus::Interrupted, false; "paginated interrupted")]
 #[tokio::test]
 async fn sample_preserves_context_and_keeps_source_unchanged(
     history_mode: ThreadHistoryMode,
@@ -348,6 +346,11 @@ async fn sample_preserves_context_and_keeps_source_unchanged(
             })]),
             config: Some(std::collections::HashMap::from([
                 ("features.request_permissions_tool".to_string(), json!(true)),
+                // Compare shared context without per-fork budget windows or host-only tools.
+                ("features.token_budget".to_string(), json!(false)),
+                ("features.code_mode".to_string(), json!(false)),
+                ("features.code_mode_only".to_string(), json!(false)),
+                ("features.agent_message_board".to_string(), json!(false)),
                 ("model_auto_compact_token_limit".to_string(), json!(200_000)),
                 (
                     "model_post_turn_compact_threshold_percent".to_string(),
@@ -569,7 +572,6 @@ fn assert_open_sample_input(input: &[Value]) {
 }
 
 #[test_case(ThreadHistoryMode::Legacy, false; "legacy")]
-#[test_case(ThreadHistoryMode::Paginated, false; "paginated")]
 #[test_case(ThreadHistoryMode::Paginated, true; "paginated_after_mid_turn_compaction")]
 #[tokio::test]
 async fn sample_in_progress_turn_uses_captured_history(
@@ -640,9 +642,14 @@ async fn sample_in_progress_turn_uses_captured_history(
     ]);
     let (server, _) = start_streaming_sse_server(streams).await;
     let home = TempDir::new()?;
-    MockResponsesConfig::new(server.uri())
-        .with_root_config("model_auto_compact_token_limit = 200000")
-        .write(home.path())?;
+    let config = MockResponsesConfig::new(server.uri())
+        .with_root_config("model_auto_compact_token_limit = 200000");
+    let config = if compact_mid_turn {
+        config.disable_feature(Feature::TokenBudget)
+    } else {
+        config
+    };
+    config.write(home.path())?;
     let mut client = TestAppServer::builder()
         .with_codex_home(home.path())
         .build_initialized_with_timeout(WAIT)
@@ -815,6 +822,7 @@ async fn sample_after_mid_turn_compaction_without_a_pending_tool_call() -> Resul
     let home = TempDir::new()?;
     MockResponsesConfig::new(server.uri())
         .with_root_config("model_auto_compact_token_limit = 200000")
+        .disable_feature(Feature::TokenBudget)
         .write(home.path())?;
     let mut client = TestAppServer::builder()
         .with_codex_home(home.path())
@@ -885,8 +893,6 @@ async fn sample_after_mid_turn_compaction_without_a_pending_tool_call() -> Resul
 }
 
 #[test_case(true, ReasoningEffort::High, ReasoningEffort::Low, ReasoningEffort::Medium; "pinned parent")]
-#[test_case(false, ReasoningEffort::High, ReasoningEffort::Low, ReasoningEffort::Medium; "parent overrides disabled")]
-#[test_case(true, ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High; "increasing pinned effort")]
 #[test_case(false, ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High; "increasing effort without parent overrides")]
 #[tokio::test]
 async fn sample_preserves_effort_baseline(

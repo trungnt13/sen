@@ -157,6 +157,7 @@ fn configure_apps_without_search_tool(config: &mut Config, apps_base_url: &str) 
         id: DISCOVERABLE_GMAIL_ID.to_string(),
     }];
     model.supports_search_tool = false;
+    model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
     config.model_catalog = Some(model_catalog);
 }
 
@@ -210,6 +211,14 @@ async fn build_test(
     apps_server: &AppsTestServer,
 ) -> Result<TestCodex> {
     let mut builder = test_codex()
+        // Exercise the root-only install guard even when the child inherits plugin tools.
+        .with_pre_build_hook(|home| {
+            std::fs::write(
+                home.join("config.toml"),
+                "[subagent_tools]\napps = true\nplugins = true\nremote_plugin = true\n",
+            )
+            .expect("configure child plugin tools");
+        })
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config({
             let apps_base_url = apps_server.chatgpt_base_url.clone();

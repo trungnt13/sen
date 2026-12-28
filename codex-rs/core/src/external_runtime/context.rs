@@ -8,6 +8,7 @@ use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
 use codex_history::ContextTransitionActor;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
@@ -21,6 +22,9 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::context_window::ResetRequest;
+use crate::session::note_status;
+use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn;
@@ -209,12 +213,14 @@ pub(super) async fn after_claude_tools(
     let turn = &step.turn;
     if batch.can_stop_for_context_reset
         && !cancellation.is_cancelled()
-        && (turn.reset_pending()
+        && ((turn.reset_pending() && !session.reset_request_is_stale(turn).await)
             || (turn
                 .extension_data
                 .get::<super::events::RequestContext>()
                 .is_some()
-                && session.native_rollover_due(turn, Some(checkpoint)).await
+                && session
+                    .native_rollover_due(turn, Some(checkpoint), /*pending_tokens*/ 0)
+                    .await
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))
     {
         // The driver can still decline if native activity raced this decision.
@@ -276,16 +282,26 @@ pub(super) async fn after_claude_tools(
 /// Retire the vendor conversation only at a drained and accounted native boundary.
 /// Keep its ownership lock across the durable SEN rollover. A crash must never bind
 /// a replacement history to the old provider session.
+/// Returns whether the task needs another prompt.
 #[tracing::instrument(skip_all)]
 pub(super) async fn reset_if_requested(
     session: &Arc<Session>,
     step: &StepContext,
     lease: &mut super::RuntimeLease<'_>,
+    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
     let turn = &step.turn;
-    let Some(actor) = session.take_new_context_window_request(turn).await else {
-        return Ok(false);
+    let actor = match session.take_new_context_window_request(turn).await {
+        Some(ResetRequest::Run(actor)) => actor,
+        Some(ResetRequest::Stale(message)) => {
+            // The agent already ended its response, so it needs a prompt to continue.
+            input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
+                ContextualUserFragment::into(message),
+            )));
+            return Ok(true);
+        }
+        None => return Ok(false),
     };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     anyhow::ensure!(
@@ -382,6 +398,7 @@ pub(super) async fn before_prompt(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     lease: &mut super::RuntimeLease<'_>,
+    pending_tokens: i64,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
     // A cold Claude session can have a measured input count only in its checkpoint.
@@ -397,6 +414,7 @@ pub(super) async fn before_prompt(
             .native_rollover_due(
                 turn,
                 lease.runtime.as_ref().map(|runtime| &runtime.checkpoint),
+                pending_tokens,
             )
             .await
     {
@@ -423,7 +441,7 @@ pub(super) async fn before_prompt(
         session
             .request_new_context_window(turn, ContextTransitionActor::Auto)
             .await;
-        reset_if_requested(session, &step, lease, cancellation).await?;
+        reset_if_requested(session, &step, lease, &mut Vec::new(), cancellation).await?;
     } else {
         // Cold resume: retire the saved conversation without launching it first.
         // Aborting a warmup is not confirmation that its process and bridge stopped.
@@ -450,7 +468,10 @@ pub(super) async fn before_prompt(
         if let Some(_lock) = ownership
             && let Some(mut saved) = super::Checkpoint::read(&path)?.filter(ready)
             && !saved.is_retired(&session.current_window().await.2)
-            && (!cold_claude || session.native_rollover_due(turn, Some(&saved)).await)
+            && (!cold_claude
+                || session
+                    .native_rollover_due(turn, Some(&saved), pending_tokens)
+                    .await)
         {
             if cancellation.is_cancelled() {
                 return Err(super::ConfirmedInterrupt.into());
@@ -470,6 +491,15 @@ pub(super) async fn before_prompt(
         }
     }
     Ok(())
+}
+
+/// The same reset point and setting as HTTP routes.
+fn native_reset_limit(turn: &TurnContext, window: i64) -> i64 {
+    let limit = window * 9 / 10;
+    turn.config
+        .model_auto_compact_token_limit
+        .filter(|n| *n > 0)
+        .map_or(limit, |n| n.min(limit))
 }
 
 /// Use the pinned Claude launch target for budget decisions before the
@@ -498,6 +528,7 @@ impl Session {
         &self,
         turn: &TurnContext,
         checkpoint: Option<&super::Checkpoint>,
+        pending_tokens: i64,
     ) -> bool {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
@@ -515,19 +546,19 @@ impl Session {
         let Some((input, window)) = usage else {
             return false;
         };
-        // Reserve headroom for output, tools and vendor-owned steps between safe boundaries.
-        let limit = window - window / 5;
-        let limit = turn
-            .config
-            .model_auto_compact_token_limit
-            .filter(|n| *n > 0)
-            .map_or(limit, |n| n.min(limit));
-        if input < limit {
+        if self.idle_reset_due(turn, input, pending_tokens).await
+            && !self.services.code_mode_service.has_active_cells()
+        {
+            return true;
+        }
+        if input < native_reset_limit(turn, window) {
             turn.extension_data.remove::<FreshWindow>();
             return false;
         }
         turn.extension_data.get::<FreshWindow>().is_none()
             && !self.services.code_mode_service.has_active_cells()
+            && !(note_status::fits_save(input.saturating_add(pending_tokens), window)
+                && self.awaiting_note(turn).await)
     }
 
     #[tracing::instrument(skip_all)]
@@ -540,11 +571,22 @@ impl Session {
             return None;
         }
         let (input, window) = self.native_budget_usage(&step.turn).await?;
+        let limit = native_reset_limit(&step.turn, window);
+        if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
+            if !note_status::fits_save(input, window) {
+                step.turn.extension_data.remove::<note_status::SavingNote>();
+                return None;
+            }
+            return match self.request_note(&step.turn).await {
+                SaveRequest::Ask(request) => Some(request),
+                SaveRequest::Asked | SaveRequest::Proceed => None,
+            };
+        }
         crate::session::token_budget::claim_reminder(
             self,
             step,
             input,
-            window.saturating_sub(input).max(0),
+            limit.saturating_sub(input).max(0),
             /*fallback_due*/ false,
         )
         .await
