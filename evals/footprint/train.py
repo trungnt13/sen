@@ -140,10 +140,18 @@ def main():
         "--package", required=True, type=Path, help="Unstripped, native v3 package"
     )
     parser.add_argument(
-        "--output", required=True, type=Path, help="New directory for function lists"
+        "--output",
+        required=True,
+        type=Path,
+        help="New order directory or executor block file",
     )
     parser.add_argument(
         "--qemu", default="qemu-x86_64", help="QEMU user-mode binary or path"
+    )
+    parser.add_argument(
+        "--executor-blocks",
+        metavar="LLVM_READOBJ",
+        help="Train only executor blocks from an unsplit build with a block map",
     )
     args = parser.parse_args()
     if args.output.exists():
@@ -153,10 +161,39 @@ def main():
     server = (package / "bin/codex-app-server").is_file()
     if not qemu or not shutil.which("llvm-nm"):
         parser.error("Require qemu-x86_64 and llvm-nm")
-    if not server and not shutil.which("uv"):
+    if not server and not args.executor_blocks and not shutil.which("uv"):
         parser.error("Require uv with evals/v8 dependencies cached")
     with TemporaryDirectory(prefix=".sen-footprint-train-", dir=Path.home()) as tmp:
         work = Path(tmp)
+        if args.executor_blocks:
+            name = "codex-exec-server"
+            traces = []
+            for shot in ("idle", "requests"):
+                for repeat in range(3):
+                    path = work / f"{shot}-{repeat}"
+                    workload(
+                        package,
+                        "exec-server",
+                        history_idle=2,
+                        prefix=qemu_command(
+                            os.path.abspath(qemu), "sen-exec-server", path
+                        ),
+                        executor_idle_only=shot == "idle",
+                    )
+                    traces.append(f"{shot}={largest_trace(path)}")
+            subprocess.run(
+                [
+                    sys.executable,
+                    ROOT / "scripts/pgo/v3_layout.py",
+                    package / "bin" / name,
+                    args.output,
+                    "--blocks",
+                    args.executor_blocks,
+                    *traces,
+                ],
+                check=True,
+            )
+            return
         trace = trace_server if server else trace_cli
         train(package, args.output, work, trace(package, os.path.abspath(qemu), work))
     print(f"Saved function orders in {args.output}")

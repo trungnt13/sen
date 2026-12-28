@@ -58,3 +58,20 @@ the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
 [The release guide](../../.agents/skills/sen-release/references/linux.md#linux-v3-package)
 explains what the lists do and when to refresh them. For existing QEMU traces,
 use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.
+
+### Refresh executor blocks
+
+After a Rust or LLVM update, first build with `SEN_V3_STRIP=none` and
+`SEN_V3_TRAIN_EXECUTOR=1` in a fresh output directory without a shared cache.
+This emits an unsplit executor with a basic-block address map. Use the same
+Rust toolchain's `llvm-readobj` and QEMU with raw `OBJD-T` output:
+
+```sh
+python3 evals/footprint/train.py --package /path/to/unsplit-v3 \
+  --executor-blocks /path/to/llvm-readobj --output /tmp/executor.blocks
+gzip -9nc /tmp/executor.blocks > scripts/pgo/codex-exec-server-v3.blocks.gz
+```
+
+Unset `SEN_V3_TRAIN_EXECUTOR`, rebuild with symbols, then refresh the function
+orders above. The second pass places the split fragments used by the executor.
+Compare the stripped package against the baseline. Do not ship the training build.

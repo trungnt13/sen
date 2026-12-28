@@ -110,6 +110,12 @@ build_env=(
   AWS_LC_SYS_NO_JITTER_ENTROPY=1 AWS_LC_SYS_NO_JITTER_ENTROPY_x86_64_unknown_linux_musl=1
 )
 
+if [[ ${SEN_V3_TRAIN_EXECUTOR:-} == 1 ]]; then
+  [[ ${SEN_V3_STRIP:-} == none && $cache == "$output" ]] ||
+    { echo 'Executor training needs SEN_V3_STRIP=none and no shared v3 cache.' >&2; exit 1; }
+  build_env+=(SEN_V3_TRAIN_EXECUTOR=1)
+fi
+
 installed_targets=$("${build_env[@]}" "$rustup" target list --installed --toolchain "$toolchain")
 if ! grep -Fxq "$target" <<< "$installed_targets"; then
   echo "Install the musl Rust standard library: rustup target add --toolchain $toolchain $target" >&2
@@ -130,7 +136,7 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json,agent-linux-musl-v3-cli.json,link-v3.py,link-v3.sh,discard-unwind-v3.lds,*-v3.order.gz} \
+      scripts/pgo/{setup.py,agent-linux-musl.json,agent-linux-musl-v3-cli.json,link-v3.py,link-v3.sh,discard-unwind-v3.lds,*-v3.order.gz,codex-exec-server-v3.blocks.gz} \
       .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo

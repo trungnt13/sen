@@ -153,6 +153,10 @@ applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 - For the CLI, LLVM moves rarely used branches to separate sections. The trainer
   records the `.cold` fragments that the workloads still use. The linker orders
   these after the main functions. They do not count toward the protection limit.
+- The executor uses a separate block list trained on idle and request traces.
+  After compiler changes, [refresh the blocks](../../../../evals/footprint/README.md#refresh-executor-blocks)
+  before the function lists. Its v3 allocator uses one arena and caps thread
+  caches at 16 objects per small size class. Check concurrent requests too.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
 
