@@ -336,7 +336,7 @@ pub struct TurnContext {
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
     pub(crate) extension_data: Arc<codex_extension_api::ExtensionData>,
-    pub(super) recorder: Option<Arc<StdMutex<super::system1::Recorder>>>,
+    pub(super) recorder: Option<Arc<StdMutex<super::system1::recorder::Recorder>>>,
     pub(crate) turn_timing_state: Arc<TurnTimingState>,
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     pub(super) retained_prompts: Arc<std::sync::OnceLock<crate::elicitation::Pause>>,

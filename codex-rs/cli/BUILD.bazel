@@ -9,6 +9,7 @@ load("//bazel/rules:runtime_package.bzl", "release_binary")
 codex_rust_crate(
     name = "cli",
     binaries_with_build_commit = ["codex"],
+    binary_compile_data_extra = {"codex": ["src/system1_report.py"]},
     crate_name = "codex_cli",
     extra_binaries = [
         "//codex-rs/bwrap:bwrap",

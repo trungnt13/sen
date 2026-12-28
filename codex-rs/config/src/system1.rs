@@ -125,7 +125,6 @@ pub struct System1ModelPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct System1Config {
-    /// Record decision outcomes locally when System1 is active. Set false to opt out.
     pub record_decisions: bool,
     pub enabled: bool,
     /// Adapt turns 1, 1 + N, 1 + 2N, ... independently in each agent.

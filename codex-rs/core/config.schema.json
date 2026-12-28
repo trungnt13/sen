@@ -5803,7 +5803,6 @@
         },
         "record_decisions": {
           "default": true,
-          "description": "Record decision outcomes locally when System1 is active. Set false to opt out.",
           "type": "boolean"
         },
         "rubric_instructions": {
