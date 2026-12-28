@@ -322,6 +322,8 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub use system1::recorder::Row as DecisionStep;
+pub use system1::recorder::decision_files;
 mod system1_evidence;
 mod system1_task;
 mod thread_settings;
@@ -3786,6 +3788,9 @@ impl Session {
             return;
         }
 
+        if let Some(mut rows) = turn_context.rows() {
+            self.write_steps(turn_context, &mut rows);
+        }
         let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(
                 &turn_context.session_source,
@@ -6085,8 +6090,23 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         communication: impl Into<crate::PendingAgentMessage>,
-    ) {
+    ) -> Option<u64> {
         let communication = communication.into();
+        // Deferred and shutdown mail bypass native prompt preparation. Never write
+        // ciphertext that would make every later native replay fail.
+        if communication.encrypted_content.is_some()
+            && crate::external_runtime::is_native_model(&model_info.slug)
+        {
+            self.send_event(
+                turn_context,
+                EventMsg::Warning(WarningEvent {
+                    message: "Encrypted SEN input was ignored; the user prompt is preserved."
+                        .to_owned(),
+                }),
+            )
+            .await;
+            return None;
+        }
         let response_item = Self::inter_agent_history_item(&communication, &turn_context.config);
         let (mut prepared, _) = self
             .prepare_conversation_items_for_history(
@@ -6107,6 +6127,7 @@ impl Session {
         let metadata = response_item.metadata.get_or_insert_default();
         metadata.user_input_order = Some(order);
         metadata.spawn_arguments = communication.spawn_arguments.clone();
+        metadata.deferred_native_mail = communication.deferred_native_mail;
         let mut delivery = communication.delivery.as_ref();
         let mut result_write = None;
         {
@@ -6145,6 +6166,10 @@ impl Session {
                         .and_then(|d| d.source_tool_call_id.as_ref()),
                 );
         }
+        let sequence = response_item
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.history_sequence);
         if let Some(delivery) = delivery.take() {
             result_write = delivery.consumed(self.thread_id);
         }
@@ -6174,6 +6199,7 @@ impl Session {
             }),
         )
         .await;
+        sequence.filter(|_| saved)
     }
 
     async fn maybe_warn_on_server_model_mismatch(
@@ -7109,7 +7135,7 @@ impl Session {
                 } else if !notes_available {
                     "SEN started a fresh context partway through the retained request. Continue from the available context without guessing at past actions. Long inputs may be truncated and prior actions may already have succeeded. Check current state rather than repeating completed operations, and ask for clarification if essential details cannot be verified."
                 } else if actor == ContextTransitionActor::Agent {
-                    "You opened this fresh window partway through the request above. Before any other action, use memo.read_file to read your newest note. Then continue from where it stops, not from scratch. Long inputs may be truncated. Do not repeat completed operations."
+                    "Your new_context call succeeded. You are already in the fresh window. The request above is retained for reference, not a new submission. First read your newest note with memo.read_file. Continue only the unfinished work. Do not repeat the save or reset that brought you here. Long inputs may be truncated."
                 } else {
                     "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
@@ -7125,6 +7151,31 @@ impl Session {
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)
             .retain(history.annotated_items(), &mut retained_client_items);
+        if let Some(unread) = turn_context
+            .extension_data
+            .remove::<crate::external_runtime::UnreadNativeMail>()
+        {
+            // HTTP sampling receipts cannot identify native deliveries. Only the
+            // checkpoint can designate new mail. A retained assignment is context.
+            let task = turn_context
+                .extension_data
+                .get::<context_window::TaskMail>();
+            retained_client_items.retain(|_, item| {
+                let Some(meta) = item
+                    .metadata
+                    .as_mut()
+                    .filter(|meta| meta.deferred_native_mail)
+                else {
+                    return true;
+                };
+                meta.deferred_native_mail = false;
+                meta.retain_across_windows == Some(true)
+                    || meta
+                        .history_sequence
+                        .is_some_and(|seq| task.as_ref().is_some_and(|mail| mail.0.contains(&seq)))
+            });
+            retained_client_items.extend(unread.0.clone());
+        }
         // Resolve the roster before allocating a new context window.
         let rendered = world_state.render_full_with_host_roster().await;
         let window_ids = self.plan_compaction_window_ids().await;

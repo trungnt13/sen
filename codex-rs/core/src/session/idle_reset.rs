@@ -96,8 +96,19 @@ impl Session {
         };
         // Mail that wakes this turn is retained as its task instead.
         let task_mail = turn.extension_data.get::<TaskMail>();
-        let transcript = items[note + 1..]
+        let unread = turn
+            .extension_data
+            .get::<crate::external_runtime::UnreadNativeMail>();
+        let transcript = items
             .iter()
+            .enumerate()
+            .skip(note + 1)
+            .filter(|(index, _)| {
+                unread
+                    .as_ref()
+                    .is_none_or(|mail| !mail.0.contains_key(index))
+            })
+            .map(|(_, item)| item)
             .filter(|item| {
                 item.metadata.as_ref().is_none_or(|meta| {
                     meta.retain_across_windows != Some(false)

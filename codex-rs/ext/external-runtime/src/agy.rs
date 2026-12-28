@@ -199,6 +199,7 @@ impl AgyRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
+        before_write: impl FnOnce() -> Result<()> + Send,
     ) -> Result<ExternalTurnOutcome> {
         ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
         let frame = prompt_frame(prompt)?;
@@ -211,7 +212,7 @@ impl AgyRuntime {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
-            result = read_turn(&mut self.process, &mut self.conversation_id, frame, &events) => result,
+            result = read_turn(&mut self.process, &mut self.conversation_id, frame, &events, before_write) => result,
         };
         // AGY can emit ERROR before exiting. A live PID here does not mean
         // another prompt will be read, so never reuse that transport.
@@ -338,8 +339,10 @@ async fn read_turn(
     id: &mut String,
     prompt: Value,
     events: &mpsc::Sender<Value>,
+    before_write: impl FnOnce() -> Result<()> + Send,
 ) -> Result<Value> {
     process.send_warnings(events).await?;
+    before_write()?;
     process.write_frame(prompt).await?;
     let send = async |frame| {
         events

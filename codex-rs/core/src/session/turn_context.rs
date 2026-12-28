@@ -336,6 +336,7 @@ pub struct TurnContext {
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
     pub(crate) extension_data: Arc<codex_extension_api::ExtensionData>,
+    pub(super) recorder: Option<Arc<StdMutex<super::system1::recorder::Recorder>>>,
     pub(crate) turn_timing_state: Arc<TurnTimingState>,
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     pub(super) retained_prompts: Arc<std::sync::OnceLock<crate::elicitation::Pause>>,
@@ -445,6 +446,7 @@ impl TurnContext {
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
             local_notes_backend_available: self.local_notes_backend_available,
+            recorder: (config.system1.record_decisions && !config.ephemeral).then(Arc::default),
             config,
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
@@ -893,6 +895,7 @@ impl TurnContext {
             prompt_cache_ttl: self.prompt_cache_ttl,
             turn_metadata_state: self.turn_metadata_state.clone(),
             extension_data: Arc::clone(&self.extension_data),
+            recorder: self.recorder.clone(),
             turn_timing_state: Arc::clone(&self.turn_timing_state),
             terminal_error: Arc::clone(&self.terminal_error),
             retained_prompts: Arc::clone(&self.retained_prompts),
@@ -1182,6 +1185,8 @@ impl Session {
             trace_id: current_span_trace_id(),
             realtime_active: false,
             code_mode_available: true,
+            recorder: (per_turn_config.system1.record_decisions && !per_turn_config.ephemeral)
+                .then(Arc::default),
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults,
