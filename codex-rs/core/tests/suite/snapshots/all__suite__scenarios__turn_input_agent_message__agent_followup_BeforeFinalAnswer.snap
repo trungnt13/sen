@@ -14,12 +14,19 @@ Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[2]:
+    [01] <current_agent role="subagent" model="gpt-5.4"/>
+    [02] <MULTI_AGENT_ROLE>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="subagent" model="gpt-5.4"/>
-04:message/developer:
-    <MULTI_AGENT_ROLE>
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root/worker
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
 05:agent_message
 06:agent_message
 -- request 2 (request) --
