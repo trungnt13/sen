@@ -2184,40 +2184,40 @@ async fn run_sampling_request(
             SamplingInput::capture(&sess, &turn_context).await
         };
         let modalities = &step_context.settings.model_info.input_modalities;
-        let (projected, has_audio) = loop {
+        let (mut prompt_input, has_audio) = loop {
+            let store = sess.services.image_store.as_ref();
+            if !modalities.contains(&InputModality::Audio)
+                || !crate::compact_audio::has_audio(input.history.annotated_items())
+            {
+                break (input.history.for_prompt(modalities, store).await, false);
+            }
             let prompt = input
                 .history
                 .clone()
-                .for_prompt_annotated(modalities, sess.services.image_store.as_ref())
+                .for_prompt_annotated(modalities, store)
                 .await;
-            if !crate::compact_audio::applies(&turn_context, modalities)
-                || !crate::compact_audio::has_audio(&prompt)
-            {
-                break (prompt, false);
+            let has_audio = crate::compact_audio::has_audio(&prompt);
+            if has_audio && crate::compact_audio::applies(&turn_context, modalities) {
+                if crate::compact_audio::proactive_trimming_enabled(&turn_context)
+                    && let Some(plan) = crate::compact_audio::AudioTrim::plan(
+                        &input.history,
+                        &prompt,
+                        turn_context.history_sequence_at_start,
+                    )
+                {
+                    drop(prompt);
+                    plan.install(&sess, &step_context, &input.history).await?;
+                    // A racing append or an installed checkpoint requires a fresh snapshot.
+                    input = SamplingInput::capture(&sess, &turn_context).await;
+                    continue;
+                }
+                audio_recovery.prepare(&input.history, &prompt);
             }
-            if !crate::compact_audio::proactive_trimming_enabled(&turn_context) {
-                break (prompt, true);
-            }
-            let Some(plan) = crate::compact_audio::AudioTrim::plan(
-                &input.history,
-                &prompt,
-                turn_context.history_sequence_at_start,
-            ) else {
-                break (prompt, true);
-            };
-            drop(prompt);
-            plan.install(&sess, &step_context, &input.history).await?;
-            // Both a racing append and a successful checkpoint require a fresh
-            // history/origin pair.
-            input = SamplingInput::capture(&sess, &turn_context).await;
+            break (
+                prompt.into_iter().map(|entry| entry.item).collect(),
+                has_audio,
+            );
         };
-        if has_audio {
-            audio_recovery.prepare(&input.history, &projected);
-        }
-        let mut prompt_input = projected
-            .into_iter()
-            .map(|entry| entry.item)
-            .collect::<Vec<_>>();
         let SamplingInput {
             history,
             native_realtime_origin,
@@ -2248,7 +2248,7 @@ async fn run_sampling_request(
         if first_attempt && turn_context.config.notify.is_some() && sess.hooks().notify.is_some() {
             notify_messages = legacy_notify_input_messages(prompt.input.iter().map(Arc::as_ref));
         }
-        let (submitted_audio, pending_audio) = {
+        let (submitted_audio, pending_audio) = if has_audio {
             let model = &step_context.settings.model_info.slug;
             let provider = &turn_context.config.model_provider_id;
             let accepted = history
@@ -2270,6 +2270,8 @@ async fn run_sampling_request(
                 clear_checkpoints,
             );
             (submitted, pending)
+        } else {
+            (None, None)
         };
         drop(history);
         let mut draining_for_mailbox = false;

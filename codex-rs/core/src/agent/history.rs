@@ -417,7 +417,13 @@ impl ChildForkLimit {
             |ids| ContextManager::new(ids, /*retention*/ None),
             model_info.truncation_policy.into(),
         );
-        strip_unsupported_media(&model_info.input_modalities, &mut reconstructed.history);
+        strip_unsupported_media(
+            &model_info.input_modalities,
+            reconstructed
+                .history
+                .iter_mut()
+                .map(|entry| &mut entry.item),
+        );
         let tokens = reconstructed.history.iter().fold(0i64, |total, envelope| {
             total.saturating_add(estimate_item_token_count_with_audio(
                 &envelope.item,

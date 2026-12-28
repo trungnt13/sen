@@ -93,7 +93,7 @@ impl PairIndex<'_> {
 }
 
 pub(super) fn repair_tool_pairs(
-    items: &mut Vec<ResponseItemEnvelope>,
+    items: &mut Arc<Vec<ResponseItemEnvelope>>,
     restored_through_sequence: u64,
 ) {
     let calls = items.iter().filter_map(|entry| call_key(&entry.item));
@@ -102,6 +102,7 @@ pub(super) fn repair_tool_pairs(
     if calls.eq(outputs) {
         return;
     }
+    let items = Arc::make_mut(items);
     for (index, output) in missing_call_outputs(items, restored_through_sequence)
         .into_iter()
         .rev()
@@ -276,43 +277,41 @@ where
 }
 
 /// Drop retired mode text from the request copy without changing the saved transcript.
-pub(crate) fn strip_legacy_multi_agent_mode(items: &mut Vec<ResponseItemEnvelope>) {
-    items.retain_mut(|envelope| {
-        let ResponseItem::Message {
-            role,
-            content,
-            internal_chat_message_metadata_passthrough,
-            ..
-        } = envelope.item.as_ref()
-        else {
-            return true;
-        };
-        let kinds = internal_chat_message_metadata_passthrough
-            .as_ref()
-            .and_then(|metadata| metadata.content_item_kinds.as_deref())
-            .unwrap_or_default();
-        if role != "developer"
-            || !content
-                .iter()
-                .enumerate()
-                .any(|(index, part)| is_legacy_multi_agent_mode(kinds.get(index), part))
-        {
-            return true;
-        }
-        let item = Arc::make_mut(&mut envelope.item);
-        let Some(mut parts) = to_annotated_content(item) else {
-            return true;
-        };
-        parts.retain(|part| !is_legacy_multi_agent_mode(Some(part.kind()), part.content()));
-        item.set_id(None);
-        !parts.is_empty() && set_annotated_content(item, parts).is_some()
-    });
+pub(super) fn keep_after_legacy_mode_removal(item: &mut Arc<ResponseItem>) -> bool {
+    let ResponseItem::Message {
+        role,
+        content,
+        internal_chat_message_metadata_passthrough,
+        ..
+    } = item.as_ref()
+    else {
+        return true;
+    };
+    let kinds = internal_chat_message_metadata_passthrough
+        .as_ref()
+        .and_then(|metadata| metadata.content_item_kinds.as_deref())
+        .unwrap_or_default();
+    if role != "developer"
+        || !content
+            .iter()
+            .enumerate()
+            .any(|(index, part)| is_legacy_multi_agent_mode(kinds.get(index), part))
+    {
+        return true;
+    }
+    let item = Arc::make_mut(item);
+    let Some(mut parts) = to_annotated_content(item) else {
+        return true;
+    };
+    parts.retain(|part| !is_legacy_multi_agent_mode(Some(part.kind()), part.content()));
+    item.set_id(None);
+    !parts.is_empty() && set_annotated_content(item, parts).is_some()
 }
 
 /// Replace unsupported media in place, keeping message annotations aligned with their content.
-pub(crate) fn strip_unsupported_media(
+pub(crate) fn strip_unsupported_media<'a>(
     input_modalities: &[InputModality],
-    items: &mut [ResponseItemEnvelope],
+    items: impl Iterator<Item = &'a mut Arc<ResponseItem>>,
 ) {
     let supports_images = input_modalities.contains(&InputModality::Image);
     let supports_audio = input_modalities.contains(&InputModality::Audio);
@@ -334,14 +333,14 @@ pub(crate) fn strip_unsupported_media(
         }
         _ => None,
     };
-    for envelope in items {
-        let changes = match envelope.item.as_ref() {
+    for item in items {
+        let changes = match item.as_ref() {
             ResponseItem::Message { content, .. } => {
                 if !content
                     .iter()
                     .any(|part| message_replacement(part).is_some())
                 {
-                    normalize_message_annotations(&mut envelope.item);
+                    normalize_message_annotations(item);
                     continue;
                 }
                 true
@@ -362,7 +361,7 @@ pub(crate) fn strip_unsupported_media(
         if !changes {
             continue;
         }
-        let item = Arc::make_mut(&mut envelope.item);
+        let item = Arc::make_mut(item);
         match item {
             ResponseItem::Message { .. } => {
                 let Some(mut content) = to_annotated_content(item) else {
