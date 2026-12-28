@@ -89,6 +89,10 @@ fn page_context_part(item: &ResponseItem) -> Option<PageContextPart> {
     } else {
         text.as_str()
     };
+    page_text_part(text)
+}
+
+fn page_text_part(text: &str) -> Option<PageContextPart> {
     let text = text.trim();
     let (tag, body) = text.strip_prefix('<')?.split_once('>')?;
     let body = body.strip_suffix(&format!("</{tag}>"))?;
@@ -280,7 +284,7 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
         _ => bail!("unsupported injected item for the native runtime"),
     };
     // Other releases find saved Page context by its original wrapper.
-    let name = if page_context_part(original).is_some() {
+    let name = if context["text"].as_str().and_then(page_text_part).is_some() {
         "ASM"
     } else {
         "SEN"
