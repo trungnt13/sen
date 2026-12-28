@@ -89,6 +89,7 @@ use crate::test_support::PathBufExt;
 use crate::test_support::test_path_buf;
 #[cfg(test)]
 use crate::test_support::test_path_display;
+use crate::text_selection::BaseCommandCopy;
 use crate::token_usage::TokenUsage;
 use crate::tui;
 use crate::tui::TuiEvent;
@@ -870,8 +871,9 @@ impl App {
         if let Some(message) = tui.event_broker.take_suspend_timeout_message() {
             self.chat_widget.add_error_message(message.into());
         }
-        if let TuiEvent::Key(key) = &mut event {
-            *key = self.resolve_key_layout(tui, *key);
+        let base_command_copy = if let TuiEvent::Key(key) = &mut event {
+            let (resolved, copy) = self.resolve_key_layout(tui, *key);
+            *key = resolved;
             // A slow focus change can outlast the legacy shortcut guard. Keep
             // held keys out of the next pane without extending the window for cancel keys.
             if self.switching_reader_focus()
@@ -884,7 +886,10 @@ impl App {
             if self.chat_widget.consume_view_transition_key_event(*key) {
                 return Ok(AppRunControl::Continue);
             }
-        }
+            copy
+        } else {
+            BaseCommandCopy::Allowed
+        };
         if self.saved_openings.agent.is_some()
             && let std::ops::ControlFlow::Break(selection) = self.agent_switch_input(&mut event)
         {
@@ -1047,9 +1052,10 @@ impl App {
             }
             self.backtrack.select_exit_key = None;
         }
+        let selection_event = base_command_copy.selection_event(&event);
         if self.continue_passive_link_drag(tui, app_server, &event)?
             || self.handle_divider_event(tui, &event).await?
-            || self.handle_rendered_selection_event(tui, &event)?
+            || self.handle_rendered_selection_event(tui, &selection_event)?
         {
             return Ok(AppRunControl::Continue);
         }
@@ -1072,7 +1078,13 @@ impl App {
         if self.workspace_center_owns_input() {
             match &event {
                 TuiEvent::Key(key) => {
-                    Box::pin(self.handle_workspace_key(tui, app_server, *key)).await;
+                    Box::pin(self.handle_workspace_key_with_copy(
+                        tui,
+                        app_server,
+                        *key,
+                        base_command_copy,
+                    ))
+                    .await;
                     return Ok(AppRunControl::Continue);
                 }
                 TuiEvent::Paste(text) if !composer_paste => {
@@ -1091,7 +1103,8 @@ impl App {
         {
             return Ok(AppRunControl::Continue);
         }
-        if matches!(&event, TuiEvent::Key(_)) && self.copy_composer_selection(tui, &event) {
+        if matches!(&event, TuiEvent::Key(_)) && self.copy_composer_selection(tui, &selection_event)
+        {
             return Ok(AppRunControl::Continue);
         }
         if matches!(&event, TuiEvent::Resize(_) | TuiEvent::Resume) {
@@ -1109,17 +1122,17 @@ impl App {
         }
         if self.reconnect.offline
             && self.conversation_focus_available(tui)
-            && let TuiEvent::Key(key) = &event
+            && let TuiEvent::Key(key) = selection_event.as_ref()
             && crate::text_selection::is_copy_key(*key)
             && self.focused_document().is_some_and(|doc| {
                 doc.backend == app_server.backend_id() && doc.owns_interaction_key(*key)
             })
         {
             self.cancel_pending_key_chord();
-            Box::pin(self.handle_document_input(tui, app_server, &event)).await;
+            Box::pin(self.handle_document_input(tui, app_server, &selection_event)).await;
             return Ok(AppRunControl::Continue);
         }
-        let transcript_owns_input = match (&event, &self.overlay) {
+        let transcript_owns_input = match (selection_event.as_ref(), &self.overlay) {
             (TuiEvent::Key(key), Some(overlay)) => overlay
                 .input_transcript()
                 .is_some_and(|view| view.owns_interaction_key(*key)),
@@ -1130,7 +1143,7 @@ impl App {
             }
             _ => false,
         };
-        if let TuiEvent::Key(key) = &event
+        if let TuiEvent::Key(key) = selection_event.as_ref()
             && crate::text_selection::is_copy_key(*key)
             && self.conversation_focus_available(tui)
             && let Some(painted) = self.conversation_frame.side_pane()
@@ -1143,7 +1156,7 @@ impl App {
                     && !self.transcript_view.has_selection_range()
                     && self.threads.side_companions.get(&current.passive_thread)
                         .is_some_and(|peer| peer.view.has_selection_range())))
-            && self.handle_passive_transcript_event(tui, app_server, current.passive_thread, &event)
+            && self.handle_passive_transcript_event(tui, app_server, current.passive_thread, &selection_event)
         {
             self.cancel_pending_key_chord();
             return Ok(AppRunControl::Continue);
@@ -1257,7 +1270,9 @@ impl App {
                 key_event.modifiers.remove(KeyModifiers::ALT);
             }
 
-            let Some(key_event) = self.route_key_chord_event(tui, key_event) else {
+            let Some(key_event) =
+                self.route_key_chord_event_with_copy(tui, key_event, base_command_copy)
+            else {
                 return Ok(AppRunControl::Continue);
             };
             let guide_owns_routed_input = self.shortcut_guide_owns_input(tui);
@@ -1280,7 +1295,9 @@ impl App {
         {
             return Ok(AppRunControl::Continue);
         }
-        if !composer_paste && Box::pin(self.handle_sidebar_input(tui, app_server, &event)).await {
+        if !composer_paste
+            && Box::pin(self.handle_sidebar_input(tui, app_server, &event, base_command_copy)).await
+        {
             return Ok(AppRunControl::Continue);
         }
         if let TuiEvent::Mouse(press) = &event
@@ -1362,10 +1379,14 @@ impl App {
         // reach App.
         if !matches!(&event, TuiEvent::Key(key)
             if self.voice_toggle_pressed(*key)
-                && (!self.transcript_view.owns_interaction_key(*key)
+                && (!self.transcript_view.owns_interaction_key(base_command_copy.selection_key(*key))
                     || self.transcript_view.is_select_mode()))
             && !composer_paste
-            && self.handle_owned_transcript_event(tui, app_server, &event)?
+            && self.handle_owned_transcript_event(
+                tui,
+                app_server,
+                &base_command_copy.selection_event(&event),
+            )?
         {
             return Ok(AppRunControl::Continue);
         }
@@ -1385,7 +1406,8 @@ impl App {
             if let TuiEvent::Key(key) = event
                 && !crate::keymap::is_dispatch_token_event(key)
             {
-                let Some(key) = self.route_key_chord_event(tui, key) else {
+                let Some(key) = self.route_key_chord_event_with_copy(tui, key, base_command_copy)
+                else {
                     return Ok(AppRunControl::Continue);
                 };
                 event = TuiEvent::Key(key);
@@ -1476,9 +1498,12 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         if self.overlay_owns_input() {
-            let _ = self
-                .handle_backtrack_overlay_event(tui, app_server, event)
-                .await?;
+            let _ = self.handle_backtrack_overlay_event_with_copy(
+                tui,
+                app_server,
+                event,
+                base_command_copy,
+            )?;
         } else {
             match event {
                 TuiEvent::Key(key_event) => {

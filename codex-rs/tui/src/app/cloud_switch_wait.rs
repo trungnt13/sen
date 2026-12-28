@@ -68,7 +68,7 @@ fn handle_cloud_switch_event(
     }
     match event {
         tui::TuiEvent::Key(key) => {
-            let mut key = app.resolve_key_layout(tui, key);
+            let (mut key, base_command_copy) = app.resolve_key_layout(tui, key);
             if key.kind == KeyEventKind::Press
                 && crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key)
             {
@@ -94,7 +94,8 @@ fn handle_cloud_switch_event(
                 None
             };
             for key in escape.into_iter().chain([key]) {
-                if let Some(key) = app.route_key_chord_event(tui, key) {
+                if let Some(key) = app.route_key_chord_event_with_copy(tui, key, base_command_copy)
+                {
                     let action = app
                         .chat_widget
                         .handle_restricted_key(key, RestrictedInputMode::DraftHandoff);

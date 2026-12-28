@@ -10,7 +10,7 @@ The fork is [`trungnt13/sen`](https://github.com/trungnt13/sen) (`origin`). Its 
 
 ### Live backend model catalog
 
-Last incorporated commit: `966b4b198f0ab6743ef3b98460abec5cd198d910`, 2026-12-27. Subject: Support checked binary file downloads over exec-server Noise connections (#71239).
+Last incorporated commit: `cfbdbdcc4a6308425c91e70d30fca332f1bdd530`, 2026-12-28. Subject: Support base-layout `Command+C` for TUI selection copy (#71421).
 
 The baseline identifies the last full sync. The live catalog can differ from the bundled catalog. A catalog entry does not prove that inference is available.
 
