@@ -1186,6 +1186,8 @@ async fn run_conversation(
                                 .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
                         }
                     }
+                    let restored = !keep_choice && runtime.checkpoint.adaptive_effort.is_none();
+                    turn.fallback(restored && mode.error.is_some());
                     admitted(&runtime.checkpoint)
                 }
             };
@@ -1336,6 +1338,7 @@ async fn run_conversation(
                 RuntimeProcess::Cursor(process) => process.current_effort(),
             }
             .and_then(|effort| effort.parse().ok());
+            session.sampled(&prepared_step, applied.clone());
             session
                 .report_system1_effort(turn, applied.clone(), decision_eligible)
                 .await;

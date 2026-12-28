@@ -499,6 +499,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         warn!("failed to shut down realtime conversation: {err}");
     }
     crate::external_runtime::shutdown(sess).await;
+    sess.drain_decision_writes().await;
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.wait().await;
     }
