@@ -3,7 +3,6 @@
 use anyhow::Result;
 use codex_features::Feature;
 use codex_protocol::openai_models::ToolMessages;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use core_test_support::responses;
 use core_test_support::responses::mount_sse_sequence;
@@ -18,15 +17,14 @@ use test_case::test_case;
 
 const PARAMETERS: &str = r#"{"type":"object","properties":{"cell_id":{"type":"string","description":"Catalog cell identifier."}},"required":["cell_id"],"additionalProperties":false}"#;
 
-#[test_case(ToolMode::CodeMode, json!({"description":"  Catalog wait. {{ literal }}\n"}), false; "description_only")]
-#[test_case(ToolMode::CodeMode, json!({"parameters":PARAMETERS}), true; "parameters_only")]
-#[test_case(ToolMode::CodeModeOnly, json!({"description":"Catalog wait.","parameters":PARAMETERS}), true; "both_in_code_mode_only")]
-#[test_case(ToolMode::CodeModeOnly, json!({"description":"","parameters":""}), false; "empty_description_and_invalid_schema")]
-#[test_case(ToolMode::CodeMode, json!({"description":"Catalog wait.","parameters":"{"}), false; "invalid_parameters_preserve_description")]
-#[test_case(ToolMode::CodeMode, json!({"description":null,"parameters":null}), false; "null_fields_fall_back")]
+#[test_case(json!({"description":"  Catalog wait. {{ literal }}\n"}), false; "description_only")]
+#[test_case(json!({"parameters":PARAMETERS}), true; "parameters_only")]
+#[test_case(json!({"description":"Catalog wait.","parameters":PARAMETERS}), true; "description_and_parameters")]
+#[test_case(json!({"description":"","parameters":""}), false; "empty_description_and_invalid_schema")]
+#[test_case(json!({"description":"Catalog wait.","parameters":"{"}), false; "invalid_parameters_preserve_description")]
+#[test_case(json!({"description":null,"parameters":null}), false; "null_fields_fall_back")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_wait_overrides_are_independent(
-    tool_mode: ToolMode,
     overrides: Value,
     valid_parameters: bool,
 ) -> Result<()> {
@@ -45,12 +43,8 @@ async fn code_mode_wait_overrides_are_independent(
     ] {
         let test = test_codex()
             .with_model_info_override("gpt-5.5", move |model| {
-                model.tool_mode = Some(tool_mode);
                 model.use_responses_lite = false;
                 model.model_messages.as_mut().expect("model messages").tools = messages;
-            })
-            .with_config(|config| {
-                config.code_mode.disable_in_process_fallback = true;
             })
             .build_with_auto_env(&server)
             .await?;
@@ -99,7 +93,6 @@ async fn exec_tools_follow_incremental_exec_flag(incremental_exec_enabled: bool)
             .features
             .set_enabled(Feature::IncrementalExecTools, incremental_exec_enabled)
             .expect("set incremental exec tools");
-        config.code_mode.disable_in_process_fallback = true;
     });
     for (slug, instructions) in [
         ("gate-initial", "Initial code instructions."),
@@ -107,7 +100,6 @@ async fn exec_tools_follow_incremental_exec_flag(incremental_exec_enabled: bool)
     ] {
         builder = builder.with_model_info_override(slug, move |model| {
             model.use_responses_lite = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.supports_search_tool = false;
             model.model_messages.as_mut().expect("model messages").tools = Some(
                 serde_json::from_value(json!({

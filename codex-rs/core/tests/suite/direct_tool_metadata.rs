@@ -72,13 +72,10 @@ async fn local_direct_connector_result_is_sent_only_on_its_originating_turn() ->
                         .features
                         .enable(Feature::ConnectorToolResultPassthrough)
                         .unwrap();
-                    for feature in [
-                        Feature::ExecutedToolCallMetadata,
-                        Feature::CodeMode,
-                        Feature::CodeModeOnly,
-                    ] {
-                        config.features.disable(feature).unwrap();
-                    }
+                    config
+                        .features
+                        .disable(Feature::ExecutedToolCallMetadata)
+                        .unwrap();
                 });
         let fixture = start_mock_server().await;
         let test = builder.build(&fixture).await?;
@@ -136,14 +133,6 @@ async fn local_direct_connector_result_is_sent_only_on_its_originating_turn() ->
 async fn connector_capture_does_not_publish_shell_metadata(websocket: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let mut builder = test_codex().with_config(|config| {
-        config
-            .features
-            .disable(Feature::CodeMode)
-            .expect("disable code mode");
-        config
-            .features
-            .disable(Feature::CodeModeOnly)
-            .expect("disable code-mode-only tools");
         config
             .features
             .enable(Feature::UnifiedExec)
@@ -267,14 +256,6 @@ async fn message_budget_sheds_arguments_without_losing_inventory_completeness(
             .features
             .disable(Feature::TokenBudget)
             .expect("disable token budget");
-        config
-            .features
-            .disable(Feature::CodeModeOnly)
-            .expect("disable code-mode-only tools");
-        config
-            .features
-            .disable(Feature::CodeMode)
-            .expect("disable code mode");
         config
             .features
             .enable(Feature::ExecutedToolCallMetadata)
@@ -938,14 +919,6 @@ async fn direct_metadata_limit_respects_provider_support(
             .features
             .enable(Feature::ExecutedToolCallMetadata)
             .expect("enable executed tool call metadata");
-        config
-            .features
-            .disable(Feature::CodeMode)
-            .expect("disable code mode");
-        config
-            .features
-            .disable(Feature::CodeModeOnly)
-            .expect("disable code-mode-only tools");
     };
     let mut builder = search_capable_apps_builder(apps.chatgpt_base_url.clone())
         .with_config(configure_metadata.clone());

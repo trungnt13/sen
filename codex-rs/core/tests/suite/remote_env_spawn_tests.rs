@@ -60,8 +60,6 @@ pub(crate) async fn pending_subagent_scenario(
             config.project_doc_max_bytes = 0;
             for (feature, enabled) in [
                 // This scenario calls the environment tools directly.
-                (Feature::CodeMode, false),
-                (Feature::CodeModeOnly, false),
                 (Feature::DeferredExecutor, true),
                 (Feature::Collab, true),
                 (Feature::DeferMailboxPreemption, true),
@@ -219,8 +217,7 @@ pub(crate) async fn pending_subagent_scenario(
     let [_, _, starting, resumed, _, ..] = requests.as_slice() else {
         anyhow::bail!("missing model request")
     };
-    let starting_tools = tool_names(starting);
-    assert!(starting_tools.contains(&"wait_for_environment".to_string()));
+    assert!(exec_declares_tool(starting, "wait_for_environment"));
     let output = call_output(resumed, WAIT_ENV).context("child wait result")?;
     if failed {
         assert!(output.contains(FAILURE));
@@ -229,7 +226,7 @@ pub(crate) async fn pending_subagent_scenario(
             serde_json::from_str::<Value>(output)?,
             json!({"environment_id": pending.environment_id, "status": "ready"})
         );
-        assert!(tool_names(resumed).contains(&"exec_command".to_string()));
+        assert!(exec_declares_tool(resumed, "exec_command"));
     }
     Ok(requests)
 }

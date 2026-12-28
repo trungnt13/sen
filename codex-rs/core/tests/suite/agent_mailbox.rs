@@ -41,12 +41,10 @@ fn one_worker_slot(
 ) -> core_test_support::test_codex::TestCodexBuilder {
     test_codex()
         .with_config(enable_optional_agent_tools)
+        .with_model("gpt-5.6-sol")
         .with_extensions(Arc::new(extensions.build()))
         // SEN honors inherited V3 but does not select V3 from the catalog.
         .with_inherited_multi_agent_version(MultiAgentVersion::V3)
-        .with_model_info_override("gpt-5.6-sol", |model| {
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
-        })
         .with_config(|config| {
             config
                 .features
@@ -56,6 +54,7 @@ fn one_worker_slot(
                 .features
                 .disable(Feature::WakeOnAgentMessages)
                 .expect("configure agent tools");
+            config.multi_agent_v2.non_code_mode_only = true;
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
 }

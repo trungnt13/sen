@@ -2,7 +2,6 @@
 
 use anyhow::Result;
 use codex_features::Feature;
-use codex_protocol::openai_models::ToolMode;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
@@ -40,7 +39,6 @@ async fn exec_resume_tracks_all_tools_catalog_format() -> Result<()> {
             .with_model_info_override("catalog-initial", move |model| {
                 model.code_mode_all_tools_schema = Some(structured);
                 model.use_responses_lite = true;
-                model.tool_mode = Some(ToolMode::CodeModeOnly);
                 model.model_messages = None;
             })
             .with_model("catalog-initial")
@@ -123,7 +121,6 @@ async fn exec_resume_refreshes_only_when_helper_signatures_change(
             })
             .with_model_info_override("catalog-initial", move |model| {
                 model.use_responses_lite = true;
-                model.tool_mode = Some(ToolMode::CodeModeOnly);
                 model.model_messages = description_override.map(|description| {
                     serde_json::from_value(json!({
                         "tools": {"code_mode": {"exec": {"description": description}}},

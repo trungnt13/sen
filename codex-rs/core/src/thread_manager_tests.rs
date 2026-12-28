@@ -3486,7 +3486,6 @@ async fn new_uses_active_provider_for_model_refresh(with_cache: bool) {
             codex_models_manager::model_info::model_info_from_slug("remote-search-model");
         model.description = Some(originator.to_string());
         model.supports_search_tool = true;
-        model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeModeOnly);
         model.use_responses_lite = true;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/models"))

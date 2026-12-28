@@ -8,7 +8,6 @@ use codex_login::CodexAuth;
 use codex_model_provider_info::built_in_model_providers;
 use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::CONTEXT_WINDOW_CLOSE_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_OPEN_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
@@ -99,6 +98,19 @@ fn tool_names(request: &ResponsesRequest) -> Vec<String> {
         .flatten()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string))
         .collect()
+}
+
+fn exec_exposes_remaining_context(request: &ResponsesRequest) -> bool {
+    request.body_json()["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|tool| {
+            tool["name"] == "exec"
+                && tool["description"]
+                    .as_str()
+                    .is_some_and(|description| description.contains("get_context_remaining("))
+        })
 }
 
 async fn assert_context_compaction_item_lifecycle(codex: &std::sync::Arc<codex_core::CodexThread>) {
@@ -327,7 +339,6 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
     let test = test_codex()
         .with_model_info_override("gpt-5.2", move |model_info| {
             model_info.supports_experimental_context = true;
-            model_info.tool_mode = Some(ToolMode::Direct);
             model_info
                 .model_messages
                 .as_mut()
@@ -345,9 +356,7 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
 
     let request = response.single_request();
     assert!(
-        tool_names(&request)
-            .iter()
-            .any(|name| name == "get_context_remaining"),
+        exec_exposes_remaining_context(&request),
         "the default token budget should expose the remaining-context counter"
     );
     assert!(!token_budget_contexts(&request).is_empty());
@@ -390,9 +399,7 @@ async fn model_token_budget_defaults_do_not_enable_disabled_feature() -> Result<
 
     let request = response.single_request();
     assert!(
-        !tool_names(&request)
-            .iter()
-            .any(|name| name == "get_context_remaining"),
+        !exec_exposes_remaining_context(&request),
         "model defaults must not activate token budget when disabled"
     );
     assert!(
@@ -492,9 +499,6 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
     )
     .await;
     let test = test_codex()
-        .with_model_info_override("gpt-5.5", |model_info| {
-            model_info.tool_mode = Some(ToolMode::Direct);
-        })
         .with_config(|config| {
             config.model_context_window = Some(10_000);
             config
@@ -515,9 +519,7 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
     let requests = responses.requests();
     assert_eq!(requests.len(), 3);
     assert!(
-        tool_names(&requests[1])
-            .iter()
-            .any(|name| name == "get_context_remaining"),
+        exec_exposes_remaining_context(&requests[1]),
         "get_context_remaining should be exposed when token budget is enabled"
     );
 
@@ -562,7 +564,6 @@ async fn get_context_remaining_returns_unknown_when_threshold_is_unbounded() -> 
         .with_model_info_override("gpt-5.2", |model_info| {
             model_info.context_window = None;
             model_info.max_context_window = None;
-            model_info.tool_mode = Some(ToolMode::Direct);
         })
         .with_config(|config| {
             config.model_context_window = None;
@@ -583,9 +584,7 @@ async fn get_context_remaining_returns_unknown_when_threshold_is_unbounded() -> 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
     assert!(
-        tool_names(&requests[0])
-            .iter()
-            .any(|name| name == "get_context_remaining"),
+        exec_exposes_remaining_context(&requests[0]),
         "get_context_remaining should be exposed when token budget is enabled"
     );
 

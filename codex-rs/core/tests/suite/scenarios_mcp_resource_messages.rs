@@ -5,7 +5,6 @@ use super::super::rmcp_client::remote_aware_stdio_server_bin;
 use anyhow::Result;
 use codex_core::ConfigRefreshOutcome;
 use codex_features::Feature;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::McpStartupStatus;
 use core_test_support::apps_test_server::AppsTestServer;
@@ -28,6 +27,7 @@ async fn resource_helpers_yield_namespace_to_mcp_server() -> Result<()> {
     let server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
     let test = test_codex()
+        .with_code_mode_host_program(codex_utils_cargo_bin::cargo_bin("codex-code-mode-host")?)
         .with_config(move |config| {
             super::configure_scenario_catalog(config);
             config.tool_registry.error_on_tool_collisions = true;
@@ -51,7 +51,6 @@ async fn resource_helpers_yield_namespace_to_mcp_server() -> Result<()> {
                 .expect("configure MCP server");
         })
         .with_model_info_override("gpt-6-astra", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.supports_search_tool = false;
             model.use_responses_lite = false;
             model
@@ -61,23 +60,46 @@ async fn resource_helpers_yield_namespace_to_mcp_server() -> Result<()> {
         .build_with_auto_env(&server)
         .await?;
     wait_for_mcp_server(&test.codex, "mcp_utils").await?;
-    let mock = responses::mount_sse_once(&server, responses::sse_completed("done")).await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_custom_tool_call(
+                    "inventory",
+                    "exec",
+                    "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+                ),
+                responses::ev_completed("inventory"),
+            ]),
+            responses::sse_completed("done"),
+        ],
+    )
+    .await;
     test.submit_turn("Inspect available tools.").await?;
 
-    let request = mock.single_request();
-    assert!(request.tool_by_name("mcp_utils", "echo").is_some());
-    let body = request.body_json();
-    let tools = body["tools"].as_array().expect("request tools");
+    let requests = mock.requests();
+    let output = requests[1].custom_tool_call_output("inventory");
+    let names = output["output"]
+        .as_array()
+        .expect("exec output items")
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .unwrap_or_else(|| panic!("expected tool inventory: {output}"));
+    assert!(
+        names.iter().any(|name| name == "mcp_utils__echo"),
+        "{names:?}"
+    );
     for name in [
         "list_mcp_resources",
         "list_mcp_resource_templates",
         "read_mcp_resource",
     ] {
         assert!(
-            tools.iter().any(|tool| tool["name"] == name),
-            "missing {name}"
+            names.iter().any(|entry| entry == name),
+            "missing {name}: {names:?}"
         );
-        assert!(request.tool_by_name("mcp_utils", name).is_none());
+        assert!(!names.contains(&format!("mcp_utils__{name}")));
     }
     Ok(())
 }
@@ -93,11 +115,9 @@ async fn resource_helpers_across_server_changes() -> Result<()> {
     let test = test_codex()
         .with_config(move |config| {
             super::configure_scenario_catalog(config);
-            config.code_mode.disable_in_process_fallback = true;
             config.features.enable(Feature::CodeModeHost).unwrap();
         })
         .with_model_info_override("gpt-6-astra", |model| {
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model
                 .experimental_supported_tools
                 .push("deferred_mcp_resource_tools".to_string());

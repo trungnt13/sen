@@ -16,9 +16,12 @@ use crate::backend::LocalBackend;
 
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 const CACHE_TIMEOUT: Duration = Duration::from_millis(20);
+// Previous summaries did not count image-only records.
+const SNAPSHOT_VERSION: u8 = 2;
 
 #[derive(serde::Deserialize)]
 struct Snapshot(
+    u8,
     MementoCheckpoint,
     Vec<WindowSummary>,
     WindowSummary,
@@ -45,7 +48,11 @@ impl LocalBackend {
         if digest != hash.digest() {
             return None;
         }
-        let Snapshot(checkpoint, windows, current, tail) = serde_json::from_slice(bytes).ok()?;
+        let Snapshot(version, checkpoint, windows, current, tail) =
+            serde_json::from_slice(bytes).ok()?;
+        if version != SNAPSHOT_VERSION {
+            return None;
+        }
         let bytes = windows
             .iter()
             .map(|(id, _)| id.len() + 2 * size_of::<WindowSummary>())
@@ -91,6 +98,7 @@ impl CachedHistory {
         if serde_json::to_writer(
             &mut snapshot,
             &(
+                SNAPSHOT_VERSION,
                 &self.checkpoint,
                 &self.index.windows,
                 self.scan.window.as_ref()?,

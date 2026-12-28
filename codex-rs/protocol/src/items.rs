@@ -673,6 +673,40 @@ pub struct MemoRecord {
     pub detail: Option<MemoDetail>,
 }
 
+impl MemoRecord {
+    /// A successful empty write or append does not save a checkpoint.
+    pub fn saves_note(self) -> bool {
+        self.activity == MemoActivity::NoteUpdated
+            && !matches!(
+                self.detail,
+                Some(MemoDetail::Write { bytes: 0, .. } | MemoDetail::Append { bytes: 0, .. })
+            )
+    }
+}
+
+/// A confirmed nested note operation observed in a Code Mode result. Never carries note text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoReceipt {
+    pub call_id: String,
+    pub record: MemoRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<MemoNote>,
+}
+
+/// The note location and read range used by the local transcript.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoNote {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_lines: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset_chars: Option<u64>,
+}
+
 /// Facts about a confirmed operation that its model-visible result omits. Never note text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]

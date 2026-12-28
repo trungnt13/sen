@@ -5,7 +5,6 @@ use codex_core::ThreadEvictionOutcome;
 use codex_core::ThreadEvictionPolicy;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::user_input::UserInput;
@@ -43,14 +42,13 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.6-sol")
         .with_model_info_override("gpt-5.6-sol", |model| {
-            model.tool_mode = Some(ToolMode::CodeMode);
             model.use_responses_lite = true;
             model
                 .experimental_supported_tools
                 .push("test_sync_tool".to_string());
         })
         .with_config(|config| {
-            for feature in [Feature::Collab, Feature::MultiAgentV2, Feature::CodeMode] {
+            for feature in [Feature::Collab, Feature::MultiAgentV2] {
                 config
                     .features
                     .enable(feature)

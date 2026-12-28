@@ -185,6 +185,20 @@ impl TimeProvider for FailingTimeProvider {
     }
 }
 
+fn advertises_clock_tool(request: &ResponsesRequest, name: &str) -> bool {
+    if name == "sleep" {
+        return request.tool_by_name("clock", "sleep").is_some();
+    }
+    let declaration = format!("clock__{name}(");
+    request.body_json()["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .and_then(|tool| tool["description"].as_str())
+        .is_some_and(|description| description.lines().any(|line| line.contains(&declaration)))
+}
+
 fn current_time_reminders(request: &ResponsesRequest) -> Vec<String> {
     request
         .message_input_texts("developer")
@@ -510,7 +524,7 @@ async fn system_time_source_adds_current_time_reminder(clock_setup: ClockSetup) 
 
     let request = responses.single_request();
     assert_eq!(
-        ["curr_time", "sleep"].map(|name| request.tool_by_name("clock", name).is_some()),
+        ["curr_time", "sleep"].map(|name| advertises_clock_tool(&request, name)),
         match clock_setup {
             ClockSetup::Configured => [true, false],
             ClockSetup::Persistent | ClockSetup::ModelTools => [true, true],
@@ -581,7 +595,7 @@ async fn client_feature_map_can_disable_sleep_tool(
 
     let request = responses.single_request();
     assert_eq!(
-        ["curr_time", "sleep"].map(|name| request.tool_by_name("clock", name).is_some()),
+        ["curr_time", "sleep"].map(|name| advertises_clock_tool(&request, name)),
         [true, sleep_tool_enabled]
     );
     assert_eq!(
@@ -638,7 +652,7 @@ async fn sleep_tool_configuration_controls_registration(
 
     let request = responses.single_request();
     assert_eq!(
-        ["curr_time", "sleep"].map(|name| request.tool_by_name("clock", name).is_some()),
+        ["curr_time", "sleep"].map(|name| advertises_clock_tool(&request, name)),
         expected_tools
     );
     assert_eq!(
@@ -945,7 +959,7 @@ async fn current_time_tool_returns_the_latest_time() -> Result<()> {
 
     let requests = responses.requests();
     assert!(
-        requests[0].tool_by_name("clock", "curr_time").is_some(),
+        advertises_clock_tool(&requests[0], "curr_time"),
         "clock.curr_time should be exposed when current-time reminders are enabled"
     );
     assert_eq!(
@@ -989,10 +1003,6 @@ text((await tools[clock.name]({})).current_time);
                 /*interval*/ 3_000,
                 CurrentTimeSource::External,
             );
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("enable Code Mode Only");
             config
                 .features
                 .enable(Feature::DeferCurrentTimeTool)

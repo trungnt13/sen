@@ -17,6 +17,8 @@ use std::sync::Weak;
 /// Metadata shared by schema registration and local execution. The catalog may override
 /// model-facing descriptions and parameters, while the endpoint stays harness-owned.
 pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static {
+    type Response: JsonSchema;
+
     const NAMESPACE: Namespace;
     const NAME: &'static str;
     const PARALLEL: bool = true;
@@ -49,7 +51,7 @@ pub(crate) struct LocalBackend {
 }
 
 impl Backend for LocalBackend {
-    const EXPOSURE: ToolExposure = ToolExposure::DirectModelOnly;
+    const EXPOSURE: ToolExposure = ToolExposure::CodeModeOnly;
     type Input<R: Request> = R;
 }
 

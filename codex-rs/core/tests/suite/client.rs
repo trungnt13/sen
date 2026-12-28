@@ -2108,8 +2108,11 @@ async fn includes_user_instructions_message_in_request() {
         "expected permissions message to mention sandbox_mode, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context_texts = request
+        .message_input_text_groups("user")
+        .into_iter()
+        .next()
+        .expect("contextual user message");
     assert!(
         user_context_texts
             .iter()
@@ -2118,7 +2121,7 @@ async fn includes_user_instructions_message_in_request() {
     );
     let ui_text = user_context_texts
         .iter()
-        .copied()
+        .map(String::as_str)
         .find(|text| text.contains("<INSTRUCTIONS>"))
         .expect("invalid message content");
     assert!(ui_text.contains("<INSTRUCTIONS>"));
@@ -3356,8 +3359,11 @@ async fn includes_developer_instructions_message_in_request() {
         "expected developer instructions in a developer message, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context_texts = request
+        .message_input_text_groups("user")
+        .into_iter()
+        .next()
+        .expect("contextual user message");
     assert!(
         user_context_texts
             .iter()
@@ -3366,7 +3372,7 @@ async fn includes_developer_instructions_message_in_request() {
     );
     let ui_text = user_context_texts
         .iter()
-        .copied()
+        .map(String::as_str)
         .find(|text| text.contains("<INSTRUCTIONS>"))
         .expect("invalid message content");
     assert!(ui_text.contains("<INSTRUCTIONS>"));
@@ -4083,8 +4089,6 @@ async fn incomplete_response_is_terminal(
     };
     let mut builder = test_codex().with_config(|config| {
         // A tool-mode compatibility warning is unrelated to stream termination.
-        config.features.disable(Feature::CodeModeOnly).unwrap();
-        config.features.disable(Feature::CodeMode).unwrap();
         config.model_provider.stream_max_retries = Some(2);
         config.model_provider.request_max_retries = Some(0);
     });

@@ -13,7 +13,6 @@ mod shared_catalog;
 pub use catalog::ToolCatalogFormat;
 pub use description::CODE_MODE_PRAGMA_PREFIX;
 pub use description::CodeModeToolKind;
-pub use description::DeferredToolDiscovery;
 pub use description::EnabledToolMetadata;
 pub use description::ExecDefinition;
 pub use description::ExecDefinitions;

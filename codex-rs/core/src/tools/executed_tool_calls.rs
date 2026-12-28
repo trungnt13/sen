@@ -31,7 +31,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultBody;
 use codex_protocol::models::ToolResultMetadata;
 use codex_protocol::models::executed_tool_call_metadata_bytes;
-use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
 use indexmap::IndexMap;
 use serde_json::Value as JsonValue;
@@ -654,7 +653,7 @@ impl ExecutedToolCalls {
         source: &ToolCallSource,
         step_context: &StepContext,
     ) -> Option<(ExecutedToolCall, DirectCallPermit)> {
-        if is_code_mode_wrapper(call, source, step_context.tool_router.tool_mode()) {
+        if is_code_mode_wrapper(call, source, step_context.tool_router.uses_code_mode()) {
             return None;
         }
         let permit = self.reserve_direct_call()?;
@@ -814,7 +813,7 @@ impl ExecutedToolCalls {
                     state.invalidate_origin(&call.call_id);
                 }
                 if fresh
-                    && is_code_mode_wrapper(call, source, step_context.tool_router.tool_mode())
+                    && is_code_mode_wrapper(call, source, step_context.tool_router.uses_code_mode())
                     && state.pending_wrapper_origins.len() < MAX_PENDING_EXECUTED_TOOL_CALLS
                 {
                     state.pending_wrapper_origins.insert(call.call_id.clone());
@@ -1041,9 +1040,9 @@ impl ExecutedToolCalls {
     }
 }
 
-fn is_code_mode_wrapper(call: &ToolCall, source: &ToolCallSource, tool_mode: ToolMode) -> bool {
+fn is_code_mode_wrapper(call: &ToolCall, source: &ToolCallSource, uses_code_mode: bool) -> bool {
     matches!(source, ToolCallSource::Direct)
-        && matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
+        && uses_code_mode
         && call.tool_name.is_default_namespace()
         && matches!(
             (call.tool_name.name.as_str(), &call.payload),

@@ -288,10 +288,6 @@ fn host_policy_fixture(restricted: Arc<AtomicBool>) -> TestCodexBuilder {
         .with_extensions(Arc::new(extensions.build_with_tool_policy(Some(provider))))
         .with_config(|config| {
             config.update_plan_enabled = true;
-            config
-                .features
-                .disable(codex_features::Feature::CodeMode)
-                .expect("disable Code Mode for direct-tool assertions");
         })
 }
 
@@ -492,14 +488,7 @@ async fn startup_tool_policy_controls_additional_permission_parameters(
                         codex_protocol::models::PermissionProfile::workspace_write(),
                     )
                     .expect("use a managed workspace");
-            config
-                .features
-                .disable(codex_features::Feature::CodeModeOnly)
-                .expect("expose direct shell tools");
-            config
-                .features
-                .disable(codex_features::Feature::CodeMode)
-                .expect("disable Code Mode for direct-tool assertions");
+            config.code_mode.direct_only_tool_namespaces = vec!["functions".to_owned()];
             config
                 .features
                 .enable(codex_features::Feature::ExecPermissionApprovals)

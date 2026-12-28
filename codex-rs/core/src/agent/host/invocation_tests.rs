@@ -15,7 +15,6 @@ use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
 use codex_extension_api::ToolStartInput;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolName;
 use std::sync::Arc;
@@ -73,7 +72,6 @@ async fn dispatch_revokes_access_and_holds_call_id_through_callbacks() -> anyhow
     let router = ToolRouter::from_parts(
         registry,
         vec![],
-        ToolMode::Direct,
         Default::default(),
         /*exec_definitions*/ None,
         /*tool_namespaces_info*/ None,

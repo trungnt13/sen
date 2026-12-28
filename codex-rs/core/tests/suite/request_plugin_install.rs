@@ -131,6 +131,17 @@ fn tool_names(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn exec_declares_tool(body: &Value, name: &str) -> bool {
+    let declaration = format!("{name}(args:");
+    body["tools"]
+        .as_array()
+        .expect("tool list")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .and_then(|tool| tool["description"].as_str())
+        .is_some_and(|description| description.contains(&declaration))
+}
+
 fn configure_apps_without_search_tool(config: &mut Config, apps_base_url: &str) {
     for feature in [
         Feature::Apps,
@@ -150,6 +161,14 @@ fn configure_apps_without_search_tool(config: &mut Config, apps_base_url: &str) 
         .iter_mut()
         .find(|model| model.slug == "gpt-5.5")
         .expect("gpt-5.5 exists in bundled models.json");
+    config
+        .features
+        .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+        .expect("test config should allow explicit Apps exposure");
+    config
+        .code_mode
+        .direct_only_tool_namespaces
+        .push(CALENDAR_NAMESPACE.to_string());
     config.chatgpt_base_url = apps_base_url.to_string();
     config.model = Some("gpt-5.5".to_string());
     config.tool_suggest.discoverables = vec![ToolSuggestDiscoverable {
@@ -157,7 +176,6 @@ fn configure_apps_without_search_tool(config: &mut Config, apps_base_url: &str) 
         id: DISCOVERABLE_GMAIL_ID.to_string(),
     }];
     model.supports_search_tool = false;
-    model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
     config.model_catalog = Some(model_catalog);
 }
 
@@ -193,15 +211,11 @@ fn assert_legacy_tools(body: &Value) {
     let tools = tool_names(body);
     assert!(!tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME));
     assert!(
-        tools
-            .iter()
-            .any(|name| name == LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME),
+        exec_declares_tool(body, LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME),
         "legacy mode should expose {LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME}: {tools:?}"
     );
     assert!(
-        tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME),
+        exec_declares_tool(body, REQUEST_PLUGIN_INSTALL_TOOL_NAME),
         "legacy mode should expose {REQUEST_PLUGIN_INSTALL_TOOL_NAME}: {tools:?}"
     );
 }
@@ -249,6 +263,10 @@ async fn build_gated_step_preparation_test(
                 .expect("test config should allow disabled permissions");
             configure_apps_without_search_tool(config, apps_base_url.as_str());
 
+            config
+                .code_mode
+                .direct_only_tool_namespaces
+                .push("mcp__step_preparation".to_string());
             let barrier_file = config.cwd.join("allow-step-preparation-initialize");
             let pid_file = config.cwd.join("step-preparation.pid");
             let mut servers = config.mcp_servers.get().clone();
@@ -607,11 +625,9 @@ async fn startup_recommendations_use_developer_message(
             ))
         );
     }
-    let tools = tool_names(&request.body_json());
+    let body = request.body_json();
     assert_eq!(
-        tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME),
+        exec_declares_tool(&body, REQUEST_PLUGIN_INSTALL_TOOL_NAME),
         expect_recommendations && feature == Feature::ToolSuggest,
     );
     test.codex.shutdown_and_wait().await?;
@@ -690,11 +706,10 @@ async fn mcp_discovery_overlaps_endpoint_plugin_recommendations() -> Result<()> 
             .contains("github@openai-curated-remote"),
         "the completed request should preserve endpoint recommendations"
     );
-    assert!(
-        tool_names(&request.body_json())
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME)
-    );
+    assert!(exec_declares_tool(
+        &request.body_json(),
+        REQUEST_PLUGIN_INSTALL_TOOL_NAME
+    ));
     assert!(
         request
             .tool_by_name("mcp__step_preparation", "echo")
@@ -1168,17 +1183,11 @@ async fn endpoint_mode_injects_candidates_hides_list_and_rejects_invented_ids() 
         );
     }
     let body = requests[0].body_json();
-    let tools = tool_names(&body);
-    assert!(
-        !tools
-            .iter()
-            .any(|name| name == LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME)
-    );
-    assert!(
-        tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME)
-    );
+    assert!(!exec_declares_tool(
+        &body,
+        LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME
+    ));
+    assert!(exec_declares_tool(&body, REQUEST_PLUGIN_INSTALL_TOOL_NAME));
     let output = requests[1]
         .function_call_output_text(call_id)
         .expect("request tool output");
@@ -1389,9 +1398,7 @@ async fn run_remote_plugin_install_refresh_case(refreshed_tools: RefreshedAppsTo
         "refreshing recommendations must preserve the original block"
     );
     assert!(
-        !tool_names(&requests[2].body_json())
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME),
+        !exec_declares_tool(&requests[2].body_json(), REQUEST_PLUGIN_INSTALL_TOOL_NAME),
         "the updated recommendations must stop offering to install Calendar"
     );
     assert_eq!(
@@ -1440,29 +1447,21 @@ async fn exec_omits_install_tools(recommendations: Value) -> Result<()> {
     test.submit_turn("list tools").await?;
 
     let requests = mock.requests();
-    let original_tools = tool_names(&requests[0].body_json());
+    let original_body = requests[0].body_json();
     assert_eq!(
-        original_tools
-            .iter()
-            .any(|name| name == LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME),
+        exec_declares_tool(&original_body, LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME),
         expect_list_tool
     );
-    assert!(
-        original_tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME)
-    );
-    let tools = tool_names(&requests[1].body_json());
-    assert!(
-        !tools
-            .iter()
-            .any(|name| name == LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME)
-    );
-    assert!(
-        !tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME)
-    );
+    assert!(exec_declares_tool(
+        &original_body,
+        REQUEST_PLUGIN_INSTALL_TOOL_NAME
+    ));
+    let body = requests[1].body_json();
+    assert!(!exec_declares_tool(
+        &body,
+        LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME
+    ));
+    assert!(!exec_declares_tool(&body, REQUEST_PLUGIN_INSTALL_TOOL_NAME));
     Ok(())
 }
 
@@ -1515,16 +1514,11 @@ async fn endpoint_mode_with_no_eligible_candidates_exposes_no_suggestion_tools()
             .join("\n")
             .contains("<recommended_plugins>")
     );
-    let tools = tool_names(&request.body_json());
-    assert!(
-        !tools
-            .iter()
-            .any(|name| name == LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME)
-    );
-    assert!(
-        !tools
-            .iter()
-            .any(|name| name == REQUEST_PLUGIN_INSTALL_TOOL_NAME)
-    );
+    let body = request.body_json();
+    assert!(!exec_declares_tool(
+        &body,
+        LIST_AVAILABLE_PLUGINS_TO_INSTALL_TOOL_NAME
+    ));
+    assert!(!exec_declares_tool(&body, REQUEST_PLUGIN_INSTALL_TOOL_NAME));
     Ok(())
 }

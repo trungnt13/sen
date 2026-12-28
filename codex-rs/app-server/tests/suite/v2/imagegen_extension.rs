@@ -59,12 +59,6 @@ const TINY_PNG_BYTES: &[u8] = &[
 ];
 const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
-#[derive(Clone, Copy)]
-enum ImagegenTestMode {
-    Direct,
-    CodeModeOnly,
-}
-
 // macOS and Windows Bazel CI can spend tens of seconds starting app-server
 // subprocesses or processing test RPCs under load.
 #[cfg(any(target_os = "macos", windows))]
@@ -134,7 +128,7 @@ async fn transparent_image_preserves_output_metadata_and_persisted_history(
     )
     .await;
 
-    create_config_toml(codex_home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -321,7 +315,7 @@ async fn workspace_imagegen_server(
     let server = responses::start_mock_server().await;
     mount_image_response_with_background(&server, "opaque").await;
     let home = TempDir::new()?;
-    create_config_toml(home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(home.path(), &server.uri())?;
     write_chatgpt_auth(
         home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -411,7 +405,7 @@ async fn automatic_image_background_preserves_unknown_transparency() -> Result<(
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(codex_home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -481,7 +475,7 @@ async fn invalid_transparent_background_does_not_dispatch(
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(codex_home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -579,7 +573,7 @@ async fn image_generation_usage_limit_preserves_correlated_failure_metadata(
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(codex_home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -766,11 +760,7 @@ async fn standalone_image_generation_is_exposed_in_code_mode_only() -> Result<()
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(
-        codex_home.path(),
-        &server.uri(),
-        ImagegenTestMode::CodeModeOnly,
-    )?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -866,11 +856,7 @@ generatedImage(result);
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(
-        codex_home.path(),
-        &server.uri(),
-        ImagegenTestMode::CodeModeOnly,
-    )?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -985,11 +971,7 @@ text(imagegen.description);
     .await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml(
-        codex_home.path(),
-        &server.uri(),
-        ImagegenTestMode::CodeModeOnly,
-    )?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -1246,7 +1228,7 @@ async fn run_image_edit_test(
     )
     .await;
 
-    create_config_toml(codex_home.path(), &server.uri(), ImagegenTestMode::Direct)?;
+    create_config_toml(codex_home.path(), &server.uri())?;
     write_chatgpt_auth(
         codex_home.path(),
         ChatGptAuthFixture::new("access-chatgpt"),
@@ -1415,22 +1397,13 @@ async fn mount_image_edit_response(server: &MockServer) {
         .await;
 }
 
-fn create_config_toml(
-    codex_home: &Path,
-    server_uri: &str,
-    mode: ImagegenTestMode,
-) -> std::io::Result<()> {
-    let mut config = MockResponsesConfig::new(server_uri)
+fn create_config_toml(codex_home: &Path, server_uri: &str) -> std::io::Result<()> {
+    let config = MockResponsesConfig::new(server_uri)
         .disable_feature(Feature::DeferImageGeneration)
         .with_model_provider("openai-custom")
         .with_provider_name("OpenAI")
         .with_provider_base_url(&format!("{server_uri}/api/codex"))
         .with_root_config(&format!("chatgpt_base_url = \"{server_uri}\""))
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true");
-    if matches!(mode, ImagegenTestMode::CodeModeOnly) {
-        config = config.enable_feature(Feature::CodeModeOnly);
-    } else {
-        config = config.disable_feature(Feature::CodeMode);
-    }
     config.write(codex_home)
 }

@@ -27,8 +27,8 @@ use tokio::time::timeout;
 #[path = "../../../../message-board/tests/common/mod.rs"]
 mod board_host;
 
-#[test_case::test_case(None, "collaboration"; "default_namespace")]
-#[test_case::test_case(Some("agents"), "agents"; "configured_namespace")]
+#[test_case::test_case(None, "agents"; "default_namespace")]
+#[test_case::test_case(Some("collaboration"), "collaboration"; "configured_namespace")]
 #[tokio::test]
 async fn board_tools_share_multi_agent_namespace(
     configured_namespace: Option<&str>,
@@ -45,6 +45,11 @@ async fn board_tools_share_multi_agent_namespace(
                     "get_channels",
                     "{}",
                 ),
+                responses::ev_custom_tool_call(
+                    "inventory",
+                    "exec",
+                    "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+                ),
                 responses::ev_completed("response-1"),
             ]),
             responses::sse(vec![
@@ -60,8 +65,6 @@ async fn board_tools_share_multi_agent_namespace(
         .unwrap_or_default();
     MockResponsesConfig::new(&server.uri())
         .enable_feature(Feature::AgentMessageBoard)
-        .disable_feature(Feature::CodeMode)
-        .disable_feature(Feature::CodeModeOnly)
         .with_extra_config(&format!(
             "[features.multi_agent_v2]\nenabled = true\n{namespace_config}\n\
              [features.tool_registry]\nerror_on_tool_collisions = true"
@@ -93,8 +96,20 @@ async fn board_tools_share_multi_agent_namespace(
     assert_eq!(requests.len(), 2);
     // Strict collision checking rejects different descriptions before sampling.
     // Both tool families must also be advertised under the configured name.
+    let output = requests[1].custom_tool_call_output("inventory");
+    let names = output["output"]
+        .as_array()
+        .context("exec output items")?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .context("exec inventory")?;
     for name in ["spawn_agent", "get_channels", "post"] {
-        assert!(requests[0].tool_by_name(namespace, name).is_some());
+        assert!(requests[0].tool_by_name(namespace, name).is_none());
+        assert!(
+            names.contains(&format!("{namespace}__{name}")),
+            "missing {namespace}__{name}: {names:?}"
+        );
     }
     let result: Value = serde_json::from_str(
         &requests[1]

@@ -31,7 +31,6 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStartedNotification;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput as V2UserInput;
-use codex_features::Feature;
 use codex_models_manager::model_info::model_info_from_slug;
 use core_test_support::responses;
 use core_test_support::skip_if_remote;
@@ -401,7 +400,6 @@ async fn turn_interrupt_closes_late_command_approval_from_completed_turn() -> Re
         .with_approval_policy("on-request")
         .with_sandbox_mode("read-only")
         .with_root_config(r#"approvals_reviewer = "user""#)
-        .enable_feature(Feature::CodeMode)
         .write(codex_home.path())?;
     let mut model = model_info_from_slug("gpt-5.4");
     model.experimental_supported_tools = vec!["test_sync_tool".to_string()];

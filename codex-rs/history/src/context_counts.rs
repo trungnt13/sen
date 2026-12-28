@@ -5,6 +5,7 @@ use crate::ResponseItemEnvelope;
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoReceipt;
 use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
@@ -46,6 +47,14 @@ impl ResponseItemEnvelope {
             .copied()
     }
 
+    pub fn memo_receipts(&self, owner: ThreadId) -> impl DoubleEndedIterator<Item = &MemoReceipt> {
+        self.metadata
+            .as_ref()
+            .into_iter()
+            .flat_map(|metadata| &metadata.memo_receipts)
+            .filter(move |receipt| receipt.record.thread_id == owner)
+    }
+
     pub fn memo_activity(&self, owner: ThreadId) -> Option<MemoActivity> {
         self.memo_record(owner).map(|record| record.activity)
     }
@@ -72,6 +81,13 @@ impl ContextCounts {
     }
 
     pub fn record(&mut self, owner: ThreadId, item: &ResponseItemEnvelope) {
+        for receipt in item.memo_receipts(owner) {
+            match receipt.record.activity {
+                MemoActivity::NoteUpdated => self.note_writes += 1,
+                MemoActivity::NoteRead => self.note_reads += 1,
+                MemoActivity::Requested => {}
+            }
+        }
         match item.memo_activity(owner) {
             Some(MemoActivity::NoteUpdated) => self.note_writes += 1,
             Some(MemoActivity::NoteRead) => self.note_reads += 1,

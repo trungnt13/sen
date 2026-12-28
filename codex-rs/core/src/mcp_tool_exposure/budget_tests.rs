@@ -9,7 +9,6 @@ use crate::tools::registry::ToolRegistry;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::openai_models::IndirectDescriptionPrefixes;
-use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolExposure;
 use codex_tools::coalesce_loadable_tool_specs;
 use pretty_assertions::assert_eq;
@@ -47,7 +46,6 @@ fn router(registry: ToolRegistry) -> ToolRouter {
     ToolRouter::from_parts(
         registry,
         Vec::new(),
-        ToolMode::Direct,
         Default::default(),
         /*exec_definitions*/ None,
         /*tool_namespaces_info*/ None,

@@ -119,7 +119,7 @@ pub const THREAD_SKILLS_TRUNCATED_METRIC: &str = "codex.thread.skills.truncated"
 pub const THREAD_TOOLS_NAMESPACES_TOTAL_METRIC: &str = "codex.thread.tools.namespaces_total";
 pub const THREAD_TOOLS_FRAGMENT_BYTES_METRIC: &str = "codex.thread.tools.fragment_bytes";
 
-/// Finalized tool registrations per sampling request, tagged by exposure, tool_mode,
+/// Finalized tool registrations per sampling request, tagged by exposure
 /// and effective incremental_tools mode.
 pub const TOOL_REGISTRATIONS_METRIC: &str = "codex.tools.registered";
 pub const TOOL_REGISTRATIONS_METRIC_BUCKETS: &[f64] = &[

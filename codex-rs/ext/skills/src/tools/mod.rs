@@ -26,7 +26,6 @@ use codex_otel::SkillInvocationEvent;
 use codex_otel::SkillInvocationType;
 use codex_otel::sanitize_metric_tag_value;
 use codex_protocol::openai_models::ModelInfo;
-use codex_protocol::openai_models::ToolMode;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExposure;
@@ -84,14 +83,10 @@ pub(crate) fn skill_tools(
         .get::<Arc<dyn ExtensionMetrics>>()
         .map(|metrics| Arc::clone(metrics.as_ref()));
     let model = step_store.get::<ModelInfo>();
-    let exposure = if model.as_ref().is_some_and(|model| {
-        model.defer_skill_tools == Some(true)
-            && (model.supports_search_tool
-                || matches!(
-                    model.tool_mode,
-                    Some(ToolMode::CodeMode | ToolMode::CodeModeOnly)
-                ))
-    }) {
+    let exposure = if model
+        .as_ref()
+        .is_some_and(|model| model.defer_skill_tools == Some(true))
+    {
         ToolExposure::Deferred
     } else {
         ToolExposure::Direct

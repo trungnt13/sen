@@ -19,7 +19,6 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
@@ -59,6 +58,7 @@ use core_test_support::apps_test_server::search_capable_apps_builder;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_custom_tool_call_with_namespace;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
@@ -95,14 +95,10 @@ const SEARCH_TOOL_DESCRIPTION_SNIPPETS: [&str; 2] = [
 ];
 const TOOL_SEARCH_TOOL_NAME: &str = "tool_search";
 
-// These cases exercise top-level Responses tool search, not nested Code Mode search.
-fn use_direct_search(config: &mut Config) {
-    config.features.disable(Feature::CodeModeOnly).unwrap();
-    config.features.disable(Feature::CodeMode).unwrap();
-}
-
 fn configured_builder(url: String) -> core_test_support::test_codex::TestCodexBuilder {
-    search_capable_apps_builder(url).with_config(use_direct_search)
+    search_capable_apps_builder(url).with_config(|config| {
+        config.features.enable(Feature::CodeModeToolSearch).unwrap();
+    })
 }
 
 fn tool_names(body: &Value) -> Vec<String> {
@@ -163,64 +159,6 @@ fn tool_search_output_has_namespace_child(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn search_tool_enabled_by_default_adds_tool_search() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let apps_server = AppsTestServer::mount_searchable(&server).await?;
-    let mock = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-1"),
-            ev_assistant_message("msg-1", "done"),
-            ev_completed("resp-1"),
-        ]),
-    )
-    .await;
-
-    let mut builder = configured_builder(apps_server.chatgpt_base_url.clone());
-    let test = builder.build_with_auto_env(&server).await?;
-
-    test.submit_turn_with_approval_and_permission_profile(
-        "list tools",
-        AskForApproval::Never,
-        PermissionProfile::Disabled,
-    )
-    .await?;
-
-    let body = mock.single_request().body_json();
-    let tools = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .expect("tools array should exist");
-    let tool_search = tools
-        .iter()
-        .find(|tool| tool.get("type").and_then(Value::as_str) == Some(TOOL_SEARCH_TOOL_NAME))
-        .cloned()
-        .expect("tool_search should be present");
-
-    assert_eq!(
-        tool_search,
-        json!({
-            "type": "tool_search",
-            "execution": "client",
-            "description": tool_search["description"].as_str().expect("description should exist"),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search query for deferred tools."},
-                    "limit": {"type": "number", "description": "Maximum number of tools to return. Defaults to 8."},
-                },
-                "required": ["query"],
-                "additionalProperties": false,
-            }
-        })
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -254,7 +192,6 @@ async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
     .await;
     let test = apps_enabled_builder(apps.chatgpt_base_url)
         .with_model("future-model")
-        .with_config(use_direct_search)
         .with_config(|config| {
             config
                 .model_provider
@@ -271,7 +208,7 @@ async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
     let initial = requests[0].body_json();
     assert_eq!(initial["model"], "future-model");
     let tools = tool_names(&initial);
-    assert!(tool_search_description(&initial).is_some(), "{tools:?}");
+    assert!(tool_search_description(&initial).is_none(), "{tools:?}");
     assert!(
         tools.iter().all(|name| !name.starts_with("mcp__")),
         "{tools:?}"
@@ -303,9 +240,24 @@ async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: boo
     core_test_support::hooks::mount_hook_mcp(&server, "host", &["spawn_agent"], |_| unreachable!())
         .await;
     let mcp = serde_json::from_value(json!({"url": format!("{}/repl", server.uri())}))?;
-    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call(
+                    "inspect",
+                    "exec",
+                    "text(ALL_TOOLS.map(({name}) => name).sort());",
+                ),
+                ev_completed("inspect"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
     let policy = Arc::new(ToolPolicy {
         allowed_tools: Some(vec![
+            ToolName::plain("exec"),
             ToolName::namespaced(namespace, "spawn_agent"),
             ToolName::plain("list_agent_models"),
         ]),
@@ -316,7 +268,6 @@ async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: boo
             Some(ToolRestriction::Remove(Arc::clone(&policy)))
         })));
     let test = test_codex()
-        .with_config(use_direct_search)
         .with_extensions(Arc::new(extensions))
         .with_config(move |config| {
             config.features.enable(Feature::MultiAgentV2).unwrap();
@@ -331,19 +282,16 @@ async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: boo
         .await?;
     wait_for_mcp_server(&test.codex, "host").await?;
     test.submit_turn("list tools").await?;
-    let body = mock.single_request().body_json();
-    assert_eq!(
-        namespace_child_tool(&body, "mcp__host", "spawn_agent").is_some(),
-        expected
-    );
-    assert_eq!(
-        body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "list_agent_models"),
-        expected
-    );
+    let requests = mock.requests();
+    let output = super::code_mode::custom_tool_output_last_non_empty_text(&requests[1], "inspect")
+        .expect("exec inventory");
+    let names: Vec<String> = serde_json::from_str(&output)?;
+    let expected_names = if expected {
+        vec!["list_agent_models", "mcp__host__spawn_agent"]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(names, expected_names);
     Ok(())
 }
 
@@ -351,9 +299,24 @@ async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: boo
 async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
     let server = start_mock_server().await;
     let apps = AppsTestServer::mount_searchable(&server).await?;
-    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call(
+                    "inspect",
+                    "exec",
+                    "text(ALL_TOOLS.map(({name}) => name).sort());",
+                ),
+                ev_completed("inspect"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
     let policy = Arc::new(ToolPolicy {
         allowed_tools: Some(vec![
+            ToolName::plain("exec"),
             ToolName::namespaced(SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL),
             ToolName::namespaced("agents", "spawn_agent"),
         ]),
@@ -372,12 +335,17 @@ async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
         .build_with_auto_env(&server)
         .await?;
     test.submit_turn("list tools").await?;
-    let body = mock.single_request().body_json();
-    assert!(tool_search_description(&body).is_none());
-    assert!(
-        namespace_child_tool(&body, SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL).is_some()
+    let requests = mock.requests();
+    assert!(tool_search_description(&requests[0].body_json()).is_none());
+    let output = super::code_mode::custom_tool_output_last_non_empty_text(&requests[1], "inspect")
+        .expect("exec inventory");
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&output)?,
+        vec![
+            "agents__spawn_agent".to_string(),
+            "mcp__codex_apps__calendar_list_events".to_string()
+        ]
     );
-    assert!(namespace_child_tool(&body, "agents", "spawn_agent").is_some());
     Ok(())
 }
 
@@ -385,9 +353,29 @@ async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
 async fn mcp_deferral_preserves_client_tool_search() -> Result<()> {
     let server = start_mock_server().await;
     let apps = AppsTestServer::mount_searchable(&server).await?;
-    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call(
+                    "inspect",
+                    "exec",
+                    "text(ALL_TOOLS.map(({name, description}) => ({name, description})));",
+                ),
+                ev_completed("inspect"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
     let mut test = configured_builder(apps.chatgpt_base_url)
-        .with_config(|config| config.tool_registry.error_on_tool_collisions = true)
+        .with_config(|config| {
+            config.tool_registry.error_on_tool_collisions = true;
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .expect("exercise client search ownership without forced third-party discovery");
+        })
         .build_with_auto_env(&server)
         .await?;
     let thread = test
@@ -406,17 +394,20 @@ async fn mcp_deferral_preserves_client_tool_search() -> Result<()> {
     test.codex = thread.thread;
     test.session_configured = thread.session_configured;
     test.submit_turn("list tools").await?;
-    let body = mock.single_request().body_json();
-    assert!(
-        body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["type"] == "function" && tool["name"] == TOOL_SEARCH_TOOL_NAME)
-    );
-    assert!(
-        namespace_child_tool(&body, SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL).is_some()
-    );
+    let requests = mock.requests();
+    assert!(tool_search_description(&requests[0].body_json()).is_none());
+    let output = super::code_mode::custom_tool_output_last_non_empty_text(&requests[1], "inspect")
+        .expect("exec inventory");
+    let tools: Vec<Value> = serde_json::from_str(&output)?;
+    assert!(tools.iter().any(|tool| {
+        tool["name"] == TOOL_SEARCH_TOOL_NAME
+            && tool["description"]
+                .as_str()
+                .is_some_and(|description| description.contains("Search the client's tools."))
+    }));
+    assert!(tools.iter().any(|tool| {
+        tool["name"] == format!("{SEARCH_CALENDAR_NAMESPACE}{SEARCH_CALENDAR_LIST_TOOL}")
+    }));
     Ok(())
 }
 
@@ -449,8 +440,8 @@ async fn small_app_tool_sets_are_deferred_by_default() -> Result<()> {
     let body = mock.single_request().body_json();
     let tools = tool_names(&body);
     assert!(
-        tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME),
-        "small app tool sets should be deferred behind tool_search: {tools:?}"
+        !tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME),
+        "small app tool sets should not require native tool_search: {tools:?}"
     );
     assert!(
         tools.iter().all(|name| !name.starts_with("mcp__")),
@@ -632,11 +623,16 @@ async fn search_tool_adds_discovery_instructions_when_world_state_is_disabled() 
         "explicitly disabling deferred tool world state must omit the tools block"
     );
     let body = request.body_json();
-    let description = tool_search_description(&body).expect("tool_search description should exist");
+    let description = body["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .expect("exec")["description"]
+        .as_str()
+        .expect("exec description");
     assert!(
-        SEARCH_TOOL_DESCRIPTION_SNIPPETS
-            .iter()
-            .all(|snippet| description.contains(snippet)),
+        description.contains(r#"Call known tools directly. For details use ALL_TOOLS by exact name or await tools.tool_search({query:"...", limit:3}). Call clear matches in the same cell. Emit useful results, not catalogs."#),
         "tool_search description should include the updated workflow: {description:?}"
     );
     assert!(
@@ -674,7 +670,14 @@ async fn search_tool_omits_sources_with_deferred_tool_world_state_by_default() -
 
     let request = mock.single_request();
     let body = request.body_json();
-    let description = tool_search_description(&body).expect("tool_search description should exist");
+    let description = body["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .expect("exec")["description"]
+        .as_str()
+        .expect("exec description");
     assert!(
         !SEARCH_TOOL_DESCRIPTION_SNIPPETS
             .iter()
@@ -720,7 +723,7 @@ async fn search_tool_hides_apps_tools_without_search() -> Result<()> {
 
     let body = mock.single_request().body_json();
     let tools = tool_names(&body);
-    assert!(tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME));
+    assert!(!tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME));
     assert!(!tools.iter().any(|name| name == CALENDAR_CREATE_TOOL));
     assert!(!tools.iter().any(|name| name == CALENDAR_LIST_TOOL));
     assert!(!tools.iter().any(|name| name == SEARCH_CALENDAR_NAMESPACE));
@@ -757,8 +760,8 @@ async fn explicit_app_mentions_leave_app_tools_deferred() -> Result<()> {
     let body = mock.single_request().body_json();
     let tools = tool_names(&body);
     assert!(
-        tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME),
-        "explicit app mentions should leave app tools deferred: {tools:?}"
+        !tools.iter().any(|name| name == TOOL_SEARCH_TOOL_NAME),
+        "explicit app mentions should not require native tool_search: {tools:?}"
     );
     assert!(
         namespace_child_tool(
@@ -968,10 +971,10 @@ async fn tool_search_returns_deferred_tools_without_follow_up_tool_injection() -
 
     let first_request_tools = tool_names(&first_request_body);
     assert!(
-        first_request_tools
+        !first_request_tools
             .iter()
             .any(|name| name == TOOL_SEARCH_TOOL_NAME),
-        "first request should advertise tool_search: {first_request_tools:?}"
+        "first request should not advertise native tool_search: {first_request_tools:?}"
     );
     assert!(
         !first_request_tools
@@ -1142,8 +1145,7 @@ async fn tool_search_returns_deferred_custom_tool_and_routes_follow_up_call() ->
     extensions.tool_contributor(Arc::new(DeferredCustomTool));
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(configure_search_capable_model)
-        .with_config(use_direct_search);
+        .with_config(configure_search_capable_model);
     let test = builder.build_with_auto_env(&server).await?;
     test.submit_turn("Find and run the custom echo tool")
         .await?;
@@ -1153,7 +1155,7 @@ async fn tool_search_returns_deferred_custom_tool_and_routes_follow_up_call() ->
 
     let initial_tools = tool_names(&requests[0].body_json());
     assert!(
-        initial_tools
+        !initial_tools
             .iter()
             .any(|name| name == TOOL_SEARCH_TOOL_NAME)
     );
@@ -1198,40 +1200,30 @@ async fn tool_search_returns_deferred_dynamic_tool_and_routes_follow_up_call() -
     let tool_name = "automation_update";
     let tool_description = "Create, update, view, or delete recurring automations.";
     let tool_args = json!({ "mode": "create" });
-    let tool_call_arguments = serde_json::to_string(&tool_args)?;
     let mock = mount_sse_sequence(
         &server,
         vec![
             sse(vec![
-                ev_response_created("resp-1"),
-                ev_tool_search_call(
+                ev_custom_tool_call(
                     search_call_id,
-                    &json!({
-                        "query": "recurring automations",
-                        "limit": 8,
-                    }),
+                    "exec",
+                    r#"
+const result = await tools.tool_search({query:"recurring automations", limit:8});
+const tool = result.tools.find(({name}) => name === "codex_app__automation_update");
+text(JSON.stringify(tool));
+"#,
                 ),
-                ev_completed("resp-1"),
+                ev_completed("search"),
             ]),
             sse(vec![
-                ev_response_created("resp-2"),
-                json!({
-                    "type": "response.output_item.done",
-                    "item": {
-                        "type": "function_call",
-                        "call_id": dynamic_call_id,
-                        "namespace": "codex_app",
-                        "name": tool_name,
-                        "arguments": tool_call_arguments,
-                    }
-                }),
-                ev_completed("resp-2"),
+                ev_custom_tool_call(
+                    dynamic_call_id,
+                    "exec",
+                    r#"text(await tools.codex_app__automation_update({mode:"create"}));"#,
+                ),
+                ev_completed("call"),
             ]),
-            sse(vec![
-                ev_response_created("resp-3"),
-                ev_assistant_message("msg-1", "done"),
-                ev_completed("resp-3"),
-            ]),
+            sse_completed("done"),
         ],
     )
     .await;
@@ -1270,8 +1262,11 @@ async fn tool_search_returns_deferred_dynamic_tool_and_routes_follow_up_call() -
     });
 
     let mut builder = test_codex()
+        .with_code_mode_host_program(codex_utils_cargo_bin::cargo_bin("codex-code-mode-host")?)
         .with_config(configure_search_capable_model)
-        .with_config(use_direct_search);
+        .with_model_info_override("gpt-5.5", |model| {
+            model.code_mode_all_tools_schema = Some(true)
+        });
     let base_test = builder.build_with_auto_env(&server).await?;
     let new_thread = base_test
         .thread_manager
@@ -1298,7 +1293,6 @@ async fn tool_search_returns_deferred_dynamic_tool_and_routes_follow_up_call() -
     else {
         unreachable!("event guard guarantees DynamicToolCallRequest");
     };
-    assert_eq!(request.call_id, dynamic_call_id);
     assert_eq!(request.namespace.as_deref(), Some("codex_app"));
     assert_eq!(request.tool, tool_name);
     assert_eq!(request.arguments, tool_args);
@@ -1323,72 +1317,38 @@ async fn tool_search_returns_deferred_dynamic_tool_and_routes_follow_up_call() -
     let requests = mock.requests();
     assert_eq!(requests.len(), 3);
 
-    let first_request_body = requests[0].body_json();
-    let first_request_tools = tool_names(&first_request_body);
-    let advertised_search_tool_types = first_request_body
-        .get("tools")
-        .and_then(Value::as_array)
-        .expect("first request should contain model tools")
-        .iter()
-        .filter(|tool| {
-            tool.get("name")
-                .or_else(|| tool.get("type"))
-                .and_then(Value::as_str)
-                == Some(TOOL_SEARCH_TOOL_NAME)
+    for request in &requests {
+        let body = request.body_json();
+        assert!(request.tool_by_name("codex_app", tool_name).is_none());
+        assert!(tool_search_description(&body).is_none());
+    }
+    let exec = requests[0]
+        .tool_by_name("functions", "exec")
+        .or_else(|| {
+            requests[0].body_json()["tools"]
+                .as_array()?
+                .iter()
+                .find(|tool| tool["name"] == "exec")
+                .cloned()
         })
-        .map(|tool| tool.get("type").and_then(Value::as_str))
-        .collect::<Vec<_>>();
+        .expect("Code Mode exec declaration");
+    let description = exec["description"].as_str().expect("exec description");
+    assert!(!description.contains("codex_app__automation_update("));
+    let search =
+        super::code_mode::custom_tool_output_last_non_empty_text(&requests[1], search_call_id)
+            .expect("nested search output");
+    let found: Value = serde_json::from_str(&search)?;
+    assert_eq!(found["name"], "codex_app__automation_update");
+    let declaration = found["description"]
+        .as_str()
+        .expect("nested tool declaration");
+    assert!(declaration.contains("Automation tools."), "{declaration}");
+    assert!(declaration.contains(tool_description), "{declaration}");
+    assert!(declaration.contains("mode: string"), "{declaration}");
     assert_eq!(
-        advertised_search_tool_types,
-        vec![Some(TOOL_SEARCH_TOOL_NAME)],
-        "first request should advertise exactly one host tool_search: {first_request_tools:?}"
-    );
-    assert!(
-        !first_request_tools.iter().any(|name| name == tool_name),
-        "deferred dynamic tool should be hidden before search: {first_request_tools:?}"
-    );
-
-    let tools = tool_search_output_tools(&requests[1], search_call_id);
-    assert_eq!(
-        tools,
-        vec![json!({
-            "type": "namespace",
-            "name": "codex_app",
-            "description": "Automation tools.",
-            "tools": [{
-                "type": "function",
-                "name": tool_name,
-                "description": tool_description,
-                "strict": false,
-                "defer_loading": true,
-                "parameters": input_schema,
-            }],
-        })]
-    );
-
-    let second_request_body = requests[1].body_json();
-    let second_request_tools = tool_names(&second_request_body);
-    assert!(
-        !second_request_tools.iter().any(|name| name == tool_name),
-        "follow-up request should rely on tool_search_output history, not tool injection: {second_request_tools:?}"
-    );
-
-    let output = requests[2]
-        .function_call_output(dynamic_call_id)
-        .get("output")
-        .cloned()
-        .expect("dynamic tool output should be present");
-    let payload: FunctionCallOutputPayload = serde_json::from_value(output)?;
-    assert_eq!(
-        payload,
-        FunctionCallOutputPayload::from_text("dynamic-search-ok".to_string())
-    );
-
-    let third_request_body = requests[2].body_json();
-    let third_request_tools = tool_names(&third_request_body);
-    assert!(
-        !third_request_tools.iter().any(|name| name == tool_name),
-        "post-tool follow-up should rely on tool_search_output history, not tool injection: {third_request_tools:?}"
+        super::code_mode::custom_tool_output_last_non_empty_text(&requests[2], dynamic_call_id)
+            .as_deref(),
+        Some("dynamic-search-ok")
     );
 
     Ok(())
@@ -1492,10 +1452,10 @@ async fn tool_search_indexes_only_enabled_non_app_mcp_tools() -> Result<()> {
 
     let first_request_tools = tool_names(&requests[0].body_json());
     assert!(
-        first_request_tools
+        !first_request_tools
             .iter()
             .any(|name| name == TOOL_SEARCH_TOOL_NAME),
-        "first request should advertise tool_search: {first_request_tools:?}"
+        "first request should not advertise native tool_search: {first_request_tools:?}"
     );
     assert!(
         !first_request_tools
@@ -1653,10 +1613,10 @@ async fn tool_search_surfaced_mcp_tool_errors_are_returned_to_model() -> Result<
 
     let first_request_tools = tool_names(&requests[0].body_json());
     assert!(
-        first_request_tools
+        !first_request_tools
             .iter()
             .any(|name| name == TOOL_SEARCH_TOOL_NAME),
-        "first request should advertise tool_search: {first_request_tools:?}"
+        "first request should not advertise native tool_search: {first_request_tools:?}"
     );
     assert!(
         !first_request_tools.iter().any(|name| name == "mcp__rmcp"),
@@ -1934,9 +1894,7 @@ async fn tool_search_matches_dynamic_tools_by_name_description_namespace_and_sch
         )],
     });
 
-    let mut builder = test_codex()
-        .with_config(configure_search_capable_model)
-        .with_config(use_direct_search);
+    let mut builder = test_codex().with_config(configure_search_capable_model);
     let base_test = builder.build_with_auto_env(&server).await?;
     let new_thread = base_test
         .thread_manager

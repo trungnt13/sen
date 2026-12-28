@@ -41,10 +41,7 @@ async fn grpc_host_loss_reports_reset_without_replaying_side_effects() -> Result
     }));
     let builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_code_mode_host_program(recorder.program())
-        .with_config(|config| {
-            config.features.enable(Feature::CodeModeOnly).unwrap();
-        });
+        .with_code_mode_host_program(recorder.program());
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let test = harness.test();
     let server = harness.server();

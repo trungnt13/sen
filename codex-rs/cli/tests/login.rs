@@ -12,7 +12,6 @@ use codex_login::CLIENT_ID;
 use codex_login::CODEX_ACCESS_TOKEN_ENV_VAR;
 use codex_login::REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR;
 use codex_models_manager::bundled_models_response;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR;
@@ -440,7 +439,6 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
         .find(|model| model.slug == "gpt-5.5")
         .expect("bundled gpt-5.5 model");
     model.use_responses_lite = true;
-    model.tool_mode = Some(ToolMode::Direct);
     let model_catalog_path = codex_home.path().join("model-catalog.json");
     std::fs::write(&model_catalog_path, serde_json::to_vec(&model_catalog)?)?;
     for (command, attribution_enabled, incremental_tools) in [
@@ -462,6 +460,8 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
                 "web_search=\"live\"",
                 "-c",
                 "features.goals=true",
+                "-c",
+                r#"features.code_mode.direct_only_tool_namespaces=["web"]"#,
                 "-c",
             ])
             .arg(format!(
@@ -530,41 +530,36 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
                     .is_some_and(|text| !text.is_empty())
             );
             assert!(web_run["parameters"].is_object());
-            for (name, required) in [
-                ("get_goal", json!([])),
-                ("create_goal", json!(["objective"])),
-                ("update_goal", json!(["status"])),
+            let functions = tools
+                .iter()
+                .find(|tool| tool["name"] == "functions")
+                .and_then(|namespace| namespace["tools"].as_array())
+                .expect("functions namespace");
+            let exec = functions
+                .iter()
+                .find(|tool| tool["name"] == "exec")
+                .expect("production exec definition");
+            assert_eq!(exec["type"], "custom");
+            let description = exec["description"].as_str().expect("exec description");
+            for (name, fragments) in [
+                ("goals__get_goal", &["args: {}"][..]),
+                (
+                    "goals__create_goal",
+                    &["objective: string", "token_budget?: number"][..],
+                ),
+                (
+                    "goals__update_goal",
+                    &["status:", "\"complete\"", "\"blocked\"", "\"paused\""][..],
+                ),
             ] {
-                let goal_tool = tools
-                    .iter()
-                    .flat_map(|tool| {
-                        tool["tools"]
-                            .as_array()
-                            .map_or_else(|| std::slice::from_ref(tool), Vec::as_slice)
-                    })
-                    .find(|tool| tool["name"] == name)
-                    .expect("production goal tool definition");
-                assert_eq!(goal_tool["type"], "function");
-                assert!(
-                    goal_tool["description"]
-                        .as_str()
-                        .is_some_and(|text| !text.is_empty())
-                );
-                assert_eq!(goal_tool["parameters"]["type"], "object");
-                assert_eq!(goal_tool["parameters"]["required"], required);
-                assert_eq!(goal_tool["parameters"]["additionalProperties"], false);
-                let properties = &goal_tool["parameters"]["properties"];
-                match name {
-                    "get_goal" => assert_eq!(properties, &json!({})),
-                    "create_goal" => {
-                        assert_eq!(properties["objective"]["type"], "string");
-                        assert_eq!(properties["token_budget"]["type"], "integer");
-                    }
-                    "update_goal" => assert_eq!(
-                        properties["status"]["enum"],
-                        json!(["complete", "blocked", "paused"])
-                    ),
-                    _ => unreachable!("goal names are listed above"),
+                let declaration = format!("declare const tools: {{ {name}(");
+                let signature = description
+                    .split_once(&declaration)
+                    .and_then(|(_, tail)| tail.split_once("\n```"))
+                    .map(|(signature, _)| signature)
+                    .unwrap_or_else(|| panic!("missing production declaration for {name}"));
+                for fragment in fragments {
+                    assert!(signature.contains(fragment), "{signature}");
                 }
             }
             assert_eq!(

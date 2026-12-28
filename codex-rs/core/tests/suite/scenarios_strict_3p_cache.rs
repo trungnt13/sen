@@ -4,7 +4,6 @@
 use anyhow::Result;
 use codex_core::ConfigRefreshOutcome;
 use codex_features::Feature;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::McpStartupStatus;
 use core_test_support::apps_test_server::AppsTestServer;
@@ -52,7 +51,6 @@ async fn strict_3p_mcp_refresh_preserves_cache_while_exec_tracks_available_tools
     let test = test_codex()
         .with_config(|config| {
             super::configure_scenario_catalog(config);
-            config.code_mode.disable_in_process_fallback = true;
             config.features.enable(Feature::CodeModeHost).unwrap();
             config
                 .features
@@ -62,7 +60,6 @@ async fn strict_3p_mcp_refresh_preserves_cache_while_exec_tracks_available_tools
             config.code_mode.excluded_tool_namespaces = vec!["mcp__environment".to_string()];
         })
         .with_model_info_override("gpt-6-astra", |model| {
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.use_responses_lite = true;
             model.supports_search_tool = false;
         })

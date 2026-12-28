@@ -165,10 +165,6 @@ async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> R
         .with_config(move |config| {
             config.approvals_reviewer = ApprovalsReviewer::User;
             if code_mode {
-                config
-                    .features
-                    .enable(Feature::CodeMode)
-                    .expect("enable Code Mode");
                 // Keep the callback live after the originating turn is cancelled.
                 config
                     .features

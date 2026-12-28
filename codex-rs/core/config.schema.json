@@ -748,7 +748,7 @@
       "additionalProperties": false,
       "properties": {
         "disable_in_process_fallback": {
-          "description": "Keep code mode fail-closed when the standalone host is unavailable.",
+          "description": "Accepted and ignored: tools never fall back when the host is unavailable.",
           "type": "boolean"
         },
         "enabled": {

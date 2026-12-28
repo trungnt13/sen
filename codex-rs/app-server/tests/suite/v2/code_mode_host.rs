@@ -111,8 +111,7 @@ async fn code_mode_model_output_uses_structured_host_timing(
     )
     .await;
     let codex_home = TempDir::new()?;
-    let mut config =
-        MockResponsesConfig::new(&model_server.uri()).enable_feature(Feature::CodeModeOnly);
+    let mut config = MockResponsesConfig::new(&model_server.uri());
     if experimental_show_cell_overhead {
         config = config
             .with_extra_config("[features.code_mode]\nexperimental_show_cell_overhead = true");
@@ -296,7 +295,6 @@ async fn app_server_shares_flag_selected_grpc_code_mode_host_across_threads() ->
 
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&model_server.uri())
-        .enable_feature(Feature::CodeModeOnly)
         .enable_feature(Feature::CodeModePrewarm)
         .write(codex_home.path())?;
     let original_config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
@@ -407,7 +405,6 @@ async fn app_server_blocks_goal_after_repeated_code_mode_host_failures() -> Resu
 
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&model_server.uri())
-        .enable_feature(Feature::CodeModeOnly)
         .enable_feature(Feature::Goals)
         .enable_feature(Feature::Sqlite)
         .write(codex_home.path())?;

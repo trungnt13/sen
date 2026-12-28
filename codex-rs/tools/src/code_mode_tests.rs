@@ -1,4 +1,3 @@
-use super::augment_tool_spec_for_code_mode as augment_tool_spec_with_budget;
 use super::code_mode_name_for_tool_name;
 use super::tool_spec_to_code_mode_tool_definition;
 use crate::AdditionalProperties;
@@ -13,10 +12,6 @@ use crate::ToolSpec;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
-
-fn augment_tool_spec_for_code_mode(spec: ToolSpec) -> ToolSpec {
-    augment_tool_spec_with_budget(spec, Default::default())
-}
 
 #[test]
 fn code_mode_input_schema_uses_the_larger_budget() {
@@ -182,92 +177,6 @@ fn code_mode_tool_names_do_not_prefix_the_default_namespace() {
     assert_eq!(
         code_mode_name_for_tool_name(&ToolName::namespaced("editor", "apply_patch")),
         "editor__apply_patch"
-    );
-}
-
-#[test]
-fn augment_tool_spec_for_code_mode_augments_function_tools() {
-    assert_eq!(
-        augment_tool_spec_for_code_mode(ToolSpec::Function(ResponsesApiTool {
-            name: "lookup_order".to_string(),
-            description: "Look up an order".to_string(),
-            strict: false,
-            defer_loading: Some(true),
-            parameters: JsonSchema::object(
-                BTreeMap::from([(
-                    "order_id".to_string(),
-                    JsonSchema::string(/*description*/ None),
-                )]),
-                Some(vec!["order_id".to_string()]),
-                Some(AdditionalProperties::Boolean(false))
-            ),
-            output_schema: Some(
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "ok": {"type": "boolean"}
-                    },
-                    "required": ["ok"],
-                })
-                .into()
-            ),
-        })),
-        ToolSpec::Function(ResponsesApiTool {
-            name: "lookup_order".to_string(),
-            description: r#"Look up an order
-
-exec tool declaration:
-```ts
-declare const tools: { lookup_order(args: { order_id: string; }): Promise<{ ok: boolean; }>; };
-```"#
-                .to_string(),
-            strict: false,
-            defer_loading: Some(true),
-            parameters: JsonSchema::object(
-                BTreeMap::from([(
-                    "order_id".to_string(),
-                    JsonSchema::string(/*description*/ None),
-                )]),
-                Some(vec!["order_id".to_string()]),
-                Some(AdditionalProperties::Boolean(false))
-            ),
-            output_schema: Some(
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "ok": {"type": "boolean"}
-                    },
-                    "required": ["ok"],
-                })
-                .into()
-            ),
-        })
-    );
-}
-
-#[test]
-fn augment_tool_spec_for_code_mode_preserves_exec_tool_description() {
-    assert_eq!(
-        augment_tool_spec_for_code_mode(ToolSpec::Freeform(FreeformTool {
-            name: codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
-            description: "Run code".to_string(),
-            defer_loading: None,
-            format: FreeformToolFormat {
-                r#type: "grammar".to_string(),
-                syntax: "lark".to_string(),
-                definition: "start: \"exec\"".to_string(),
-            },
-        })),
-        ToolSpec::Freeform(FreeformTool {
-            name: codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
-            description: "Run code".to_string(),
-            defer_loading: None,
-            format: FreeformToolFormat {
-                r#type: "grammar".to_string(),
-                syntax: "lark".to_string(),
-                definition: "start: \"exec\"".to_string(),
-            },
-        })
     );
 }
 

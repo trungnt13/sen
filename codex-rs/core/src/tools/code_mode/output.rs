@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use codex_code_mode::RuntimeResponse;
 use codex_protocol::ThreadId;
+use codex_protocol::items::MemoReceipt;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::WaitReason;
@@ -65,6 +66,12 @@ pub(super) fn observation_reminder(
 
 #[derive(Default)]
 pub(crate) struct CellWaits {
+    /// A result collected by `exec` or `wait` must not make its own save stale.
+    pub(super) last_memo_save: Option<String>,
+    pub(super) memo_receipts: Vec<MemoReceipt>,
+    pub(super) pending_nested_calls: usize,
+    pub(super) ran_memento: bool,
+    pub(super) ran_other_tool: bool,
     /// Active terminal and agent waits. Terminal waits carry their process ID.
     pub(super) collectors: Vec<(CancellationToken, Option<i32>)>,
     // Each live call holds its reason until it returns. None groups overflow.
@@ -184,9 +191,26 @@ pub(super) struct CodeModeToolOutput {
     output: FunctionToolOutput,
     status: String,
     host_duration: Option<Duration>,
+    pub(super) completed: bool,
+    pub(super) waited_exec: Option<String>,
+    observed_memo_save: Option<String>,
+    memento_only_observation: bool,
+    memo_receipts: Vec<MemoReceipt>,
 }
 
 impl CodeModeToolOutput {
+    pub(super) fn collect_memo_receipts(&mut self, waits: &Mutex<CellWaits>) {
+        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+        // A yielded cell can still be running work after writing the note.
+        if self.completed && waits.pending_nested_calls == 0 {
+            self.observed_memo_save.clone_from(&waits.last_memo_save);
+        }
+        self.memo_receipts = std::mem::take(&mut waits.memo_receipts);
+        // The first item is the host header. Keep any script-emitted text or media.
+        self.memento_only_observation =
+            waits.ran_memento && !waits.ran_other_tool && self.output.body.len() == 1;
+    }
+
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {
         self.output
             .body
@@ -211,11 +235,32 @@ impl CodeModeToolOutput {
             output,
             status,
             host_duration,
+            completed: false,
+            waited_exec: None,
+            observed_memo_save: None,
+            memento_only_observation: false,
+            memo_receipts: Vec::new(),
         }
     }
 }
 
 impl ToolOutput for CodeModeToolOutput {
+    fn memento_only_observation(&self) -> bool {
+        self.memento_only_observation
+    }
+
+    fn take_memo_receipts(&mut self) -> Vec<MemoReceipt> {
+        std::mem::take(&mut self.memo_receipts)
+    }
+
+    fn waited_exec(&self) -> Option<&str> {
+        self.waited_exec.as_deref()
+    }
+
+    fn observed_memo_save(&self) -> Option<&str> {
+        self.observed_memo_save.as_deref()
+    }
+
     fn fallback_token_limit_override(&self) -> Option<usize> {
         let limit = self.output.fallback_token_limit_override()?;
         // Measure the final text, including host loss notices and the timing

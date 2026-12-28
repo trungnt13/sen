@@ -9,7 +9,6 @@ use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use codex_message_board::MessageBoardTool;
 use codex_prompts::ResolvedModelMessages;
-use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolName;
@@ -17,14 +16,10 @@ use codex_tools::ToolSpec;
 
 pub(super) const SEARCH_GUIDANCE: &str = r#"Call known tools directly. For details use ALL_TOOLS by exact name or await tools.tool_search({query:"...", limit:3}). Call clear matches in the same cell. Emit useful results, not catalogs."#;
 
-pub(super) fn apply(
-    turn: &TurnContext,
-    model: &ModelInfo,
-    registry: &mut ToolRegistry,
-) -> Vec<&'static str> {
+pub(super) fn apply(turn: &TurnContext, registry: &mut ToolRegistry) -> Vec<&'static str> {
     // Earlier client tools (e.g. "tool-search") win normalized JavaScript
     // bindings even when they do not own the wire name.
-    let strict = code_mode_only_strict_3p_tools(turn, model);
+    let strict = code_mode_only_strict_3p_tools(turn);
     if registry.entries().any(|tool| {
         if !tool.exposure.is_available_in_code_mode() || !tool.runtime.is_third_party_tool() {
             return false;
@@ -39,11 +34,20 @@ pub(super) fn apply(
 
     let mut hints = Vec::new();
     for tool in registry.entries_mut() {
-        if tool.exposure != ToolExposure::Direct || tool.runtime.is_third_party_tool() {
+        if tool.runtime.is_third_party_tool() {
             continue;
         }
         let name = tool.runtime.tool_name();
         if is_excluded_from_code_mode(turn, &name) {
+            continue;
+        }
+        if tool.exposure == ToolExposure::CodeModeOnly
+            && matches!(name.namespace.as_deref(), Some("memo" | "recall"))
+        {
+            tool.exposure = ToolExposure::Deferred;
+            continue;
+        }
+        if tool.exposure != ToolExposure::Direct {
             continue;
         }
         let agent_namespace = name.namespace == turn.config.multi_agent_v2.tool_namespace;

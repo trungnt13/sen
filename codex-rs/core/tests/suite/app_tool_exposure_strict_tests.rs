@@ -55,7 +55,6 @@ enabled = false
             .expect("write app policy");
         })
         .with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.supports_search_tool = false;
         })
         .with_config(|config| {

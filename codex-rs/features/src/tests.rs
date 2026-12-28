@@ -158,16 +158,6 @@ path = "/custom/mcp"
 }
 
 #[test]
-fn code_mode_only_requires_code_mode() {
-    let mut features = Features::default();
-    features.enable(Feature::CodeModeOnly);
-    features.normalize_dependencies();
-
-    assert_eq!(features.enabled(Feature::CodeModeOnly), true);
-    assert_eq!(features.enabled(Feature::CodeMode), true);
-}
-
-#[test]
 fn code_mode_host_feature_config_preserves_boolean_toggle() {
     let features: FeaturesToml =
         toml::from_str("code_mode_host = false").expect("features table should deserialize");
@@ -635,7 +625,7 @@ fn from_sources_applies_base_profile_and_overrides() {
     };
 
     let mut profile_entries = BTreeMap::new();
-    profile_entries.insert("code_mode_only".to_string(), true);
+    profile_entries.insert("code_mode_mcp_result_dedup".to_string(), true);
     let profile_features = FeaturesToml {
         entries: profile_entries,
         ..Default::default()
@@ -656,8 +646,7 @@ fn from_sources_applies_base_profile_and_overrides() {
     );
 
     assert_eq!(features.enabled(Feature::Plugins), true);
-    assert_eq!(features.enabled(Feature::CodeModeOnly), true);
-    assert_eq!(features.enabled(Feature::CodeMode), true);
+    assert_eq!(features.enabled(Feature::CodeModeMcpResultDedup), true);
     assert_eq!(features.enabled(Feature::ApplyPatchFreeform), false);
     assert_eq!(features.enabled(Feature::WebSearchRequest), false);
 }
@@ -1012,14 +1001,14 @@ fn unstable_warning_event_ignores_enabled_structured_stable_feature() {
     let configured_features: Table = toml::from_str(
         r#"
 multi_agent_v2 = { enabled = true, tool_namespace = "agents" }
-code_mode = true
+code_mode_mcp_result_dedup = true
 "#,
     )
     .expect("features table should deserialize");
 
     let mut features = Features::with_defaults();
     features.enable(Feature::MultiAgentV2);
-    features.enable(Feature::CodeMode);
+    features.enable(Feature::CodeModeMcpResultDedup);
 
     let warning = unstable_features_warning_event(
         Some(&configured_features),
@@ -1033,7 +1022,7 @@ code_mode = true
         panic!("expected warning event");
     };
     assert_eq!(
-        "Under-development features enabled: code_mode. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in /tmp/config.toml.".to_string(),
+        "Under-development features enabled: code_mode_mcp_result_dedup. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in /tmp/config.toml.".to_string(),
         message
     );
 }

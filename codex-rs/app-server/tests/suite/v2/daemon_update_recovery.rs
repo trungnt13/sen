@@ -484,7 +484,7 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
     std::fs::write(
         config_path,
         format!(
-            "{config}\n[features]\nwake_on_agent_messages = true\ncode_mode = false\ncode_mode_only = false\n[features.multi_agent_v2]\nenabled = true\n"
+            "{config}\n[features]\nwake_on_agent_messages = true\n[features.multi_agent_v2]\nenabled = true\n"
         ),
     )?;
     let socket = home.path().join("control/server.sock");

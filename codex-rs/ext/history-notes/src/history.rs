@@ -4,6 +4,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
+use codex_rollout::is_rollout_image_reference;
+use codex_rollout::read_rollout_image_data_url;
+use codex_thread_store::LocalThreadStore;
 use codex_utils_output_truncation::TruncationPolicy;
 use serde_json::Value;
 use serde_json::json;
@@ -17,6 +20,12 @@ use crate::requests::HistoryRole;
 use crate::requests::HistorySearchContents;
 use crate::requests::MAX_BROWSE_BYTES;
 use crate::requests::MAX_READ_BYTES;
+use crate::responses::HistoryImage;
+use crate::responses::HistoryImageType;
+use crate::responses::HistoryMatch;
+use crate::responses::HistoryReadItemResult;
+use crate::responses::ItemPreview;
+use crate::responses::Window;
 
 mod index;
 
@@ -169,11 +178,24 @@ impl Handle<HistoryReadItem> for LocalBackend {
             .nth(offset)
             .map_or(text.len(), |(byte, _)| byte);
         let max = limit_chars.unwrap_or(MAX_READ_BYTES).min(n_chars - offset);
-        fit_chars(max, budget.byte_budget().min(MAX_READ_BYTES), |count| {
-            let content = text[start..].chars().take(count).collect::<String>();
-            json!({"content": content, "n_chars": n_chars, "next_offset_chars": offset + count})
-        })
-        .ok_or_else(|| "History output budget is too small".into())
+        let budget = budget.byte_budget().min(MAX_READ_BYTES);
+        let render = |count, attachments| {
+            json!(HistoryReadItemResult {
+                content: text[start..].chars().take(count).collect(),
+                n_chars,
+                next_offset_chars: offset + count,
+                attachments,
+            })
+        };
+        let attachments = if offset == 0 && !row.item.attachments.is_empty() {
+            let text_bytes = render(usize::from(max > 0), Vec::new()).to_string().len();
+            self.read_history_attachments(thread, &row, budget.saturating_sub(text_bytes))
+                .await
+        } else {
+            Vec::new()
+        };
+        fit_chars(max, budget, |count| render(count, attachments.clone()))
+            .ok_or_else(|| "History output budget is too small".into())
     }
 }
 
@@ -198,6 +220,64 @@ fn fit_chars(max: usize, budget: usize, render: impl Fn(usize) -> Value) -> Opti
 }
 
 impl LocalBackend {
+    async fn read_history_attachments(
+        &self,
+        thread: ThreadId,
+        row: &IndexedItem,
+        mut remaining: usize,
+    ) -> Vec<HistoryImage> {
+        let source = async {
+            if !row
+                .item
+                .attachments
+                .iter()
+                .any(|image| is_rollout_image_reference(image.image_url.as_bytes()))
+            {
+                return None;
+            }
+            let manager = self.manager.upgrade()?;
+            let store = manager.thread_store();
+            let store = store.as_any().downcast_ref::<LocalThreadStore>()?;
+            store.memento_image_source(thread, row.id.rollout()).await
+        };
+        let mut attachments = Vec::new();
+        if remaining <= r#","attachments":[]"#.len() {
+            return attachments;
+        }
+        let source = source.await;
+        for image in &row.item.attachments {
+            let overhead = if attachments.is_empty() {
+                r#","attachments":[]"#.len()
+            } else {
+                1 // Separator between two attachments.
+            };
+            let limit = remaining.saturating_sub(overhead);
+            let image_url = if is_rollout_image_reference(image.image_url.as_bytes()) {
+                let Some((db, owner)) = &source else { continue };
+                let Ok(Some(url)) =
+                    read_rollout_image_data_url(db, *owner, &image.image_url, limit).await
+                else {
+                    continue;
+                };
+                url
+            } else if image.image_url.len() <= limit {
+                Arc::clone(&image.image_url)
+            } else {
+                continue;
+            };
+            let attachment = HistoryImage {
+                r#type: HistoryImageType::InputImage,
+                image_url,
+                detail: image.detail,
+            };
+            if let Some(rest) = limit.checked_sub(json!(&attachment).to_string().len()) {
+                attachments.push(attachment);
+                remaining = rest;
+            }
+        }
+        attachments
+    }
+
     async fn history_target(&self, agent_name: Option<&str>) -> Result<ThreadId, String> {
         match agent_name {
             Some(agent_name) => self
@@ -363,11 +443,15 @@ impl ItemPage {
 
     fn render(&mut self, IndexedItem { id, window, item }: &IndexedItem) {
         let id = id.to_string();
-        let mut row = json!({
-            "item_id": id, "window_id": window.as_ref(), "role": item.role,
-            "tool_name": item.tool.as_ref().map(|tool| &tool.name),
-            "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
-        });
+        let mut row = ItemPreview {
+            item_id: id.clone(),
+            window_id: Arc::clone(window),
+            role: item.role,
+            tool_name: item.tool.as_ref().map(|tool| tool.name.clone()),
+            tool_namespace: item.tool.as_ref().and_then(|tool| tool.namespace.clone()),
+            truncated_content: String::new(),
+            truncated: false,
+        };
         if let Some(query) = self.query.as_deref() {
             self.page
                 .search(&id, row, &item.text, query, self.preview_chars, self.budget);
@@ -377,9 +461,9 @@ impl ItemPage {
                 .min(MAX_PREVIEW_CHARS)
                 .min(self.budget.byte_budget() / 4);
             let preview = item.text.chars().take(limit).collect::<String>();
-            row["truncated"] = json!(preview.len() < item.text.len());
-            row["truncated_content"] = Value::String(preview);
-            self.page.retain(id, row);
+            row.truncated = preview.len() < item.text.len();
+            row.truncated_content = preview;
+            self.page.retain(id, json!(row));
         }
     }
 }
@@ -453,7 +537,7 @@ impl Page {
     fn search(
         &mut self,
         id: &str,
-        mut row: Value,
+        row: ItemPreview,
         text: &str,
         query: &str,
         preview_chars: usize,
@@ -482,11 +566,8 @@ impl Page {
         }
         let n_chars = offset + text[previous..].chars().count();
         let width = query.chars().count();
-        row["n_chars"] = json!(n_chars);
         for (byte, hit) in hits {
             let key = format!("{id}@{hit}");
-            row["match_start_chars"] = json!(hit);
-            row["match_end_chars"] = json!(hit + width);
             // Reserve room for the envelope and a continuation even on a one-hit page.
             let overhead = json!({"items":[], "next_cursor": format!("{}/{}", self.thread, key)})
                 .to_string()
@@ -504,11 +585,17 @@ impl Page {
                     .last()
                     .map_or(byte, |(pos, _)| pos);
                 let content = text[start..].chars().take(count).collect::<String>();
-                let mut result = row.clone();
-                result["preview_start_chars"] = json!(hit - before);
-                result["truncated"] = json!(start > 0 || content.len() < text.len());
-                result["truncated_content"] = Value::String(content);
-                result
+                json!(HistoryMatch {
+                    preview: ItemPreview {
+                        truncated: start > 0 || content.len() < text.len(),
+                        truncated_content: content,
+                        ..row.clone()
+                    },
+                    n_chars,
+                    match_start_chars: hit,
+                    match_end_chars: hit + width,
+                    preview_start_chars: hit - before,
+                })
             };
             let preview = fit_chars(preview_chars.min(n_chars), available, render);
             self.retain(key, preview.unwrap_or_else(|| render(1)));
@@ -517,7 +604,13 @@ impl Page {
 
     fn push_window(&mut self, id: &str, count: usize) {
         if self.accepts(id) && (self.recent_first || self.rows.len() <= self.limit) {
-            self.retain(id.to_owned(), json!({"window_id": id, "item_count": count}));
+            self.retain(
+                id.to_owned(),
+                json!(Window {
+                    window_id: id.to_owned(),
+                    item_count: count,
+                }),
+            );
         }
     }
 

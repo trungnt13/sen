@@ -54,21 +54,20 @@ use wiremock::ResponseTemplate;
 use super::compact::summary_test_codex;
 use super::direct_tool_metadata::tool_call_metadata;
 
-fn tool_names(body: &Value) -> Vec<String> {
-    body.get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|tool| {
-                    tool.get("name")
-                        .or_else(|| tool.get("type"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn exec_tool_description(body: &Value) -> &str {
+    body["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .and_then(|tool| tool["description"].as_str())
+        .expect("exec tool description")
+}
+
+fn exec_declares_tool(description: &str, name: &str) -> bool {
+    description
+        .lines()
+        .any(|line| line.starts_with(&format!("tools.{name}(")) || line == format!("### `{name}`"))
 }
 
 #[test_case(false, false; "normal sampling")]
@@ -273,14 +272,15 @@ async fn empty_turn_environments_keeps_environment_backed_tools() -> Result<()> 
     test.submit_turn_with_environments("which tools are available?", Some(vec![]))
         .await?;
 
-    let tools = tool_names(&response_mock.single_request().body_json());
+    let body = response_mock.single_request().body_json();
+    let tools = exec_tool_description(&body);
     assert!(
-        tools.contains(&"update_plan".to_string()),
+        exec_declares_tool(tools, "update_plan"),
         "non-environment tool should remain available; got {tools:?}"
     );
     for environment_tool in ["exec_command", "write_stdin", "apply_patch", "view_image"] {
         assert!(
-            tools.contains(&environment_tool.to_string()),
+            exec_declares_tool(tools, environment_tool),
             "{environment_tool} should remain available for explicit empty turn environments; got {tools:?}"
         );
     }
@@ -317,9 +317,10 @@ async fn turn_environment_selection_keeps_environment_backed_tools() -> Result<(
     )
     .await?;
 
-    let tools = tool_names(&response_mock.single_request().body_json());
+    let body = response_mock.single_request().body_json();
+    let tools = exec_tool_description(&body);
     assert!(
-        tools.contains(&"exec_command".to_string()),
+        exec_declares_tool(tools, "exec_command"),
         "environment tool should remain available with selected local environment; got {tools:?}"
     );
 
@@ -513,61 +514,6 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
     assert_eq!(
         tool_call_metadata(escaped_request.custom_tool_call_output(escaped_call_id)),
         json!({"executed_tool_calls": expected_escaped_calls, "tool_calls_complete": true}),
-    );
-
-    let direct_exec_call_id = "custom-direct-exec";
-    mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-5"),
-            ev_custom_tool_call(
-                direct_exec_call_id,
-                codex_code_mode::PUBLIC_TOOL_NAME,
-                input,
-            ),
-            ev_completed("resp-5"),
-        ]),
-    )
-    .await;
-    let direct_exec_mock = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-3", "done"),
-            ev_completed("resp-6"),
-        ]),
-    )
-    .await;
-
-    test.submit_turn_with_approval_and_permission_profile(
-        "invoke direct custom exec outside code mode",
-        AskForApproval::Never,
-        PermissionProfile::Disabled,
-    )
-    .await?;
-
-    let direct_exec_request = direct_exec_mock.single_request();
-    assert_eq!(
-        tool_call_metadata(direct_exec_request.custom_tool_call_output(call_id)),
-        tool_call_metadata(escaped_request.custom_tool_call_output(call_id)),
-    );
-    assert_eq!(
-        tool_call_metadata(direct_exec_request.custom_tool_call_output(escaped_call_id)),
-        tool_call_metadata(escaped_request.custom_tool_call_output(escaped_call_id)),
-    );
-    let direct_exec_output = direct_exec_request.custom_tool_call_output(direct_exec_call_id);
-    assert_eq!(
-        direct_exec_output["output"],
-        json!("unsupported custom tool call: exec"),
-    );
-    assert_eq!(
-        tool_call_metadata(direct_exec_output),
-        json!({
-            "executed_tool_calls": [{
-                "name": codex_code_mode::PUBLIC_TOOL_NAME,
-                "arguments": input,
-            }],
-            "tool_calls_complete": true,
-        }),
     );
 
     Ok(())
@@ -873,7 +819,7 @@ enum CommandToolAvailability {
     ModelDisabled,
 }
 
-async fn collect_tools(availability: CommandToolAvailability) -> Result<Vec<String>> {
+async fn collect_tools(availability: CommandToolAvailability) -> Result<String> {
     let server = start_mock_server().await;
 
     let responses = vec![sse(vec![
@@ -917,7 +863,7 @@ shell_tool = true
     .await?;
 
     let first_body = mock.single_request().body_json();
-    Ok(tool_names(&first_body))
+    Ok(exec_tool_description(&first_body).to_owned())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -931,7 +877,7 @@ async fn unified_exec_spec_toggle_end_to_end() -> Result<()> {
         let tools = collect_tools(availability).await?;
         for command_tool in ["exec_command", "write_stdin"] {
             assert!(
-                !tools.iter().any(|name| name == command_tool),
+                !exec_declares_tool(&tools, command_tool),
                 "tools list should not include {command_tool} for {availability:?}: {tools:?}"
             );
         }
@@ -941,7 +887,7 @@ async fn unified_exec_spec_toggle_end_to_end() -> Result<()> {
         let tools = collect_tools(availability).await?;
         for command_tool in ["exec_command", "write_stdin"] {
             assert!(
-                tools.iter().any(|name| name == command_tool),
+                exec_declares_tool(&tools, command_tool),
                 "tools list should include {command_tool} for {availability:?}: {tools:?}"
             );
         }
@@ -949,11 +895,11 @@ async fn unified_exec_spec_toggle_end_to_end() -> Result<()> {
 
     let tools = collect_tools(CommandToolAvailability::ManagedUnifiedExecDisabled).await?;
     assert!(
-        tools.iter().any(|name| name == "exec_command"),
+        exec_declares_tool(&tools, "exec_command"),
         "managed unified-exec disable should keep one-shot command execution: {tools:?}"
     );
     assert!(
-        !tools.iter().any(|name| name == "write_stdin"),
+        !exec_declares_tool(&tools, "write_stdin"),
         "managed unified-exec disable must not expose retained process authority: {tools:?}"
     );
 

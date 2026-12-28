@@ -32,7 +32,6 @@ use codex_file_system::EnvironmentAccess;
 use codex_file_system::FileSystemEnvironmentAccessor;
 use codex_file_system::FileSystemSandboxContext;
 use codex_model_provider::SharedModelProvider;
-use codex_model_provider_info::WireApi;
 use codex_models_manager::manager::ModelsManager;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -295,7 +294,7 @@ pub struct TurnContext {
     pub(crate) overridden_direct_only_tool_namespaces: Option<Vec<String>>,
     /// Captured once so later steps do not re-read config layers to detect user preferences.
     pub(crate) use_model_token_budget_defaults: bool,
-    pub(crate) local_notes_available: bool,
+    local_notes_backend_available: bool,
     pub(crate) auth_manager: Option<Arc<AuthManager>>,
     /// Frozen settings used to construct this context. Legacy turn consumers
     /// keep this view even when later steps use different settings.
@@ -373,6 +372,17 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
+    pub(crate) fn local_notes_available(&self) -> bool {
+        self.local_notes_backend_available
+            && self.code_mode_available
+            && !self
+                .config
+                .code_mode
+                .excluded_tool_namespaces
+                .iter()
+                .any(|ns| matches!(ns.as_str(), "memo" | "recall"))
+    }
+
     pub(super) fn token_budget_for_model(
         &self,
         model_info: &ModelInfo,
@@ -384,7 +394,7 @@ impl TurnContext {
             self.config.token_budget.as_ref(),
             self.use_model_token_budget_defaults,
             model_info,
-            self.local_notes_available,
+            self.local_notes_available(),
         ))
     }
 
@@ -432,7 +442,7 @@ impl TurnContext {
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
-            local_notes_available: self.local_notes_available,
+            local_notes_backend_available: self.local_notes_backend_available,
             recorder: (config.system1.record_decisions && !config.ephemeral).then(Arc::default),
             config,
             auth_manager: self.auth_manager.clone(),
@@ -853,7 +863,7 @@ impl TurnContext {
                 .overridden_direct_only_tool_namespaces
                 .clone(),
             use_model_token_budget_defaults: self.use_model_token_budget_defaults,
-            local_notes_available: self.local_notes_available,
+            local_notes_backend_available: self.local_notes_backend_available,
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
@@ -1103,7 +1113,7 @@ impl Session {
             budget.auto_compact_fallback_prompt = None;
             budget.auto_compact_fallback_buffer_tokens = None;
         }
-        let local_notes_available = self.isolation != SessionIsolation::Explicit
+        let local_notes_backend_available = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && history_notes.history
             && history_notes.notes
@@ -1177,7 +1187,7 @@ impl Session {
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults,
-            local_notes_available,
+            local_notes_backend_available,
             auth_manager,
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: session_configuration.disabled_plugin_ids.clone(),
@@ -1569,23 +1579,7 @@ impl Session {
         }
 
         if !tc.code_mode_available
-            && matches!(
-                crate::tools::requested_tool_mode(&tc.config.features, tc.model_info()),
-                codex_protocol::openai_models::ToolMode::CodeMode
-                    | codex_protocol::openai_models::ToolMode::CodeModeOnly
-            )
-            && let Some(message) = self
-                .services
-                .code_mode_service
-                .take_unavailable_warning(crate::tools::effective_tool_mode(tc, tc.model_info()))
-        {
-            self.send_event(tc, EventMsg::Warning(WarningEvent { message }))
-                .await;
-        }
-
-        if tc.provider.info().wire_api != WireApi::GeminiInteractions
-            && let Some(message) =
-                unsupported_code_mode_warning(tc.model_info(), tc.config.features.get())
+            && let Some(message) = self.services.code_mode_service.take_unavailable_warning()
         {
             self.send_event(tc, EventMsg::Warning(WarningEvent { message }))
                 .await;

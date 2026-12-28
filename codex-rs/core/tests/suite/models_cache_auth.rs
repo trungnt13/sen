@@ -21,7 +21,6 @@ use codex_models_manager::manager::RefreshStrategy;
 use codex_protocol::AgentPath;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::ModelsResponse;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
@@ -132,7 +131,6 @@ async fn auth_rotation_refreshes_before_turn_with_best_effort(
     model.max_context_window = Some(481_000);
     model.effective_context_window_percent = 100;
     model.use_responses_lite = true;
-    model.tool_mode = Some(ToolMode::CodeModeOnly);
     let succeeds = matches!(outcome, RefreshOutcome::Success);
     let stalls_auth = matches!(outcome, RefreshOutcome::AuthTimeout);
     let expected_context_window = if succeeds {

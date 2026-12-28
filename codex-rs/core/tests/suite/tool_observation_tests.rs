@@ -178,12 +178,6 @@ async fn code_mode_reports_host_timing_without_nested_dispatch_timing() -> Resul
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_model("test-gpt-5.1-codex")
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::CodeMode)
-                .expect("code mode should be enabled");
-        })
         .build_with_auto_env(&server)
         .await?;
     test.submit_text_turn("run the nested tool").await?;

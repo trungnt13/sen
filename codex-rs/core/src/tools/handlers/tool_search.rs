@@ -14,7 +14,7 @@ use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
-use crate::tools::spec_plan::is_hidden_by_code_mode_only;
+use crate::tools::spec_plan::is_hidden_by_code_mode;
 use bm25::Embedder;
 use bm25::EmbedderBuilder;
 use bm25::Language;
@@ -301,6 +301,14 @@ impl ToolSearchHandler {
             let tools = self
                 .search_entries(query)
                 .await?
+                .filter(|entry| {
+                    entry.tool_names().all(|name| {
+                        step_context
+                            .tool_router
+                            .registered_tool(&name)
+                            .is_some_and(|tool| tool.available_in_direct_search())
+                    })
+                })
                 .take(limit)
                 .flat_map(ToolSearchEntry::tool_names)
                 .collect::<Vec<_>>();
@@ -312,7 +320,7 @@ impl ToolSearchHandler {
         let router = &step_context.tool_router;
         let search_name = self.tool_name();
         let model_only = router.registered_tool(&search_name).is_some_and(|tool| {
-            is_hidden_by_code_mode_only(router.tool_mode(), &search_name, tool.exposure)
+            router.uses_code_mode() && is_hidden_by_code_mode(&search_name, tool.exposure)
         }) && router
             .model_visible_specs()
             .iter()
@@ -321,13 +329,12 @@ impl ToolSearchHandler {
         let tools = self
             .search(query, limit, |entry| {
                 // In Code Mode-only sessions, top-level search can be kept for model-only tools.
-                if model_only
-                    && !entry.tool_names().all(|name| {
-                        router
-                            .registered_tool(&name)
-                            .is_some_and(|tool| tool.exposure == ToolExposure::DeferredModelOnly)
+                if !entry.tool_names().all(|name| {
+                    router.registered_tool(&name).is_some_and(|tool| {
+                        tool.available_in_direct_search()
+                            && (!model_only || tool.exposure == ToolExposure::DeferredModelOnly)
                     })
-                {
+                }) {
                     return None;
                 }
                 budget.select(entry, router, &indirect_prefixes)
@@ -569,7 +576,6 @@ mod tests {
         let router = ToolRouter::from_parts(
             registry,
             Vec::new(),
-            codex_protocol::openai_models::ToolMode::Direct,
             Default::default(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,

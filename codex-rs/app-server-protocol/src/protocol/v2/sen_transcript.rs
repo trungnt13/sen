@@ -6,6 +6,8 @@ use crate::JsonSchema;
 use crate::TS;
 use codex_protocol::items::MemoActivity;
 use codex_protocol::items::MemoDetail;
+use codex_protocol::items::MemoNote;
+use codex_protocol::items::MemoReceipt;
 use codex_protocol::items::MemoRecord;
 use codex_protocol::models::ResponseItem;
 use serde::Deserialize;
@@ -54,25 +56,51 @@ impl ThreadItemPayload {
         }
     }
 
-    /// Project a confirmed note receipt, live or from saved history. Show the note title
-    /// and which part was read or how much was written, never its text.
-    pub fn from_memo(item: &ResponseItem, memo: MemoRecord) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Note {
-            path: String,
-            start_line: Option<u64>,
-            stop_line: Option<u64>,
-            total_lines: Option<u64>,
-            next_offset_chars: Option<u64>,
-        }
-        let ResponseItem::FunctionCallOutput {
-            call_id: Some(id),
-            output,
-            ..
-        } = item
-        else {
-            return None;
+    /// Project confirmed note activity, live or from saved history, without note text.
+    pub fn memo_activity(
+        item: &ResponseItem,
+        legacy: Option<MemoRecord>,
+        receipts: &[MemoReceipt],
+    ) -> Option<Self> {
+        // History has one item per rollout ordinal. Keep all labels in execution order;
+        // the audit and counts still use the individual receipts.
+        let (id, label, read_only) = if let Some(first) = receipts.first() {
+            let mut labels = Vec::new();
+            let mut read_only = true;
+            for receipt in receipts {
+                if let Some((label, read)) = Self::memo_label(receipt.record, receipt.note.as_ref())
+                {
+                    labels.push(label);
+                    read_only &= read;
+                }
+            }
+            if labels.is_empty() {
+                return None;
+            }
+            (&first.call_id, labels.join("; "), read_only)
+        } else {
+            let ResponseItem::FunctionCallOutput {
+                call_id: Some(id),
+                output,
+                ..
+            } = item
+            else {
+                return None;
+            };
+            let note = output
+                .text_content()
+                .and_then(|text| serde_json::from_str(text).ok());
+            let (label, read_only) = Self::memo_label(legacy?, note.as_ref())?;
+            (id, label, read_only)
         };
+        Some(Self::context_activity(
+            format!("sen:context:{id}"),
+            label,
+            Some(read_only),
+        ))
+    }
+
+    fn memo_label(memo: MemoRecord, note: Option<&MemoNote>) -> Option<(String, bool)> {
         let size = |lines: usize, bytes: usize| {
             let unit = if lines == 1 { "line" } else { "lines" };
             if bytes < 1_000 {
@@ -97,10 +125,7 @@ impl ThreadItemPayload {
             MemoActivity::NoteRead => ("✓ Note read".to_string(), true),
             MemoActivity::Requested => return None,
         };
-        if let Some(note) = output
-            .text_content()
-            .and_then(|text| serde_json::from_str::<Note>(text).ok())
-        {
+        if let Some(note) = note {
             if let (Some(start), Some(stop), Some(total)) =
                 (note.start_line, note.stop_line, note.total_lines)
             {
@@ -126,11 +151,7 @@ impl ThreadItemPayload {
             let title = note.path.rsplit('/').next().unwrap_or(&note.path);
             label.push_str(&format!(" · {title}"));
         }
-        Some(Self::context_activity(
-            format!("sen:context:{id}"),
-            label,
-            Some(read_only),
-        ))
+        Some((label, read_only))
     }
 
     pub fn as_context_activity(&self) -> Option<(&str, &str, Option<bool>)> {

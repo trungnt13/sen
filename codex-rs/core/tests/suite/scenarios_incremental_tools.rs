@@ -7,7 +7,6 @@ use codex_core::McpServersDisabled;
 use codex_core::compact::AutoCompactionDisabled;
 use codex_features::Feature;
 use codex_protocol::config_types::ToolExposureSurface;
-use codex_protocol::openai_models::ToolMode;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
@@ -43,7 +42,6 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
         .with_model_info_override("gpt-5.4", |model| {
             model.use_responses_lite = true;
             model.supports_search_tool = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
         })
         .with_config(move |config| {
             config.workspace_roots = vec![config.cwd.clone()];

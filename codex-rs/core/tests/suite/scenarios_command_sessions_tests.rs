@@ -33,11 +33,7 @@ async fn command_sessions_world_state_tracks_retained_processes() -> Result<()> 
                 no_polling.slug = "no-command-polling".to_string();
                 no_polling.shell_type = ConfigShellToolType::Disabled;
                 catalog.models.push(no_polling);
-                for feature in [
-                    Feature::CodeMode,
-                    Feature::CodeModeOnly,
-                    Feature::CodeModeHost,
-                ] {
+                for feature in [Feature::CodeModeHost] {
                     config
                         .features
                         .enable(feature)

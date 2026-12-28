@@ -53,7 +53,7 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
             let status = invocation.session.note_status().await;
-            if turn.local_notes_available && status.needs_save() {
+            if turn.local_notes_available() && status.needs_save() {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "Context was not reset. {} Then call new_context as the next action.",
                     status.describe()

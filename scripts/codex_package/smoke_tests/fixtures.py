@@ -90,7 +90,6 @@ network_access = true
 writable_roots = []
 
 [features]
-code_mode_only = true
 code_mode_host = true
 memories = false
 apps = false

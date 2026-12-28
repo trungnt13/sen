@@ -364,6 +364,8 @@ pub enum TruncationMode {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+/// Catalog wire value shared with stock clients through the models cache. SEN always
+/// runs tools through Code Mode and does not read it.
 pub enum ToolMode {
     Direct,
     CodeMode,

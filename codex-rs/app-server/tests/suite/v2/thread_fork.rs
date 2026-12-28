@@ -3278,12 +3278,28 @@ async fn fork_option_disables_mcp_servers(
     responses_lite: bool,
 ) -> Result<()> {
     let server = responses::start_mock_server().await;
+    let inventory_input = "text(JSON.stringify(ALL_TOOLS.some(({name}) => name === 'mcp__fixture__prediction_mcp_lookup')));";
+    let inventory_call = if responses_lite {
+        responses::ev_custom_tool_call_with_namespace(
+            "parent-mcp-inventory",
+            "functions",
+            "exec",
+            inventory_input,
+        )
+    } else {
+        responses::ev_custom_tool_call("parent-mcp-inventory", "exec", inventory_input)
+    };
     let mock = responses::mount_sse_sequence(
         &server,
-        ["parent", "prediction", "continued-parent"]
-            .into_iter()
-            .map(|id| responses::sse(vec![responses::ev_completed(id)]))
-            .collect(),
+        vec![
+            responses::sse(vec![
+                inventory_call,
+                responses::ev_completed("parent-inventory"),
+            ]),
+            responses::sse(vec![responses::ev_completed("parent")]),
+            responses::sse(vec![responses::ev_completed("prediction")]),
+            responses::sse(vec![responses::ev_completed("continued-parent")]),
+        ],
     )
     .await;
     let mcp_server = MockServer::start().await;
@@ -3322,7 +3338,6 @@ async fn fork_option_disables_mcp_servers(
     let mut model = construct_model_info_offline("gpt-5.4", &config);
     model.use_responses_lite = responses_lite;
     model.supports_search_tool = false;
-    model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
     let catalog = codex_home.path().join("catalog.json");
     std::fs::write(
         &catalog,
@@ -3407,11 +3422,14 @@ async fn fork_option_disables_mcp_servers(
         .await?;
     }
     let requests = mock.requests();
+    let output = requests[1].custom_tool_call_output("parent-mcp-inventory");
     assert!(
-        requests[0]
-            .body_json()
-            .to_string()
-            .contains("prediction_mcp_lookup")
+        output["output"]
+            .as_array()
+            .expect("exec output")
+            .iter()
+            .any(|item| item["text"] == "true"),
+        "{output}"
     );
     let declarations = requests[0].inputs_of_type("additional_tools");
     if disables_mcp {
@@ -3421,8 +3439,8 @@ async fn fork_option_disables_mcp_servers(
                 .any(|item| responses::namespace_child_tool(item, "functions", "exec").is_some())
         );
     }
-    let notice_counts: Vec<_> = requests
-        .iter()
+    let notice_counts: Vec<_> = [&requests[0], &requests[2], &requests[3]]
+        .into_iter()
         .map(|request| {
             request
                 .message_input_texts("developer")
@@ -3432,7 +3450,7 @@ async fn fork_option_disables_mcp_servers(
         })
         .collect();
     assert_eq!(notice_counts, [0, usize::from(disables_mcp), 0]);
-    for request in &requests[1..] {
+    for request in &requests[2..] {
         if disables_mcp {
             assert_eq!(request.inputs_of_type("additional_tools"), declarations);
         }

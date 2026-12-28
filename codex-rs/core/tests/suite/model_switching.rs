@@ -176,8 +176,7 @@ fn test_model_info(
 
 fn configure_model_switching_fixture(model: &mut ModelInfo) {
     // Exercise model selection and history without changing the request transport,
-    // starting Code Mode, or compacting the mocked history on a model switch.
-    model.tool_mode = None;
+    // or compacting the mocked history on a model switch.
     model.multi_agent_version = None;
     model.use_responses_lite = false;
     model.comp_hash = None;

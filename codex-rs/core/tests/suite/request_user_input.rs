@@ -84,7 +84,6 @@ async fn request_user_input_round_trip_for_mode(mode: ModeKind) -> anyhow::Resul
         .with_model_info_override("user-input-model", |model| {
             model.supports_search_tool = true;
             model.use_responses_lite = false;
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
         });
     let TestCodex {
         codex,
@@ -486,7 +485,6 @@ text(await tools[tool.name]({questions: [{
     let test = test_codex()
         .with_model("user-input-model")
         .with_model_info_override("user-input-model", |model| {
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
             model.supports_search_tool = false;
             model.use_responses_lite = false;
         })

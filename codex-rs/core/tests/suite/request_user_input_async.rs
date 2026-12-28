@@ -14,7 +14,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::ToolMessage;
 use codex_protocol::openai_models::ToolMessages;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -89,7 +88,6 @@ async fn async_question_registration_respects_user_input_setting(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = false;
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.experimental_supported_tools = catalog_tool
                 .into_iter()
                 .chain(["send_message_to_user_async"])
@@ -158,7 +156,6 @@ async fn persistent_async_message_guidance_follows_tool_availability(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = false;
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model
                 .experimental_supported_tools
                 .retain(|tool| tool != "send_message_to_user_async");
@@ -278,7 +275,6 @@ async fn freeform_async_message_respects_independent_agent_opt_ins(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = false;
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.experimental_supported_tools =
                 catalog_tool.map(str::to_string).into_iter().collect();
         })
@@ -319,21 +315,14 @@ enum AsyncMessageDeferral {
     CatalogDoesNotOptIn,
 }
 
-#[test_case(ToolMode::Direct, true, None, AsyncMessageDeferral::Default; "direct_with_direct_only")]
-#[test_case(ToolMode::Direct, false, None, AsyncMessageDeferral::Default; "direct_with_code_mode_opt_in")]
-#[test_case(ToolMode::CodeMode, true, None, AsyncMessageDeferral::Default; "mixed_with_direct_only")]
-#[test_case(ToolMode::CodeMode, false, None, AsyncMessageDeferral::Default; "mixed_with_code_mode_opt_in")]
-#[test_case(ToolMode::CodeModeOnly, true, None, AsyncMessageDeferral::Default; "code_mode_only_with_direct_only")]
-#[test_case(ToolMode::CodeModeOnly, false, None, AsyncMessageDeferral::Default; "code_mode_only_with_code_mode_opt_in")]
-#[test_case(ToolMode::CodeModeOnly, false, Some("message_user"), AsyncMessageDeferral::Default; "message_namespace_override")]
-#[test_case(ToolMode::CodeModeOnly, false, Some("user_message"), AsyncMessageDeferral::Default; "history_namespace_override")]
-#[test_case(ToolMode::Direct, true, None, AsyncMessageDeferral::CatalogDoesNotOptIn; "legacy_catalog_with_native_search")]
-#[test_case(ToolMode::Direct, true, None, AsyncMessageDeferral::Disabled; "direct_with_deferral_disabled")]
-#[test_case(ToolMode::CodeMode, false, None, AsyncMessageDeferral::Disabled; "mixed_with_deferral_disabled")]
-#[test_case(ToolMode::CodeModeOnly, false, None, AsyncMessageDeferral::Disabled; "code_mode_only_with_deferral_disabled")]
+#[test_case(true, None, AsyncMessageDeferral::Default; "code_mode_only_with_direct_only")]
+#[test_case(false, None, AsyncMessageDeferral::Default; "code_mode_only_with_code_mode_opt_in")]
+#[test_case(false, Some("message_user"), AsyncMessageDeferral::Default; "message_namespace_override")]
+#[test_case(false, Some("user_message"), AsyncMessageDeferral::Default; "history_namespace_override")]
+#[test_case(true, None, AsyncMessageDeferral::CatalogDoesNotOptIn; "legacy_catalog_with_native_search")]
+#[test_case(false, None, AsyncMessageDeferral::Disabled; "code_mode_only_with_deferral_disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn freeform_async_message_follows_tool_mode(
-    mode: ToolMode,
+async fn freeform_async_message_respects_direct_only_and_deferral(
     direct_only: bool,
     direct_only_namespace: Option<&'static str>,
     deferral: AsyncMessageDeferral,
@@ -350,7 +339,6 @@ async fn freeform_async_message_follows_tool_mode(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = true;
             model.deferred_message_user_tools = catalog_opt_in;
-            model.tool_mode = Some(mode);
             model.experimental_supported_tools = vec![
                 "test_sync_tool".to_string(),
                 "send_user_message_async".to_string(),
@@ -386,17 +374,15 @@ async fn freeform_async_message_follows_tool_mode(
         // Other tools remain callable directly even when CodeModeOnly hides them.
         ev_function_call_with_namespace("other", "functions", "test_sync_tool", "{}"),
     ];
-    if mode != ToolMode::Direct {
-        let js = r#"
-            const { tools: matches } = await tools.tool_search?.({query: "send message to user async request user input async"}) ?? {tools: []};
-            const match = matches.find(({name}) => name === 'message_user__send_message_to_user_async');
-            const send = tools.message_user__send_message_to_user_async ?? (match && tools[match.name]);
-            const question = matches.some(({name}) => name === 'message_user__request_user_input_async');
-            const result = send && await send({message: 'nested'});
-            text((result ?? 'unavailable') + '\n' + question + '\n' + typeof tools.message_user__request_user_input_async);
-        "#;
-        calls.push(ev_custom_tool_call("nested", "exec", js));
-    }
+    let js = r#"
+        const { tools: matches } = await tools.tool_search?.({query: "send message to user async request user input async"}) ?? {tools: []};
+        const match = matches.find(({name}) => name === 'message_user__send_message_to_user_async');
+        const send = tools.message_user__send_message_to_user_async ?? (match && tools[match.name]);
+        const question = matches.some(({name}) => name === 'message_user__request_user_input_async');
+        const result = send && await send({message: 'nested'});
+        text((result ?? 'unavailable') + '\n' + question + '\n' + typeof tools.message_user__request_user_input_async);
+    "#;
+    calls.push(ev_custom_tool_call("nested", "exec", js));
     calls.push(ev_completed("resp-1"));
     let done = sse(vec![ev_completed("resp-2")]);
     let search = sse(vec![
@@ -444,7 +430,7 @@ async fn freeform_async_message_follows_tool_mode(
     let requests = responses.requests();
     let body = requests[0].body_json();
     let nested_send_available = !direct_only && !direct_namespace;
-    let direct = !nested_send_available || mode != ToolMode::CodeModeOnly;
+    let direct = !nested_send_available;
     let eager_tool_exists = |name: &str| {
         if catalog_opt_in {
             namespace_child_tool(&body, "message_user", name).is_some()
@@ -468,12 +454,8 @@ async fn freeform_async_message_follows_tool_mode(
         let description = search["description"]
             .as_str()
             .expect("tool search description");
-        if mode == ToolMode::CodeModeOnly {
-            assert!(description.contains("Use `exec` to discover tools available in Code Mode"));
-            assert!(!description.contains("For MCP tool discovery, always use `tool_search`"));
-        } else {
-            assert!(description.contains("For MCP tool discovery, always use `tool_search`"));
-        }
+        assert!(description.contains("Use `exec` to discover tools available in Code Mode"));
+        assert!(!description.contains("For MCP tool discovery, always use `tool_search`"));
         let discovered = requests[1].tool_search_output("discover");
         let question =
             namespace_child_tool(&discovered, "message_user", "request_user_input_async")
@@ -484,7 +466,7 @@ async fn freeform_async_message_follows_tool_mode(
             send.map(|tool| &tool["defer_loading"]),
             direct.then_some(&json!(true))
         );
-    } else if deferral_disabled && mode == ToolMode::CodeModeOnly {
+    } else if deferral_disabled {
         assert!(
             !body["tools"]
                 .as_array()
@@ -501,19 +483,17 @@ async fn freeform_async_message_follows_tool_mode(
     };
     assert_eq!(outputs.function_call_output("direct")["output"], expected);
     assert_eq!(outputs.function_call_output("other")["output"], "ok");
-    if mode != ToolMode::Direct {
-        let nested = outputs.custom_tool_call_output("nested");
-        let expected = if nested_send_available {
-            ACCEPTED
-        } else {
-            "unavailable"
-        };
-        assert_eq!(
-            nested["output"][1]["text"],
-            format!("{expected}\nfalse\nundefined"),
-            "{nested}"
-        );
-    }
+    let nested = outputs.custom_tool_call_output("nested");
+    let expected = if nested_send_available {
+        ACCEPTED
+    } else {
+        "unavailable"
+    };
+    assert_eq!(
+        nested["output"][1]["text"],
+        format!("{expected}\nfalse\nundefined"),
+        "{nested}"
+    );
     started.sort_by(|left, right| left.id.cmp(&right.id));
     completed.sort_by(|left, right| left.id.cmp(&right.id));
     assert_eq!(
@@ -522,7 +502,7 @@ async fn freeform_async_message_follows_tool_mode(
     );
     let expected_messages = [
         direct.then_some("direct"),
-        (mode != ToolMode::Direct && nested_send_available).then_some("nested"),
+        nested_send_available.then_some("nested"),
     ]
     .into_iter()
     .flatten()
@@ -595,7 +575,6 @@ async fn freeform_async_message_emits_an_item_without_ending_the_turn(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = false;
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.experimental_supported_tools = vec!["request_user_input_async".to_string()];
             model
                 .experimental_supported_tools
@@ -813,7 +792,6 @@ async fn request_user_input_async_emits_item_and_does_not_end_the_turn(
         .with_model_info_override("gpt-5.2", move |model| {
             model.supports_search_tool = false;
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.experimental_supported_tools.retain(|tool| {
                 tool != "send_user_message_async" && tool != "request_user_input_async"
             });
@@ -971,7 +949,6 @@ async fn invalid_async_questions_do_not_emit_an_item(
     let test = test_codex()
         .with_model_info_override("gpt-5.2", |model| {
             model.deferred_message_user_tools = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
             model
                 .experimental_supported_tools
                 .push("request_user_input_async".to_string());

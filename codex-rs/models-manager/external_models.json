@@ -2,7 +2,7 @@
   "models": [
     {
       "slug": "claude-code/claude-fable-5-2",
-      "tool_mode": "direct",
+      "tool_mode": "code_mode_only",
       "display_name": "Fable 5.2",
       "description": "Most capable for your hardest and longest-running tasks",
       "default_reasoning_level": "medium",
@@ -56,7 +56,7 @@
     },
     {
       "slug": "claude-code/sonnet-5-6",
-      "tool_mode": "direct",
+      "tool_mode": "code_mode_only",
       "display_name": "Sonnet 5.6",
       "description": "Efficient for routine tasks",
       "default_reasoning_level": "high",
@@ -110,7 +110,7 @@
     },
     {
       "slug": "claude-code/opus-5-6",
-      "tool_mode": "direct",
+      "tool_mode": "code_mode_only",
       "display_name": "Opus 5.6",
       "description": "Best for everyday, complex tasks",
       "default_reasoning_level": "low",
@@ -164,7 +164,7 @@
     },
     {
       "slug": "claude-code/claude-haiku-5-5",
-      "tool_mode": "direct",
+      "tool_mode": "code_mode_only",
       "display_name": "Haiku 5.5",
       "description": "Low-cost delegation for small, focused tasks",
       "default_reasoning_level": "low",
@@ -811,7 +811,7 @@
       "supports_search_tool": true,
       "model_provider": "together",
       "input_modalities": ["text", "image"],
-      "tool_mode": "code_mode",
+      "tool_mode": "code_mode_only",
       "context_window": 272000,
       "max_context_window": 1000000
     },
@@ -839,7 +839,7 @@
       "supports_search_tool": true,
       "model_provider": "together",
       "input_modalities": ["text"],
-      "tool_mode": "code_mode",
+      "tool_mode": "code_mode_only",
       "context_window": 272000,
       "max_context_window": 1000000
     },
@@ -867,7 +867,7 @@
       "supports_search_tool": true,
       "model_provider": "together",
       "input_modalities": ["text", "image"],
-      "tool_mode": "code_mode",
+      "tool_mode": "code_mode_only",
       "context_window": 272000,
       "max_context_window": 1000000
     },
@@ -894,7 +894,7 @@
       "supports_search_tool": true,
       "model_provider": "together",
       "input_modalities": ["text", "image"],
-      "tool_mode": "code_mode",
+      "tool_mode": "code_mode_only",
       "context_window": 300000,
       "max_context_window": 1000000
     },

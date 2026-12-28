@@ -28,6 +28,8 @@ use codex_code_mode::RuntimeResponse;
 use codex_code_mode::SharedExecuteRequest;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
+use codex_protocol::items::MemoNote;
+use codex_protocol::items::MemoReceipt;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_tool_call_id::ToolCallId;
 use futures::future::join_all;
@@ -50,7 +52,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
@@ -152,18 +153,14 @@ impl CodeModeService {
         self.availability.is_ok()
     }
 
-    pub(crate) fn take_unavailable_warning(&self, tool_mode: ToolMode) -> Option<String> {
+    pub(crate) fn take_unavailable_warning(&self) -> Option<String> {
         let error = self.availability.as_ref().err()?;
-        let behavior = match tool_mode {
-            ToolMode::Direct => "Falling back to direct tools",
-            ToolMode::CodeMode | ToolMode::CodeModeOnly => "Code mode will fail closed",
-        };
         (!self
             .unavailable_warning_emitted
             .swap(true, Ordering::Relaxed))
         .then(|| {
             format!(
-                "Code Mode is unavailable because {error}. {behavior}; enable `features.code_mode_host` and install `codex-code-mode-host`."
+                "Code Mode is unavailable because {error}. This chat cannot run tools. Reinstall SEN so that `codex-code-mode-host` is next to the CLI, and remove `features.code_mode_host = false` if it is set."
             )
         })
     }
@@ -404,7 +401,7 @@ impl CodeModeService {
         step_context: Arc<StepContext>,
         tracker: SharedTurnDiffTracker,
     ) -> Option<CodeModeDispatchWorker> {
-        if !step_context.tool_router.requires_code_mode_worker() {
+        if !step_context.tool_router.uses_code_mode() {
             return None;
         }
 
@@ -480,6 +477,13 @@ fn handle_runtime_response(
     {
         turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
+    let completed = matches!(
+        &response,
+        RuntimeResponse::Result {
+            error_text: None,
+            ..
+        }
+    );
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
     let host_duration = response
@@ -535,7 +539,9 @@ fn handle_runtime_response(
             output.append_wait_reminder(text, policy);
         }
     }
-    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
+    let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
+    result.completed = completed;
+    result
 }
 
 // Leave 30 seconds for bridge admission and result delivery.
@@ -592,7 +598,7 @@ fn truncate_code_mode_result(
 
 // Submit synchronously so the recorder sees the call before the cell's dispatch gate closes.
 fn submit_nested_tool(
-    thread_id: ThreadId,
+    session: Arc<Session>,
     step_context: Arc<StepContext>,
     tool_runtime: ToolCallRuntime,
     invocation: CodeModeNestedToolCall,
@@ -603,6 +609,7 @@ fn submit_nested_tool(
     FunctionCallError,
 > {
     let dispatch_started = std::time::Instant::now();
+    let thread_id = session.thread_id;
     let CodeModeNestedToolCall {
         cell_id,
         runtime_tool_call_id,
@@ -662,6 +669,7 @@ fn submit_nested_tool(
         .enabled(Feature::CodeModeMcpResultDedup);
     let is_write_stdin =
         call.tool_name.is_default_namespace() && call.tool_name.name == "write_stdin";
+    let is_memento = matches!(call.tool_name.namespace.as_deref(), Some("memo" | "recall"));
     let result = tool_runtime.handle_tool_call_with_source(
         step_context,
         call,
@@ -673,11 +681,59 @@ fn submit_nested_tool(
         Arc::default(),
     );
     Ok(async move {
-        let output = result.await?;
-        let stdin_aborted = is_write_stdin && output.result.was_aborted();
-        match output.code_mode_result() {
+        let waits = session
+            .services
+            .code_mode_service
+            .cell_waits(cell_id.to_string());
+        if let Some(waits) = &waits {
+            let mut waits = waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            waits.pending_nested_calls += 1;
+            waits.ran_memento |= is_memento;
+            waits.ran_other_tool |= !is_memento;
+        }
+        let output = result.await;
+        let mut waits = waits.as_ref().map(|waits| {
+            waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        if let Some(waits) = waits.as_mut() {
+            waits.pending_nested_calls -= 1;
+            // Even a failed or aborted operation can have committed partial work.
+            waits.last_memo_save = None;
+        }
+        let output = output?;
+        let aborted = output.result.was_aborted();
+        let receipt = output.result.memo_record();
+        let result_id = receipt.is_some().then(|| output.call_id.to_string());
+        let result = output.code_mode_result();
+        if !aborted && let Some(mut waits) = waits {
+            if let Some((record, call_id)) = receipt.zip(result_id) {
+                let note = match &result {
+                    CodeModeToolResult::Json(value) => {
+                        value["path"].as_str().map(|path| MemoNote {
+                            path: path.into(),
+                            start_line: value["start_line"].as_u64(),
+                            stop_line: value["stop_line"].as_u64(),
+                            total_lines: value["total_lines"].as_u64(),
+                            next_offset_chars: value["next_offset_chars"].as_u64(),
+                        })
+                    }
+                    _ => None,
+                };
+                waits.last_memo_save = record.saves_note().then(|| call_id.clone());
+                waits.memo_receipts.push(MemoReceipt {
+                    call_id,
+                    record,
+                    note,
+                });
+            }
+        }
+        match result {
             // A surviving cell must not treat the abort message as a successful write.
-            CodeModeToolResult::Json(JsonValue::String(message)) if stdin_aborted => {
+            CodeModeToolResult::Json(JsonValue::String(message)) if is_write_stdin && aborted => {
                 Err(FunctionCallError::RespondToModel(message))
             }
             CodeModeToolResult::McpCallToolResult(value) if !dedup_mcp_result => {
@@ -733,52 +789,14 @@ fn build_freeform_tool_payload(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     use super::build_nested_tool_payload;
     use super::truncate_code_mode_result;
-    use crate::session::step_context::StepContext;
-    use crate::session::tests::make_session_and_context;
     use crate::tools::context::ToolPayload;
-    use crate::tools::registry::ToolRegistry;
-    use crate::tools::router::ToolRouter;
-    use crate::turn_diff_tracker::TurnDiffTracker;
     use codex_code_mode::CodeModeToolKind;
     use codex_protocol::models::FunctionCallOutputContentItem;
-    use codex_protocol::openai_models::ToolMode;
     use codex_tools::ToolName;
     use serde_json::json;
-
-    #[tokio::test]
-    async fn turn_worker_uses_step_router_mode_instead_of_admitted_turn() {
-        let (session, turn) = make_session_and_context().await;
-        assert_eq!(
-            crate::tools::effective_tool_mode(&turn, turn.model_info()),
-            ToolMode::Direct
-        );
-        let session = Arc::new(session);
-        let step_context = StepContext::for_test(Arc::new(turn));
-        let router = Arc::new(ToolRouter::from_parts(
-            ToolRegistry::empty_for_test(),
-            Vec::new(),
-            ToolMode::CodeModeOnly,
-            BTreeMap::new(),
-            /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
-            &[],
-        ));
-        let step_context = step_context.with_tool_router_for_test(router);
-        let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));
-
-        let worker =
-            session
-                .services
-                .code_mode_service
-                .start_turn_worker(&session, step_context, tracker);
-
-        assert!(worker.is_some());
-    }
 
     #[test]
     fn build_nested_tool_payload_uses_function_kind() {

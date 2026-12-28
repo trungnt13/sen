@@ -265,21 +265,23 @@ async fn prompt_tools_are_consistent_across_requests(
         .await?;
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    let mut expected_tools_names = vec!["exec_command", "write_stdin"];
-    if expected_update_plan_enabled {
-        expected_tools_names.push("update_plan");
-    }
-    expected_tools_names.extend(["apply_patch", "view_image", "tool_search", "web_search"]);
-    let body0 = req1.single_request().body_json();
-
-    assert_eq!(req1.single_request().instructions_text(), base_instructions);
-    assert_tool_names(&body0, &expected_tools_names);
-
-    let body1 = req2.single_request().body_json();
-    assert_eq!(req2.single_request().instructions_text(), base_instructions);
-    assert_tool_names(&body1, &expected_tools_names);
-
     for request in [&req1, &req2] {
+        let response_request = request.single_request();
+        assert_eq!(response_request.instructions_text(), base_instructions);
+        let body = response_request.body_json();
+        assert_tool_names(&body, &["exec", "wait", "new_context", "web_search"]);
+        let exec_description = body["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .find(|tool| tool["name"] == "exec")
+            .and_then(|tool| tool["description"].as_str())
+            .expect("exec tool description");
+        assert_eq!(
+            exec_description.contains("update_plan(args:"),
+            expected_update_plan_enabled,
+        );
+
         let developer_text = request
             .single_request()
             .message_input_texts("developer")

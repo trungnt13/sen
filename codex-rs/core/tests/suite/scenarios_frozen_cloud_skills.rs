@@ -8,7 +8,6 @@ use codex_skills_extension::FrozenCloudSkillProvider;
 use codex_skills_extension::SkillProviders;
 use codex_skills_extension::install_with_providers;
 use core_test_support::responses::ResponsesRequest;
-use core_test_support::responses::namespace_child_tool;
 use pretty_assertions::assert_eq;
 
 fn frozen_cloud_test(discovery_v2: bool) -> Result<TestCodexBuilder> {
@@ -75,13 +74,11 @@ fn assert_deferred_skill_prompt(request: &ResponsesRequest) {
     assert!(developer.iter().any(|text| text.contains("demo:work")));
 }
 
-#[test_case::test_case(ToolMode::CodeModeOnly, true, false; "catalog")]
-#[test_case::test_case(ToolMode::CodeModeOnly, false, false; "catalog without search support")]
-#[test_case::test_case(ToolMode::CodeModeOnly, true, true; "ranked search")]
-#[test_case::test_case(ToolMode::CodeMode, true, true; "mixed mode")]
+#[test_case::test_case(true, false; "catalog")]
+#[test_case::test_case(false, false; "catalog without search support")]
+#[test_case::test_case(true, true; "ranked search")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_skill_tools_remain_callable_in_code_mode(
-    mode: ToolMode,
     supports_search: bool,
     ranked_search: bool,
 ) -> Result<()> {
@@ -118,7 +115,6 @@ text(JSON.stringify({ranked, tools: skills.map(tool => tool.name).sort(), main: 
                 .expect("configure Code Mode search");
         })
         .with_model_info_override("gpt-5.5", move |model| {
-            model.tool_mode = Some(mode);
             model.supports_search_tool = supports_search;
             model.defer_skill_tools = Some(true);
         })
@@ -173,22 +169,29 @@ async fn skill_descriptions_and_search_are_independent(discovery_v2: bool) -> Re
     ] {
         let server = start_mock_server().await;
         let deferred = defer == Some(true) && supports_search;
-        let mut replies = Vec::new();
-        if deferred {
-            replies.push(sse(vec![
-                ev_tool_search_call(
-                    "find",
-                    &json!({"query":"skills read list installations", "limit":8}),
-                ),
-                ev_completed("search"),
-            ]));
-        }
-        replies.push(sse(vec![ev_completed("done")]));
-        let mock = mount_sse_sequence(&server, replies).await;
+        let mock = mount_sse_sequence(&server, vec![
+            sse(vec![
+                ev_custom_tool_call("inspect", "exec", r#"
+const skills = tools => tools.filter(({name}) => name.startsWith("skills__")).sort((a,b) => a.name.localeCompare(b.name));
+const catalog = skills(ALL_TOOLS);
+const ranked = typeof tools.tool_search === "function";
+const found = ranked ? skills((await tools.tool_search({query:"skills read list installations", limit:8})).tools) : catalog;
+text(JSON.stringify({ranked, catalog, found}));
+"#),
+                ev_completed("inspect"),
+            ]),
+            sse(vec![ev_completed("done")]),
+        ]).await;
         let test = frozen_cloud_test(discovery_v2)?
+            .with_config(move |config| {
+                config
+                    .features
+                    .set_enabled(Feature::CodeModeToolSearch, deferred)
+                    .expect("configure nested discovery");
+            })
             .with_model_info_override("gpt-5.5", move |model| {
-                model.tool_mode = Some(ToolMode::Direct);
                 model.supports_search_tool = supports_search;
+                model.code_mode_all_tools_schema = Some(true);
                 model.defer_skill_tools = defer;
                 model.short_skill_tool_descriptions = short;
             })
@@ -200,28 +203,41 @@ async fn skill_descriptions_and_search_are_independent(discovery_v2: bool) -> Re
             .expect("explicit startup discovery");
         test.submit_turn("Find the work skill.").await?;
         let requests = mock.requests();
+        assert_eq!(requests.len(), 2);
         let body = requests[0].body_json();
-        let menu = if deferred {
+        let tools = body["tools"].as_array().expect("request tools");
+        assert!(tools.iter().all(|tool| tool["name"] != "skills"));
+        assert!(tools.iter().all(|tool| tool["type"] != "tool_search"));
+        if deferred {
             assert_deferred_skill_prompt(&requests[0]);
-            let tools = body["tools"].as_array().expect("request tools");
-            assert!(tools.iter().all(|tool| tool["name"] != "skills"));
-            assert!(tools.iter().any(|tool| tool["type"] == "tool_search"));
-            requests[1].tool_search_output("find")
-        } else {
-            body
-        };
+        }
+        let output = custom_tool_output_last_non_empty_text(&requests[1], "inspect")
+            .expect("nested skill inventory");
+        let output: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(output["ranked"], deferred);
+        let menu = output["catalog"].as_array().expect("skill tools");
+        let found = output["found"]
+            .as_array()
+            .expect("discoverable skill tools");
+        assert_eq!(
+            menu.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
+            found.iter().map(|tool| &tool["name"]).collect::<Vec<_>>()
+        );
         let original = baseline.get_or_insert_with(|| menu.clone());
-        for name in ["list", "read", "installations"] {
-            let spec = namespace_child_tool(&menu, "skills", name);
+        for name in ["skills__list", "skills__read", "skills__installations"] {
+            let spec = menu.iter().find(|tool| tool["name"] == name);
             assert_eq!(
                 spec.is_some(),
-                name != "installations" || discovery_v2,
-                "skills.{name}"
+                name != "skills__installations" || discovery_v2,
+                "{name}"
             );
             let Some(spec) = spec else { continue };
-            let full = namespace_child_tool(original, "skills", name).expect("baseline skill tool");
-            assert_eq!(spec["parameters"], full["parameters"]);
-            assert_eq!(spec["output_schema"], full["output_schema"]);
+            let full = original
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .expect("baseline skill tool");
+            assert!(spec["signature"].is_string());
+            assert_eq!(spec["signature"], full["signature"]);
             let description = spec["description"]
                 .as_str()
                 .expect("skill tool description");

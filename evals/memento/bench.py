@@ -61,7 +61,7 @@ max_concurrent_threads_per_session = 3
 tool_namespace = "agents"
 """
 RULES = """Synthetic benchmark. No shell, web, workspace files or other tools.
-Use agents via Code Mode; memo, recall, new_context only as direct tools.
+Use agents, memo and recall via Code Mode; new_context only as a direct tool.
 Spawn exactly one fresh agent with fork_turns none, inherit this model, and wait for completion.
 Use direct clock.sleep for up to 90000 ms; completion interrupts sleep. Do not poll.
 """

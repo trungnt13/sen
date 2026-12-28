@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
@@ -126,8 +127,6 @@ async fn installed_apps_threadless_refresh_updates_existing_thread_tools() -> Re
             fixture.base_url(),
         ))
         .enable_feature(Feature::Apps)
-        .disable_feature(Feature::CodeMode)
-        .disable_feature(Feature::CodeModeOnly)
         .disable_feature(Feature::ToolSearch)
         .write(codex_home.path())?;
     let mut app_server = start_app_server(codex_home.path()).await?;
@@ -144,13 +143,17 @@ async fn installed_apps_threadless_refresh_updates_existing_thread_tools() -> Re
             send_installed_request(&mut app_server, /*force_refresh*/ true).await?;
         }
         let response_id = format!("response-{connector_id}");
-        let response = responses::mount_sse_once(
+        let response = responses::mount_sse_sequence(
             &responses_server,
-            responses::sse(vec![
-                responses::ev_response_created(&response_id),
-                responses::ev_assistant_message("message", "done"),
-                responses::ev_completed(&response_id),
-            ]),
+            vec![
+                responses::sse(vec![
+                    responses::ev_response_created(&response_id),
+                    apps_inventory_call(&response_id),
+                    responses::ev_assistant_message("message", "done"),
+                    responses::ev_completed(&response_id),
+                ]),
+                responses::sse_completed("inventory-done"),
+            ],
         )
         .await;
         app_server
@@ -164,19 +167,14 @@ async fn installed_apps_threadless_refresh_updates_existing_thread_tools() -> Re
             })
             .await?;
 
-        let body = response.single_request().body_json();
-        for candidate in ["alpha", "beta"] {
-            assert_eq!(
-                responses::namespace_child_tool(
-                    &body,
-                    &format!("mcp__codex_apps__{candidate}"),
-                    &format!("connector_{candidate}"),
-                )
-                .is_some(),
-                candidate == connector_id,
-                "the existing thread should expose the refreshed Apps catalog: {body}",
-            );
-        }
+        let requests = response.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            apps_inventory(&requests[1], &response_id)?,
+            vec![format!(
+                "mcp__codex_apps__{connector_id}__connector_{connector_id}"
+            )]
+        );
         assert_eq!(fixture.list_tools_calls(), index + 1);
     }
     let request_id = app_server
@@ -282,9 +280,15 @@ async fn installed_apps_thread_refresh_updates_live_tools_and_retains_them_on_fa
         .start_thread(ThreadStartParams::default())
         .await?;
 
-    let initial_model_request = responses::mount_sse_once(
+    let initial_model_request = responses::mount_sse_sequence(
         &responses_server,
-        responses::sse(vec![responses::ev_completed("before-refresh")]),
+        vec![
+            responses::sse(vec![
+                apps_inventory_call("initial-inventory"),
+                responses::ev_completed("before-refresh"),
+            ]),
+            responses::sse_completed("inventory-done"),
+        ],
     )
     .await;
     let completed = timeout(
@@ -300,11 +304,9 @@ async fn installed_apps_thread_refresh_updates_live_tools_and_retains_them_on_fa
     )
     .await??;
     assert_eq!(completed.turn.status, TurnStatus::Completed);
-    assert!(
-        initial_model_request
-            .single_request()
-            .tool_by_name("mcp__codex_apps__alpha", "connector_alpha")
-            .is_some()
+    assert_eq!(
+        apps_inventory(&initial_model_request.requests()[1], "initial-inventory")?,
+        vec!["mcp__codex_apps__alpha__connector_alpha"],
     );
 
     fixture.set_tools(vec![connector_tool("beta", "Beta")?]);
@@ -357,6 +359,7 @@ async fn installed_apps_thread_refresh_updates_live_tools_and_retains_them_on_fa
                         "connector_beta",
                         "{}",
                     ),
+                    apps_inventory_call(&format!("{call_id}-inventory")),
                     responses::ev_completed(call_id),
                 ]),
                 responses::sse(vec![responses::ev_completed("done")]),
@@ -378,15 +381,9 @@ async fn installed_apps_thread_refresh_updates_live_tools_and_retains_them_on_fa
         assert_eq!(completed.turn.status, TurnStatus::Completed);
         let requests = model_requests.requests();
         assert_eq!(requests.len(), 2);
-        assert!(
-            requests[0]
-                .tool_by_name("mcp__codex_apps__beta", "connector_beta")
-                .is_some()
-        );
-        assert!(
-            requests[0]
-                .tool_by_name("mcp__codex_apps__alpha", "connector_alpha")
-                .is_none()
+        assert_eq!(
+            apps_inventory(&requests[1], &format!("{call_id}-inventory"))?,
+            vec!["mcp__codex_apps__beta__connector_beta"],
         );
         assert_eq!(
             requests[1].function_call_output(call_id)["output"][1],
@@ -425,6 +422,25 @@ async fn installed_apps_failed_force_refresh_retains_previous_snapshot() -> Resu
     assert_eq!(retained, committed);
     assert_eq!(fixture.list_tools_calls(), 2);
     Ok(())
+}
+
+fn apps_inventory_call(call_id: &str) -> serde_json::Value {
+    responses::ev_custom_tool_call(
+        call_id,
+        "exec",
+        "text(JSON.stringify(ALL_TOOLS.map(({name}) => name).filter(name => name.startsWith('mcp__codex_apps__')).sort()));",
+    )
+}
+
+fn apps_inventory(request: &responses::ResponsesRequest, call_id: &str) -> Result<Vec<String>> {
+    let output = request.custom_tool_call_output(call_id);
+    output["output"]
+        .as_array()
+        .context("exec output items")?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str(text).ok())
+        .context("exec Apps inventory")
 }
 
 async fn start_app_server(codex_home: &Path) -> Result<TestAppServer> {

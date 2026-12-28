@@ -59,7 +59,6 @@ async fn exercise_mcp_sharing(resume_with_replacement_auth: bool) -> Result<Stri
                 .expect("set MCP config");
         })
         .with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.supports_search_tool = false;
             model.use_responses_lite = false;
         })

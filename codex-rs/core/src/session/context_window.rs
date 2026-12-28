@@ -76,7 +76,7 @@ impl Session {
         turn.extension_data
             .get::<RequestedReset>()
             .is_some_and(|request| request.1 == ContextTransitionActor::Agent)
-            && turn.local_notes_available
+            && turn.local_notes_available()
             && self.note_status().await.needs_save()
     }
 
@@ -92,6 +92,7 @@ impl Session {
         }
         Some(if stale {
             ResetRequest::Stale(DeveloperInstructions::new(turn.with_note_tool_names(
+                &turn.capture_current_model_info(),
                 "Context was not reset, because work changed after you requested it. Update your note with memo.write_file, then call new_context as the next action.",
             )))
         } else {

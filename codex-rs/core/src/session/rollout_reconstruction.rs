@@ -258,6 +258,7 @@ impl ContextManager {
                             .is_none_or(|id| id == meta.id),
                         RolloutItem::ResponseItem(record) => {
                             record.memo_activity(meta.id).is_some()
+                                || record.memo_receipts(meta.id).next().is_some()
                         }
                         _ => false,
                     };
