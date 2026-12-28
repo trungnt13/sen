@@ -39,6 +39,7 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.candidate.outputs.sha }}
+      archive_prefix: ${{ steps.candidate.outputs.archive_prefix }}
       tag: ${{ steps.candidate.outputs.tag }}
       candidate_ref: ${{ steps.candidate.outputs.candidate_ref }}
       publish: ${{ steps.candidate.outputs.publish }}
@@ -85,6 +86,7 @@ jobs:
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "off"
+      ARCHIVE_PREFIX: ${{ needs.prepare.outputs.archive_prefix }}
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +137,7 @@ jobs:
         if: ${{ steps.find.outputs.reuse == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: sen-dist-${{ matrix.target }}
+          name: ${{ needs.prepare.outputs.archive_prefix }}-dist-${{ matrix.target }}
           path: dist
           repository: ${{ github.repository }}
           run-id: ${{ steps.find.outputs.run_id }}
@@ -231,11 +233,25 @@ jobs:
           if [[ "$BUILD_JOBS" != 0 ]]; then build_args+=(--jobs "$BUILD_JOBS"); fi
           CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build "${build_args[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
+      # A new dispatch can resume a candidate pinned before the voice cutover.
+      - name: Detect a candidate that still builds Linux voice
+        id: legacy_voice
+        if: ${{ contains(matrix.target, 'linux-musl') && steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
+        run: |
+          if [[ "$ARCHIVE_PREFIX" == asm ]] && grep -Fq '.github/scripts/package-asm-linux-voice.sh' "${GITHUB_WORKSPACE}/.github/scripts/package-asm-release.py"; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare Bazel for legacy Linux voice builds
+        if: ${{ steps.legacy_voice.outputs.required == 'true' }}
+        uses: ./.github/actions/prepare-bazel-ci
+        with:
+          target: x86_64-unknown-linux-gnu
+          cache-scope: fork-release-voice
       - name: Create six release archives
         if: ${{ steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
         env:
           TARGET: ${{ matrix.target }}
-        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/package-sen-release.py" "$TARGET" "target/${TARGET}/release" "${GITHUB_WORKSPACE}/dist"
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/package-${ARCHIVE_PREFIX}-release.py" "$TARGET" "target/${TARGET}/release" "${GITHUB_WORKSPACE}/dist"
 
       - name: Smoke packaged SEN
         if: ${{ steps.platform.outputs.uploaded != 'true' }}
@@ -264,14 +280,14 @@ jobs:
         if: ${{ steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && (steps.find.outputs.reuse != 'true' || steps.find.outputs.run_id != github.run_id) }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: ${{ inputs.macos_concurrency_experiment == true && format('experiment-sen-dist-{0}-jobs-{1}', matrix.target, matrix.jobs) || format('sen-dist-{0}', matrix.target) }}
+          name: ${{ inputs.macos_concurrency_experiment == true && format('experiment-{0}-dist-{1}-jobs-{2}', needs.prepare.outputs.archive_prefix, matrix.target, matrix.jobs) || format('{0}-dist-{1}', needs.prepare.outputs.archive_prefix, matrix.target) }}
           path: |
-            dist/sen-package-${{ matrix.target }}.tar.gz
-            dist/sen-app-server-package-${{ matrix.target }}.tar.gz
-            dist/sen-${{ matrix.target }}.tar.gz
-            dist/sen-app-server-${{ matrix.target }}.tar.gz
-            dist/sen-code-mode-host-${{ matrix.target }}.tar.gz
-            dist/sen-exec-server-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-package-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-app-server-package-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-app-server-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-code-mode-host-${{ matrix.target }}.tar.gz
+            dist/${{ needs.prepare.outputs.archive_prefix }}-exec-server-${{ matrix.target }}.tar.gz
           compression-level: 0
           if-no-files-found: error
 

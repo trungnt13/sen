@@ -19,6 +19,7 @@ from sen_release_archives import (
     LINUX_MUSL_V3,
     MACOS_ARM64,
     archive_names,
+    candidate_archive_prefix,
     fork_repository,
 )
 
@@ -88,8 +89,16 @@ def verify_tag(repository, tag, sha, *, create=False):
         raise ValueError(f"{tag} does not resolve to candidate {sha}; never moving it")
 
 
+def release_archive_prefix():
+    return candidate_archive_prefix(os.environ["RELEASE_SHA"], cwd=ROOT)
+
+
+def release_archive_names(target):
+    return archive_names(target, release_archive_prefix())
+
+
 def platform_names(target):
-    return (*archive_names(target), f"SHA256SUMS-{target}")
+    return (*release_archive_names(target), f"SHA256SUMS-{target}")
 
 
 def asset_metadata(release, *, complete):
@@ -132,7 +141,7 @@ def write_target_manifest(directory, target, installer):
     (directory / manifest).write_text(
         "".join(
             f"{file_digest(directory / name)}  {name}\n"
-            for name in (*archive_names(target), "install.sh")
+            for name in (*release_archive_names(target), "install.sh")
         ),
         encoding="utf-8",
     )
@@ -142,7 +151,7 @@ def write_target_manifest(directory, target, installer):
 def verify_files(directory, installer, target):
     if (directory / "install.sh").read_bytes() != installer:
         raise ValueError("installer differs from the candidate commit")
-    names = (*archive_names(target), "install.sh")
+    names = (*release_archive_names(target), "install.sh")
     manifest = f"SHA256SUMS-{target}"
     checksums = {}
     for line in (directory / manifest).read_text(encoding="utf-8").splitlines():
@@ -295,15 +304,16 @@ def upload_missing(repository, release, directory, names):
 def initialize(repository, tag, sha, release, installer):
     verify_tag(repository, tag, sha, create=True)
     if release is None:
+        brand = release_archive_prefix().upper()
         release = api(
             repository,
             "releases",
             payload={
                 "tag_name": tag,
                 "target_commitish": sha,
-                "name": f"SEN {tag}",
+                "name": f"{brand} {tag}",
                 "body": (
-                    "SEN is a personal fork of OpenAI Codex. Use the full CLI package for "
+                    f"{brand} is a personal fork of OpenAI Codex. Use the full CLI package for "
                     "install.sh, the app-server package for headless use, or matching "
                     "individual executable archives. Platform checksum assets mark "
                     "packages ready for installation; Latest requires both platforms. "
@@ -385,7 +395,7 @@ def publish_target(repository, tag, sha, release, installer, target, directory):
         raise ValueError("existing release has incompatible metadata")
     manifest = f"SHA256SUMS-{target}"
     assets = asset_metadata(release, complete=False)
-    archives = archive_names(target)
+    archives = release_archive_names(target)
     names = (*archives, "install.sh")
     if manifest not in assets:
         manifest = write_target_manifest(directory, target, installer)
@@ -436,7 +446,7 @@ def publish_v3(repository, tag, sha, release, installer, archive):
         raise ValueError("initialize the candidate before Linux v3 publication")
     verify_tag(repository, tag, sha)
     assets = asset_metadata(release, complete=False)
-    names = archive_names(V3_TARGET)
+    names = release_archive_names(V3_TARGET)
     if archive.name != names[0]:
         raise ValueError(f"expected archive named {names[0]}")
     if (
@@ -517,7 +527,7 @@ def restore_target(repository, tag, sha, release, target):
     assets = asset_metadata(release, complete=False)
     if f"SHA256SUMS-{target}" in assets:
         return True, False, False
-    archives = archive_names(target)
+    archives = release_archive_names(target)
     present = set(archives) & assets.keys()
     if not present:
         return False, False, False
@@ -567,6 +577,7 @@ def main():
         target = os.environ["TARGET"]
         if target not in RELEASE_TARGETS:
             raise ValueError("unsupported publication target")
+    release_archive_prefix()
     candidate_cargo = subprocess.check_output(
         ["git", "show", f"{sha}:codex-rs/Cargo.toml"], cwd=ROOT, text=True
     )

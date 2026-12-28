@@ -174,7 +174,8 @@ Do not wait for the other targets or `main` sync.
 Use Docker and a `GH_TOKEN` with Contents write access. Run from the unchanged
 checkout of the exact release commit. Set `dispatch_checkout` to the absolute
 checkout of the workflow dispatch SHA, and `v3_archive` to the absolute path of
-the retained full CLI archive. Do not rename the archive.
+the retained full CLI archive. A frozen ASM candidate keeps its `asm-package-`
+archive name; a SEN candidate uses `sen-package-`. Do not rename the archive.
 
 ```bash
 fork_repo=$(gh api repositories/1311776648 --jq .full_name)

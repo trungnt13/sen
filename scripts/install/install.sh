@@ -18,7 +18,6 @@ package_layout_receipt=".asm-package-layout"
 component=cli
 update_current=""
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
-# Older installers and updaters accept only this root and receipt.
 INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
 LOCK_FILE="$INSTALL_ROOT/install.lock"
 LOCK_DIR="$INSTALL_ROOT/install.lock.d"
@@ -263,7 +262,7 @@ parse_release_metadata() {
 }
 
 release_url_for_asset() {
-  printf 'https://github.com/trungnt13/sen/releases/download/v%s/%s\n' "$2" "$1"
+  printf 'https://github.com/trungnt13/%s/releases/download/v%s/%s\n' "$release_repo" "$2" "$1"
 }
 
 parse_downloaded_release_metadata() {
@@ -306,7 +305,8 @@ resolve_release_metadata() {
   parse_downloaded_release_metadata "$requested_release" "GitHub"
   release_url="$(printf '%s\n' "$release_metadata" | awk -F '\t' '$1 == "url" { print $2; exit }')"
   case "$release_url" in
-    https://api.github.com/repos/trungnt13/sen/releases/[0-9]*) ;;
+    https://api.github.com/repos/trungnt13/sen/releases/[0-9]*) release_repo=sen ;;
+    https://api.github.com/repos/trungnt13/asm/releases/[0-9]*) release_repo=asm ;;
     *) echo "GitHub metadata did not identify the SEN release repository." >&2; return 1 ;;
   esac
 
@@ -365,12 +365,20 @@ release_asset_digest() {
 
 select_release_assets() {
   asset_target="$vendor_target"
+  if ! archive_prefix="$(printf '%s\n' "$release_metadata" | LC_ALL=C awk -F '\t' '
+    $1 == "asset" && $2 ~ /^asm-.*\.tar\.gz$/ { asm = 1 }
+    $1 == "asset" && $2 ~ /^sen-.*\.tar\.gz$/ { sen = 1 }
+    END { if (asm && sen) exit 1; print asm ? "asm" : "sen" }
+  ')"; then
+    echo "GitHub release $resolved_version mixes ASM and SEN archives." >&2
+    return 1
+  fi
   if [ "$os" = linux ] && release_asset_exists "SHA256SUMS-$vendor_target-v3" uploaded &&
     linux_x86_64_v3_supported; then
     asset_target="$vendor_target-v3"
   fi
 
-  package_asset="sen-$archive_kind-$asset_target.tar.gz"
+  package_asset="$archive_prefix-$archive_kind-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
     if [ "$os" = linux ] && [ "$asset_target" = "$vendor_target" ]; then
@@ -385,11 +393,11 @@ select_release_assets() {
 }
 
 validate_checksum_manifest() {
-  LC_ALL=C awk -v target="$2" '
+  LC_ALL=C awk -v target="$2" -v prefix="$archive_prefix" '
     BEGIN {
       count = split("-package -app-server -app-server-package -code-mode-host -exec-server", suffixes)
-      required["sen-" target ".tar.gz"] = 1
-      for (i = 1; i <= count; i++) required["sen" suffixes[i] "-" target ".tar.gz"] = 1
+      required[prefix "-" target ".tar.gz"] = 1
+      for (i = 1; i <= count; i++) required[prefix suffixes[i] "-" target ".tar.gz"] = 1
       required["install.sh"] = 1
     }
     NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || !($2 in required) || seen[$2]++ { invalid = 1 }

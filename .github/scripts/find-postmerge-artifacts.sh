@@ -7,9 +7,13 @@ case "${TARGET:?artifact target is required}" in
   aarch64-apple-darwin|x86_64-unknown-linux-musl) ;;
   *) echo 'Unsupported artifact target' >&2; exit 1 ;;
 esac
+case "${ARCHIVE_PREFIX:?candidate archive prefix is required}" in
+  asm|sen) ;;
+  *) echo 'Unsupported candidate archive prefix' >&2; exit 1 ;;
+esac
 repo_id=1311776648
 sha="$(git rev-parse HEAD)"
-artifact_name="sen-dist-${TARGET}"
+artifact_name="${ARCHIVE_PREFIX}-dist-${TARGET}"
 
 reuse_target_if_available() {
   local id=$1 artifacts available

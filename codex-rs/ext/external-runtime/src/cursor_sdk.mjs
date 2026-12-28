@@ -22,8 +22,8 @@ process.stdout.write = () => true;
 process.stderr.write = () => true;
 const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
-// Existing SDK installs keep their former location.
-const sdkRoot = process.env.SEN_CURSOR_SDK_ROOT ??
+// Existing SDK installs keep their former location and override.
+const sdkRoot = process.env.SEN_CURSOR_SDK_ROOT ?? process.env.ASM_CURSOR_SDK_ROOT ??
   ["sen", "asm"].map((name) => join(homedir(), ".local/share", name, "cursor-sdk"))
     .find((root) => existsSync(join(root, "node_modules/@cursor/sdk/package.json"))) ??
   join(homedir(), ".local/share/sen/cursor-sdk");

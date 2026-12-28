@@ -27,6 +27,8 @@ def write_release(
     wrong_version=False,
     invalid_digest=False,
     include_voice=False,
+    archive_prefix="sen",
+    repo="sen",
 ):
     source = root / f"source-{version}"
     if source.exists():
@@ -82,13 +84,13 @@ def write_release(
             )
         )
     (source / "codex-package.json").write_text(json.dumps(package_metadata))
-    asset = f"sen-package-{TARGET}.tar.gz"
+    asset = f"{archive_prefix}-package-{TARGET}.tar.gz"
     archive = root / f"{version}-{asset}"
     with tarfile.open(archive, "w:gz") as tar:
         for path in sorted(source.rglob("*")):
             tar.add(path, arcname=str(path.relative_to(source)), recursive=False)
     payload_digests = {
-        f"sen{suffix}-{TARGET}.tar.gz": "1" * 64
+        f"{archive_prefix}{suffix}-{TARGET}.tar.gz": "1" * 64
         for suffix in (
             "",
             "-app-server",
@@ -127,7 +129,7 @@ def write_release(
         json.dumps(
             {
                 "tag_name": f"v{version}",
-                "url": f"https://api.github.com/repos/trungnt13/sen/releases/123",
+                "url": f"https://api.github.com/repos/trungnt13/{repo}/releases/123",
                 "assets": assets,
             }
         )
@@ -197,7 +199,9 @@ class InstallShTest(unittest.TestCase):
     def test_latest_installs_pair_and_reinstall_reuses_it(self):
         with tempfile.TemporaryDirectory(prefix="sen ' $value `value` ! ") as directory:
             root = Path(directory)
-            files = write_release(root, VERSION, include_voice=True)
+            files = write_release(
+                root, VERSION, include_voice=True, archive_prefix="asm", repo="sen"
+            )
             marker = root / "codex-home/packages/standalone/auto-update-version"
             marker.parent.mkdir(parents=True)
             marker.write_text("upstream-release")
@@ -238,7 +242,9 @@ class InstallShTest(unittest.TestCase):
     def test_bad_checksum_and_missing_helper_keep_current_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            first, _ = run_installer(root, VERSION, write_release(root, VERSION))
+            first, _ = run_installer(
+                root, VERSION, write_release(root, VERSION, repo="asm")
+            )
             self.assertEqual(first.returncode, 0, first.stderr)
             current = root / "codex-home/packages/asm-standalone/current"
             selected = current.resolve()
