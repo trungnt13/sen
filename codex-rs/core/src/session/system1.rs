@@ -656,7 +656,7 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .expect("system1 turn registered");
-        let cadence_due = || {
+        let cadence_skip = || {
             let mut cadence_state = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -671,10 +671,8 @@ impl Session {
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
             {
-                turn.skip_decision("skip_quiet");
-                return false;
+                return Some("skip_quiet");
             }
-            turn.skip_decision("skip_cadence");
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
                 System1StepCadence::Adaptive(_) => match cadence_state.stable {
@@ -683,11 +681,14 @@ impl Session {
                     _ => 4,
                 },
             };
-            reenabled
-                || (cadence_state.turn_index % config.decision_every_n_turns == 0
+            let due = reenabled
+                || (cadence_state
+                    .turn_index
+                    .is_multiple_of(config.decision_every_n_turns)
                     && cadence_state.last_success_step.is_none_or(|step| {
                         cadence_state.step_index.saturating_sub(step) >= interval
-                    }))
+                    }));
+            (!due).then_some("skip_cadence")
         };
         if !mode.enabled {
             return None;
@@ -765,7 +766,8 @@ impl Session {
                 turn.skip_decision("skip_bounds");
                 return None;
             }
-            if !cadence_due() {
+            if let Some(reason) = cadence_skip() {
+                turn.skip_decision(reason);
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
                 return None;
             }
@@ -958,8 +960,15 @@ impl Session {
                 run_decision(client, request, cancellation, guard, target, attempt).await
             }
             Err((error, generation, guard)) => {
+                let api = DecisionApiOutcome::Error(error);
                 let error = health::classify_error(error);
-                turn.skip_decision(&format!("error_{error:?}"));
+                turn.finish_decision(
+                    &api,
+                    DecisionDisposition::TargetUnavailable,
+                    Some(error),
+                    /*selected*/ None,
+                    /*http*/ false,
+                );
                 self.publish_system1_error(
                     health::System1HealthUpdate::Decision(Some(error)),
                     Some(generation),

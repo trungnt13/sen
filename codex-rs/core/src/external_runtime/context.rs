@@ -251,11 +251,11 @@ pub(super) async fn after_claude_tools(
         ClaudeBatchDecision::Continue,
         ClaudeBatchDecision::ChangeEffort,
     );
-    let sent = batch.reply.send(decision).is_ok();
-    if let Some(level) = change
-        && sent
-        && batch.applied.await.is_ok()
-    {
+    if batch.reply.send(decision).is_err() || (change.is_some() && batch.applied.await.is_err()) {
+        *reconfirm_effort = true;
+        return;
+    }
+    if let Some(level) = change {
         if selected.is_some() {
             session.record_native_system1_effort_change();
         }

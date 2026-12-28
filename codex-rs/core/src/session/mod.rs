@@ -322,6 +322,8 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub use system1::recorder::DecisionStep;
+pub use system1::recorder::decision_files;
 mod system1_evidence;
 mod system1_task;
 mod thread_settings;
@@ -3787,7 +3789,12 @@ impl Session {
         }
 
         if let Some(lock) = &turn_context.recorder {
-            self.write_steps(turn_context, &mut lock.lock().unwrap());
+            self.write_steps(
+                turn_context,
+                &mut lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
         let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(

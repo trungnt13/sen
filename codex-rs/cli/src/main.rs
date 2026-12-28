@@ -83,6 +83,7 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod state_db_recovery;
+mod system1_cmd;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -208,11 +209,10 @@ enum Subcommand {
     /// Diagnose local SEN installation, config, auth, and runtime health.
     Doctor(DoctorCommand),
 
-    /// Report local System1 decisions.
-    System1 {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    /// Inspect local System1 decisions.
+    #[command(subcommand)]
+    System1(system1_cmd::System1Command),
+
     /// Run commands within a SEN-provided sandbox.
     Sandbox(SandboxCommand),
 
@@ -1728,13 +1728,13 @@ async fn dispatch_cli(
             )
             .await?;
         }
-        Some(Subcommand::System1 { args }) => {
-            let remote = root_remote.or(root_remote_auth_token_env);
-            anyhow::ensure!(remote.is_none(), "local report only");
-            let mut py = std::process::Command::new("python3");
-            py.args(["-IS", "-c", include_str!("system1_report.py")]);
-            let status = py.arg(find_codex_home()?.as_path()).args(args).status()?;
-            anyhow::ensure!(status.success(), "System1 report failed: {status}");
+        Some(Subcommand::System1(cmd)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "system1 report",
+            )?;
+            cmd.run()?;
         }
         Some(Subcommand::Sandbox(SandboxCommand {
             host: mut sandbox_cli,
@@ -2381,7 +2381,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Logout(_)) => Some("logout"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
-        Some(Subcommand::System1 { .. }) => Some("system1 report"),
+        Some(Subcommand::System1(_)) => Some("system1 report"),
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),
         Some(Subcommand::Debug(_)) => Some("debug"),
         Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),

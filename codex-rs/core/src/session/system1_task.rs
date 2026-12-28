@@ -113,6 +113,12 @@ pub(super) async fn run_decision(
                     "System1 request started"
                 );
                 http = true;
+                // A forced abort may drop this future before publication.
+                if let DecisionTarget::System1 { turn, .. } = &target
+                    && let Some(t) = turn.upgrade()
+                {
+                    t.outcome("interrupted", /*selected*/ None, /*http*/ true);
+                }
                 if let Some(attempt) = &mut attempt {
                     attempt.mark_http_attempted(client.backend_name());
                 }
@@ -172,21 +178,7 @@ pub(super) async fn run_decision(
     if let DecisionTarget::System1 { turn, .. } = &target
         && let Some(t) = turn.upgrade().filter(|t| t.recorder.is_some())
     {
-        use DecisionDisposition as D;
-        use System1Error::*;
-        http &= !matches!(error, Some(Credentials | InvalidRequest));
-        let success = matches!(api, DecisionApiOutcome::Success);
-        let label: String = match (error, disposition) {
-            (Some(Timeout), _) if success => "timeout_publication".into(),
-            (Some(Timeout), _) if http => "timeout_api".into(),
-            (Some(Timeout), _) => "timeout_preparation".into(),
-            (Some(Http { status }), _) => format!("error_http_{status}"),
-            (Some(e), _) => format!("error_{e:?}"),
-            (_, D::Applied) => "changed".into(),
-            (_, D::TargetUnavailable) if !http => "error_image".into(),
-            _ => serde_json::json!(disposition).as_str().unwrap().into(),
-        };
-        t.outcome(label, selected.clone(), http);
+        t.finish_decision(&api, disposition, error, selected.clone(), http);
     }
     if let DecisionTarget::System1 { started, .. } = target
         && !matches!(
