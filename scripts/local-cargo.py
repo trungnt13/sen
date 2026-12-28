@@ -5,6 +5,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -151,6 +152,28 @@ def write_status(path: Path, record: dict, held: ExitStack) -> None:
         print(f"Cannot publish Cargo status: {error}", file=sys.stderr)
 
 
+def batch_targets(binary_ids: list[str]) -> list[str]:
+    """Build the requested nextest binaries together, keeping name filters separate."""
+    if not binary_ids:
+        raise SystemExit("--batch requires at least one nextest binary ID")
+    args = []
+    filters = []
+    for binary_id in dict.fromkeys(binary_ids):
+        if not re.fullmatch(r"[\w-]+(?:::(?:bin/)?[\w-]+)?", binary_id):
+            raise SystemExit(f"invalid nextest binary ID: {binary_id}")
+        package, _, target = binary_id.partition("::")
+        args.append(f"--package={package}")
+        if not target:
+            args.append("--lib")
+        elif target.startswith("bin/"):
+            args.append(f"--bin={target[4:]}")
+        else:
+            args.append(f"--test={target}")
+        # Cargo applies target names across all selected packages.
+        filters.append(f"binary_id(={binary_id})")
+    return [*dict.fromkeys(args), "-E", " | ".join(filters)]
+
+
 def main() -> int:
     started = time.monotonic()
     args = sys.argv[1:]
@@ -171,6 +194,11 @@ def main() -> int:
     cargo_args = args[: args.index("--")] if "--" in args else args
     offset = int(bool(args and args[0].startswith("+")))
     nextest = args[offset : offset + 2] == ["nextest", "run"]
+    if nextest and "--batch" in cargo_args:
+        start = cargo_args.index("--batch")
+        if any(arg.startswith(("-E", "--filterset")) for arg in cargo_args[:start]):
+            raise SystemExit("use test names after -- instead of -E with --batch")
+        args[start : len(cargo_args)] = batch_targets(cargo_args[start + 1 :])
     option = "--cargo-profile" if nextest else "--profile"
     if (
         not show_status

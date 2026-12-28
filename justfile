@@ -96,7 +96,7 @@ install:
     cargo fetch
     exit $LASTEXITCODE
 
-# Run nextest with --no-fail-fast so all tests are run.
+# Run nextest. Batch known binaries: just test --batch codex-state codex-cli::login -- NAME ...
 #
 # Run `cargo install --locked cargo-nextest` if you don't have it installed.
 # Prefer this for routine local runs. Workspace crate features are banned, so
