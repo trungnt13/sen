@@ -765,10 +765,18 @@ async fn hosted_child_persists_inherited_session_id(
             selected_plugins
         );
         let snapshot = resumed.thread.conversation_history_snapshot().await;
-        assert!(snapshot.items().any(|item| matches!(
-            item, ResponseItem::Message { role, content, .. }
-                if role == "user" && content_items_to_text(content).as_deref() == Some("ancestor instructions")
-        )));
+        let expected = ["ancestor instructions", "child-local instructions"];
+        let instructions = snapshot
+            .items()
+            .filter_map(|item| match item {
+                ResponseItem::Message { role, content, .. } if role == "user" => {
+                    content_items_to_text(content)
+                }
+                _ => None,
+            })
+            .filter(|text| expected.contains(&text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(instructions, expected);
         assert_eq!(snapshot.retained_context(), Some(&expected_retained));
     }
     resumed.thread.shutdown_and_wait().await?;
