@@ -1372,9 +1372,9 @@ impl CodexThread {
             .iter()
             .all(|item| item.retention == ItemRetention::Unspecified)
             && plaintext_agent_messages(items.iter().map(|item| &item.item)).is_some();
-        let recorded_through = self.record_injected_items(items).await?;
+        let recorded = self.record_injected_items(items).await?;
         self.session
-            .checkpoint_client_injection(agent_mail.then_some(recorded_through))
+            .checkpoint_client_injection(agent_mail.then_some(recorded))
             .await?;
         Ok(())
     }
@@ -1407,7 +1407,7 @@ impl CodexThread {
     async fn record_injected_items(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,
-    ) -> CodexResult<u64> {
+    ) -> CodexResult<(u64, MultiAgentVersion)> {
         if items.is_empty() {
             return Err(CodexErr::InvalidRequest(
                 "items must not be empty".to_string(),
@@ -1419,9 +1419,12 @@ impl CodexThread {
         }
         Self::validate_item_retention(&items)?;
         let (turn_context, _injection) = self.session.history_injection_context().await?;
-        self.session
+        let through = self
+            .session
             .inject_client_response_items(items, &turn_context)
-            .await
+            .await?;
+        // A pre-turn injection resolves the runtime without pinning the first turn's model.
+        Ok((through, turn_context.multi_agent_version))
     }
 
     fn validate_item_retention(items: &[InjectedResponseItem]) -> CodexResult<()> {
