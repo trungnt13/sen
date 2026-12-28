@@ -21,6 +21,7 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::write_executable;
 use pretty_assertions::assert_eq;
+use std::os::unix::ffi::OsStrExt;
 
 #[test_case::test_case("settings", &["one", "two"]; "shared missing parent")]
 #[test_case::test_case(".aws", &["credentials-dir"]; "missing protected parent")]

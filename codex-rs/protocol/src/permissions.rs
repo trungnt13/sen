@@ -1785,14 +1785,11 @@ impl FileSystemSandboxPolicy {
             // downstream sandboxes can still bind the real target while
             // masking the user-visible symlink inode when needed.
             let preserve_raw_carveout_paths = root.as_path().parent().is_some();
-            let mut raw_writable_roots = Vec::new();
-            let mut ambient_temp = true;
-            for entry in &writable_entries {
-                if entry.effective_path == root {
-                    raw_writable_roots.push(&entry.entry.path);
-                    ambient_temp &= entry.entry.ambient_temp;
-                }
-            }
+            let raw_writable_roots: Vec<&AbsolutePathBuf> = writable_entries
+                .iter()
+                .filter(|entry| entry.effective_path == root)
+                .map(|entry| &entry.entry.path)
+                .collect();
             let protected_metadata_names =
                 protected_metadata_names_for_writable_root(matching, &root, &raw_writable_roots);
             let protect_missing_dot_codex = effective_cwd.as_ref() == Some(&root);
@@ -1805,17 +1802,6 @@ impl FileSystemSandboxPolicy {
                         .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
                         .collect()
                 };
-            // Seatbelt also grants process scratch access. Exclude the whole implicit
-            // temp root from both grants if a protected path cannot be inspected.
-            // A missing path is normal; a failed lookup is not evidence of absence.
-            if projection == FileSystemPolicyProjection::PreserveMutableRoots
-                && ambient_temp
-                && protected_metadata_names
-                    .iter()
-                    .any(|name| root.join(name).as_path().try_exists().is_err())
-            {
-                read_only_subpaths.push(root.clone());
-            }
             // Narrower explicit non-write entries carve out broader writable roots.
             // More specific write entries still remain writable because they appear
             // as separate WritableRoot values and are checked independently.

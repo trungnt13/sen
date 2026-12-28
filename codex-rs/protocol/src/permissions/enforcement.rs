@@ -54,6 +54,7 @@ pub struct ResolvedFileSystemPermissions {
 
 impl FileSystemSandboxPolicy {
     /// Resolve the roots for one enforcement operation after binding executor-owned paths.
+    /// Reject uninspectable protected metadata unless the grant can be withheld entirely.
     pub fn resolve_for_enforcement(
         &self,
         cwd: &Path,
@@ -113,6 +114,29 @@ impl FileSystemSandboxPolicy {
             {
                 (resolved.writable_roots, resolved.unassigned_read_only_roots) =
                     Self::writable_roots(cwd, &entries, matching, projection);
+                // Descriptions report configured roots even when launch must fail. Check
+                // only protected names, after explicit metadata overrides are resolved.
+                for grant in &mut resolved.writable_roots {
+                    for name in &grant.protected_metadata_names {
+                        let Err(error) = grant.root.join(name).as_path().try_exists() else {
+                            continue;
+                        };
+                        // Seatbelt grants process scratch access independently. Exclude
+                        // an implicit temp root from both grants, never an explicit one.
+                        if projection == FileSystemPolicyProjection::PreserveMutableRoots
+                            && !entries.iter().any(|entry| {
+                                entry.access.can_write()
+                                    && !entry.ambient_temp
+                                    && projection.resolve_writable_path(entry.path.clone())
+                                        == grant.root
+                            })
+                        {
+                            grant.read_only_subpaths.push(grant.root.clone());
+                            break;
+                        }
+                        return Err(error);
+                    }
+                }
             }
         }
         // If the matcher couldn't be prepared, withhold grants but keep explicit denials.
