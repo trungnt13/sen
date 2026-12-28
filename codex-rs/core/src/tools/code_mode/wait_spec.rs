@@ -21,9 +21,10 @@ pub(crate) fn create_wait_tool(
         ),
         (
             "max_tokens".to_string(),
-            JsonSchema::number(Some(
-                "Output token budget for this wait call. Defaults to 10000 tokens.".to_string(),
-            )),
+            JsonSchema::number(Some(format!(
+                "Output token budget for this wait call. Defaults to {} tokens.",
+                codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL
+            ))),
         ),
         (
             "terminate".to_string(),
@@ -102,7 +103,7 @@ mod tests {
                         (
                             "max_tokens".to_string(),
                             JsonSchema::number(Some(
-                                "Output token budget for this wait call. Defaults to 10000 tokens."
+                                "Output token budget for this wait call. Defaults to 24000 tokens."
                                     .to_string(),
                             )),
                         ),

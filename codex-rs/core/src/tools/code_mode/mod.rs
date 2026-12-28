@@ -50,12 +50,13 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use crate::unified_exec::resolve_max_tokens;
+use codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
 use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_function_output_items_with_policy;
+use codex_utils_output_truncation::with_serialization_allowance;
 
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
@@ -476,6 +477,7 @@ fn handle_runtime_response(
     let mut content_items = into_function_call_output_content_items(content_items);
     sanitize_image_detail_items(supports_original, &mut content_items);
     let success = error_text.is_none();
+    let max_output_tokens = max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL);
     if output_truncation == CodeModeOutputTruncation::Client {
         if let Some(error_text) = error_text {
             content_items.push(FunctionCallOutputContentItem::InputText {
@@ -485,8 +487,16 @@ fn handle_runtime_response(
         content_items = truncate_code_mode_result(content_items, max_output_tokens);
     }
     let mut output = FunctionToolOutput::from_content(content_items, Some(success));
+    // Keep the observation intact in both live and replayed history. An explicit
+    // tool_output_token_limit still takes precedence over the cell budget.
+    let mut policy = TruncationPolicy::from(model_info.truncation_policy);
+    if turn.config.tool_output_token_limit.is_none() && max_output_tokens > policy.token_budget() {
+        policy = TruncationPolicy::Tokens(max_output_tokens);
+        output.history_limit =
+            std::num::NonZeroUsize::new(with_serialization_allowance(policy).token_budget());
+    }
     if let Some(message) = reminder {
-        output.append_wait_reminder(message, model_info.truncation_policy.into());
+        output.append_wait_reminder(message, policy);
     }
     CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
@@ -533,9 +543,8 @@ fn format_script_status(response: &RuntimeResponse) -> String {
 
 fn truncate_code_mode_result(
     items: Vec<FunctionCallOutputContentItem>,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
 ) -> Vec<FunctionCallOutputContentItem> {
-    let max_output_tokens = resolve_max_tokens(max_output_tokens);
     let policy = TruncationPolicy::Tokens(max_output_tokens);
     formatted_truncate_function_output_items_with_policy(
         items,
@@ -775,7 +784,7 @@ mod tests {
         }];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: concat!(
                     "Warning: truncated output (original token count: 10)\n",
@@ -795,7 +804,7 @@ mod tests {
         ))];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: "[omitted 1 audio items ...]".to_string(),
             }]
