@@ -452,6 +452,7 @@ async fn catalog_reload_recovers_original_project_after_startup_fallback() -> an
     assert_eq!(
         models
             .iter()
+            .filter(|model| codex_models_manager::bundled_model(&model.id).is_none())
             .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         vec!["project-model"]

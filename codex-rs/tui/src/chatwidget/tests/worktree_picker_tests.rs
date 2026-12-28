@@ -39,6 +39,7 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
     chat.thread_id = Some(ThreadId::new());
     handle_turn_started(&mut chat, "turn-1");
     chat.set_feature_enabled(Feature::TuiMultiBackend, /*enabled*/ true);
+    while rx.try_recv().is_ok() {}
     chat.bottom_pane
         .set_composer_text("/new named".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

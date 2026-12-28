@@ -1,6 +1,5 @@
 //! Account-bound Daybreak intent for native helpers, queued messages and live goals.
 
-pub(crate) mod goal;
 pub(crate) mod queue;
 pub(crate) mod turn;
 

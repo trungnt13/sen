@@ -8439,6 +8439,26 @@ pub(crate) async fn make_session_and_context_with_rx() -> (
     make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await
 }
 
+// These fixtures exercise a pending user decision, not Full Access's automatic refusal.
+pub(crate) async fn make_prompting_session_and_context_with_rx() -> (
+    Arc<Session>,
+    Arc<TurnContext>,
+    async_channel::Receiver<Event>,
+) {
+    make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
+        },
+    )
+    .await
+}
+
 // Wrap an existing session without starting a submission loop, so tests control its queue.
 pub(super) async fn make_thread_for_session(
     session: Arc<Session>,
@@ -8658,9 +8678,7 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
 
 #[tokio::test]
 async fn refreshed_mcp_binding_captures_current_approval_authority() {
-    let (session, old_turn) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let old_turn = Arc::new(old_turn);
+    let (session, old_turn, _events) = make_prompting_session_and_context_with_rx().await;
     let previous_policy = old_turn.approval_policy();
     assert_ne!(previous_policy, AskForApproval::Never);
     assert_eq!(
@@ -8737,6 +8755,15 @@ async fn mcp_elicitation_reviewer_uses_latest_runtime_policy() {
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::workspace_write())
+                .unwrap();
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
             config
                 .mcp_servers
                 .set(
@@ -9196,9 +9223,15 @@ async fn capability_discovery_uses_environment_permission_profile() {
 
 #[tokio::test]
 async fn step_context_keeps_its_mcp_runtime_for_tools() -> anyhow::Result<()> {
-    let (session, turn_context) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
+    let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.features.disable(Feature::CodeModeOnly).unwrap();
+            config.features.disable(Feature::CodeMode).unwrap();
+        },
+    )
+    .await;
     let step_context = session
         .capture_step_context(turn_context, &CancellationToken::new())
         .await?;

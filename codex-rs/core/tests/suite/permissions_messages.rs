@@ -253,7 +253,7 @@ async fn catalog_approval_instruction_parts_are_sent_in_initial_permissions(
     let annotation = (
         json!("developer"),
         json!("permissions.instructions"),
-        json!({"provenance": {"type": "harness", "hook": false}}),
+        serde_json::Value::Null,
     );
     assert_eq!(permissions_texts(&request), vec![first.clone()]);
     assert_eq!(
@@ -1113,7 +1113,7 @@ async fn permissions_message_includes_writable_roots(
         vec![(
             json!("developer"),
             json!("permissions.instructions"),
-            json!({"provenance": {"type": "harness", "hook": false}}),
+            serde_json::Value::Null,
         )]
     );
     Ok(())

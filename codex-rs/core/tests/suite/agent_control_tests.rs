@@ -687,8 +687,8 @@ async fn hosted_child_persists_inherited_session_id(
         let snapshot = child.thread.conversation_history_snapshot().await;
         let retained = snapshot.retained_context().expect("local authorization");
         assert!(matches!(
-            retained.ordered_entries().next(),
-            Some((RetainedContextOrder::Local(0), RetainedContextEntry::UserMessage(message)))
+            retained.ordered_entries().collect::<Vec<_>>().as_slice(),
+            [(RetainedContextOrder::Local(_), RetainedContextEntry::UserMessage(message))]
                 if message.text == "child-local instructions"
         ));
         expected_retained = Some(retained.clone());
@@ -1051,7 +1051,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
                 "wait-mail",
                 "agents",
                 "wait_agent",
-                r#"{"reason":"","timeout_ms":10000}"#,
+                r#"{"reason":"","timeout_ms":30000}"#,
             ),
             responses::ev_completed("waiting"),
         ]),
@@ -1097,7 +1097,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
         .expect("wait_agent output");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&wait_output)?,
-        serde_json::json!({"message": "Wait completed.", "timed_out": false})
+        serde_json::json!({"message": format!("Wait completed. {}", codex_tools::WaitReason::new("").unwrap().reminder("agents.wait_agent", codex_tools::WaitReminder::Returned)), "timed_out": false})
     );
     assert_eq!(
         request

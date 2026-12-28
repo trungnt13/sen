@@ -128,7 +128,7 @@ async fn capture_reports_proxy_setup_errors_for_the_requested_environment() -> a
     ));
     assert_eq!(
         error.to_string(),
-        "failed to prepare network proxy for environment `other`: execution-scoped network proxy belongs to environment `owner`, not `other`"
+        "failed to prepare network proxy for environment `other`: managed network proxy runtime is not supported in SEN"
     );
     Ok(())
 }

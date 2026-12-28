@@ -22,6 +22,7 @@ use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::InheritedHistoryVisibility;
+use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::PreparedFork;
 use codex_thread_store::ThreadStoreCreatePreparation;
 use core_test_support::responses::ev_completed;
@@ -45,10 +46,19 @@ async fn prepared_fork_passes_inherited_history_visibility_to_store() -> anyhow:
 
     let server = MockServer::start().await;
     let test = test_codex().build_with_auto_env(&server).await?;
+    test.codex.ensure_rollout_materialized().await;
+    test.codex.flush_rollout().await?;
+    let source = test
+        .thread_store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: test.session_configured.thread_id,
+            include_archived: false,
+        })
+        .await?;
     let prepared = PreparedFork::with_source_revalidation(
         test.session_configured.thread_id,
         /*history_base*/ None,
-        Arc::new(Vec::new()),
+        Arc::new(source.items),
     );
 
     let result = test
@@ -117,11 +127,18 @@ async fn prepared_fork_passes_boundary_turn_to_store() -> anyhow::Result<()> {
         .with_thread_store(store.clone())
         .build_with_auto_env(&server)
         .await?;
+    let source = test
+        .thread_store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: test.session_configured.thread_id,
+            include_archived: false,
+        })
+        .await?;
     let expected_turn_id = "turn-at-fork-boundary".to_string();
     let mut prepared = PreparedFork::with_source_revalidation(
         test.session_configured.thread_id,
         /*history_base*/ None,
-        Arc::new(Vec::new()),
+        Arc::new(source.items),
     );
     prepared.last_inherited_turn_id = Some(expected_turn_id.clone());
 
@@ -333,14 +350,20 @@ async fn fork_thread_restores_history_selection_and_preserves_explicit_clear() -
         },
     )
     .await?;
+    test.codex.ensure_rollout_materialized().await;
+    test.codex.flush_rollout().await?;
+    let saved = test
+        .thread_store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: test.session_configured.thread_id,
+            include_archived: false,
+        })
+        .await?;
     let history = InitialHistory::Resumed(ResumedHistory {
-        history_revision: None,
+        history_revision: saved.revision,
         conversation_id: test.session_configured.thread_id,
-        history: Arc::new(vec![thread_settings_applied_item(
-            test.session_configured.thread_id,
-            test.codex.thread_settings_snapshot().await,
-        )]),
-        rollout_path: None,
+        history: Arc::new(saved.items),
+        rollout_path: test.codex.rollout_path(),
     });
     submit_thread_settings(
         &test.codex,
@@ -432,7 +455,13 @@ async fn copied_paginated_fork_uses_child_mcp_argument_policy() -> anyhow::Resul
     test.codex.flush_rollout().await?;
     let path = test.codex.rollout_path().expect("parent rollout");
     let saved = codex_rollout::RolloutRecorder::get_rollout_history(&path).await?;
-    let in_memory = InitialHistory::Forked(vec![completion]);
+    let mut in_memory = saved.get_rollout_items().to_vec();
+    let completion_record = in_memory
+        .iter_mut()
+        .find(|item| matches!(item.event_msg(), Some(EventMsg::ItemCompleted(_))))
+        .expect("parent persisted the MCP tool completion");
+    *completion_record = completion;
+    let in_memory = InitialHistory::Forked(in_memory);
 
     // The disk copy has lost the parent's opt-out. The in-memory copy still carries it.
     for (history, truncate, expected) in [(saved, false, arguments), (in_memory, true, json!(null))]

@@ -228,6 +228,10 @@ async fn managed_deny_read_requirements_follow_thread_permission_updates() -> Re
     let nested_root = denied_root.join("nested");
     std::fs::create_dir_all(&nested_root)?;
     let nested_root = AbsolutePathBuf::from_absolute_path(nested_root)?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n",
+    )?;
 
     let mut builder = test_codex()
         .with_home(home)

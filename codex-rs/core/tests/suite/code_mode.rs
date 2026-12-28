@@ -57,9 +57,6 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::models::ContentItem;
-use codex_protocol::models::ImageDetail;
-use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
@@ -186,6 +183,18 @@ fn function_tool_output_items(req: &ResponsesRequest, call_id: &str) -> Vec<Valu
         }
         _ => panic!("function tool output should be serialized as text or content items"),
     }
+}
+
+// SEN appends continuation guidance outside the script's output budget.
+fn wait_script_items(request: &ResponsesRequest, call_id: &str) -> Vec<Value> {
+    let mut items = function_tool_output_items(request, call_id);
+    let guidance = items.pop().expect("wait continuation guidance");
+    assert!(
+        guidance["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Your wait call returned."))
+    );
+    items
 }
 
 fn text_item(items: &[Value], index: usize) -> &str {
@@ -784,11 +793,11 @@ async fn run_code_mode_turn_with_rmcp_config(
 ) -> Result<(TestCodex, ResponseMock)> {
     let rmcp_test_server_bin = stdio_server_bin()?;
     let mut builder = test_codex().with_model(model).with_config(move |config| {
-        let _ = if code_mode_only {
-            config.features.enable(Feature::CodeModeOnly)
-        } else {
-            config.features.enable(Feature::CodeMode)
-        };
+        config.features.enable(Feature::CodeMode).unwrap();
+        config
+            .features
+            .set_enabled(Feature::CodeModeOnly, code_mode_only)
+            .unwrap();
         if non_prefixed_mcp_tool_names {
             let _ = config.features.enable(Feature::NonPrefixedMcpToolNames);
         }
@@ -999,6 +1008,7 @@ async fn code_mode_only_restricts_prompt_tools() -> Result<()> {
         vec![
             "exec".to_string(),
             "wait".to_string(),
+            "new_context".to_string(),
             "web_search".to_string()
         ]
     );
@@ -1197,11 +1207,11 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
                 .with_config(move |config| {
                     config
                         .features
-                        .enable(if code_mode_only {
-                            Feature::CodeModeOnly
-                        } else {
-                            Feature::CodeMode
-                        })
+                        .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                        .unwrap();
+                    config
+                        .features
+                        .set_enabled(Feature::CodeModeOnly, code_mode_only)
                         .expect("test config should allow Code Mode");
                     if non_prefixed_mcp_tool_names {
                         config
@@ -2475,7 +2485,7 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
     let mut exec = ev_custom_tool_call("call-events", "exec", code);
     exec["item"]["id"] = "exec-events".into();
     let wait = |id, ms| {
-        let args = serde_json::json!({"cell_id":"1", "yield_time_ms":ms});
+        let args = serde_json::json!({"reason":"", "cell_id":"1", "yield_time_ms":ms});
         let call = responses::ev_function_call(id, "wait", &args.to_string());
         vec![ev_response_created(id), call, ev_completed(id)]
     };
@@ -3767,7 +3777,7 @@ async fn code_mode_resumed_wait_does_not_certify_a_reused_runtime_cell() -> Resu
     resumed.submit_turn("Wait using A's old cell ID").await?;
     let requests = continued.requests();
     assert_eq!(requests.len(), 4);
-    let items = function_tool_output_items(&requests[3], "call-stale-wait");
+    let items = wait_script_items(&requests[3], "call-stale-wait");
     assert_eq!(items.len(), 2);
     assert!(text_item(&items, /*index*/ 0).starts_with("Script completed\n"));
     assert_eq!(text_item(&items, /*index*/ 1), "B");
@@ -4245,12 +4255,10 @@ if (!tool) {
                 .enable(Feature::CodeModeOnly)
                 .expect("test config should allow feature update");
             config.code_mode.tool_input_schema_max_bytes = schema_max_bytes;
-            if ranked_search {
-                config
-                    .features
-                    .enable(Feature::CodeModeToolSearch)
-                    .expect("ranked Code Mode search should be enabled");
-            }
+            config
+                .features
+                .set_enabled(Feature::CodeModeToolSearch, ranked_search)
+                .unwrap();
             let mut model_catalog =
                 bundled_models_response().expect("bundled models.json should parse");
             let model = model_catalog
@@ -4284,6 +4292,7 @@ if (!tool) {
         vec![
             "exec".to_string(),
             "wait".to_string(),
+            "new_context".to_string(),
             "web_search".to_string()
         ]
     );
@@ -5280,17 +5289,6 @@ async fn code_mode_can_yield_and_resume_with_wait(requires_review: Option<bool>)
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::body_partial_json(
-            serde_json::json!({"model": "gpt-5.6-luna"}),
-        ))
-        .respond_with(responses::sse_response(sse(vec![
-            ev_assistant_message("score", "low"),
-            ev_completed("score"),
-        ])))
-        .with_priority(/*p*/ 1)
-        .mount(&server)
-        .await;
     let observer = Arc::new(ResponseIdObserver::default());
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_lifecycle_contributor(observer.clone());
@@ -5398,7 +5396,7 @@ text((await tools.exec_command({{cmd: "printf 'phase 3'"}})).output);
     })?;
 
     let second_request = second_completion.single_request();
-    let second_items = function_tool_output_items(&second_request, "call-2");
+    let second_items = wait_script_items(&second_request, "call-2");
     assert_eq!(second_items.len(), 2);
     assert_regex_match(
         concat!(
@@ -5445,7 +5443,7 @@ text((await tools.exec_command({{cmd: "printf 'phase 3'"}})).output);
     })?;
 
     let third_request = third_completion.single_request();
-    let third_items = function_tool_output_items(&third_request, "call-3");
+    let third_items = wait_script_items(&third_request, "call-3");
     assert_eq!(third_items.len(), 2);
     assert_regex_match(
         concat!(
@@ -5472,7 +5470,8 @@ text((await tools.exec_command({{cmd: "printf 'phase 3'"}})).output);
 
     assert_eq!(
         *observer.guardian_probes.lock().unwrap(),
-        vec![requires_review; 3]
+        // Legacy scoring metadata cannot activate a retired Guardian probe.
+        vec![None; 3]
     );
     let observed = observer.response_ids.lock().unwrap();
     let mut nested_response_ids = observed
@@ -5711,7 +5710,7 @@ text("session b done");
     test.submit_turn("wait session a").await?;
 
     let third_request = third_completion.single_request();
-    let third_items = function_tool_output_items(&third_request, "call-3");
+    let third_items = wait_script_items(&third_request, "call-3");
     assert_eq!(third_items.len(), 2);
     assert_regex_match(
         concat!(
@@ -5751,7 +5750,7 @@ text("session b done");
     test.submit_turn("wait session b").await?;
 
     let fourth_request = fourth_completion.single_request();
-    let fourth_items = function_tool_output_items(&fourth_request, "call-4");
+    let fourth_items = wait_script_items(&fourth_request, "call-4");
     assert_eq!(fourth_items.len(), 2);
     assert_regex_match(
         concat!(
@@ -6293,7 +6292,7 @@ text("session b done");
     test.submit_turn("wait session b").await?;
 
     let third_request = third_completion.single_request();
-    let third_items = function_tool_output_items(&third_request, "call-3");
+    let third_items = wait_script_items(&third_request, "call-3");
     assert_eq!(third_items.len(), 1);
     assert_regex_match(
         concat!(
@@ -6495,7 +6494,7 @@ text("after yield");
         .await;
     }
     let cell_id = extract_running_cell_id(text_item(&first_items, /*index*/ 0));
-    let args = serde_json::json!({"cell_id": cell_id, "yield_time_ms": 30_000});
+    let args = serde_json::json!({"reason":"", "cell_id": cell_id, "yield_time_ms": 30_000});
     let wait = responses::mount_function_call_agent_response(
         &server,
         "wait-cell",
@@ -6851,7 +6850,7 @@ text("token one token two token three token four token five token six token seve
     test.submit_turn("wait for completion").await?;
 
     let second_request = second_completion.single_request();
-    let second_items = function_tool_output_items(&second_request, "call-2");
+    let second_items = wait_script_items(&second_request, "call-2");
     assert_eq!(second_items.len(), 2, "wait output: {second_items:?}");
     assert_regex_match(
         concat!(
@@ -7771,12 +7770,6 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
     });
     let test = builder.build_with_auto_env(&server).await?;
     core_test_support::wait_for_mcp_server(&test.codex, repl_server).await?;
-    let evidence = test
-        .codex
-        .thread_extension_data()
-        .get_or_init(NodeReplReviewEvidence::default);
-    evidence.enable_image_capture();
-
     let response_mock = responses::mount_sse_sequence(
         &server,
         vec![
@@ -7784,7 +7777,12 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
                 ev_custom_tool_call(
                     "node-repl-image",
                     "exec",
-                    &r#"for (let index = 0; index < 2; index++) await tools.mcp__node_repl__js({ code: 'await nodeRepl.emitImage(await tab.screenshot())' });"#
+                    &r#"for (let index = 0; index < 2; index++) {
+    const result = await tools.mcp__node_repl__js({ code: 'await nodeRepl.emitImage(await tab.screenshot())' });
+    const image = result.content.find(part => part.type === 'image');
+    if (!image?.data || image.mimeType.toLowerCase() !== 'image/png') throw new Error('missing screenshot');
+}
+text("captured both screenshots");"#
                         .replace("node_repl", repl_server),
                 ),
                 ev_completed("response-node-repl"),
@@ -7796,19 +7794,21 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
     test.submit_text_turn("capture a computer-use screenshot")
         .await?;
 
-    assert_eq!(
-        evidence.images(),
-        vec![ContentItem::InputImage {
-            image: ImageReference::Inline {
-                image_url: Arc::from(SCREENSHOT)
-            },
-            detail: Some(ImageDetail::Low),
-        }]
-    );
     let parent_request = response_mock
         .requests()
         .pop()
         .expect("parent turn should complete");
+    assert_eq!(
+        custom_tool_output_last_non_empty_text(&parent_request, "node-repl-image").as_deref(),
+        Some("captured both screenshots")
+    );
+    // Neither un-emitted image may enter the model request or legacy review evidence.
+    assert!(
+        test.codex
+            .thread_extension_data()
+            .get::<NodeReplReviewEvidence>()
+            .is_none_or(|evidence| evidence.images().is_empty())
+    );
     assert!(!serde_json::to_string(&parent_request.input())?.contains(SCREENSHOT));
 
     Ok(())
@@ -7881,7 +7881,13 @@ text(JSON.stringify({
         "test-gpt-5.1-codex",
         code_mode_only,
         /*non_prefixed_mcp_tool_names*/ false,
-        move |config| config.mcp_resource_tools_enabled = resource_tools_enabled,
+        move |config| {
+            config
+                .features
+                .disable(Feature::CodeModeToolSearch)
+                .unwrap();
+            config.mcp_resource_tools_enabled = resource_tools_enabled;
+        },
     )
     .await?;
 
@@ -8155,6 +8161,7 @@ async fn code_mode_exposes_and_dispatches_namespaced_custom_tools() -> Result<()
         .with_model("test-gpt-5.1-codex")
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
+            config.features.disable(Feature::CodeModeOnly).unwrap();
             let _ = config.features.enable(Feature::CodeMode);
         });
     let test = builder.build(&server).await?;
@@ -8421,9 +8428,14 @@ text(JSON.stringify({
         code,
         move |config| {
             config.mcp_resource_tools_enabled = resource_tools_enabled;
-            if code_mode_only {
-                let _ = config.features.enable(Feature::CodeModeOnly);
-            }
+            config
+                .features
+                .set_enabled(Feature::CodeModeOnly, code_mode_only)
+                .unwrap();
+            config
+                .features
+                .disable(Feature::CodeModeToolSearch)
+                .unwrap();
         },
     )
     .await?;
@@ -8781,6 +8793,14 @@ async fn code_mode_renders_local_refs_in_outbound_exec_description() -> Result<(
     )
     .await;
     let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .disable(Feature::CodeModeToolSearch)
+            .unwrap();
+        config
+            .features
+            .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+            .unwrap();
         config
             .features
             .enable(Feature::CodeModeOnly)
@@ -9147,6 +9167,7 @@ async fn code_mode_excludes_configured_nested_tool_namespaces() -> Result<()> {
 
     let server = responses::start_mock_server().await;
     let mut builder = test_codex().with_config(|config| {
+        config.features.disable(Feature::CodeModeOnly).unwrap();
         config.update_plan_enabled = true;
         let _ = config.features.enable(Feature::CodeMode);
         config.code_mode.excluded_tool_namespaces = vec!["excluded".to_string()];
@@ -9251,6 +9272,7 @@ async fn code_mode_omits_configured_mcp_server_tools() -> Result<()> {
             model.supports_search_tool = false;
         })
         .with_config(move |config| {
+            config.features.disable(Feature::CodeModeOnly).unwrap();
             config.update_plan_enabled = true;
             let _ = config.features.enable(Feature::CodeMode);
             let mut servers = config.mcp_servers.get().clone();
@@ -9344,6 +9366,10 @@ async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted()
             model.supports_search_tool = true;
         })
         .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             let _ = config.features.enable(Feature::CodeModeOnly);
             let mut servers = config.mcp_servers.get().clone();
             servers.insert(
@@ -9447,6 +9473,10 @@ async fn exec_describes_and_calls_mcp_tools_omitted_from_direct_and_deferred(
             model.supports_search_tool = true;
         })
         .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             let mut servers = config.mcp_servers.get().clone();
             for (name, instructions) in &servers_to_add {
                 servers.insert(

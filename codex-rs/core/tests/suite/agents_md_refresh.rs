@@ -78,6 +78,7 @@ async fn concurrent_preparation_preserves_warnings_and_errors(
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.tool_contributor(observer.clone());
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
             config.tool_registry.error_on_tool_collisions = true;

@@ -270,7 +270,6 @@ pub(crate) struct NewTurnContextOptions {
     pub(crate) cyber_access_program: Option<CyberAccessProgram>,
     pub(crate) daybreak_admission:
         Option<Arc<crate::agent::helper_daybreak::turn::DaybreakTurnAdmission>>,
-    pub(crate) goal_daybreak: Option<crate::GoalDaybreakSnapshot>,
 }
 
 /// Unrecorded input shared with cleanup, even after the active task is detached.
@@ -1528,9 +1527,6 @@ impl Session {
         }
         if let Some(admission) = options.daybreak_admission {
             admission.capture_intent(self, &mut turn_context).await;
-        }
-        if let Some(snapshot) = options.goal_daybreak {
-            snapshot.apply(self, &mut turn_context);
         }
         // Tool observers retain this turn's selection even after a later turn starts.
         if let Some(program) = turn_context.cyber_access_program {

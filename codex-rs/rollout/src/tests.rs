@@ -1195,11 +1195,27 @@ async fn test_list_threads_scans_past_head_for_user_event() {
     let rollout = fs::read_to_string(&path).unwrap();
     let (headers, user_event) = rollout.trim_end().rsplit_once('\n').unwrap();
     let malformed_event = r#"{"type":"event_msg"}"#;
+    // Serde's numeric tags follow enum declaration order, not the persisted string tags.
+    let numeric_event = (0..=u8::MAX)
+        .map(|tag| user_event.replace(r#""user_message""#, &tag.to_string()))
+        .find(|event| {
+            matches!(
+                crate::parse_rollout_line(event),
+                Ok(RolloutLine {
+                    item: RolloutItem::EventMsg {
+                        event: EventMsg::UserMessage(_),
+                        ..
+                    },
+                    ..
+                })
+            )
+        })
+        .expect("numeric tag for a user message");
     // Persisted events can use an escaped outer tag or a numeric inner tag.
     for event in [
         user_event.to_owned(),
         user_event.replace(r#""event_msg""#, r#""event\u005fmsg""#),
-        user_event.replace(r#""user_message""#, "20"),
+        numeric_event,
     ] {
         fs::write(
             &path,

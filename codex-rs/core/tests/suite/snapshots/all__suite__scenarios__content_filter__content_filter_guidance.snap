@@ -12,23 +12,34 @@ Scenario: Repeated content-filter blocks append catalog guidance and retain deli
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.5"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="root" model="gpt-5.5"/>
-04:message/user:
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
     Help me with this topic.
 -- request 2 (turn) --
-05:message/assistant:
+06:message/assistant:
     I can help with this topic.
-06:message/developer:
+07:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.
     </content_filter_guidance>
 -- request 3 (turn) --
-07:message/developer:
+08:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.
     </content_filter_guidance>

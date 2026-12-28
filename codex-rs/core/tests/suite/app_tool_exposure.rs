@@ -179,6 +179,7 @@ pub(super) async fn connector_exposure_requests(
         case.server_omissions
     ))?)));
     let mut builder = search_capable_apps_builder(server.uri())
+        .with_direct_tools()
         .with_code_mode_host_program(codex_utils_cargo_bin::cargo_bin("codex-code-mode-host")?)
         .with_pre_build_hook(move |home| {
             std::fs::write(
@@ -191,6 +192,10 @@ pub(super) async fn connector_exposure_requests(
         .with_extensions(Arc::new(extensions.build()))
         .with_model_info_override("gpt-5.5", move |model| model.tool_mode = Some(case.mode))
         .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
             if case.direct_only {
                 config.code_mode.direct_only_tool_namespaces = vec![namespace.to_string()];
             }

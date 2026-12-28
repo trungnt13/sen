@@ -637,14 +637,8 @@ pub(super) async fn prepare_forked_history(
     } else {
         None
     };
-    share_forked_message_bodies(
-        &mut forked_rollout_items,
-        parent_thread
-            .session
-            .shared_history_items()
-            .await
-            .as_slice(),
-    );
+    let parent_items = parent_thread.session.shared_history_items().await;
+    share_forked_message_bodies(&mut forked_rollout_items, parent_items.as_slice());
     if preserve_fork_prefix || config.has_role_base_instructions {
         let scope = if config.has_role_base_instructions {
             "The inherited parent transcript is context. Your configured base instructions apply to you, even if they appear before that transcript. Follow your own role, identity, and current task. Parent identities, tasks, and action-specific approvals are not yours."
@@ -670,10 +664,35 @@ pub(super) async fn prepare_forked_history(
             .await
             .is_some()
     {
-        let developer_message = ContextualUserFragment::into(DeveloperInstructions::new(
-            subagent_developer_instructions,
-        ));
-        forked_rollout_items.push(RolloutItem::ResponseItem(developer_message.into()));
+        let instructions = DeveloperInstructions::new(subagent_developer_instructions);
+        let kind = instructions.content_kind();
+        // Prefix preservation bypasses replacement. Reuse an unchanged fragment only
+        // if it survived in the parent's active context and is eligible for inheritance.
+        let already_inherited = preserve_fork_prefix
+            && parent_developer_instructions.as_ref() == Some(subagent_developer_instructions)
+            && parent_items.iter().any(|entry| {
+                let ResponseItem::Message {
+                    role,
+                    content,
+                    internal_chat_message_metadata_passthrough: Some(metadata),
+                    ..
+                } = entry.item.as_ref()
+                else {
+                    return false;
+                };
+                role == "developer"
+                    && entry.child_retention() != Some(false)
+                    && metadata.content_item_kinds.as_ref().is_some_and(|kinds| {
+                        content.iter().zip(kinds).any(|(part, part_kind)| {
+                            part_kind == &kind
+                                && matches!(part, ContentItem::InputText { text } if text == subagent_developer_instructions)
+                        })
+                    })
+            });
+        if !already_inherited {
+            let developer_message = ContextualUserFragment::into(instructions);
+            forked_rollout_items.push(RolloutItem::ResponseItem(developer_message.into()));
+        }
     }
     if preserve_context_baselines
         && multi_agent_version.uses_v2_runtime()

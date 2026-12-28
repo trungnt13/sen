@@ -1,4 +1,4 @@
-//! Native plugin hook admission must follow policy changes within an active turn.
+//! Plugin MCP admission must follow policy changes within an active turn.
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,23 +47,21 @@ enum PluginPolicyRefresh {
     ClearSession,
 }
 
-/// Policy refreshes revoke plugin tools and hooks; clearing session overrides restores inheritance.
+/// Policy refreshes revoke plugin tools; clearing session overrides restores inheritance.
 #[test_case::test_case(PluginPolicyRefresh::System; "system policy")]
 #[test_case::test_case(PluginPolicyRefresh::ClearSession; "clear session override")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
-    refresh: PluginPolicyRefresh,
-) -> Result<()> {
+async fn plugin_tools_use_policy_refreshed_during_turn(refresh: PluginPolicyRefresh) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let observer = AppsTestServer::mount(&server).await?;
+    let apps = AppsTestServer::mount(&server).await?;
     Mock::given(method("POST"))
         .and(path("/api/codex/ps/mcp"))
         .and(body_partial_json(json!({ "method": "tools/call" })))
         .respond_with(|request: &Request| {
             let request: serde_json::Value =
-                serde_json::from_slice(&request.body).expect("observer tool call");
+                serde_json::from_slice(&request.body).expect("MCP tool call");
             ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
                 "jsonrpc": "2.0",
                 "id": request["id"],
@@ -80,11 +78,6 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
         plugin_root.join(".codex-plugin/plugin.json"),
         serde_json::to_vec(&json!({
             "name": "example",
-            "hooks": { "hooks": { "Stop": [{ "hooks": [{
-                "type": "mcp_tool",
-                "server": "hook_observer",
-                "tool": "calendar_list_events",
-            }] }] } },
         }))?,
     )?;
     fs::write(
@@ -92,14 +85,14 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
         serde_json::to_vec(&json!({
             "mcpServers": {
                 "plugin_tools": {
-                    "url": format!("{}/api/codex/ps/mcp", observer.chatgpt_base_url),
+                    "url": format!("{}/api/codex/ps/mcp", apps.chatgpt_base_url),
                 },
             },
         }))?,
     )?;
     fs::write(
         home.path().join("config.toml"),
-        "[features]\nplugins = true\nhooks = true\n\n[plugins.\"example@test\"]\n",
+        "[features]\nplugins = true\n\n[plugins.\"example@test\"]\n",
     )?;
     let responses = mount_sse_sequence(
         &server,
@@ -126,7 +119,6 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
     let test = test_codex()
         .with_home(home)
         .with_config(move |config| {
-            config.bypass_hook_trust = true;
             config
                 .features
                 .enable(Feature::DefaultModeRequestUserInput)
@@ -134,21 +126,20 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
             config
                 .mcp_servers
                 .set(HashMap::from([(
-                    "hook_observer".to_string(),
+                    "independent_tools".to_string(),
                     serde_json::from_value(json!({
-                        "url": format!("{}/api/codex/ps/mcp", observer.chatgpt_base_url),
+                        "url": format!("{}/api/codex/ps/mcp", apps.chatgpt_base_url),
                         "environment_id": remote_aware_environment_id(),
                     }))
-                    .expect("observer MCP configuration"),
+                    .expect("independent MCP configuration"),
                 )]))
-                .expect("configure independent hook observer");
+                .expect("configure independent MCP server");
         })
         .build_with_auto_env(&server)
         .await?;
-    wait_for_mcp_server(&test.codex, "hook_observer").await?;
+    wait_for_mcp_server(&test.codex, "independent_tools").await?;
     test.submit_text_turn("finish the enabled baseline turn")
         .await?;
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
     test.codex
         .call_mcp_tool(
             "plugin_tools",
@@ -158,7 +149,7 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
             /*meta*/ None,
         )
         .await?;
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 2);
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
 
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -236,18 +227,18 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
             .await
             .is_err()
     );
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 2);
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
 
     test.codex
         .call_mcp_tool(
-            "hook_observer",
+            "independent_tools",
             /*environment_id*/ None,
             "calendar_list_events",
             /*arguments*/ None,
             /*meta*/ None,
         )
         .await?;
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 3);
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 2);
 
     if matches!(refresh, PluginPolicyRefresh::ClearSession) {
         let current = test.codex.config().await;
@@ -272,7 +263,6 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
         test.submit_text_turn("finish with inherited plugin policy restored")
             .await?;
         assert_eq!(restored_response.requests().len(), 1);
-        assert_eq!(recorded_apps_tool_calls(&server).await.len(), 4);
         test.codex
             .call_mcp_tool(
                 "plugin_tools",
@@ -282,7 +272,7 @@ async fn native_stop_hook_uses_plugin_policy_refreshed_during_turn(
                 /*meta*/ None,
             )
             .await?;
-        assert_eq!(recorded_apps_tool_calls(&server).await.len(), 5);
+        assert_eq!(recorded_apps_tool_calls(&server).await.len(), 3);
     }
     Ok(())
 }

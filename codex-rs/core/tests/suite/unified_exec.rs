@@ -101,6 +101,7 @@ pub(super) fn parse_unified_exec_output(raw: &str) -> Result<ParsedUnifiedExecOu
             r#"(?:Process exited with code (?P<exit_code>-?\d+)\n)?"#,
             r#"(?:Process running with session ID (?P<process_id>-?\d+)\n)?"#,
             r#"(?:Original token count: (?P<original_token_count>\d+)\n)?"#,
+            r#"(?:Your write_stdin call returned.\n\nIf the task should continue,[^\n]*\n)?"#,
             r#"Output:\n?(?P<output>.*)$"#,
         ))
         .expect("valid unified exec output regex")
@@ -306,11 +307,14 @@ async fn exec_command_rejects_login_when_disabled() -> Result<()> {
 async fn exec_command_hides_and_rejects_tty_when_disabled() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let builder = test_codex().with_model("gpt-5.4").with_cloud_config_bundle(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
-            "[features]\nunified_exec_tty = false\n",
-        ),
-    );
+    let builder = test_codex()
+        .with_direct_tools()
+        .with_model("gpt-5.4")
+        .with_cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                "[features]\nunified_exec_tty = false\n",
+            ),
+        );
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let call_id = "tty-denied";
     let arguments = json!({"cmd": "echo should-not-run > tty-disabled-rejected", "tty": true});
@@ -1093,13 +1097,13 @@ async fn unified_exec_emits_output_delta_for_exec_command() -> Result<()> {
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_direct_tools();
     let test = builder.build_with_auto_env(&server).await?;
 
     let call_id = "uexec-delta-1";
     let args = json!({
         "cmd": "stty -echo; read start; printf 'HELLO-UEXEC\\303'; read finish; printf '\\251\\303'",
-        "yield_time_ms": 250,
+        "yield_time_ms": 2000,
         "tty": true,
     });
     let start_call_id = "uexec-delta-start";
@@ -1755,7 +1759,7 @@ async fn configured_background_terminal_bounds_reach_tool_and_poll() -> Result<(
     skip_if_sandbox!(Ok(()));
 
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = test_codex().with_direct_tools().with_config(|config| {
         config.background_terminal_min_timeout = 40;
         config.background_terminal_max_timeout = 80;
     });
@@ -1821,13 +1825,13 @@ async fn exec_command_reports_chunk_and_exit_metadata() -> Result<()> {
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_direct_tools();
     let test = builder.build_with_auto_env(&server).await?;
 
     let call_id = "uexec-metadata";
     let args = serde_json::json!({
         "cmd": "printf 'token one token two token three token four token five token six token seven'",
-        "yield_time_ms": 500,
+        "yield_time_ms": 2000,
         "max_output_tokens": 6,
     });
 
@@ -2521,7 +2525,7 @@ async fn assert_write_stdin_ctrl_c_interrupts_non_tty_session(
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = test_codex().with_direct_tools().with_config(|config| {
         config
             .features
             .enable(Feature::WriteStdinApproval)
@@ -2534,7 +2538,7 @@ async fn assert_write_stdin_ctrl_c_interrupts_non_tty_session(
 
     let start_args = serde_json::json!({
         "cmd": command,
-        "yield_time_ms": 250,
+        "yield_time_ms": 2000,
         "tty": false,
         "sandbox_permissions": "require_escalated",
     });
@@ -3165,7 +3169,7 @@ async fn unified_exec_streams_after_lagged_output() -> Result<()> {
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_direct_tools();
     let test = builder.build_with_auto_env(&server).await?;
 
     let script = r#"python3 - <<'PY'
@@ -3276,7 +3280,7 @@ async fn unified_exec_timeout_and_followup_poll() -> Result<()> {
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_direct_tools();
     let test = builder.build_with_auto_env(&server).await?;
 
     let first_call_id = "uexec-timeout";

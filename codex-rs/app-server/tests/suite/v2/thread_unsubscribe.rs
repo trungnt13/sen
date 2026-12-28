@@ -607,7 +607,7 @@ enabled_tools = []
             "spawn_agent",
             json!({
                 "agent_type": "default",
-                "task_name": "worker", "fork_turns": "none", "message": "Initial child task"
+                "task_name": "worker", "model": "gpt-5.5", "fork_turns": "none", "message": "Initial child task"
             }),
         ),
         (
@@ -626,7 +626,7 @@ enabled_tools = []
             responses::sse(vec![
                 responses::ev_function_call_with_namespace(
                     &call_id,
-                    "collaboration",
+                    "agents",
                     tool,
                     &args.to_string(),
                 ),
@@ -791,12 +791,21 @@ enabled_tools = []
             "content": [{"type": "output_text", "text": "Remember the initial child result"}],
         })],
     );
-    for message in ["Unread note for later", "Continue the child task"] {
+    let resumed_messages = child_requests[2].message_input_text_groups("user");
+    for (kind, message) in [
+        ("MESSAGE", "Unread note for later"),
+        ("NEW_TASK", "Continue the child task"),
+    ] {
+        let expected = [
+            "Message from /root to /root/worker:\n".to_string(),
+            format!(
+                "Message Type: {kind}\nTask name: /root/worker\nSender: /root\nPayload:\n{message}"
+            ),
+        ];
         assert_eq!(
-            child_requests[2]
-                .inputs_of_type("agent_message")
+            resumed_messages
                 .iter()
-                .filter(|item| item.to_string().contains(message))
+                .filter(|group| group.as_slice() == expected)
                 .count(),
             1,
             "resumed child must receive {message} exactly once",
