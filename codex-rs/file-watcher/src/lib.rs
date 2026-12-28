@@ -12,8 +12,10 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use notify::Config;
 use notify::Event;
 use notify::EventKind;
+use notify::EventKindMask;
 use notify::RecommendedWatcher;
 use notify::RecursiveMode;
 use notify::Watcher;
@@ -413,9 +415,14 @@ impl FileWatcher {
     pub fn new() -> notify::Result<Self> {
         let (raw_tx, raw_rx) = mpsc::unbounded_channel();
         let raw_tx_clone = raw_tx;
-        let watcher = notify::recommended_watcher(move |res| {
-            let _ = raw_tx_clone.send(res);
-        })?;
+        // Missing roots are watched through ancestors such as /etc and the home directory, where
+        // every spawned process opens files. Filter access events before they wake this process.
+        let watcher = RecommendedWatcher::new(
+            move |res| {
+                let _ = raw_tx_clone.send(res);
+            },
+            Config::default().with_event_kinds(EventKindMask::CORE),
+        )?;
         let inner = FileWatcherInner {
             watcher,
             watched_paths: HashMap::new(),

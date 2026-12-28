@@ -4,12 +4,14 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiTool;
+use codex_tools::ToolOutputSchema;
 use codex_tools::ToolSpec;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 const SPAWN_AGENT_REQUIRED_MODEL_GUIDANCE: &str =
     "Specify the model for every spawn, following instructions from the user or task.";
@@ -19,6 +21,18 @@ const SPAWN_AGENT_MODEL_CATALOG_GUIDANCE: &str =
     "Pick model overrides from the latest <model_catalog> listing.";
 const SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION: &str = "Model override for the new agent, taking precedence over the role model. Role effort constraints still apply. Omit unless an explicit override is needed.";
 const MAX_REASONING_EFFORT_CHARS_IN_SPAWN_AGENT_DESCRIPTION: usize = 64;
+
+// Every sampling step asks for these constant schemas again.
+static WAIT_OUTPUT_SCHEMA: LazyLock<ToolOutputSchema> =
+    LazyLock::new(|| wait_output_schema_v2().into());
+static LIST_AGENTS_OUTPUT_SCHEMA: LazyLock<ToolOutputSchema> =
+    LazyLock::new(|| list_agents_output_schema().into());
+static INTERRUPT_AGENT_OUTPUT_SCHEMA: LazyLock<ToolOutputSchema> = LazyLock::new(|| {
+    agent_previous_status_output_schema(
+        "The agent status observed before the interrupt request was handled.",
+    )
+    .into()
+});
 
 #[derive(Debug, Clone)]
 pub struct SpawnAgentToolOptions {
@@ -240,7 +254,7 @@ pub fn create_wait_agent_tool_v2(options: WaitAgentTimeoutOptions) -> ToolSpec {
         strict: false,
         defer_loading: None,
         parameters: wait_agent_tool_parameters_v2(options),
-        output_schema: Some(wait_output_schema_v2().into()),
+        output_schema: Some(WAIT_OUTPUT_SCHEMA.clone()),
     })
 }
 
@@ -261,7 +275,7 @@ pub fn create_list_agents_tool() -> ToolSpec {
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
-        output_schema: Some(list_agents_output_schema().into()),
+        output_schema: Some(LIST_AGENTS_OUTPUT_SCHEMA.clone()),
     })
 }
 
@@ -297,12 +311,7 @@ pub fn create_interrupt_agent_tool_v2() -> ToolSpec {
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(properties, Some(vec!["target".to_string()]), Some(false.into())),
-        output_schema: Some(
-            agent_previous_status_output_schema(
-                "The agent status observed before the interrupt request was handled.",
-            )
-            .into(),
-        ),
+        output_schema: Some(INTERRUPT_AGENT_OUTPUT_SCHEMA.clone()),
     })
 }
 

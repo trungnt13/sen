@@ -2,12 +2,18 @@
 
 use super::selection::MessageBoardTool;
 use crate::ChannelDescription;
+use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolSpec;
 use codex_tools::parse_tool_input_schema;
 use serde_json::json;
+use std::sync::OnceLock;
+
+/// Parameters depend only on the tool, but every sampling step asks for each spec again.
+static PARAMETERS: [OnceLock<JsonSchema>; MessageBoardTool::Append as usize + 1] =
+    [const { OnceLock::new() }; MessageBoardTool::Append as usize + 1];
 
 pub(super) fn tool(
     tool: MessageBoardTool,
@@ -93,6 +99,26 @@ pub(super) fn tool(
             &["text"],
         ),
     };
+    let parameters = PARAMETERS[tool as usize].get_or_init(|| parameters(tool, fields, required));
+    let tool = ResponsesApiTool {
+        name: tool.name().into(),
+        description: description_override.unwrap_or(description).into(),
+        strict: false,
+        defer_loading: None,
+        parameters: parameters.clone(),
+        output_schema: None,
+    };
+    match namespace {
+        Some(namespace) => ToolSpec::Namespace(ResponsesApiNamespace {
+            name: namespace.into(),
+            description: namespace_description.into(),
+            tools: vec![ResponsesApiNamespaceTool::Function(tool)],
+        }),
+        None => ToolSpec::Function(tool),
+    }
+}
+
+fn parameters(tool: MessageBoardTool, fields: &[&str], required: &[&str]) -> JsonSchema {
     let mut properties = serde_json::Map::new();
     for field in fields {
         let schema = match *field {
@@ -134,21 +160,6 @@ pub(super) fn tool(
         properties.insert((*field).into(), schema);
     }
     let parameters = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-    let tool = ResponsesApiTool {
-        name: tool.name().into(),
-        description: description_override.unwrap_or(description).into(),
-        strict: false,
-        defer_loading: None,
-        parameters: parse_tool_input_schema(&parameters)
-            .unwrap_or_else(|error| panic!("message-board schema must parse: {error}")),
-        output_schema: None,
-    };
-    match namespace {
-        Some(namespace) => ToolSpec::Namespace(ResponsesApiNamespace {
-            name: namespace.into(),
-            description: namespace_description.into(),
-            tools: vec![ResponsesApiNamespaceTool::Function(tool)],
-        }),
-        None => ToolSpec::Function(tool),
-    }
+    parse_tool_input_schema(&parameters)
+        .unwrap_or_else(|error| panic!("message-board schema must parse: {error}"))
 }

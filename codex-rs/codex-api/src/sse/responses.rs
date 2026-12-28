@@ -451,7 +451,7 @@ pub fn process_responses_event(
         }
         "response.custom_tool_call_input.delta" => {
             if let (Some(delta), Some(item_id)) =
-                (event.delta, event.item_id.clone().or(event.call_id.clone()))
+                (event.delta, event.item_id.or_else(|| event.call_id.clone()))
             {
                 return Ok(Some(ResponseEvent::ToolCallInputDelta {
                     item_id,

@@ -7,11 +7,14 @@ use crate::tools::handlers::multi_agents_spec::create_spawn_agent_tool_v2;
 use crate::tools::handlers::multi_agents_v2::message_tool::message_content;
 use codex_tools::ToolSpec;
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
 #[derive(Default)]
 pub(crate) struct Handler {
     options: SpawnAgentToolOptions,
     description_override: Option<String>,
+    /// Planning one step reads the spec several times.
+    spec: OnceLock<ToolSpec>,
 }
 
 impl Handler {
@@ -22,6 +25,7 @@ impl Handler {
         Self {
             options,
             description_override,
+            spec: OnceLock::new(),
         }
     }
 }
@@ -32,7 +36,14 @@ impl ToolExecutor<ToolInvocation> for Handler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_spawn_agent_tool_v2(self.options.clone(), self.description_override.as_deref())
+        self.spec
+            .get_or_init(|| {
+                create_spawn_agent_tool_v2(
+                    self.options.clone(),
+                    self.description_override.as_deref(),
+                )
+            })
+            .clone()
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
