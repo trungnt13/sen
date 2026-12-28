@@ -140,12 +140,24 @@ build also compiles the pinned ripgrep, for x86-64-v3 and without unwind tables.
 
 [The linker wrapper](../../../../scripts/pgo/link-v3.py) removes unwind tables
 from every executable. Panics still print their file and line, but crash
-backtraces are gone. For the CLI, the executor and the Code Mode host it also
+backtraces are gone. For all four SEN binaries it also
 applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
 
 - LLD places the listed functions first, which keeps rarely used code out of memory.
-- LLVM shares repeated instruction sequences in the rest of the code. This would
-  slow down frequent code, so the first 22,197 listed functions are protected.
+- For the CLI, standalone app-server and executor, the linker groups read-only
+  constants and jump tables referenced by those functions. This uses the
+  current object's relocations, not a second training profile.
+- For the CLI, executor and Code Mode host, LLVM shares repeated instruction
+  sequences in cold code. The first 22,197 listed functions are protected to
+  avoid slowing down frequent code.
+- For the CLI and executor, LLVM groups frequently used basic blocks within
+  each function and puts the remaining blocks in separate sections. The log
+  reports `<binary> blocks: matched n/m functions` separately. These are exact
+  object names, not proof that block IDs still identify the same code. A zero
+  match fails the build. After compiler changes, substantial control-flow edits
+  or a drop in coverage, [refresh the blocks](../../../../evals/footprint/README.md#refresh-cli-and-executor-blocks)
+  before the function lists. Both v3 allocators use one arena and cap thread
+  caches at 16 objects per small size class. Check concurrent requests too.
 
 Sharing instructions loads the whole program: allow **23 GB of memory** for the CLI link.
 
@@ -155,7 +167,9 @@ updates still change names; the linker wrapper then matches them by crate and pa
 build log reports `<binary> layout: matched n/m Rust names`. Functions that no longer
 match lose their place and protection, and each one can keep 64 KB of rarely used code
 in memory: the CLI used 4 to 6 MB more with 2% unplaced, and 12 MB more with 10%.
-Follow the [refresh criteria and training procedure](../../../../evals/footprint/README.md#refresh-v3-layout-and-outlining-protection). Do not train or run QEMU during packaging.
+Follow the [refresh criteria and training procedure](../../../../evals/footprint/README.md#refresh-v3-layout-and-outlining-protection).
+Refreshing the lists does not change the pinned compiler PGO profile.
+Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
@@ -204,11 +218,6 @@ otherwise emit corrupt counters for select instructions. Set
 `setup.py` keeps the Rust counter setting and disables C/C++ profile use for
 musl consumers. Merge with the training toolchain’s `llvm-profdata` and reject
 any unreadable raw profile.
-Set `PGO_INSTRUMENTED_BIN` to the CLI.
-Set `PGO_TRAINING_DIR` to an empty, private directory outside tracked sources.
-Run `python3 scripts/pgo/train.py` for one scripted multi-turn workflow against a
-loopback Responses server. Tool calls and JavaScript execution are real. No
-sign-in or source home is needed. Keep this profile separate from release data.
 
 The v3 CLI has its own profile, pinned in
 [`agent-linux-musl-v3-cli.json`](../../../../scripts/pgo/agent-linux-musl-v3-cli.json).
@@ -223,19 +232,6 @@ the terminal UI out of the merge, because its counters made the CLI 0.8 MB large
 it in the function list. The owner rarely uses the terminal UI and accepted 4% more CPU
 and 1.3 MB more memory there. Then refresh the CLI function list on the new build.
 
-For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
-the authorized source home. Do not run it in release CI.
-
-Live mode copies feature settings, disables System1 and `diagnostic_log_capture`,
-and removes `RUST_LOG` and `CODEX_DIAGNOSTIC_LOG_CAPTURE` from the process environment.
-Bubblewrap makes host files read-only and permits writes to private session and
-profile paths. It does not restrict host reads or network access. Before starting
-a turn, the harness verifies that the effective SQLite and log paths are
-session-local and diagnostic log capture is disabled. The live monitor checks
-these limits: 890 completions, 100M input tokens, 245K output tokens, 60 minutes,
-or $4.90 API-equivalent. Actual charges are unknown. Never publish training homes,
-histories, or credentials.
-
 Before repinning, benchmark the old and new profiles on the same commit with
 identical build settings and equivalent verified work. Use repeated paired
 runs on a quiet host. Require at least **0.5% lower median paired CPU time**
@@ -243,11 +239,9 @@ on a representative workload, a repeatable improvement above measurement
 noise, and no material regression in the measured workloads or latency.
 Keep the existing pin if the result is inconclusive.
 
-For a full live run, verify 10/15/20 root turns and parallel child peaks of
-4/3/2. Check the cheap model, fixture results, and streaming. Merge verified
-raw profiles from the live run and any deliberate coverage runs from the same
-instrumented build with matching `llvm-profdata`. Exclude pipeline-smoke and
-failed runs. Publish the indexed result and update both hashes and provenance.
+Merge only verified raw profiles from the same instrumented build with matching
+`llvm-profdata`. Exclude pipeline-smoke and failed runs. Publish the indexed
+result and update both hashes and provenance.
 
 Use the profile manifest for measured concurrency and provenance. Training does not
 cover every production path. Keep runner disk and swap checks, and require a

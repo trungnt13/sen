@@ -846,7 +846,8 @@ pub(super) async fn submission_loop(
             "Submission"
         );
         let dispatch_span = submission_dispatch_span(&sub);
-        let should_exit = async {
+        // Keep the large operation future out of the idle submission loop.
+        let should_exit = Box::pin(async {
             let op = match sub.op {
                 SubmissionOp::Answer(reply) => {reply.dispatch(&sess).await;return false;}
                 SubmissionOp::TurnInput {
@@ -1213,7 +1214,7 @@ pub(super) async fn submission_loop(
                 }
                 _ => false, // Ignore unknown ops; enum is non_exhaustive to allow extensions.
             }
-        }
+        })
         .instrument(dispatch_span.clone())
         .await;
         drop(sub.residency_guard);

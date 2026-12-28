@@ -51,6 +51,7 @@ use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_sandboxing::SandboxType;
 use codex_skills::SkillError;
 use codex_thread_context_ids::ThreadContextIds;
+use codex_utils_cached_str::CodexCachedStr;
 use codex_utils_git_discovery::GitRootDiscovery;
 use codex_utils_path::replace_path_and_deduplicate;
 use futures::FutureExt;
@@ -150,7 +151,7 @@ pub(crate) struct SessionConfiguration {
     pub(super) developer_instructions: Option<String>,
 
     /// Base instructions for the session.
-    pub(super) base_instructions: String,
+    pub(super) base_instructions: CodexCachedStr,
 
     /// Permission profile state for the session. Keep the constrained profile,
     /// active profile id, and profile-defined workspace roots in sync by using
@@ -933,7 +934,7 @@ impl Session {
         } else if let Some(inherited_base_instructions) = initial_history.get_base_instructions() {
             let BaseInstructions { text, provenance } = inherited_base_instructions;
             if matches!(provenance, Some(BaseInstructionsProvenance::Model { .. }))
-                && text != session_configuration.base_instructions
+                && text != session_configuration.base_instructions.as_str()
             {
                 Some(BaseInstructionsProvenance::Model {
                     model: model_info.slug.clone(),
@@ -1315,7 +1316,7 @@ impl Session {
                             thread_source: session_configuration.thread_source.clone(),
                             originator: session_configuration.originator.clone(),
                             base_instructions: BaseInstructions {
-                                text: session_configuration.base_instructions.clone(),
+                                text: session_configuration.base_instructions.to_string(),
                                 provenance: base_instructions_provenance.clone(),
                             },
                             dynamic_tools: session_configuration.dynamic_tools.to_vec(),

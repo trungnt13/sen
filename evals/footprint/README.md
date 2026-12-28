@@ -9,6 +9,11 @@ python3 evals/footprint/run.py --baseline /path/to/installed \
   --candidate /path/to/candidate --output /path/to/comparison.json
 ```
 
+For two standalone app-server packages, the runner uses `bin/codex-app-server`
+instead of `bin/codex` and runs app-idle, turns, children and history. The same
+package selection works for training: use a separate output directory for the
+standalone server’s order.
+
 Five pairs per scenario by default, alternating AB/BA. The scenarios cover
 app-server idle, 12 Code Mode tool turns, a parent and two child threads,
 four synthetic long histories (loaded, idle, unloaded, resumed), TUI idle and
@@ -36,18 +41,34 @@ after V8 or compiler updates, or after large code changes. New lists invalidate
 the v3 build cache.
 
 Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
-keeps the symbols. With `llvm-nm`, `qemu-x86_64` and `uv` on `PATH` (and the
-locked `evals/v8` dependencies already cached for offline operation), run:
+keeps the symbols. For the CLI package, have `llvm-nm`, `qemu-x86_64`, `bwrap`,
+`openssl` and `uv` on `PATH`, and cache the locked `evals/v8` dependencies for
+offline operation. Prepare a Python 3.11+ environment for the scripted workload:
 
 ```sh
-python3 evals/footprint/train.py --package /path/to/unstripped-v3 \
+uv venv ~/.cache/sen-layout-venv --python 3.11
+uv pip install --python ~/.cache/sen-layout-venv/bin/python \
+  aiohttp==3.14.3 zstandard==0.26.0
+~/.cache/sen-layout-venv/bin/python evals/footprint/train.py \
+  --package /path/to/unstripped-v3 \
   --output /path/to/new-orders
 ```
 
-The trainer records which functions run under QEMU; its timings mean nothing.
-History comes last in the CLI list, after the shorter cases. The executor gets
-separate idle and request traces, and the Code Mode host runs the
-`evals/v8/run.py --smoke` cases.
+The trainer uses QEMU translation coverage, not timings. The CLI orders cases
+as app idle, short turns, [one offline app-server workload](../../scripts/pgo/workload/run.py),
+children, TUI idle, short headless exec and history. The scripted case runs two
+waves of agents, follows up with a worker, resets context after writing a note,
+reads, resumes and forks history, then runs concurrent threads with MCP.
+It replaces the six cases used for the checked-in orders. Expect a narrower
+set of code paths on refresh. Each case contributes its largest QEMU trace.
+The executor gets separate idle and request traces, and the Code Mode
+host runs the `evals/v8/run.py --smoke` cases.
+
+For the fourth list, repeat training with `--package` pointing to the unpacked
+standalone server package (with `bin/codex-app-server`) and a separate output
+directory. This run needs only QEMU, `llvm-nm` and the footprint scenarios.
+It uses QEMU `-0 sen` to avoid re-exec and records app idle, turns, children
+and history in that order.
 
 To adopt the lists, write each with `gzip -9n` to
 `scripts/pgo/<binary>-v3.order.gz`, rebuild, and compare the new package with
@@ -56,3 +77,23 @@ change what the compiler inlines, so train once more on the rebuild and append
 the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
 For existing QEMU traces,
 use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.
+
+### Refresh CLI and executor blocks
+
+After a Rust or LLVM update, first build with `SEN_V3_STRIP=none` and
+`SEN_V3_TRAIN_BLOCKS=1` in a fresh output directory without a shared cache.
+This emits unsplit CLI and executor binaries with basic-block address maps.
+Use the same Rust toolchain's `llvm-readobj` and QEMU with raw `OBJD-T` output:
+
+```sh
+python3 evals/footprint/train.py --package /path/to/unsplit-v3 \
+  --blocks /path/to/llvm-readobj --output /tmp/v3-blocks
+for bin in codex codex-exec-server; do
+  gzip -9nc "/tmp/v3-blocks/$bin.blocks" > "scripts/pgo/$bin-v3.blocks.gz"
+done
+```
+
+Block training uses only the footprint scenarios, not the scripted workload.
+Unset `SEN_V3_TRAIN_BLOCKS`, rebuild with symbols, then refresh the function
+orders above. The second pass places the split fragments used by each binary.
+Compare the stripped package against the baseline. Do not ship the training build.

@@ -2560,7 +2560,7 @@ async fn recompute_token_usage_uses_session_base_instructions() {
     let override_instructions = "SESSION_OVERRIDE_INSTRUCTIONS_ONLY".repeat(120);
     {
         let mut state = session.state.lock().await;
-        state.session_configuration.base_instructions = override_instructions.clone();
+        state.session_configuration.base_instructions = override_instructions.clone().into();
     }
 
     let item = user_message("hello");
@@ -4341,7 +4341,8 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -5869,7 +5870,8 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -6231,7 +6233,8 @@ async fn make_session_with_config_and_rx(
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -6375,7 +6378,8 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -8118,7 +8122,8 @@ where
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),

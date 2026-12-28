@@ -993,6 +993,12 @@ impl Session {
         };
         let saved_guardian_completion =
             matches!(event, EventMsg::TurnComplete(_)) && self.is_private_guardian_reviewer().await;
+        // Finished agents can stay loaded long after their last tool call.
+        // Active cells own their definitions; a follow-up can rebuild this cache.
+        if !followup && turn_context.session_source.parent_thread_id().is_some() {
+            self.services.code_mode_service.clear_prepared_catalog();
+            self.services.tool_search_handler_cache.clear_unindexed();
+        }
         self.record_turn_end(completed_at).await;
         self.finish_turn_diff(&turn_context, &event).await;
         if !saved_guardian_completion {
