@@ -200,7 +200,6 @@ class Case:
 
     async def serve(self, *, tls=False, sockets_config=True, **options):
         self.provider = Provider(self.threads, **options)
-        self.provider.probe = self.args.probe
         self.runner = web.AppRunner(self.provider.app(), access_log=None)
         await self.runner.setup()
         plain = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -783,6 +782,8 @@ def isolate(args):
 
 
 def main():
+    if not __debug__:
+        sys.exit("Run without -O: the workload checks are assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--package",
@@ -804,7 +805,6 @@ def main():
     if not (scratch := os.environ.get("PGO_SCRATCH")):
         isolate(args)
     args.scratch = Path(scratch)
-    args.probe = None
     sys.exit(asyncio.run(execute(args)))
 
 

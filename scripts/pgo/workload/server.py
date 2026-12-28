@@ -255,8 +255,6 @@ class Provider:
             "tier": body.get("service_tier"),
         }
         self.requests.append(record)
-        if self.probe is not None:
-            self.probe(body)
         if previous and previous not in self.by_response:
             raise ValueError("Unknown previous response")
         thread, turn = self.find(body)
@@ -390,5 +388,3 @@ class Provider:
         yield json.dumps(
             {"type": "response.output_item.done", "output_index": 0, "item": item}
         )
-
-    probe = None
