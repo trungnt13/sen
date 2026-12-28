@@ -1036,17 +1036,21 @@ impl Session {
             return None;
         }
         let from_recorded_mail = !self.input_queue.has_pending_mailbox_items();
-        if from_recorded_mail {
+        let recorded_terminal = {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
-            if state.pending_recorded_mail_sequence == 0
-                || state.pending_recorded_mail_sequence
-                    <= crate::context_manager::sampled_through(state.history.annotated_items())
-            {
+            let sampled = if state.pending_recorded_mail_sequence > 0 {
+                crate::context_manager::sampled_through(state.history.annotated_items())
+            } else {
+                0
+            };
+            if from_recorded_mail && state.pending_recorded_mail_sequence <= sampled {
                 state.pending_recorded_mail_sequence = 0;
                 return None;
             }
-        }
+            state.pending_recorded_mail_sequence > 0
+                && state.pending_terminal_result_sequence > sampled
+        };
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
@@ -1063,6 +1067,7 @@ impl Session {
         // Explicit follow-ups and terminal child results finish already-admitted work.
         // Ordinary messages still need admission, even when their writes are tracked.
         let admission = if has_trigger_turn
+            || recorded_terminal
             || self
                 .input_queue
                 .has_mailbox_items_matching(crate::PendingAgentMessage::is_terminal_result)
@@ -1139,6 +1144,20 @@ impl Session {
             return None;
         }
         Some(configuration.clone())
+    }
+
+    /// Only retry an overflowing wake after its previous prompt made progress.
+    pub(crate) async fn advance_native_mail(&self, delivered: u64, pending: Option<u64>) {
+        let wake =
+            self.has_outstanding_durable_sleep() || self.should_wake_on_agent_messages().await;
+        let mut state = self.state.lock().await;
+        if state.pending_terminal_result_sequence <= delivered {
+            state.pending_terminal_result_sequence = 0;
+        }
+        if wake && let Some(pending) = pending {
+            state.pending_recorded_mail_sequence =
+                state.pending_recorded_mail_sequence.max(pending);
+        }
     }
 
     pub(crate) async fn should_wake_on_agent_messages(&self) -> bool {

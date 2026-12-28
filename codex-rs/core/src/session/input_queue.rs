@@ -542,6 +542,24 @@ impl InputQueue {
             .send_replace(activity.unwrap_or(InputQueueActivity::Steer));
     }
 
+    /// Only transfer undelivered mail once completion has won the race with Stop.
+    /// The turn recorder saves this prefix for resume; a follow-up owns the rest.
+    pub(crate) fn finish_native_mail(&self, queue: &mut TurnInputQueue) {
+        if !queue.mail_deferred {
+            return;
+        }
+        let mut pending = self.lock_mailbox();
+        self.read_mailbox(&mut pending);
+        let count = pending
+            .iter()
+            .take_while(|mail| !mail.communication.trigger_turn && mail.injected_after.is_empty())
+            .count();
+        queue.extend(pending.drain(..count).map(|mut mail| {
+            mail.communication.deferred_native_mail = true;
+            TurnInput::InterAgentCommunication(mail.communication)
+        }));
+    }
+
     fn take_eligible(&self, task: &mut RunningTask) -> Vec<InputQueueEntry> {
         if task.pending_input.mail_deferred {
             return Vec::new();
@@ -679,7 +697,47 @@ impl Session {
             .as_mut()
             .and_then(|turn| turn.task_for_mut(ctx))
             .ok_or(CodexErr::TurnAborted)?;
-        Ok(self.input_queue.take_eligible(task))
+        let mut pending = self.input_queue.take_eligible(task);
+        if ctx
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            // Fit every queue-only message against the older backlog. Native
+            // projection preserves its position relative to mandatory inputs.
+            for entry in &mut pending {
+                if let TurnInput::InterAgentCommunication(mail) = &mut entry.input
+                    && !mail.trigger_turn
+                {
+                    mail.deferred_native_mail = true;
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    fn take_native_steering_input(&self, task: &mut RunningTask) -> Vec<InputQueueEntry> {
+        if task
+            .turn_context
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            // Keep later queue-only mail behind the recorded batch. Return it to
+            // the session mailbox so Stop cannot discard it with this task.
+            let mut pending = self.input_queue.lock_mailbox();
+            let mut input = task.pending_input.take();
+            for entry in input.extract_if(.., |entry| {
+                entry.additional_context.is_none()
+                    && matches!(&entry.input, TurnInput::InterAgentCommunication(mail) if !mail.trigger_turn)
+            }).collect::<Vec<_>>().into_iter().rev() {
+                if let TurnInput::InterAgentCommunication(mail) = entry.input {
+                    pending.push_front(PendingMailboxCommunication::new(mail, TurnStartOptions::default()));
+                }
+            }
+            return input;
+        }
+        self.input_queue.take_eligible(task)
     }
 
     /// Skill and capability selections must be loaded before delivery. Unless
@@ -704,7 +762,7 @@ impl Session {
         {
             return Err(selected);
         }
-        Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
+        Ok(reserve().map(|reservation| (reservation, self.take_native_steering_input(task))))
     }
 
     pub(crate) async fn take_current_turn_mail(
@@ -720,6 +778,13 @@ impl Session {
             .ok_or(CodexErr::TurnAborted)?;
         if disconnected.is_cancelled() {
             return Err(CodexErr::TurnAborted);
+        }
+        if context
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            return Ok((Vec::new(), true));
         }
         // Don't move mail across a user steer, follow-up or another ordered input.
         let queue = &mut task.pending_input;

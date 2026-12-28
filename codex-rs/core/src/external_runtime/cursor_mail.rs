@@ -408,8 +408,7 @@ impl NativeMailbox {
                 }
             }
             session.flush_rollout().await?;
-            let messages = input_messages(session.clone_history().await.raw_items())?;
-            progress.input_count = Some(messages.len());
+            progress.input_count = Some(session.native_input_after(usize::MAX).await?.0);
         }
         if let Delivery::Callback {
             body, disconnected, ..

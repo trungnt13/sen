@@ -21,13 +21,102 @@ use crate::context::world_state::ToolsState;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 
+/// Deferred messages remain pending across other history appends and window changes.
+/// The delivery cursor advances with the in-flight save, never with a preview.
+pub(crate) fn unread_mail(
+    items: &[ResponseItemEnvelope],
+    through: u64,
+) -> impl Iterator<Item = (usize, &ResponseItemEnvelope)> {
+    items.iter().enumerate().filter(move |(_, item)| {
+        is_deferred_mail(item)
+            && item
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.history_sequence)
+                .is_some_and(|seq| seq > through)
+    })
+}
+
+pub(super) struct PendingMail {
+    pub(super) sequence: u64,
+    pub(super) after: usize,
+    pub(super) value: Value,
+}
+
+/// Interleave only the admitted prefix, without promoting mail past a follow-up.
+/// Preview, submission and recovery must all use the same order.
+pub(super) fn with_mail<'a>(pending: &'a [Value], mail: &'a [PendingMail]) -> Vec<&'a Value> {
+    let mut messages = Vec::with_capacity(pending.len() + mail.len());
+    let mut start = 0;
+    for item in mail {
+        let end = item.after.min(pending.len());
+        messages.extend(&pending[start..end]);
+        messages.push(&item.value);
+        start = end;
+    }
+    messages.extend(&pending[start..]);
+    messages
+}
+
+/// Fit the final frame, including reminders, with logarithmically many full
+/// validations. A rejected head stays pending without blocking ordinary input.
+pub(super) fn fit_mail(
+    mail: &[PendingMail],
+    boundary: Option<&Value>,
+    pending: &[Value],
+    recovery: Option<&Value>,
+    validate: impl Fn(&codex_external_runtime::Prompt) -> anyhow::Result<()>,
+) -> anyhow::Result<usize> {
+    let fits = |count: usize| {
+        let prompt = prompt_content(
+            boundary
+                .into_iter()
+                .chain(with_mail(pending, &mail[..count]))
+                .chain(recovery.filter(|_| count > 0)),
+        )?;
+        validate(&prompt)
+    };
+    if fits(mail.len()).is_ok() {
+        return Ok(mail.len());
+    }
+    fits(/*count*/ 0)?;
+    let mut low = 0;
+    let mut high = mail.len();
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if fits(middle).is_ok() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+pub(super) fn ordinary_history(
+    items: &[ResponseItemEnvelope],
+) -> impl DoubleEndedIterator<Item = &ResponseItem> {
+    items
+        .iter()
+        .filter(|item| !is_deferred_mail(item))
+        .map(|item| item.item.as_ref())
+}
+
+fn is_deferred_mail(item: &ResponseItemEnvelope) -> bool {
+    matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. })
+        && item
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.deferred_native_mail)
+}
+
 /// Bootstrap instructions can be saved before a native process has accepted any input.
 pub(crate) fn has_prior_native_input<'a>(
     mut items: impl Iterator<Item = &'a ResponseItemEnvelope> + Clone,
 ) -> anyhow::Result<bool> {
     let previous_input = items
         .clone()
-        .filter(|item| !is_bootstrap_message(item))
+        .filter(|item| !is_bootstrap_message(item) && !is_deferred_mail(item))
         .map(|item| item.item.as_ref());
     Ok(
         input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
@@ -119,7 +208,7 @@ impl Session {
         delivered: usize,
     ) -> anyhow::Result<(usize, Vec<Value>)> {
         let items = self.shared_history_items().await;
-        input_messages_after(items.iter().map(|item| item.item.as_ref()), delivered)
+        input_messages_after(ordinary_history(&items), delivered)
     }
 }
 
@@ -351,6 +440,7 @@ pub(super) fn validate_pending_prompt(
     // Preview normalized pending input before recording it or advancing delivery.
     let items = pending
         .iter()
+        .filter(|item| !matches!(item, TurnInput::InterAgentCommunication(mail) if mail.deferred_native_mail))
         .map(|item| match item {
             TurnInput::UserInput { content, .. } => {
                 Cow::Owned(session.response_item_from_user_input(content))
