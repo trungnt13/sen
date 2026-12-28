@@ -82,6 +82,12 @@ Reuse evidence only if source, generated files, dependencies, toolchain, feature
 - Verify terminal work overlap and final delivery. Count `token_usage_record` per turn offline as responses with usage, not attempts. Compare call and result times to distinguish model polls from waits inside a cell.
 - Check live and replayed messages and context audits in the client. Verify worktree attachments and next-turn skills in Desktop.
 
+### Code Mode routing
+
+SEN uses Code Mode Only. Keep built-in operations inside `exec` unless the owner explicitly approves a direct exception. Never expose `memo` or `recall` as direct tools, including after a reset, on native bridges or through catalog overrides. Keep `new_context` separate from the cell that saves a checkpoint.
+
+For ports and conflict resolution, review storage and tool routing separately. Keeping a local backend is not a reason to drop upstream Code Mode support. Verify the serialized request, typed nested results and live save → reset → read → recall sequence. If a model tries the correct nested route and it fails, fix the route rather than prompting it to bypass Code Mode.
+
 ### Tool budgets
 
 Measure serialized Code Mode Only tools, including Responses Lite `additional_tools`. Use o200k on the read-only Linux Terra 6.1 CLI with agents, Memento and no connectors. Count decoded nested text and compact wire JSON for direct tools and namespaces. [Budgets](docs/porting-from-codex.md#defer-built-ins-in-code-mode-only) overlap. Never truncate contracts. Compare total cost, success and retrieval-only rounds separately.

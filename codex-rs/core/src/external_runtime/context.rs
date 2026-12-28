@@ -577,7 +577,10 @@ impl Session {
                 step.turn.extension_data.remove::<note_status::SavingNote>();
                 return None;
             }
-            return match self.request_note(&step.turn).await {
+            return match self
+                .request_note(&step.turn, &step.settings.model_info)
+                .await
+            {
                 SaveRequest::Ask(request) => Some(request),
                 SaveRequest::Asked | SaveRequest::Proceed => None,
             };

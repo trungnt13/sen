@@ -295,6 +295,14 @@ impl ToolSearchHandler {
             let tools = self
                 .search_entries(query)
                 .await?
+                .filter(|entry| {
+                    entry.tool_names().all(|name| {
+                        step_context
+                            .tool_router
+                            .registered_tool(&name)
+                            .is_some_and(|tool| tool.available_in_direct_search())
+                    })
+                })
                 .take(limit)
                 .flat_map(ToolSearchEntry::tool_names)
                 .collect::<Vec<_>>();
@@ -315,13 +323,12 @@ impl ToolSearchHandler {
         let tools = self
             .search(query, limit, |entry| {
                 // In Code Mode-only sessions, top-level search can be kept for model-only tools.
-                if model_only
-                    && !entry.tool_names().all(|name| {
-                        router
-                            .registered_tool(&name)
-                            .is_some_and(|tool| tool.exposure == ToolExposure::DeferredModelOnly)
+                if !entry.tool_names().all(|name| {
+                    router.registered_tool(&name).is_some_and(|tool| {
+                        tool.available_in_direct_search()
+                            && (!model_only || tool.exposure == ToolExposure::DeferredModelOnly)
                     })
-                {
+                }) {
                     return None;
                 }
                 budget.select(entry, router, &indirect_prefixes)
