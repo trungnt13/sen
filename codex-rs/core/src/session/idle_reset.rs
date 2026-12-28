@@ -97,7 +97,7 @@ impl Session {
         };
         // A mixed observation can contain work after the save. Starting the
         // transcript after it would silently lose that work (or a delayed wait).
-        if NoteStatus::of(owner, &items[..=note]) != NoteStatus::Current {
+        if NoteStatus::scan(owner, &items[..=note]).0 != NoteStatus::Current {
             return false;
         }
         // Mail that wakes this turn is retained as its task instead.
