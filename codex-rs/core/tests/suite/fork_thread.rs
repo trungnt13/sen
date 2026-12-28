@@ -341,6 +341,8 @@ async fn fork_thread_restores_history_selection_and_preserves_explicit_clear() -
     let server = MockServer::start().await;
     let mut builder = test_codex();
     let test = builder.build_with_auto_env(&server).await?;
+    // Settings updates do not create a rollout for an unused thread.
+    test.codex.ensure_rollout_materialized().await;
     let selected = vec!["slack@openai".to_string()];
     submit_thread_settings(
         &test.codex,
@@ -350,7 +352,6 @@ async fn fork_thread_restores_history_selection_and_preserves_explicit_clear() -
         },
     )
     .await?;
-    test.codex.ensure_rollout_materialized().await;
     test.codex.flush_rollout().await?;
     let saved = test
         .thread_store

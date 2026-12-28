@@ -816,6 +816,65 @@ async fn hosted_verification_thread(
 const VERIFY_ACTION: &str = r#"// @exec: {"yield_time_ms": 1000}
 text((await tools.mcp__codex_apps__verify_action({})).content[0].text);"#;
 
+fn verification_cell_id(output: Value) -> String {
+    let body: FunctionCallOutputBody =
+        serde_json::from_value(output["output"].clone()).expect("verification tool output");
+    let text = body.to_text().expect("verification tool output text");
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Script running with cell ID "))
+        .filter(|cell_id| !cell_id.is_empty())
+        .unwrap_or_else(|| panic!("expected a running verification cell: {text}"))
+        .to_owned()
+}
+
+enum VerificationStep {
+    Reply(Vec<Value>),
+    Wait {
+        call_id: &'static str,
+        response_id: &'static str,
+        yield_time_ms: u64,
+        leading_events: Vec<Value>,
+    },
+}
+
+async fn mount_verification_steps(
+    model: &MockServer,
+    steps: Vec<VerificationStep>,
+) -> responses::ResponseMock {
+    let index = AtomicUsize::new(0);
+    responses::mount_response_handler(model, move |request| {
+        let index = index.fetch_add(1, Ordering::SeqCst);
+        let events = match &steps[index] {
+            VerificationStep::Reply(events) => events.clone(),
+            VerificationStep::Wait {
+                call_id,
+                response_id,
+                yield_time_ms,
+                leading_events,
+            } => {
+                let mut events = leading_events.clone();
+                // The gRPC host can generation-qualify cell IDs. Replay the ID seen by the model.
+                let cell_id = verification_cell_id(request.custom_tool_call_output("original"));
+                events.push(responses::ev_function_call(
+                    call_id,
+                    "wait",
+                    &json!({
+                        "cell_id": cell_id,
+                        "reason": "collect verification result",
+                        "yield_time_ms": yield_time_ms,
+                    })
+                    .to_string(),
+                ));
+                events.push(responses::ev_completed(response_id));
+                events
+            }
+        };
+        responses::sse_response(responses::sse(events))
+    })
+    .await
+}
+
 #[test_case(VerificationCall::Exec; "cancel_without_follow_up")]
 #[test_case(VerificationCall::BlockingExec(None); "unmarked_review")]
 #[test_case(VerificationCall::BlockingExec(Some(json!({
@@ -838,22 +897,20 @@ async fn code_mode_blocking_verification_resumes_on_cancel(
     )
     .await?;
     wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
-    let requests = responses::mount_sse_sequence(
+    let requests = mount_verification_steps(
         &model,
         vec![
-            responses::sse(vec![
+            VerificationStep::Reply(vec![
                 responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
                 responses::ev_completed("start"),
             ]),
-            responses::sse(vec![
-                responses::ev_function_call(
-                    "resume",
-                    "wait",
-                    r#"{"cell_id":"1","reason":"collect verification result","yield_time_ms":30000}"#,
-                ),
-                responses::ev_completed("resume-original"),
-            ]),
-            responses::sse(vec![
+            VerificationStep::Wait {
+                call_id: "resume",
+                response_id: "resume-original",
+                yield_time_ms: 30_000,
+                leading_events: Vec::new(),
+            },
+            VerificationStep::Reply(vec![
                 responses::ev_assistant_message("done", "Cancelled."),
                 responses::ev_completed("finish"),
             ]),
@@ -899,6 +956,7 @@ async fn code_mode_blocking_verification_resumes_on_cancel(
         .await?;
     wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
+    assert_eq!(requests.requests().len(), 3);
     assert_eq!(
         requests.requests()[1].body_contains_text(question),
         follow_up
@@ -950,49 +1008,47 @@ async fn code_mode_steer_during_preserved_verification(
     let (fixture, thread) =
         hosted_verification_thread(&model, &apps, call, expected, outcome).await?;
     wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
-    let mut steps = vec![responses::sse(vec![
+    let mut steps = vec![VerificationStep::Reply(vec![
         responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
         responses::ev_completed("start"),
     ])];
     if during_wait {
-        steps.push(responses::sse(vec![
-            responses::ev_function_call(
-                "first-wait",
-                "wait",
-                r#"{"cell_id":"1","reason":"collect verification result","yield_time_ms":1000}"#,
-            ),
-            responses::ev_completed("waiting"),
-        ]));
+        steps.push(VerificationStep::Wait {
+            call_id: "first-wait",
+            response_id: "waiting",
+            yield_time_ms: 1_000,
+            leading_events: Vec::new(),
+        });
     }
     let follow_up_index = steps.len();
     let mut resume = Vec::new();
     if second_steer {
         resume.push(responses::ev_assistant_message("second-answer", "Five."));
     }
-    resume.push(responses::ev_function_call(
-        "resume",
-        "wait",
-        r#"{"cell_id":"1","reason":"collect verification result","yield_time_ms":30000}"#,
-    ));
-    resume.push(responses::ev_completed("resume-original"));
     steps.extend([
-        responses::sse(vec![
+        VerificationStep::Reply(vec![
             responses::ev_assistant_message("answer", "Four."),
             responses::ev_completed("follow-up"),
         ]),
-        responses::sse(resume),
-        responses::sse(vec![
+        VerificationStep::Wait {
+            call_id: "resume",
+            response_id: "resume-original",
+            yield_time_ms: 30_000,
+            leading_events: resume,
+        },
+        VerificationStep::Reply(vec![
             responses::ev_assistant_message("done", "Done."),
             responses::ev_completed("finish"),
         ]),
     ]);
     if decision == ElicitationAction::Cancel {
-        steps.push(responses::sse(vec![
+        steps.push(VerificationStep::Reply(vec![
             responses::ev_assistant_message("next", "Six."),
             responses::ev_completed("next-turn"),
         ]));
     }
-    let requests = responses::mount_sse_sequence(&model, steps).await;
+    let expected_requests = steps.len();
+    let requests = mount_verification_steps(&model, steps).await;
     let input = |text: &str| {
         TurnInputRequest::user_input(vec![UserInput::Text {
             text: text.into(),
@@ -1013,11 +1069,7 @@ async fn code_mode_steer_during_preserved_verification(
             requests.wait_for_request(/*index*/ 1),
         )
         .await?;
-        assert!(
-            yielded.custom_tool_call_output("original")["output"]
-                .to_string()
-                .contains("Script running with cell ID 1")
-        );
+        verification_cell_id(yielded.custom_tool_call_output("original"));
         open.send(())?;
     }
     let question = "While that is open, what is two plus two?";
@@ -1067,16 +1119,13 @@ async fn code_mode_steer_during_preserved_verification(
     .await;
     let follow_up = &requests.requests()[follow_up_index];
     assert!(follow_up.body_contains_text(question));
-    let running = if during_wait {
-        follow_up.function_call_output("first-wait")
-    } else {
-        follow_up.custom_tool_call_output("original")
-    };
-    assert!(
-        running["output"]
-            .to_string()
-            .contains("Script running with cell ID 1")
-    );
+    let cell_id = verification_cell_id(follow_up.custom_tool_call_output("original"));
+    if during_wait {
+        assert_eq!(
+            verification_cell_id(follow_up.function_call_output("first-wait")),
+            cell_id
+        );
+    }
     // A text-only answer must not end the turn and expire the outstanding prompt.
     assert!(
         timeout(
@@ -1141,6 +1190,7 @@ async fn code_mode_steer_during_preserved_verification(
         assert!(requests.requests()[follow_up_index + 3].body_contains_text(question));
         assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
     }
+    assert_eq!(requests.requests().len(), expected_requests);
     thread.shutdown_and_wait().await?;
     fixture.codex.shutdown_and_wait().await?;
     Ok(())

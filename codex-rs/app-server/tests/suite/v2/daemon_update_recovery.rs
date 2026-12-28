@@ -5,6 +5,7 @@ use super::connection_handling_websocket::create_config_toml;
 use anyhow::Context;
 use anyhow::Result;
 use app_test_support::DEFAULT_APP_SERVER_TEST_ARGS;
+use app_test_support::MockResponsesConfig;
 use app_test_support::create_final_assistant_message_sse_response;
 use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_protocol::JSONRPCMessage;
@@ -12,6 +13,7 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_transport::daemon_recovery;
 use codex_app_server_transport::daemon_recovery_file_path;
+use codex_features::Feature;
 use codex_protocol::protocol::EventMsg;
 use codex_rollout::RolloutRecorder;
 use codex_uds::UnixStream;
@@ -46,7 +48,9 @@ async fn managed_restart_resumes_loaded_threads_and_goal_without_client() -> Res
         vec![stream_chunk(Some(recovered_gate), "Recovered")?],
     ])
     .await;
-    create_config_toml(home.path(), mock.uri(), "never")?;
+    MockResponsesConfig::new(mock.uri())
+        .disable_feature(Feature::CodeMode)
+        .write(home.path())?;
     let socket_path = home.path().join("control/server.sock");
     let recovery_file = daemon_recovery_file_path(home.path());
     std::fs::create_dir_all(recovery_file.parent().context("snapshot parent")?)?;

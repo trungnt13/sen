@@ -10315,30 +10315,18 @@ async fn record_context_updates_and_set_reference_context_item_reinjects_full_co
 async fn record_context_updates_and_set_reference_context_item_persists_baseline_without_emitting_diffs()
  {
     let (mut session, turn_context) = make_session_and_context().await;
-    let previous_context_item = turn_context.to_turn_context_item();
     let previous_context = Arc::new(turn_context);
-    let world_state = build_world_state_from_turn_context(&session, &previous_context).await;
-    let retained_world_state = world_state
-        .render_full_fragments()
-        .1
-        .into_iter()
-        .map(ContextualUserFragment::into_boxed_response_item)
-        .collect::<Vec<_>>();
     session
-        .replace_history(
-            retained_world_state.clone(),
-            Some(previous_context_item.clone()),
+        .record_step_context(
+            &StepContext::for_test(Arc::clone(&previous_context)),
+            /*with_input*/ false,
         )
-        .await;
+        .await
+        .expect("initial context should build");
+    let retained_world_state = raw_history_items(&session.clone_history().await);
     let mut turn_context = Arc::try_unwrap(previous_context)
         .unwrap_or_else(|_| panic!("previous turn context should have no remaining references"));
     turn_context.sub_id = format!("{}-next", turn_context.sub_id);
-    {
-        let mut state = session.state.lock().await;
-        state
-            .history
-            .set_world_state_baseline(world_state.render_full().0);
-    }
     let rollout_path = attach_thread_persistence(&mut session).await;
 
     let turn_context = Arc::new(turn_context);

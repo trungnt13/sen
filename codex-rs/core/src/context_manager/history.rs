@@ -822,6 +822,10 @@ impl ContextManager {
                 Arc::make_mut(&mut self.retained_context).restore_source_revision(source);
             }
         }
+        // Replay must not reuse a local acceptance order, even after rollback removed the item.
+        if let Some(order) = RetainedInputSource::from(metadata).acceptance_order() {
+            Arc::make_mut(&mut self.retained_context).observe_order(order);
+        }
         self.record_item_with_metadata(item, Arc::clone(item), metadata, policy);
     }
 

@@ -496,7 +496,14 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
         );
         assert!(!text.contains("This limit is configurable."));
     };
-    if fork_history {
+    if fork_history && !preserve_fork_prefix {
+        // A filtered fork rebuilds role guidance on the first world-state refresh.
+        let history = worker.conversation_history_snapshot().await;
+        assert!(!history.items().any(|item| matches!(item,
+            ResponseItem::Message { role, content, .. } if role == "developer" &&
+                content.iter().any(|part| matches!(part, ContentItem::InputText { text } if text.contains("available concurrency slots")))
+        )));
+    } else if fork_history {
         // Check the appended child role before its first world-state refresh. The
         // preserved prefix may also contain the lead's historical instructions.
         let history = worker.conversation_history_snapshot().await;

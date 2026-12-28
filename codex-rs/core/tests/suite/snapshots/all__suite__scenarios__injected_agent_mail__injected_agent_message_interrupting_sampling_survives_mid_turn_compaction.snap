@@ -30,11 +30,20 @@ Scenario: An injected agent message that interrupts sampling is included in the 
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[2]:
+    [01] <current_agent role="root" model="gpt-5.4"/>
+    [02] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="root" model="gpt-5.4"/>
-04:message/user:
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
     Plan the next action.
 
 ## Window 2 (after request 1: settings changed (parallel_tool_calls, tools))
@@ -63,17 +72,26 @@ Scenario: An injected agent message that interrupts sampling is included in the 
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[2]:
+    [01] <current_agent role="root" model="gpt-5.4"/>
+    [02] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="root" model="gpt-5.4"/>
-04:message/user:
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
     Plan the next action.
-05:reasoning:summary=reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reas...ing reasoning reasoning reasoning reasoning reasoning [hash=ca3a0b1992c1437f]:encrypted=true
-06:message/user:
+06:reasoning:summary=reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reasoning reas...ing reasoning reasoning reasoning reasoning reasoning [hash=ca3a0b1992c1437f]:encrypted=true
+07:message/user:
     <SUMMARIZATION_PROMPT>
 
-## Window 3 (after request 2: input diverged at item 05, settings changed (parallel_tool_calls, tools))
+## Window 3 (after request 2: input diverged at item 04, settings changed (parallel_tool_calls, tools))
 -- request 3 (request) --
 00:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
@@ -99,13 +117,26 @@ Scenario: An injected agent message that interrupts sampling is included in the 
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer[2]:
+    [01] <current_agent role="root" model="gpt-5.4"/>
+    [02] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/developer:
-    <current_agent role="root" model="gpt-5.4"/>
-04:message/user:
-    Plan the next action.
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 2>
+        Previous context window id: <UUID 1>
+
+    [03] </context_window>
 05:message/user:
+    Plan the next action.
+06:message/user:
     <COMPACTION_SUMMARY>
     AUTO_COMPACT_SUMMARY
-06:agent_message
+07:message/user[2]:
+    [01] Message from /root/worker to /root:
+
+    [02] Use the completed worker result.
