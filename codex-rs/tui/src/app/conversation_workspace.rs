@@ -17,6 +17,7 @@ use crate::chatwidget::ChatWidget;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
 use crate::render::renderable::Renderable;
+use crate::text_selection::BaseCommandCopy;
 use crate::tui::Tui;
 use std::time::Instant;
 
@@ -283,11 +284,23 @@ impl App {
         self.leave_reconnect_overview();
     }
 
+    #[cfg(test)]
     pub(super) async fn handle_workspace_key(
         &mut self,
         tui: &mut Tui,
         app_server: &mut AppServerSession,
+        key: KeyEvent,
+    ) {
+        self.handle_workspace_key_with_copy(tui, app_server, key, BaseCommandCopy::Allowed)
+            .await;
+    }
+
+    pub(super) async fn handle_workspace_key_with_copy(
+        &mut self,
+        tui: &mut Tui,
+        app_server: &mut AppServerSession,
         mut key: KeyEvent,
+        base_command_copy: BaseCommandCopy,
     ) {
         // A dock can stay mounted while the composer switches Vim mode.
         if self.agents_overview.workspace.is_open()
@@ -301,7 +314,7 @@ impl App {
             view.handle_key_event(KeyCode::Esc.into());
             key.modifiers.remove(KeyModifiers::ALT);
         }
-        let Some(key) = self.route_key_chord_event(tui, key) else {
+        let Some(key) = self.route_key_chord_event_with_copy(tui, key, base_command_copy) else {
             return;
         };
         if self.handle_voice_toggle_key(tui, key) {
