@@ -92,6 +92,7 @@ def outline_cold(obj, hot, binary):
         check=True,
     )
     split = []
+    clusters = None
     if binary in ("codex", "codex-exec-server"):
         if os.environ.get("SEN_V3_TRAIN_BLOCKS") == "1":
             split = ["-basic-block-address-map"]
@@ -121,7 +122,24 @@ def outline_cold(obj, hot, binary):
         + [f"{stem}.hot.bc", "-o", f"{stem}.outlined.o"],
         check=True,
     )
-    return f"{stem}.outlined.o"
+    outlined = f"{stem}.outlined.o"
+    if clusters is not None:
+        # LLVM uses exact function names for block IDs, unlike the order list.
+        names = {
+            line[1:]
+            for line in clusters.read_text().splitlines()
+            if line.startswith("!_R")
+        }
+        matched = len(names & defined_symbols(outlined))
+        print(
+            f"{binary} blocks: matched {matched}/{len(names)} functions",
+            file=sys.stderr,
+        )
+        if not matched:
+            raise ValueError(
+                f"No matching block-profile functions for {binary}; refresh {profile}"
+            )
+    return outlined
 
 
 def order_constants(obj, order, script):

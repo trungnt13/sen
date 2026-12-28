@@ -167,6 +167,11 @@ class Case:
         self.threads = []
         self.report = {}
         self.skip = 0  # Requests made while preparing saved conversations.
+        git_env = {
+            "PATH": os.environ["PATH"],
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
         git = [
             "git",
             "-C",
@@ -176,11 +181,12 @@ class Case:
             "-c",
             "user.email=fixture@localhost",
         ]
-        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "init", "-q"], env=git_env, check=True)
         for pattern in ("logs", "data", "src", "."):
-            subprocess.run([*git, "add", pattern], check=True)
+            subprocess.run([*git, "add", pattern], env=git_env, check=True)
             subprocess.run(
                 [*git, "commit", "-q", "--allow-empty", "-m", f"Add {pattern}"],
+                env=git_env,
                 check=True,
             )
 

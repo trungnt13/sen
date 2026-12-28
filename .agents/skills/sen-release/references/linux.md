@@ -151,8 +151,11 @@ applies a pinned list of functions, `scripts/pgo/<binary>-v3.order.gz`:
   sequences in cold code. The first 22,197 listed functions are protected to
   avoid slowing down frequent code.
 - For the CLI and executor, LLVM groups frequently used basic blocks within
-  each function and puts the remaining blocks in separate sections. After
-  compiler changes, [refresh the blocks](../../../../evals/footprint/README.md#refresh-cli-and-executor-blocks)
+  each function and puts the remaining blocks in separate sections. The log
+  reports `<binary> blocks: matched n/m functions` separately. These are exact
+  object names, not proof that block IDs still identify the same code. A zero
+  match fails the build. After compiler changes, substantial control-flow edits
+  or a drop in coverage, [refresh the blocks](../../../../evals/footprint/README.md#refresh-cli-and-executor-blocks)
   before the function lists. Both v3 allocators use one arena and cap thread
   caches at 16 objects per small size class. Check concurrent requests too.
 

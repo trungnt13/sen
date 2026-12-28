@@ -76,10 +76,27 @@ def write_blocks(binary, output, traces, entry, readobj):
     """Emit LLVM basic-block clusters for a matching unsplit build."""
     # A translated run can cross a machine block boundary without another PC
     # line. Include all instruction bytes, not just the first one.
+    starts, ends, _ = symbols(binary)
+    headers = subprocess.check_output(
+        [readobj, "--elf-output-style=JSON", "--program-headers", binary]
+    )
+    # The static v3 executable has one executable load segment. PC coverage
+    # alone can accept a different build with similarly dense code.
+    [text] = [
+        segment
+        for item in json.loads(headers)[0]["ProgramHeaders"]
+        if (segment := item["ProgramHeader"])["Type"]["Name"] == "PT_LOAD"
+        and segment["Flags"]["Value"] & 1
+    ]
+    with binary.open("rb") as source:
+        source.seek(text["Offset"])
+        code = source.read(text["FileSize"])
     seen = set()
     for paths in traces.values():
         for path in paths:
+            coverage(path, entry, starts, ends)
             base = None
+            translated = False
             with path.open("rb") as source:
                 for line in source:
                     if line.startswith(b"0x"):
@@ -88,9 +105,21 @@ def write_blocks(binary, output, traces, entry, readobj):
                             base = pc - entry
                         pc -= base
                     elif line.startswith(b"OBJD-T: "):
-                        size = len(line[8:].strip()) // 2
-                        seen.update(range(pc, pc + size))
-                        pc += size
+                        raw = bytes.fromhex(line[8:].decode())
+                        if base is None or not raw:
+                            raise ValueError(f"{path}: invalid instruction bytes")
+                        offset = pc - text["VirtualAddress"]
+                        # QEMU also logs code outside this ELF, such as the vDSO.
+                        if 0 <= offset < len(code):
+                            if code[offset : offset + len(raw)] != raw:
+                                raise ValueError(
+                                    f"{path}: code mismatch at {pc:#x} in {binary}"
+                                )
+                            translated = True
+                            seen.update(range(pc, pc + len(raw)))
+                        pc += len(raw)
+            if not translated:
+                raise ValueError(f"{path}: missing OBJD-T instruction bytes")
     data = subprocess.check_output(
         [readobj, "--elf-output-style=JSON", "--bb-addr-map", binary]
     )
