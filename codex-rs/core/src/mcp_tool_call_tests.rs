@@ -2063,6 +2063,7 @@ fn mcp_tool_call_ids_are_added_to_request_meta() {
     let origin = crate::tools::context::ToolCallOrigin {
         item_id: Some(ResponseItemId::from_server("fc-live".to_string())),
         window_id: "thread-live:2".to_string(),
+        note_guards: Default::default(),
     };
 
     assert_eq!(

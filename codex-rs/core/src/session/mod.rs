@@ -7104,6 +7104,7 @@ impl Session {
         // can already be in history, but the previous turn's task must not be replayed.
         // Never turn a manual reset into a replay.
         let mut continuation = None;
+        let mut require_note_read = false;
         let idle = turn_context
             .extension_data
             .remove::<idle_reset::IdleTranscript>();
@@ -7144,9 +7145,7 @@ impl Session {
                 );
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
-                if notes_available {
-                    turn_context.extension_data.insert(note_status::UnreadNote);
-                }
+                require_note_read = notes_available;
             }
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)
@@ -7233,6 +7232,17 @@ impl Session {
             return Err(std::io::Error::other(
                 "Could not confirm local context checkpoint. Reopen the thread to recover.",
             ));
+        }
+        turn_context
+            .extension_data
+            .remove::<note_status::SavingNote>();
+        turn_context
+            .extension_data
+            .remove::<note_status::UnreadNote>();
+        if require_note_read {
+            turn_context
+                .extension_data
+                .insert(note_status::UnreadNote::default());
         }
         drop(history);
         if crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {

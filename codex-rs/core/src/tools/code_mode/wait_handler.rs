@@ -323,6 +323,7 @@ impl CodeModeWaitHandler {
                     reminder,
                 );
                 if let Some(cell) = &yielded {
+                    output.waited_exec = Some(cell.call_id.clone());
                     output.collect_memo_receipts(&cell.waits);
                 }
                 if ordinary_wait && output.success_for_logging() {

@@ -119,6 +119,10 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memo_receipts: Vec<codex_protocol::items::MemoReceipt>,
 
+    /// The exec call that produced this wait observation, not the wait's own ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_exec: Option<String>,
+
     /// The newest completed operation in the observed Code Mode cell is this note save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_memo_save: Option<String>,
