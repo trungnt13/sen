@@ -997,7 +997,7 @@ fn resumed_exec_refreshes_only_when_the_catalog_format_changes() {
     let build = |format| {
         let (description, definitions) =
             codex_code_mode::build_exec_tool_description_and_definitions(
-                /*default_output_tokens*/ 20_000,
+                codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 &[],
                 &[],
                 &BTreeMap::new(),

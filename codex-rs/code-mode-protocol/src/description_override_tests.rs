@@ -32,7 +32,7 @@ fn exec_override_renders_only_known_literal_placeholders() {
         ),
     ] {
         let (description, definitions) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[],
             &BTreeMap::new(),
@@ -67,7 +67,7 @@ fn exec_override_preserves_empty_and_whitespace_only_text() {
     for description_override in ["", " \n\t "] {
         assert_eq!(
             build_exec_tool_description_and_definitions(
-                /*default_output_tokens*/ 20_000,
+                crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 &[],
                 &[],
                 &BTreeMap::new(),
@@ -166,7 +166,7 @@ fn exec_override_preserves_runtime_sections() {
     ] {
         assert_eq!(
             build_exec_tool_description_and_definitions(
-                /*default_output_tokens*/ 20_000,
+                crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 &enabled_tools,
                 &deferred_tools,
                 &BTreeMap::new(),
@@ -219,7 +219,7 @@ fn ranked_search_guidance_honors_overrides() {
             (Some("Catalog discovery."), "Catalog discovery.".to_string()),
         ] {
             let (description, _) = build_exec_tool_description_and_definitions(
-                /*default_output_tokens*/ 20_000,
+                crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 &[],
                 &deferred_tools,
                 &BTreeMap::new(),
@@ -264,7 +264,7 @@ fn mcp_types_stay_stable_when_a_deferred_tool_changes_its_output_schema() {
     };
     let render = |tool: &ToolDefinition, preamble: Option<&str>| {
         build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             std::slice::from_ref(tool),
             &BTreeMap::new(),
@@ -313,7 +313,7 @@ fn nested_guidance_survives_catalog_changes_and_respects_overrides() {
     }];
     let render = |tools: &[ToolDefinition], code_mode_only, guidance: Option<&str>| {
         build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             tools,
             &BTreeMap::new(),
@@ -359,7 +359,7 @@ fn nested_guidance_survives_catalog_changes_and_respects_overrides() {
 fn exec_catalog_guidance_matches_the_selected_format() {
     let catalog_guidance = |format| {
         let (description, _) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[],
             &BTreeMap::new(),
@@ -399,7 +399,7 @@ fn exec_catalog_guidance_matches_the_selected_format() {
 #[test]
 fn structured_catalog_guidance_accompanies_custom_exec_descriptions() {
     let (description, _) = build_exec_tool_description_and_definitions(
-        /*default_output_tokens*/ 20_000,
+        crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
         &[],
         &[],
         &BTreeMap::new(),
@@ -439,7 +439,7 @@ fn catalog_format_refreshes_custom_exec_descriptions() {
         };
         let render = |format| {
             build_exec_tool_description_and_definitions(
-                /*default_output_tokens*/ 20_000,
+                crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 &[],
                 &[],
                 &BTreeMap::new(),

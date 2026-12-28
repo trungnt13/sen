@@ -85,14 +85,15 @@ mod tests {
 
     #[test]
     fn create_wait_tool_matches_expected_spec() {
+        let default_output_tokens = codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
         assert_eq!(
-            create_wait_tool(/*default_output_tokens*/ 20_000, codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS, /*description_override*/ None, /*parameters_override*/ None),
+            create_wait_tool(default_output_tokens, codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS, /*description_override*/ None, /*parameters_override*/ None),
             ToolSpec::Function(ResponsesApiTool {
                 name: codex_code_mode::WAIT_TOOL_NAME.to_string(),
                 description: format!(
                     "Waits on a yielded `{}` cell and returns new output or completion.\n{}",
                     codex_code_mode::PUBLIC_TOOL_NAME,
-                    codex_code_mode::build_wait_tool_description(codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS, /*default_output_tokens*/ 20_000).trim()
+                    codex_code_mode::build_wait_tool_description(codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS, default_output_tokens).trim()
                 ),
                 strict: false,
                 defer_loading: None,
@@ -106,10 +107,9 @@ mod tests {
                         ),
                         (
                             "max_tokens".to_string(),
-                            JsonSchema::number(Some(
-                                "Output token budget for this wait call. Defaults to 20000 tokens."
-                                    .to_string(),
-                            )),
+                            JsonSchema::number(Some(format!(
+                                "Output token budget for this wait call. Defaults to {default_output_tokens} tokens."
+                            ))),
                         ),
                         (
                             "terminate".to_string(),

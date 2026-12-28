@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn code_mode_only_description_includes_nested_tools() {
         let (description, definitions) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[ToolDefinition {
                 name: "foo".to_string(),
                 tool_name: ToolName::plain("foo"),
@@ -1020,7 +1020,7 @@ bar"
     #[test]
     fn exec_description_mentions_timeout_helpers() {
         let (description, _) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[],
             &BTreeMap::new(),
@@ -1088,7 +1088,7 @@ bar"
             },
         ];
         let (description, definitions) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &enabled_tools,
             &[],
             &namespace_descriptions,
@@ -1138,7 +1138,7 @@ bar"
         plain_tool.name = "plain".to_string();
         plain_tool.tool_name = ToolName::plain("plain");
         let (description, interleaved_definitions) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[
                 enabled_tools[0].clone(),
                 plain_tool,
@@ -1176,7 +1176,7 @@ bar"
             },
         )]);
         let (description, _) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[ToolDefinition {
                 name: "mcp__sample__alpha".to_string(),
                 tool_name: ToolName::namespaced("mcp__sample__", "alpha"),
@@ -1289,7 +1289,7 @@ bar"
         let second_tool = augment_tool_definition(second_tool, SchemaComposition::Legacy);
 
         let (description, _) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[
                 ToolDefinition {
                     name: first_tool.name,
@@ -1355,7 +1355,7 @@ bar"
         };
 
         let (description, _) = build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[deferred_tool],
             &BTreeMap::new(),
@@ -1408,7 +1408,7 @@ bar"
                         &[]
                     };
                 let (description, _) = build_exec_tool_description_and_definitions(
-                    /*default_output_tokens*/ 20_000,
+                    crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                     enabled_tools,
                     &deferred_tools,
                     &BTreeMap::new(),
@@ -1429,7 +1429,7 @@ bar"
                 );
 
                 let (empty_catalog_description, _) = build_exec_tool_description_and_definitions(
-                    /*default_output_tokens*/ 20_000,
+                    crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                     enabled_tools,
                     &[],
                     &BTreeMap::new(),

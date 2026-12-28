@@ -34,7 +34,7 @@ fn plain_tools_join_an_existing_functions_group_only_with_a_prefix() {
     let render = |tools: &[ToolDefinition],
                   namespaces: &BTreeMap<String, ToolNamespaceDescription>| {
         codex_code_mode::build_exec_tool_description_and_definitions(
-            /*default_output_tokens*/ 20_000,
+            codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             tools,
             &[],
             namespaces,

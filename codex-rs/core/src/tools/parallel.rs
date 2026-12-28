@@ -891,7 +891,7 @@ mod tests {
             )
         } else {
             Arc::new(crate::tools::code_mode::CodeModeWaitHandler::new(
-                /*default_output_tokens*/ 20_000,
+                codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                 turn_context.config.code_mode.default_exec_yield_time_ms,
                 /*description_override*/ None,
                 /*parameters_override*/ None,
