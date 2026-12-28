@@ -1,4 +1,4 @@
-mod additional_context;
+pub(crate) mod additional_context;
 mod agents_md;
 mod apps_instructions;
 mod collaboration_mode;

@@ -15,7 +15,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 ))]
 // Override jemalloc's weak const char * symbol with a thin pointer, not a byte array.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = match option_env!("ASM_BUILD_VARIANT") {
+static MALLOC_CONF: &u8 = match option_env!("SEN_BUILD_VARIANT") {
     // The standalone executor makes small, short-lived allocations on several
     // threads. Limit the number of freed objects each thread keeps per size.
     Some(variant) if matches!(variant.as_bytes(), b"x86-64-v3-pgo") => {

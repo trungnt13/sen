@@ -54,7 +54,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 // Override jemalloc's weak const char * symbol with a thin pointer, not a byte array.
 // `start_memory_purge_thread` later adds the thread that returns freed pages.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = match option_env!("ASM_BUILD_VARIANT") {
+static MALLOC_CONF: &u8 = match option_env!("SEN_BUILD_VARIANT") {
     Some(variant) if matches!(variant.as_bytes(), b"x86-64-v3-pgo") => {
         &b"narenas:1,dirty_decay_ms:250,muzzy_decay_ms:0,tcache_max:1024,tcache_nslots_small_min:4,tcache_nslots_small_max:16,lg_tcache_nslots_mul:0,max_background_threads:1\0"[0]
     }
@@ -125,7 +125,7 @@ use codex_protocol::user_input::UserInput;
 #[clap(
     author,
     name = "sen",
-    display_name = match option_env!("ASM_BUILD_VARIANT") {
+    display_name = match option_env!("SEN_BUILD_VARIANT") {
         Some("pgo") => "sen (PGO)",
         Some("x86-64-v3-pgo") => "sen (x86-64-v3, PGO)",
         _ => "sen",
@@ -1002,7 +1002,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     if std::env::args_os().nth(/*n*/ 1).as_deref()
-        == Some(std::ffi::OsStr::new("--asm-native-tools"))
+        == Some(std::ffi::OsStr::new("--sen-native-tools"))
     {
         return codex_core::run_native_tool_cli();
     }

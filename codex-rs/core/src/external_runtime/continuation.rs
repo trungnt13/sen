@@ -243,7 +243,7 @@ pub(super) async fn run(
         )?;
     }
     let reset =
-        super::context::reset_if_requested(session, &step, &mut lease, cancellation).await?;
+        super::context::reset_if_requested(session, &step, &mut lease, input, cancellation).await?;
     drop(lease);
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
@@ -428,7 +428,7 @@ pub(super) async fn submit_steering(
     // Stop can close the receiver during persistence. Reconcile this reservation
     // against the owner's final submitted count before marking the checkpoint clean.
     let _ = reservation.send(prompt);
-    // A later ASM wait must not block Claude from absorbing input already queued natively.
+    // A later SEN wait must not block Claude from absorbing input already queued natively.
     session.input_queue.notify_mailbox();
     Ok(())
 }

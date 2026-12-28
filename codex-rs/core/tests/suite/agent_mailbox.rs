@@ -42,7 +42,7 @@ fn one_worker_slot(
     test_codex()
         .with_config(enable_optional_agent_tools)
         .with_extensions(Arc::new(extensions.build()))
-        // ASM honors inherited V3 but does not select V3 from the catalog.
+        // SEN honors inherited V3 but does not select V3 from the catalog.
         .with_inherited_multi_agent_version(MultiAgentVersion::V3)
         .with_model_info_override("gpt-5.6-sol", |model| {
             model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);

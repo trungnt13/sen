@@ -6,7 +6,7 @@
           CLAUDE CODE                          CURSOR CLI
         native MCP tools                     native shell tool
                │                                    │
-               │                           Existing ASM binary
+               │                           Existing SEN binary
                │                           communication helper
                │                           ┌──────────────────┐
                │                           │ list             │
@@ -16,7 +16,7 @@
           MCP over HTTP                      Plain JSON over HTTP
                │                              NO MCP
                ▼                                    ▼
-┌──────────────────── Owning ASM process ──────────────────────┐
+┌──────────────────── Owning SEN process ──────────────────────┐
 │                                                             │
 │       /mcp endpoint                  /tools + /call endpoints│
 │              └──────────────────┬──────────────────┘         │
@@ -50,13 +50,13 @@
 **Cursor setup**
 ```text
 Child environment:
-  helper executable path ──► existing ASM binary
+  helper executable path ──► existing SEN binary
   session file path ───────► private file: endpoint + credential
 
 Prompt:
   short helper instructions; discover schemas through `list`
 ```
 
-Results return through the same request path. Incoming messages and board notifications retain ASM’s existing delivery behavior; the CLI adds no background listener or automatic wake mechanism.
+Results return through the same request path. Incoming messages and board notifications retain SEN’s existing delivery behavior; the CLI adds no background listener or automatic wake mechanism.
 
 **No new daemon, interpreter, board implementation, or MCP dependency for Cursor.**

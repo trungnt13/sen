@@ -17,6 +17,8 @@ pub(super) struct MessageStream {
     pub(super) results: Vec<Value>,
     pub(super) activity: super::activity::ActivityStream,
     pub(super) id: Option<String>,
+    /// Latest main response counted, because Claude sends several frames for each.
+    counted_response: Option<String>,
     pub(super) text: String,
     pub(super) submitted_steering_count: usize,
     pub(super) claude_steering_starts: Vec<usize>,
@@ -53,7 +55,7 @@ pub(super) async fn record_assistant_frame(
         && frame["parent_tool_use_id"].is_null()
     {
         clear_native_context_usage(session, turn).await;
-        session.rearm_native_token_budget_reminders().await;
+        session.rearm_native_token_budget_reminders(turn).await;
         session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
             message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
         })).await;
@@ -122,6 +124,12 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
+        if let Some(id) = message["id"].as_str()
+            && stream.counted_response.as_deref() != Some(id)
+        {
+            stream.counted_response = Some(id.to_owned());
+            session.record_model_response().await;
+        }
         let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];

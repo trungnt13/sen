@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
     unsafe { codex_arg0::discard_pane_credentials() };
 
     if std::env::args_os().nth(/*n*/ 1).as_deref()
-        == Some(std::ffi::OsStr::new("--asm-native-tools"))
+        == Some(std::ffi::OsStr::new("--sen-native-tools"))
     {
         return codex_app_server_client::run_native_tool_cli();
     }

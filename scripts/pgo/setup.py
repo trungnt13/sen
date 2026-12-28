@@ -135,7 +135,7 @@ def main():
                 f"CARGO_PROFILE_RELEASE_LTO={args.lto}\n"
                 f"CARGO_PROFILE_RELEASE_CODEGEN_UNITS={codegen_units}\n"
                 f"CARGO_BUILD_JOBS={args.cargo_jobs}\n"
-                "ASM_BUILD_VARIANT=pgo\n"
+                "SEN_BUILD_VARIANT=pgo\n"
             )
     return 0
 

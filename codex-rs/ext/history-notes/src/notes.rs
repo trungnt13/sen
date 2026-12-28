@@ -27,6 +27,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use std::time::UNIX_EPOCH;
 
+// Renaming this would split notes between releases after a rollback. They have no other copy.
 const FILENAME: &str = "asm_notes/asm_notes_1.sqlite";
 const MAX_FILE_BYTES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 512;

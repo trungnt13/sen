@@ -1,5 +1,5 @@
 ---
-title: "ASM Linux x86-64-v3 hot/cold split experiment"
+title: "SEN Linux x86-64-v3 hot/cold split experiment"
 release: "v0.173.1-alpha.4.1"
 source_commit: "d54a3d36ae6e58201f8fab8dc0c2eaa793e76e9b"
 compiler_flag: "-Cllvm-args=-enable-split-machine-functions"
@@ -26,7 +26,7 @@ benchmark:
 
 ## Background
 
-Hot/cold splitting moves code that runs less often away from code that runs often. This can reduce the number of executable pages the process must keep resident. The experiment asked if one LLVM flag could change the released ASM v3 CLI. The proposed target was a 5 MiB drop in paired median resident set size (RSS) without a latency regression.
+Hot/cold splitting moves code that runs less often away from code that runs often. This can reduce the number of executable pages the process must keep resident. The experiment asked if one LLVM flag could change the released SEN v3 CLI. The proposed target was a 5 MiB drop in paired median resident set size (RSS) without a latency regression.
 
 The published package was arm O. The private rebuild with the added flag was arm H. The experiment checked the linked code first. Because the packages had the same payload bytes, the runtime test measured A/A repeatability, not the effect of the flag.
 
@@ -101,7 +101,7 @@ O and H columns give medians across 12 runs each. The signed and absolute differ
 - **A/A replay:** Use the private evidence README to restore the harness, prior manifest, and pinned release files. The launcher checks the tag, archive provenance, and PGO profile. Verify the inherited scripts at the manifest paths or record a path adaptation and verify the same hashes. Use a quiet, build-free host window and a fresh run name. The launcher requires 4 GiB free at the start and 2 GiB at each run boundary. Verify both stages against all six payload hashes. The original H package was removed. The private evidence does not include the H CLI. If the verified historical H CLI is available, stage it with the matched release helpers and pass its real build record. Otherwise, use the copy fallback below. This repeats the control, not the rebuild. For the fallback, use `summary.json` with the new provenance record. Do not use `aa_summary.py` for the fallback; it labels H as rebuilt.
 
   ```sh
-  # Copy fallback: run in Bash from the ASM root after restoring the pinned inputs.
+  # Copy fallback: run in Bash from the SEN root after restoring the pinned inputs.
   set -euo pipefail
   umask 077
   bench=.agents/hotcold-v3-bench
@@ -130,7 +130,7 @@ O and H columns give medians across 12 runs each. The signed and absolute differ
 | Inherited `matrix.py` | `051d3ba7924af19e8394f266b74b8a3e000f69e348675ddc7f7fabbc1db004d9` |
 | Inherited `daemon_allocator.py` | `a221297a906b7f6839706113765b0088650392f8816d7c5f4fa69d132f6e88e7` |
 
-- **Local evidence (not tracked):** From the original ASM root, see `.agents/hotcold-v3-evidence/README.md` for the retained harness, pins, and restore procedure. See `records/` in that bundle for the compact build audit and completed A/A evidence. The scratch paths in the commands are restore paths, not live evidence locations. The bundle does not contain the build cache, image, PGO data, or binaries. A fresh clone does not contain the bundle.
+- **Local evidence (not tracked):** From the original SEN root, see `.agents/hotcold-v3-evidence/README.md` for the retained harness, pins, and restore procedure. See `records/` in that bundle for the compact build audit and completed A/A evidence. The scratch paths in the commands are restore paths, not live evidence locations. The bundle does not contain the build cache, image, PGO data, or binaries. A fresh clone does not contain the bundle.
 
 ## Conclusion
 

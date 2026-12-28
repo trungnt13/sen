@@ -13,10 +13,10 @@ use codex_app_server_client::RemoteAppServerConnectArgs;
 #[cfg(windows)]
 use codex_app_server_client::RemoteAppServerEndpoint;
 use codex_app_server_client::TypedRequestError;
-use codex_app_server_protocol::AsmTranscriptEnableParams;
-use codex_app_server_protocol::AsmTranscriptEnableResponse;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::SenTranscriptEnableParams;
+use codex_app_server_protocol::SenTranscriptEnableResponse;
 #[cfg(windows)]
 use codex_utils_absolute_path::AbsolutePathBuf;
 
@@ -56,7 +56,7 @@ pub(crate) async fn connect(target: &AppServerTarget) -> color_eyre::Result<AppS
             connect_remote_app_server(endpoint.clone()).await
         }
     }?;
-    let context_audit = enable_asm_transcript(client.request_handle()).await?;
+    let context_audit = enable_sen_transcript(client.request_handle()).await?;
     if let AppServerClient::Remote(remote) = &mut client {
         remote.set_context_audit_supported(context_audit);
     }
@@ -77,13 +77,13 @@ pub(crate) async fn refresh_thread(
 }
 
 #[tracing::instrument(skip_all)]
-pub(crate) async fn enable_asm_transcript(
+pub(crate) async fn enable_sen_transcript(
     handle: AppServerRequestHandle,
 ) -> color_eyre::Result<bool> {
     let response = handle
-        .request_typed::<AsmTranscriptEnableResponse>(ClientRequest::AsmTranscriptEnable {
+        .request_typed::<SenTranscriptEnableResponse>(ClientRequest::SenTranscriptEnable {
             request_id: RequestId::String(uuid::Uuid::new_v4().to_string()),
-            params: AsmTranscriptEnableParams { version: 1 },
+            params: SenTranscriptEnableParams { version: 1 },
         })
         .await;
     match response {

@@ -404,7 +404,7 @@ async fn run_conversation(
             error
         });
     }
-    // Resume reads this native metadata; no ASM context is generated or sent to Claude.
+    // Resume reads this native metadata; no SEN context is generated or sent to Claude.
     let context_item = turn.context_item_with_mode(Some(turn.collaboration_mode()));
     if !session
         .persist_rollout_items(&[RolloutItem::TurnContext(context_item)])
@@ -480,7 +480,15 @@ async fn run_conversation(
         // Retirement or installation can fail before FreshWindow exists. Keep the
         // unsent batch through replacement startup, but not through ordinary prompts.
         *preserve = true;
-        context::before_prompt(session, turn, &mut lease, cancellation).await?;
+        context::before_prompt(
+            session,
+            turn,
+            &mut lease,
+            crate::session::turn::pending_input_tokens(input.iter())
+                .saturating_add(session.queued_input_tokens(turn).await),
+            cancellation,
+        )
+        .await?;
         *preserve = turn.extension_data.get::<context::FreshWindow>().is_some();
         // Refuse a busy settings change before taking mail. The owner checks again
         // at dispatch because native activity can start while preparing context.
@@ -634,7 +642,6 @@ async fn run_conversation(
                 .filter(|saved| !saved.is_retired(&current_window));
             let mut fresh_window = false;
             let mut adaptive_effort = None;
-            let mut launch_window = auto_compact_window;
             if let Some(saved) = &mut saved
                 && let Some(previous) = saved.reset_from.take()
             {
@@ -648,9 +655,6 @@ async fn run_conversation(
                     fresh_window = true;
                     if session.system1_enabled(turn.config.system1.enabled) {
                         adaptive_effort = saved.retained_effort(&settings.model_info.slug, &effort);
-                    }
-                    if native_runtime == NativeRuntime::ClaudeCode {
-                        launch_window = saved.auto_compact_window;
                     }
                 }
             }
@@ -729,7 +733,7 @@ async fn run_conversation(
                             retired_in: None,
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
-                            auto_compact_window: launch_window,
+                            auto_compact_window,
                             cwd: cwd.clone(),
                             session_id: id.clone(),
                             in_flight: false,
@@ -1522,7 +1526,9 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
-        if context::reset_if_requested(session, &prepared_step, &mut lease, cancellation).await? {
+        if context::reset_if_requested(session, &prepared_step, &mut lease, input, cancellation)
+            .await?
+        {
             last_message = None;
             continue;
         }

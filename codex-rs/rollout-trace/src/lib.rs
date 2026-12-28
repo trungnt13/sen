@@ -1,6 +1,6 @@
 //! Compatibility facade for diagnostic rollout traces.
 //!
-//! ASM does not write or replay these bundles. Canonical session rollouts are separate.
+//! SEN does not write or replay these bundles. Canonical session rollouts are separate.
 
 use std::path::Path;
 

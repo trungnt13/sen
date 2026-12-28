@@ -1,6 +1,7 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::TokenBudgetConfig;
+use crate::context::DeveloperInstructions;
 use codex_features::Feature;
 use codex_history::ContextTransitionActor;
 use codex_protocol::ContextWindowId;
@@ -10,6 +11,12 @@ use codex_protocol::openai_models::ModelInfo;
 
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId, ContextTransitionActor);
+
+pub(crate) enum ResetRequest {
+    Run(ContextTransitionActor),
+    /// Keep the window and send this to the agent.
+    Stale(DeveloperInstructions),
+}
 
 /// A controller wake has no submission ID. Its first ordinary mail starts the turn.
 pub(crate) struct FirstMailboxWake;
@@ -37,7 +44,9 @@ impl TurnContext {
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    pub(crate) async fn rearm_native_token_budget_reminders(&self) {
+    pub(crate) async fn rearm_native_token_budget_reminders(&self, turn: &TurnContext) {
+        turn.extension_data
+            .remove::<super::note_status::SavingNote>();
         self.state.lock().await.rearm_token_budget_reminders();
     }
 
@@ -60,14 +69,34 @@ impl Session {
             .clone()
     }
 
+    /// Whether work after the agent's request made its note stale. The request then
+    /// must not run, because the fresh window would lose that work.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn reset_request_is_stale(&self, turn: &TurnContext) -> bool {
+        turn.extension_data
+            .get::<RequestedReset>()
+            .is_some_and(|request| request.1 == ContextTransitionActor::Agent)
+            && turn.local_notes_available
+            && self.note_status().await.needs_save()
+    }
+
     pub(crate) async fn take_new_context_window_request(
         &self,
         turn: &TurnContext,
-    ) -> Option<ContextTransitionActor> {
+    ) -> Option<ResetRequest> {
+        let stale = self.reset_request_is_stale(turn).await;
         let request = turn.extension_data.remove::<RequestedReset>()?;
         // Compaction may already have opened a new window.
-        (self.state.lock().await.auto_compact_window_ids().window_id == request.0)
-            .then_some(request.1)
+        if self.state.lock().await.auto_compact_window_ids().window_id != request.0 {
+            return None;
+        }
+        Some(if stale {
+            ResetRequest::Stale(DeveloperInstructions::new(turn.with_note_tool_names(
+                "Context was not reset, because work changed after you requested it. Update your note with memo.write_file, then call new_context as the next action.",
+            )))
+        } else {
+            ResetRequest::Run(request.1)
+        })
     }
 }
 

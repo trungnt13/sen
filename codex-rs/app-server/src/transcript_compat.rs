@@ -19,12 +19,12 @@ use crate::transport::OutgoingMessage;
 pub(crate) enum Presentation {
     Standard,
     Desktop,
-    AsmV1,
+    SenV1,
 }
 
 pub(crate) fn supported(item: &ThreadItem, presentation: Presentation) -> bool {
     match presentation {
-        Presentation::AsmV1 => true,
+        Presentation::SenV1 => true,
         Presentation::Desktop => {
             !matches!(item.payload, ThreadItemPayload::InterAgentMessage { .. })
         }
