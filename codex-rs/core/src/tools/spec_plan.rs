@@ -85,6 +85,7 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
@@ -159,7 +160,7 @@ impl CoreToolPlanContext<'_> {
 pub(crate) fn build_tool_router(
     session: &Session,
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
     apps_enabled: bool,
@@ -542,7 +543,7 @@ pub(crate) fn extension_tool_executors<'a>(
 #[instrument(level = "trace", skip_all)]
 pub(crate) fn finalize_tool_router(
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     mut registry: ToolRegistry,
     mut hosted_specs: Vec<ToolSpec>,
     tool_search_handler_cache: &ToolSearchHandlerCache,
@@ -1303,7 +1304,7 @@ fn code_mode_tools<'a>(
 
 fn register_code_mode_executors(
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     registry: &mut ToolRegistry,
     indirect_prefixes: &IndirectNamespacePrefixes<'_>,
     discovery_hints: &[&str],
@@ -1473,7 +1474,7 @@ fn register_code_mode_executors(
             ..Default::default()
         }
     });
-    let default_output_tokens = super::code_mode::default_output_tokens(model_info);
+    let default_output_tokens = super::code_mode::default_output_tokens(turn_context, model_info);
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             default_output_tokens,

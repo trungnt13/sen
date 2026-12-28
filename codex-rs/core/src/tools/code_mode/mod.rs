@@ -443,7 +443,16 @@ impl CodeModeService {
     }
 }
 
-pub(super) fn default_output_tokens(model: &codex_protocol::openai_models::ModelInfo) -> usize {
+pub(super) fn default_output_tokens(
+    turn: &TurnContext,
+    model: &codex_protocol::openai_models::CatalogModel,
+) -> usize {
+    if let Some(limit) = turn.config.tool_output_token_limit {
+        return limit;
+    }
+    if model.origin == codex_protocol::openai_models::ModelOrigin::Synthetic {
+        return codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
+    }
     TruncationPolicy::from(model.truncation_policy)
         .token_budget()
         .saturating_mul(2)

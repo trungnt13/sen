@@ -93,9 +93,9 @@ impl CodeModeExecuteHandler {
     ) -> Result<CodeModeToolOutput, FunctionCallError> {
         let args =
             codex_code_mode::parse_exec_source(&code).map_err(FunctionCallError::RespondToModel)?;
-        let max_output_tokens = args
-            .max_output_tokens
-            .unwrap_or_else(|| super::default_output_tokens(&step_context.settings.model_info));
+        let max_output_tokens = args.max_output_tokens.unwrap_or_else(|| {
+            super::default_output_tokens(&step_context.turn, &step_context.settings.model_info)
+        });
         let exec = ExecContext {
             session,
             turn: Arc::clone(&step_context.turn),

@@ -125,7 +125,10 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                 })?;
                 let max_output_tokens = args.max_tokens.unwrap_or_else(|| {
-                    super::default_output_tokens(&step_context.settings.model_info)
+                    super::default_output_tokens(
+                        &step_context.turn,
+                        &step_context.settings.model_info,
+                    )
                 });
                 let reason = codex_tools::WaitReason::new(&args.reason)
                     .map_err(FunctionCallError::RespondToModel)?;
