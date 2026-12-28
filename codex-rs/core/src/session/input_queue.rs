@@ -35,6 +35,9 @@ use tokio_util::sync::CancellationToken;
 /// Host capture metadata belonging to one input, including steers within another turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserInputMetadata {
+    /// Native selection labels travel as text, but are not literal user text.
+    #[serde(skip)]
+    pub(crate) native_selections: Vec<usize>,
     /// Never restore a trusted live attachment from a persisted queue or caller metadata.
     #[serde(skip)]
     pub native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
