@@ -1260,9 +1260,8 @@ async fn run_conversation(
             }
             .and_then(|effort| effort.parse().ok());
             session
-                .report_system1_effort(turn, applied.clone(), decision_eligible)
+                .report_system1_effort(&prepared_step, applied.clone(), decision_eligible)
                 .await;
-            session.capture_system1_step(&prepared_step, applied.as_ref());
             if native_runtime == NativeRuntime::ClaudeCode {
                 session.record_system1_model_step(turn, applied);
             }

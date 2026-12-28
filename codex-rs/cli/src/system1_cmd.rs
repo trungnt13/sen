@@ -270,9 +270,9 @@ impl ReportCommand {
                 };
                 writeln!(
                     out,
-                    "  Decision latency with HTTP attempt (ms): p50={} p90={} p99={} max={}",
+                    "  Decision latency with HTTP attempt (ms): p50={} p95={} p99={} max={}",
                     percentile(50),
-                    percentile(90),
+                    percentile(95),
                     percentile(99),
                     summary.max_elapsed_ms
                 )?;

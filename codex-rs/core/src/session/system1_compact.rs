@@ -5,7 +5,6 @@ use super::super::session::Session;
 use super::super::step_context::StepContext;
 use super::super::turn_context::TurnContext;
 use super::System1Baseline;
-use super::System1ModelStepStarted;
 use super::System1Session;
 use chrono::Utc;
 use codex_config::System1Trigger;
@@ -58,8 +57,8 @@ impl Lost {
     }
 }
 
-#[derive(Default)]
-struct Recorder {
+#[derive(Debug, Default)]
+pub(in crate::session) struct Recorder {
     session: Weak<Session>,
     number: u64,
     pending: Option<Decision>,
@@ -67,6 +66,7 @@ struct Recorder {
     model: String,
 }
 
+#[derive(Debug)]
 struct Decision {
     at_ms: i64,
     started: Instant,
@@ -93,6 +93,10 @@ type Step = (
 );
 
 impl Recorder {
+    pub(in crate::session) fn for_turn(config: &crate::config::Config) -> Option<Arc<Mutex<Self>>> {
+        (config.system1.compact && !config.ephemeral).then(Arc::default)
+    }
+
     // A steer or cancellation can replace an already completed decision before sampling.
     // Keep its outcome but do not count it as a model step or infer an effective effort.
     fn keep_unsampled(&mut self) {
@@ -107,10 +111,9 @@ impl Recorder {
 
 impl Session {
     pub(super) fn begin_decision(self: &Arc<Self>, turn: &TurnContext, trigger: System1Trigger) {
-        if !turn.config.system1.compact || turn.config.ephemeral {
+        let Some(recorder) = &turn.recorder else {
             return;
-        }
-        let recorder = turn.extension_data.get_or_init(Mutex::<Recorder>::default);
+        };
         let mut r = recorder.lock().unwrap_or_else(PoisonError::into_inner);
         r.keep_unsampled();
         let settings = turn.next_step_settings.load();
@@ -118,45 +121,51 @@ impl Session {
             self.write_steps(turn, &mut r);
             r.model.clone_from(&settings.model_info.slug);
         }
-        r.session = Arc::downgrade(self);
-        r.pending = Some(Decision {
+        if r.number == 0 {
+            r.session = Arc::downgrade(self);
+        }
+        r.pending = Some(Decision::new(trigger, "skip_unavailable"));
+    }
+}
+
+impl Decision {
+    fn new(trigger: System1Trigger, reason: &'static str) -> Self {
+        Self {
             at_ms: Utc::now().timestamp_millis(),
             started: Instant::now(),
             trigger,
-            outcome: "skip_unavailable".into(),
+            outcome: reason.into(),
             elapsed: 0,
             selected: None,
             http: false,
             fallback: false,
-        });
+        }
     }
 }
 
 impl TurnContext {
-    pub(super) fn skip_decision(&self, reason: &'static str) -> Option<ReasoningEffort> {
-        if self.config.system1.compact
-            && let Some(recorder) = self.extension_data.get::<Mutex<Recorder>>()
-            && let Some(d) = &mut recorder
+    fn with_pending(&self, update: impl FnOnce(&mut Decision)) {
+        if let Some(recorder) = &self.recorder
+            && let Some(d) = recorder
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .pending
+                .as_mut()
         {
+            update(d);
+        }
+    }
+
+    pub(super) fn skip_decision(&self, reason: &'static str) -> Option<ReasoningEffort> {
+        self.with_pending(|d| {
             d.outcome = reason.into();
             d.elapsed = d.started.elapsed().as_millis() as u64;
-        }
+        });
         None
     }
 
     pub(crate) fn mark_fallback(&self) {
-        if self.config.system1.compact
-            && let Some(recorder) = self.extension_data.get::<Mutex<Recorder>>()
-            && let Some(d) = &mut recorder
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pending
-        {
-            d.fallback = true;
-        }
+        self.with_pending(|d| d.fallback = true);
     }
 
     pub(in crate::session) fn finish_decision(
@@ -167,71 +176,62 @@ impl TurnContext {
         selected: Option<ReasoningEffort>,
         http: bool,
     ) {
-        if !self.config.system1.compact {
-            return;
-        }
-        let Some(recorder) = self.extension_data.get::<Mutex<Recorder>>() else {
-            return;
-        };
-        let mut recorder = recorder.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(d) = &mut recorder.pending else {
-            return;
-        };
-        d.elapsed = d.started.elapsed().as_millis() as u64;
-        d.selected = selected;
-        d.http = http
-            && !matches!(
-                error,
-                Some(System1Error::Credentials | System1Error::InvalidRequest)
-            );
-        d.outcome = match error {
-            Some(System1Error::Timeout) if matches!(api, DecisionApiOutcome::Success) => {
-                "timeout_publication"
-            }
-            Some(System1Error::Timeout) if http => "timeout_api",
-            Some(System1Error::Timeout) => "timeout_preparation",
-            Some(System1Error::Http { status }) => {
-                d.outcome = format!("error_http_{status}").into();
-                return;
-            }
-            Some(System1Error::Transport | System1Error::TransportDetails { .. }) => {
-                "error_transport"
-            }
-            Some(System1Error::InvalidResponse) => "error_invalid_response",
-            Some(System1Error::InvalidRequest) => "error_invalid_request",
-            Some(System1Error::ResponseTooLarge) => "error_response_too_large",
-            Some(System1Error::Credentials) => "error_credentials",
-            Some(System1Error::Rejected) => "error_rejected",
-            None => match disposition {
-                DecisionDisposition::Applied => "changed",
-                DecisionDisposition::Selected => "selected",
-                DecisionDisposition::Unchanged => "unchanged",
-                DecisionDisposition::Rejected => "rejected",
-                DecisionDisposition::Cancelled => "cancelled",
-                DecisionDisposition::Superseded => "superseded",
-                DecisionDisposition::TargetUnavailable => match api {
-                    DecisionApiOutcome::InvalidImage
-                    | DecisionApiOutcome::ImagePreparationFailed => "error_image",
-                    _ => "unavailable",
+        self.with_pending(|d| {
+            d.elapsed = d.started.elapsed().as_millis() as u64;
+            d.selected = selected;
+            d.http = http
+                && !matches!(
+                    error,
+                    Some(System1Error::Credentials | System1Error::InvalidRequest)
+                );
+            d.outcome = match error {
+                Some(System1Error::Timeout) if matches!(api, DecisionApiOutcome::Success) => {
+                    "timeout_publication"
+                }
+                Some(System1Error::Timeout) if http => "timeout_api",
+                Some(System1Error::Timeout) => "timeout_preparation",
+                Some(System1Error::Http { status }) => {
+                    d.outcome = format!("error_http_{status}").into();
+                    return;
+                }
+                Some(System1Error::Transport | System1Error::TransportDetails { .. }) => {
+                    "error_transport"
+                }
+                Some(System1Error::InvalidResponse) => "error_invalid_response",
+                Some(System1Error::InvalidRequest) => "error_invalid_request",
+                Some(System1Error::ResponseTooLarge) => "error_response_too_large",
+                Some(System1Error::Credentials) => "error_credentials",
+                Some(System1Error::Rejected) => "error_rejected",
+                None => match disposition {
+                    DecisionDisposition::Applied => "changed",
+                    DecisionDisposition::Selected => "selected",
+                    DecisionDisposition::Unchanged => "unchanged",
+                    DecisionDisposition::Rejected => "rejected",
+                    DecisionDisposition::Cancelled => "cancelled",
+                    DecisionDisposition::Superseded => "superseded",
+                    DecisionDisposition::TargetUnavailable => match api {
+                        DecisionApiOutcome::InvalidImage
+                        | DecisionApiOutcome::ImagePreparationFailed => "error_image",
+                        _ => "unavailable",
+                    },
+                    DecisionDisposition::Warmup => return,
                 },
-                DecisionDisposition::Warmup => return,
-            },
-        }
-        .into();
+            }
+            .into();
+        });
     }
 }
 
 impl Session {
-    pub(crate) fn capture_system1_step(
+    pub(super) fn capture_system1_step(
         self: &Arc<Self>,
         step: &StepContext,
         effort: Option<&ReasoningEffort>,
     ) {
         let turn = &step.turn;
-        if !turn.config.system1.compact || turn.config.ephemeral {
+        let Some(recorder) = &turn.recorder else {
             return;
-        }
-        let recorder = turn.extension_data.get_or_init(Mutex::<Recorder>::default);
+        };
         let mut r = recorder.lock().unwrap_or_else(PoisonError::into_inner);
         if r.number == 0 {
             r.session = Arc::downgrade(self);
@@ -244,19 +244,13 @@ impl Session {
             self.write_steps(turn, &mut r);
             r.model.clone_from(&model.slug);
         }
-        let d = r.pending.take().unwrap_or_else(|| Decision {
-            at_ms: Utc::now().timestamp_millis(),
-            started: Instant::now(),
-            trigger: if number == 1 {
+        let d = r.pending.take().unwrap_or_else(|| {
+            let trigger = if number == 1 {
                 System1Trigger::TurnStart
             } else {
                 System1Trigger::ToolResult
-            },
-            outcome: "skip_no_selection".into(),
-            elapsed: 0,
-            selected: None,
-            http: false,
-            fallback: false,
+            };
+            Decision::new(trigger, "skip_no_selection")
         });
         let baseline = turn
             .extension_data
@@ -265,20 +259,24 @@ impl Session {
             .or_else(|| model.default_reasoning_level.clone());
         let previous = turn
             .extension_data
-            .get::<System1ModelStepStarted>()
+            .get::<super::System1ModelStepStarted>()
             .and_then(|v| v.0.clone());
+        let fallback = d.fallback && effort == baseline.as_ref();
+        if r.steps.is_empty() {
+            r.steps.reserve(BATCH);
+        }
         r.steps.push((
             d.at_ms,
             Some(number),
             d.trigger,
             d.outcome,
             d.elapsed,
-            baseline.clone(),
+            baseline,
             previous,
             d.selected,
             effort.cloned(),
             d.http,
-            d.fallback && effort == baseline.as_ref(),
+            fallback,
         ));
         if r.steps.len() >= BATCH {
             self.write_steps(turn, &mut r);
@@ -286,9 +284,7 @@ impl Session {
     }
 
     pub(in crate::session) fn flush_system1_steps(&self, turn: &TurnContext) {
-        if turn.config.system1.compact
-            && let Some(r) = turn.extension_data.get::<Mutex<Recorder>>()
-        {
+        if let Some(r) = &turn.recorder {
             let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
             r.keep_unsampled();
             self.write_steps(turn, &mut r);

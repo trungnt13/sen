@@ -45,6 +45,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 #[path = "system1_compact.rs"]
 mod compact;
+pub(super) use compact::Recorder;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
@@ -290,24 +291,28 @@ impl Session {
     }
 
     #[tracing::instrument(skip_all)]
-    pub(super) async fn report_reasoning_effort(&self, step: &super::step_context::StepContext) {
+    pub(super) async fn report_reasoning_effort(
+        self: &Arc<Self>,
+        step: &super::step_context::StepContext,
+    ) {
         let reasoning_effort = step.settings.effective_reasoning_effort();
         let eligible = self.system1_model_eligible(
             &step.turn.config.system1,
             &step.settings.model_info,
             &step.turn.session_source,
         );
-        self.report_system1_effort(&step.turn, reasoning_effort, eligible)
+        self.report_system1_effort(step, reasoning_effort, eligible)
             .await;
     }
 
     #[tracing::instrument(skip_all)]
     pub(crate) async fn report_system1_effort(
-        &self,
-        turn: &TurnContext,
+        self: &Arc<Self>,
+        step: &super::step_context::StepContext,
         reasoning_effort: Option<ReasoningEffort>,
         eligible: bool,
     ) {
+        let turn = &step.turn;
         let config = &turn.config.system1;
         let mode_enabled = self.system1_enabled(config.enabled);
         let ever_enabled = self
@@ -326,6 +331,9 @@ impl Session {
             ) {
                 return;
             }
+        }
+        if mode_enabled {
+            self.capture_system1_step(step, reasoning_effort.as_ref());
         }
         let system1 = mode_enabled
             && eligible
@@ -644,7 +652,6 @@ impl Session {
         cancellation: &CancellationToken,
         native_efforts: Option<&[&str]>,
     ) -> Option<ReasoningEffort> {
-        self.begin_decision(turn, trigger);
         let config = &turn.config.system1;
         let session = self
             .services
@@ -689,8 +696,9 @@ impl Session {
             (!due).then_some("skip_cadence")
         };
         if !mode.enabled {
-            return turn.skip_decision("skip_disabled");
+            return None;
         }
+        self.begin_decision(turn, trigger);
         let started = Instant::now();
         let deadline = started + Duration::from_millis(config.decision_timeout_ms);
         let mut _probe = None;

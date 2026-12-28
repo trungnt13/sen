@@ -156,7 +156,7 @@ SEN continues interrupted native turns under the same conditions as HTTP turns. 
 
 ### Minimal diagnostics
 
-SEN does not require diagnostics. The [compact System1 recorder](#compact-system1-recorder) has a separate, explicit opt-in.
+General diagnostics remain off by default. Enabling System1 also enables its [compact recorder](#compact-system1-recorder) unless you opt out.
 
 - The default is `diagnostic_log_capture = false`. This startup policy controls Rust stderr and file logs, persistent diagnostics, feedback ring and continuous tags, and other opt-in local capture. Neither `RUST_LOG` nor `log_dir` can override it.
 - `diagnostic_log_capture = true` enables capture after the affected processes restart. Existing filters still apply. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. The Code Mode helper uses this policy, not inherited helper settings. Standalone helpers without user config require explicit opt-in.
@@ -224,7 +224,7 @@ SEN saves the sampled effort and baseline separately from preferences. A manual 
 | Setting | Default | Validation |
 | --- | --- | --- |
 | `enabled` | `false` | Opt-in only |
-| `compact` | `false` | [Record System1 steps](#compact-system1-recorder) without general diagnostic capture |
+| `compact` | `true` | [Record System1 steps](#compact-system1-recorder) without general diagnostic capture |
 | `profile` | Absent | A built-in or configured profile is required when enabled |
 | `profiles.<name>` | No overrides | Explicit `protocol` (`openai` or `typesafe`), ASCII identifier `api_key_env`; optional full `endpoint` URL |
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Not blank when specified |
@@ -321,7 +321,7 @@ Deadlines limit result eligibility and local publication, not API latency. Prese
 
 ### Compact System1 recorder
 
-Set `compact = true` under `[system1]` in the backend home. This does not enable System1 or general diagnostic logging. Leave the key out for older SEN builds that reject unknown System1 fields. Ephemeral sessions do not write compact records.
+System1 records step outcomes by default while it is active, including after a live toggle. Set `compact = false` under `[system1]` in the backend home to opt out. This setting does not enable System1 or general diagnostics. Older SEN builds can reject the key. Disabled System1 and ephemeral sessions do not start recordings.
 
 ```sh
 sen system1 report --since 7d --group-by model

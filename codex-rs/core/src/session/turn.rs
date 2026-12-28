@@ -810,9 +810,10 @@ pub(crate) async fn run_turn(
                 .await;
 
             sess.report_reasoning_effort(step_context.as_ref()).await;
-            let effort = step_context.settings.effective_reasoning_effort();
-            sess.capture_system1_step(&step_context, effort.as_ref());
-            sess.record_system1_model_step(&turn_context, effort);
+            sess.record_system1_model_step(
+                &turn_context,
+                step_context.settings.effective_reasoning_effort(),
+            );
 
             let response = run_sampling_request(
                 Arc::clone(&sess),

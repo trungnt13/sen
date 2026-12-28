@@ -5716,8 +5716,8 @@
       "additionalProperties": false,
       "properties": {
         "compact": {
-          "default": false,
-          "description": "Record compact local decision outcomes independently of verbose diagnostic logs.",
+          "default": true,
+          "description": "Record compact local outcomes when System1 is active. Set false to opt out.",
           "type": "boolean"
         },
         "decision_every_n_steps": {
