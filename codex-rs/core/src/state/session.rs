@@ -103,6 +103,8 @@ pub(crate) struct SessionState {
     /// model/realtime handling on subsequent regular turns (including full-context
     /// reinjection after resume or `/compact`).
     previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Unix seconds when the latest turn ended. Taken by the next turn's idle check.
+    pub(crate) last_turn_ended_at: Option<i64>,
     /// Main-model responses in this runtime. One response can make several tool calls.
     pub(crate) model_responses: u64,
     /// Latest task admitted in this runtime, retained across completion and history edits.
@@ -164,6 +166,7 @@ impl SessionState {
             last_sampling_cot_removed: None,
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
+            last_turn_ended_at: None,
             model_responses: 0,
             last_started_turn_id: None,
             turn_attribution: None,
