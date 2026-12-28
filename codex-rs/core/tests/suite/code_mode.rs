@@ -9843,30 +9843,37 @@ async fn code_mode_argument_truncation_preserves_later_wait_completeness() -> Re
     const LIMIT: usize = 15 * 1024 * 1024;
     const PROMPT: &str = "Record a call, yield, then stop";
 
-    // Keep padding outside input so it remains on incremental requests too.
-    // Base instructions are cached after the first request.
     #[derive(Debug)]
-    struct RequestPadding(String);
+    struct RequestPadding {
+        generation_index: AtomicUsize,
+        padding: String,
+    }
     impl codex_extension_api::ModelRequestContributor for RequestPadding {
         fn request(
             &self,
             input: codex_extension_api::ModelRequestInput<'_>,
         ) -> Option<Box<dyn codex_extension_api::ModelResponseInterceptor>> {
-            input
-                .client_metadata
-                .get_or_insert_default()
-                .insert("test-padding".to_string(), self.0.clone());
+            // Pad only the yielded delta, not the larger first request or the terminal wait.
+            if input.kind == codex_extension_api::ModelRequestKind::Generation
+                && self.generation_index.fetch_add(1, Ordering::Relaxed) == 1
+            {
+                input
+                    .client_metadata
+                    .get_or_insert_default()
+                    .insert("test-padding".to_string(), self.padding.clone());
+            }
             None
         }
     }
     let extensions = |padding| {
         let mut registry = ExtensionRegistryBuilder::new();
-        registry.model_request_contributor(Arc::new(RequestPadding(padding)));
+        registry.model_request_contributor(Arc::new(RequestPadding {
+            generation_index: AtomicUsize::new(0),
+            padding,
+        }));
         Arc::new(registry.build())
     };
 
-    // Calibrate a first request with the same tools/features/turn prompt; its
-    // exact serialized overhead varies with the model catalog and headers.
     let configure = |config: &mut Config| {
         config.base_instructions = Some(String::new());
         config.model_context_window = Some(20_000_000);
@@ -9884,12 +9891,32 @@ async fn code_mode_argument_truncation_preserves_later_wait_completeness() -> Re
         config.model_provider.request_max_retries = Some(0);
         config.model_provider.stream_max_retries = Some(0);
     };
-    let warmup = || vec![ev_response_created("warmup"), ev_completed("warmup")];
-    let probe_server = responses::start_websocket_server(vec![vec![
-        warmup(),
-        vec![ev_response_created("probe"), ev_completed("probe")],
-    ]])
-    .await;
+    let responses = || {
+        let code = r#"
+await tools.test_sync_tool({ barrier: { id: "x".repeat(7000), participants: 1 } });
+text("yielded");
+yield_control();
+await new Promise(() => {});
+"#;
+        let mut exec = ev_custom_tool_call("exec-a", "exec", code);
+        exec["item"]["id"] = serde_json::json!("ctc_exec_a");
+        let mut wait = responses::ev_function_call(
+            "wait-a",
+            "wait",
+            r#"{"reason":"","cell_id":"1","terminate":true}"#,
+        );
+        wait["item"]["id"] = serde_json::json!("fc_wait_a");
+        vec![vec![
+            vec![ev_response_created("warmup"), ev_completed("warmup")],
+            vec![ev_response_created("resp-1"), exec, ev_completed("resp-1")],
+            vec![ev_response_created("resp-2"), wait, ev_completed("resp-2")],
+            vec![ev_response_created("resp-3"), ev_completed("resp-3")],
+        ]]
+    };
+
+    // Calibrate against the same incremental frame; the first request can include
+    // a substantially larger tool catalog and context prefix than the yielded delta.
+    let probe_server = responses::start_websocket_server(responses()).await;
     let mut probe_builder = test_codex()
         .with_model("test-gpt-5.1-codex")
         .with_extensions(extensions(String::new()))
@@ -9899,35 +9926,16 @@ async fn code_mode_argument_truncation_preserves_later_wait_completeness() -> Re
         .await?;
     probe.submit_turn(PROMPT).await?;
     let probe_connection = probe_server.single_connection();
-    assert_eq!(probe_connection.len(), 2);
-    let base_bytes = serde_json::to_vec(&probe_connection[1].body_json())?.len();
-    assert!(base_bytes + 4 * 1024 < LIMIT);
+    assert_eq!(probe_connection.len(), 4);
+    let probe_delta = probe_connection[2].body_json();
+    assert_eq!(probe_delta["previous_response_id"], "resp-1");
+    let delta_bytes = serde_json::to_vec(&probe_delta)?.len();
+    assert!(delta_bytes < LIMIT);
     probe.codex.shutdown_and_wait().await?;
     probe_server.shutdown().await;
 
-    // One 7 KiB invocation pushes the yielded delta over the message budget.
-    let padding = "x".repeat(LIMIT - base_bytes - 4 * 1024);
-    let code = r#"
-await tools.test_sync_tool({ barrier: { id: "x".repeat(7000), participants: 1 } });
-text("yielded");
-yield_control();
-await new Promise(() => {});
-"#;
-    let mut exec = ev_custom_tool_call("exec-a", "exec", code);
-    exec["item"]["id"] = serde_json::json!("ctc_exec_a");
-    let mut wait = responses::ev_function_call(
-        "wait-a",
-        "wait",
-        r#"{"reason":"","cell_id":"1","terminate":true}"#,
-    );
-    wait["item"]["id"] = serde_json::json!("fc_wait_a");
-    let server = responses::start_websocket_server(vec![vec![
-        warmup(),
-        vec![ev_response_created("resp-1"), exec, ev_completed("resp-1")],
-        vec![ev_response_created("resp-2"), wait, ev_completed("resp-2")],
-        vec![ev_response_created("resp-3"), ev_completed("resp-3")],
-    ]])
-    .await;
+    let padding = "x".repeat(LIMIT - delta_bytes + 1024);
+    let server = responses::start_websocket_server(responses()).await;
     let mut builder = test_codex()
         .with_model("test-gpt-5.1-codex")
         .with_extensions(extensions(padding))

@@ -253,14 +253,22 @@ async fn interrupt_during_extension_setup_preserves_prompt_on_resume() -> Result
         .await?;
     let follow_up = "Just explain the cause";
     resumed.submit_text_turn(follow_up).await?;
-    let messages = response.single_request().message_input_texts("user");
-    let expected = [prompt, "<turn_aborted>", follow_up];
+    let messages = response.single_request().inputs_of_type("message");
+    let marker = "<turn_aborted>";
     let history = messages
         .iter()
-        .filter_map(|text| text.lines().next())
-        .filter(|line| expected.contains(line))
+        .filter_map(|message| {
+            let role = message["role"].as_str()?;
+            let text = message["content"][0]["text"].as_str()?.lines().next()?;
+            [prompt, marker, follow_up]
+                .contains(&text)
+                .then_some((role, text))
+        })
         .collect::<Vec<_>>();
-    assert_eq!(history, expected);
+    assert_eq!(
+        history,
+        [("user", prompt), ("developer", marker), ("user", follow_up)]
+    );
     Ok(())
 }
 

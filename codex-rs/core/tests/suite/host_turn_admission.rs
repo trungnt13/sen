@@ -445,7 +445,7 @@ async fn controller_root_is_admitted_without_a_host_guard() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_before_admission_skips_uninspected_prompt() -> Result<()> {
+async fn interrupt_before_admission_preserves_submitted_prompt() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let builder = test_codex().with_config(|config| {
@@ -478,7 +478,7 @@ async fn interrupt_before_admission_skips_uninspected_prompt() -> Result<()> {
     );
     let input = model.single_request().message_input_texts("user");
     assert!(input.iter().any(|text| text == "Continue."));
-    assert!(input.iter().all(|text| text != interrupted));
+    assert_eq!(input.iter().filter(|text| *text == interrupted).count(), 1);
     assert!(
         input
             .iter()
@@ -724,6 +724,7 @@ async fn injected_child_final_survives_parent_interrupt() -> Result<()> {
             .features
             .disable(Feature::InstantInterrupt)
             .expect("keep mail queued during sampling");
+        config.multi_agent_v2.disable_native_tools = true;
         // Mail must be durable even when no interruption marker is written.
         config.agent_interrupt_message_enabled = false;
     });

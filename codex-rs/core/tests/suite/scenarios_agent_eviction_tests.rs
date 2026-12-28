@@ -315,19 +315,25 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         replies,
         [json!([{"type":"output_text","text":first_answer}])]
     );
-    let sender_label = "Message from /root to /root/worker:\n";
     let mailbox = resumed
-        .message_input_text_groups("user")
+        .inputs_of_type("agent_message")
         .into_iter()
-        .filter(|group| group.first().is_some_and(|text| text == sender_label))
+        .map(|item| {
+            (
+                item["author"].clone(),
+                item["recipient"].clone(),
+                item["content"].clone(),
+            )
+        })
         .collect::<Vec<_>>();
     let mail = |kind: &str, payload: &str| {
-        vec![
-            sender_label.to_string(),
-            format!(
+        (
+            json!("/root"),
+            json!("/root/worker"),
+            json!([{"type":"input_text","text":format!(
                 "Message Type: {kind}\nTask name: /root/worker\nSender: /root\nPayload:\n{payload}"
-            ),
-        ]
+            )}]),
+        )
     };
     let assignment = mail("NEW_TASK", "Check who owns the API migration.");
     let expected = if version == MultiAgentVersion::V3 {

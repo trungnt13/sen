@@ -291,6 +291,9 @@ async fn injected_agent_message_interrupting_sampling_survives_mid_turn_compacti
             config.model_provider.name = "OpenAI (test)".to_string();
             config.model_provider.base_url = Some(base_url);
             config.model_provider.supports_websockets = false;
+            config.multi_agent_v2.disable_native_tools = true;
+            // Exercise summary compaction, not SEN's default fresh-window reset.
+            config.features.disable(Feature::TokenBudget).unwrap();
             config.model_auto_compact_token_limit = Some(200);
             config
                 .features
@@ -322,9 +325,7 @@ async fn injected_agent_message_interrupting_sampling_survives_mid_turn_compacti
         |event| matches!(event, EventMsg::ItemStarted(item) if item.item.id() == "boundary"),
     )
     .await;
-    test.codex
-        .inject_response_items(vec![message])
-        .await?;
+    test.codex.inject_response_items(vec![message]).await?;
     release_boundary
         .send(())
         .expect("release sampling boundary");
