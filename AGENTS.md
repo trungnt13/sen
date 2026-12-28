@@ -1,9 +1,5 @@
 # SEN repository instructions
 
-Read the [porting guide](docs/porting-from-codex.md) first. Ask before changing SEN's purpose.
-
-[Validation](#choose-the-next-validation-step) · [Delivery](#delivery) · [Rust](#rust)
-
 ## Principles
 SEN is an opinionated agent runtime. Optimize for my actual workflows, not hypothetical users, enterprise requirements or upstream parity. It follows principles of "free-hand" and bitter lessons in agent harness.
 
@@ -30,16 +26,12 @@ SEN is an opinionated agent runtime. Optimize for my actual workflows, not hypot
 
 Keep personal and local data in the authorized environment. Owner access does not permit external disclosure. Never commit credentials or personal history.
 
-## Start or resume
+## Before editing
 
-1. Before edits and after resume, check status, branches and worktrees. Check Git and sessions for concurrent work.
-2. Use one `codex/` branch and one staging owner per checkout. Prefer `python3 scripts/dev-worktree.py acquire codex/<task>`. If `CODEX_THREAD_ID` is unset, specify `--owner <id>`.
-3. Use a separate `--slot <name>` for each task. Coordinate shared edits. Never remove another owner's lease.
-4. Keep the checkout and lease through validation and PR review. Get approval before you commit or stash unrelated changes. Verify restoration before you delete an approved stash.
-
-Keep changes small. Preserve published history. Resolve mechanical conflicts. Inspect other conflicts and recommend a solution before you ask.
-
-Save important work before a provider or runtime switch. There is no automatic checkpoint. Use recall for recovery. Keep personal session naming and refresh rules in global `AGENTS.md`, not a TUI scheduler.
+- Check Git status, branches, worktrees and concurrent sessions before starting or resuming edits. Coordinate shared changes.
+- Use a separate `codex/<task>` branch and slot per task, with one staging owner per checkout. Prefer `python3 scripts/dev-worktree.py acquire codex/<task> --slot <task>`. Add `--owner <id>` if `CODEX_THREAD_ID` is unset. Keep the lease through PR review. Never remove another owner’s lease.
+- Ask before committing or stashing unrelated changes. Verify restoration before deleting an approved stash.
+- For changes to SEN-specific behavior, read the relevant [porting guide](docs/porting-from-codex.md) section. Ask before changing SEN’s purpose.
 
 ## Choose the next validation step
 
@@ -105,7 +97,7 @@ Check V1 producers separately from readers: `multi_agent_v1`, `create_spawn_agen
 
 ### Commit, open a PR, report
 
-1. The lead owns all work and validation. Refresh the base before branch updates and merge. Preserve concurrent edits. Stage only completed changes. Inspect the staged diff.
+1. The lead owns all work and validation. Refresh the base before branch updates and merge. Preserve concurrent edits and published history. Resolve mechanical conflicts; recommend a solution for others. Stage only completed changes. Inspect the staged diff.
 2. Use `Trung Ngo <1390402+trungnt13@users.noreply.github.com>`. Check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Ask before you rewrite published history solely for attribution.
 3. Disable automatic attribution. Exclude AI credits, co-author trailers, generated-by lines and session links from commits and PR/MR text. Check delegated and published work. Keep required notices. Discuss attribution only on request.
 4. Commit, push and open a review-ready PR against `main`. If blocked, commit finished work. Separate blockers from pending work. Keep logs private. Explain checks before builds. Specify which legacy sessions can fail and why.
