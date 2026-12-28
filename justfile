@@ -13,11 +13,16 @@ local_profile_dir := if env("CI", "") == "" { "dev-small" } else { "debug" }
 help:
     just -l
 
-# `codex`
+# Build the CLI and host directly for live checks; no preliminary check for the same scope.
 build-dev *args:
     {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" build -p codex-cli -p codex-code-mode-host --bin codex --bin codex-code-mode-host {args}
 
-# Type-check while editing, without code generation or linking: just check -p codex-tui
+# Inspect the local Cargo wrapper without starting a build.
+[unix]
+build-status *args:
+    {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" --status {args}
+
+# Check exploratory changes or separate coverage: just check -p codex-tui
 check *args:
     {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" check {args}
 

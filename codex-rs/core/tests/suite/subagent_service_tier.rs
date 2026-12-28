@@ -91,6 +91,7 @@ fn configure_priority_role(config: &mut Config) {
             config_file: Some(role_path.to_path_buf()),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 }

@@ -5,8 +5,4 @@ description: Build and hand off local SEN binaries with stable build inputs and 
 
 # Build
 
-Read the [fork guide](../../../docs/porting-from-codex.md#build-the-binary-first) first. It remains authoritative.
-
-For runtime/UI edits, use the build procedure. Read the guide’s wrapper and profile rules before Cargo. For live validation, also use the repository’s `sen-live-check` skill.
-
-Before the applicable task, read [the procedure](references/procedure.md). Follow its relevant steps and the guide’s gates. Skill use does not expand task scope or authorization.
+Read the [build instructions](../../../AGENTS.md#build-the-binary-first) before you run Cargo. Follow the [procedure](references/procedure.md) for runtime and UI changes. Use `sen-live-check` for live validation.

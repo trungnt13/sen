@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import ExitStack
 from datetime import date
@@ -100,13 +101,58 @@ def prune_caches(cache: Path, own_lock: Path) -> list[str]:
                 continue
             if time.time() - lock_path.stat().st_mtime < idle_limit:
                 continue  # Used while this process was checking it.
+            if lock_path.stat().st_size:
+                continue  # First created for an explicit target; not ours to evict.
             if other.is_dir() and not runs_executable(other):
                 shutil.rmtree(other)
                 removed.append(other.name)
     return removed
 
 
+def read_status(path: Path, *, active: bool) -> dict:
+    """Only the live publisher holds the status lock; cache cleanup never does."""
+    import fcntl
+
+    try:
+        with path.open() as stream:
+            if active:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    return {}  # Completed or interrupted before the lock was released.
+            record = json.load(stream)
+            return record if isinstance(record, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        print(f"Cannot read Cargo status: {error}", file=sys.stderr)
+        return {}
+
+
+def write_status(path: Path, record: dict, held: ExitStack) -> None:
+    """Publish atomically. Diagnostics must never prevent or invalidate a build."""
+    import fcntl
+
+    try:
+        stream = held.enter_context(
+            tempfile.NamedTemporaryFile(dir=path.parent, delete=False, buffering=0)
+        )
+        try:
+            stream.write(json.dumps(record).encode())
+            if "exit_code" not in record:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.replace(stream.name, path)
+        except OSError:
+            Path(stream.name).unlink(missing_ok=True)
+            raise
+    except OSError as error:
+        print(f"Cannot publish Cargo status: {error}", file=sys.stderr)
+
+
 def main() -> int:
+    started = time.monotonic()
     args = sys.argv[1:]
     if args == ["--print-target-dir"]:
         print(
@@ -114,22 +160,75 @@ def main() -> int:
             or ("target" if os.environ.get("CI") or os.name == "nt" else target_dir())
         )
         return 0
+    show_status = args[:1] == ["--status"]
+    if show_status and not (
+        len(args) == 1
+        or (len(args) == 3 and args[1] == "--target-dir")
+        or (len(args) == 2 and args[1].startswith("--target-dir="))
+    ):
+        print("Usage: local-cargo.py --status [--target-dir PATH]", file=sys.stderr)
+        return 2
     cargo_args = args[: args.index("--")] if "--" in args else args
     offset = int(bool(args and args[0].startswith("+")))
     nextest = args[offset : offset + 2] == ["nextest", "run"]
     option = "--cargo-profile" if nextest else "--profile"
-    if not os.environ.get("CI") and not any(
-        arg in (option, "--release", "-r") or arg.startswith(f"{option}=")
-        for arg in cargo_args
+    if (
+        not show_status
+        and not os.environ.get("CI")
+        and not any(
+            arg in (option, "--release", "-r") or arg.startswith(f"{option}=")
+            for arg in cargo_args
+        )
     ):
         position = offset + (2 if nextest else 1)
         args[position:position] = [option, "dev-small"]
     if os.environ.get("CI") or os.name == "nt":
+        if show_status:
+            print(json.dumps({"status": "unavailable"}))
+            return 0
         return subprocess.call(["cargo", *args])
     import fcntl
 
+    command = args[offset] if len(args) > offset else ""
+    default_cache = checkout_cache()
+    default_target = os.environ.get("CARGO_TARGET_DIR") or str(default_cache)
+    effective_target = default_target
+    managed = not os.environ.get("CARGO_TARGET_DIR")
+    for index, arg in enumerate(cargo_args):
+        if arg == "--target-dir" and index + 1 < len(cargo_args):
+            effective_target, managed = cargo_args[index + 1], False
+        elif arg.startswith("--target-dir="):
+            effective_target, managed = arg.split("=", 1)[1], False
+    cache = Path(effective_target).resolve()
+    # Every checkout must agree on the lock, even with an explicit target.
+    in_cache_root = cache.parent == default_cache.parent.resolve()
+    lock_path = (
+        Path(f"{cache}.lock") if in_cache_root else cache / ".asm-local-cargo.lock"
+    )
+    status_path = lock_path.with_suffix(".lock.status.json")
+    if show_status:
+        current = {"status": "idle", "target_dir": str(cache)}
+        try:
+            with lock_path.open() as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    active = read_status(status_path, active=True) or None
+                    current.update(status="active" if active else "busy", active=active)
+                else:
+                    last = read_status(status_path, active=False)
+                    if "exit_code" in last:
+                        current["last"] = last
+        except FileNotFoundError:
+            pass
+        print(json.dumps(current))
+        return 0
+
     root = common_root()
     ownership = ExitStack()
+    owner = os.environ.get("SEN_VALIDATION_OWNER") or os.environ.get("CODEX_THREAD_ID")
+    checkout_wait = 0.0
+    validation = command in {"build", "check", "clippy", "nextest"}
     source = Path.cwd()
     for index, arg in enumerate(cargo_args):
         if arg == "--manifest-path" and index + 1 < len(cargo_args):
@@ -137,13 +236,29 @@ def main() -> int:
         elif arg.startswith("--manifest-path="):
             source = Path(arg.split("=", 1)[1]).resolve().parent
     for checkout in (source, *source.parents):
-        if checkout.parent.parent == root / ".agents/dev-worktrees":
+        if (
+            checkout.name == "worktree"
+            and checkout.parent.parent == root / ".agents/dev-worktrees"
+        ):
             checkout_lock = ownership.enter_context(
                 (checkout.parent / "checkout.lock").open("a")
             )
+            waiting = time.monotonic()
             fcntl.flock(checkout_lock, fcntl.LOCK_SH)
+            checkout_wait = time.monotonic() - waiting
+            lease_path = checkout.parent / "lease.json"
+            if validation and owner and lease_path.exists():
+                lease = json.loads(lease_path.read_text())
+                if owner != lease["owner"]:
+                    print(
+                        f"Local Cargo checkout {checkout} is leased to {lease['owner']} "
+                        f"on {lease['branch']}; coordinate with that owner or use another slot.",
+                        file=sys.stderr,
+                    )
+                    ownership.close()
+                    return 2
             break
-    env = {**os.environ, "CARGO_TARGET_DIR": target_dir()}
+    env = {**os.environ, "CARGO_TARGET_DIR": default_target}
     source_checkout = subprocess.run(
         ["git", "-C", str(source), "rev-parse", "--show-toplevel"],
         text=True,
@@ -158,26 +273,20 @@ def main() -> int:
         env["RUSTC_WORKSPACE_WRAPPER"] = str(
             Path(source_checkout.stdout.strip()) / "scripts/local-rustc-workspace.sh"
         )
-    command = args[offset] if len(args) > offset else ""
-    managed = not os.environ.get("CARGO_TARGET_DIR")
-    lock_path = Path(f"{checkout_cache()}.lock")
     if managed:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path.touch()
-    if command not in {"build", "check", "clippy", "nextest"}:
+    if not validation:
         with ownership:
             return subprocess.call(["cargo", *args], env=env)
 
-    effective_target = env["CARGO_TARGET_DIR"]
-    for index, arg in enumerate(cargo_args):
-        if arg == "--target-dir" and index + 1 < len(cargo_args):
-            effective_target, managed = cargo_args[index + 1], False
-        elif arg.startswith("--target-dir="):
-            effective_target, managed = arg.split("=", 1)[1], False
-    cache = Path(effective_target).resolve()
     cache.mkdir(parents=True, exist_ok=True)
-    if not managed:
-        lock_path = cache / ".asm-local-cargo.lock"
+    if in_cache_root and not managed:
+        try:
+            with lock_path.open("x") as marker:
+                marker.write("explicit")
+        except FileExistsError:
+            pass  # Keep the existing target's ownership.
     logs = root / ".agents/dev-build-cache" / date.today().isoformat()
     logs.mkdir(parents=True, exist_ok=True)
     log_path = logs / f"cargo-{time.time_ns()}-{os.getpid()}.log"
@@ -202,7 +311,8 @@ def main() -> int:
             else None,
         },
         "cwd": str(Path.cwd()),
-        "argv": ["cargo", *(args[: args.index("--")] if "--" in args else args)],
+        "argv": ["cargo", *args],
+        "owner": owner,
         "target_dir": str(cache),
         "rustc": subprocess.check_output(
             ["rustc", *toolchain, "-vV"], text=True, env=env
@@ -228,13 +338,54 @@ def main() -> int:
         ownership,
         lock_path.open("a") as lock,
         log_path.open("wb") as log,
+        ExitStack() as publisher,
     ):
         log.write((json.dumps(inputs, indent=2) + "\n").encode())
+        log.flush()
+        waiting = time.monotonic()
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print(f"Waiting for local Cargo cache: {cache}", file=sys.stderr)
+            active = read_status(status_path, active=True)
+            if (
+                command in {"build", "check"}
+                and active.get("command") in ("build", "check")
+                and active.get("checkout") == source_checkout.stdout.strip()
+            ):
+                print(
+                    f"Cargo {command} may overlap the active Cargo {active['command']}; "
+                    f"compare coverage. Active log: {active.get('log')}",
+                    file=sys.stderr,
+                )
             fcntl.flock(lock, fcntl.LOCK_EX)
+        queue = checkout_wait + (time.monotonic() - waiting)
+        active = {
+            "command": command,
+            "owner": owner,
+            "started_at": time.time(),
+            "checkout": source_checkout.stdout.strip(),
+            "argv": inputs["argv"],
+            "log": str(log_path),
+        }
+        last_check = (
+            read_status(status_path, active=False) if command == "build" else {}
+        )
+        check_before_build = (
+            last_check.get("command") == "check"
+            and last_check.get("exit_code") == 0
+            and last_check.get("checkout") == active["checkout"]
+            and isinstance(last_check.get("completed_at"), (int, float))
+            and 0 <= active["started_at"] - last_check["completed_at"] <= 300
+        )
+        if check_before_build:
+            print(
+                f"A recent Cargo check may overlap this build; compare coverage. "
+                f"Check log: {last_check.get('log')}",
+                file=sys.stderr,
+            )
+        write_status(status_path, active, publisher)
+        cleanup_started = time.monotonic()
         if managed:
             try:
                 pruned = prune_caches(cache, lock_path)
@@ -242,6 +393,7 @@ def main() -> int:
                 pruned = f"stopped: {error}"
             log.write(f"pruned={pruned}\n".encode())
             log.flush()
+        cargo_started = time.monotonic()
         with subprocess.Popen(
             ["cargo", *args], env=env, stderr=subprocess.PIPE
         ) as child:
@@ -250,9 +402,28 @@ def main() -> int:
                 sys.stderr.buffer.write(chunk)
                 sys.stderr.buffer.flush()
             result = child.wait()
-        if managed:
+        cargo_seconds = time.monotonic() - cargo_started
+        if in_cache_root:
             lock_path.touch()  # Idle time starts when the build ends.
+        timing = {
+            "queue_seconds": round(queue, 6),
+            "cleanup_seconds": round(cargo_started - cleanup_started, 6),
+            "cargo_seconds": round(cargo_seconds, 6),
+            "total_seconds": round(time.monotonic() - started, 6),
+            "check_before_build": check_before_build,
+        }
+        log.write(f"\ntiming={json.dumps(timing)}\n".encode())
         log.write(f"\nexit_code={result}\n".encode())
+        write_status(
+            status_path,
+            {
+                **active,
+                "exit_code": result,
+                "completed_at": time.time(),
+                "timing": timing,
+            },
+            publisher,
+        )
         return result
 
 
