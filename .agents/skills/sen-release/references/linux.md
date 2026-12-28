@@ -229,11 +229,6 @@ otherwise emit corrupt counters for select instructions. Set
 `setup.py` keeps the Rust counter setting and disables C/C++ profile use for
 musl consumers. Merge with the training toolchain’s `llvm-profdata` and reject
 any unreadable raw profile.
-Set `PGO_INSTRUMENTED_BIN` to the CLI.
-Set `PGO_TRAINING_DIR` to an empty, private directory outside tracked sources.
-Run `python3 scripts/pgo/train.py` for one scripted multi-turn workflow against a
-loopback Responses server. Tool calls and JavaScript execution are real. No
-sign-in or source home is needed. Keep this profile separate from release data.
 
 The v3 CLI has its own profile, pinned in
 [`agent-linux-musl-v3-cli.json`](../../../../scripts/pgo/agent-linux-musl-v3-cli.json).
@@ -248,19 +243,6 @@ the terminal UI out of the merge, because its counters made the CLI 0.8 MB large
 it in the function list. The owner rarely uses the terminal UI and accepted 4% more CPU
 and 1.3 MB more memory there. Then refresh the CLI function list on the new build.
 
-For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
-the authorized source home. Do not run it in release CI.
-
-Live mode copies feature settings, disables System1 and `diagnostic_log_capture`,
-and removes `RUST_LOG` and `CODEX_DIAGNOSTIC_LOG_CAPTURE` from the process environment.
-Bubblewrap makes host files read-only and permits writes to private session and
-profile paths. It does not restrict host reads or network access. Before starting
-a turn, the harness verifies that the effective SQLite and log paths are
-session-local and diagnostic log capture is disabled. The live monitor checks
-these limits: 890 completions, 100M input tokens, 245K output tokens, 60 minutes,
-or $4.90 API-equivalent. Actual charges are unknown. Never publish training homes,
-histories, or credentials.
-
 Before repinning, benchmark the old and new profiles on the same commit with
 identical build settings and equivalent verified work. Use repeated paired
 runs on a quiet host. Require at least **0.5% lower median paired CPU time**
@@ -268,11 +250,9 @@ on a representative workload, a repeatable improvement above measurement
 noise, and no material regression in the measured workloads or latency.
 Keep the existing pin if the result is inconclusive.
 
-For a full live run, verify 10/15/20 root turns and parallel child peaks of
-4/3/2. Check the cheap model, fixture results, and streaming. Merge verified
-raw profiles from the live run and any deliberate coverage runs from the same
-instrumented build with matching `llvm-profdata`. Exclude pipeline-smoke and
-failed runs. Publish the indexed result and update both hashes and provenance.
+Merge only verified raw profiles from the same instrumented build with matching
+`llvm-profdata`. Exclude pipeline-smoke and failed runs. Publish the indexed
+result and update both hashes and provenance.
 
 Use the profile manifest for measured concurrency and provenance. Training does not
 cover every production path. Keep runner disk and swap checks, and require a

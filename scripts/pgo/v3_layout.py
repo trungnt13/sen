@@ -96,14 +96,19 @@ def write_blocks(binary, output, traces, entry, readobj):
         for path in paths:
             coverage(path, entry, starts, ends)
             base = None
-            translated = False
+            translated = pending = False
             with path.open("rb") as source:
                 for line in source:
                     if line.startswith(b"0x"):
+                        if pending:
+                            raise ValueError(
+                                f"{path}: missing OBJD-T instruction bytes"
+                            )
                         pc = int(line.partition(b":")[0], 16)
                         if base is None:
                             base = pc - entry
                         pc -= base
+                        pending = 0 <= pc - text["VirtualAddress"] < len(code)
                     elif line.startswith(b"OBJD-T: "):
                         raw = bytes.fromhex(line[8:].decode())
                         if base is None or not raw:
@@ -115,10 +120,11 @@ def write_blocks(binary, output, traces, entry, readobj):
                                 raise ValueError(
                                     f"{path}: code mismatch at {pc:#x} in {binary}"
                                 )
+                            pending = False
                             translated = True
                             seen.update(range(pc, pc + len(raw)))
                         pc += len(raw)
-            if not translated:
+            if pending or not translated:
                 raise ValueError(f"{path}: missing OBJD-T instruction bytes")
     data = subprocess.check_output(
         [readobj, "--elf-output-style=JSON", "--bb-addr-map", binary]

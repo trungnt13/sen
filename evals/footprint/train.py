@@ -13,12 +13,11 @@ from tempfile import TemporaryDirectory
 from run import BINARIES, SERVER_CASES, workload
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKLOAD_CASES = ("long", "team", "multi", "store", "fallback", "exec")
 FOOTPRINT_CLI_CASES = ("app-idle", "turns", "children", "tui-idle", "exec", "history")
 CLI_ORDER = (
     "foot-app-idle",
     "foot-turns",
-    *WORKLOAD_CASES,
+    "team",
     "foot-children",
     "foot-tui-idle",
     "foot-exec",
@@ -41,19 +40,9 @@ def qemu_command(qemu, argv0, trace):
 
 
 def largest_trace(trace):
-    return largest_traces(trace, 1)[0]
-
-
-def largest_traces(trace, count):
-    files = sorted(
-        trace.parent.glob(f"{trace.name}.[0-9]*"),
-        key=lambda p: (-p.stat().st_size, p.name),
+    return max(
+        trace.parent.glob(f"{trace.name}.[0-9]*"), key=lambda p: p.stat().st_size
     )
-    if len(files) < count:
-        raise RuntimeError(
-            f"Expected {count} QEMU traces for {trace.name}, found {len(files)}"
-        )
-    return files[:count]
 
 
 def trace_cli(package, qemu, work, *, blocks=False):
@@ -61,23 +50,17 @@ def trace_cli(package, qemu, work, *, blocks=False):
     cli = traces["codex"]
     if not blocks:
         scripted = work / "workload"
-        subprocess.run(
-            [
-                sys.executable,
-                ROOT / "scripts/pgo/workload/run.py",
-                "--package",
-                package,
-                "--traces",
-                scripted,
-                "--qemu",
-                qemu,
-                *WORKLOAD_CASES,
-            ],
-            check=True,
-        )
-        for case in WORKLOAD_CASES:
-            # Union the history seeding process and the process that reads it.
-            cli[case] = largest_traces(scripted / case, 2 if case == "store" else 1)
+        scripted.mkdir(mode=0o700)
+        print("Trace codex / team", flush=True)
+        # Only the synthetic project and trace directory need to be writable.
+        home = Path.home()
+        cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
+        cmd += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        cmd += ["--tmpfs", home / ".codex", "--bind", scripted, scripted]
+        cmd += ["--ro-bind", package, package, "--chdir", scripted, "--"]
+        cmd += [sys.executable, ROOT / "scripts/pgo/workload/run.py", package]
+        subprocess.run(cmd + qemu_command(qemu, "sen", scripted / "team"), check=True)
+        cli["team"] = [largest_trace(scripted / "team")]
 
     for case in FOOTPRINT_CLI_CASES:
         trace = work / f"foot-{case}"

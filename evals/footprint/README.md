@@ -39,7 +39,7 @@ host with a same-method A/A control, not a single pair.
 Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
 keeps the symbols. For the CLI package, have `llvm-nm`, `qemu-x86_64`, `bwrap`,
 `openssl` and `uv` on `PATH`, and cache the locked `evals/v8` dependencies for
-offline operation. Prepare a Python 3.11+ environment for the scripted workloads:
+offline operation. Prepare a Python 3.11+ environment for the scripted workload:
 
 ```sh
 uv venv ~/.cache/sen-layout-venv --python 3.11
@@ -51,10 +51,13 @@ uv pip install --python ~/.cache/sen-layout-venv/bin/python \
 ```
 
 The trainer uses QEMU translation coverage, not timings. The CLI orders cases
-as app idle, short turns, [the six scripted workloads](../../scripts/pgo/workload/README.md),
-children, TUI idle, short headless exec and history. Each case contributes its
-largest QEMU process trace; the `store` case combines its two largest traces as
-one case. The executor gets separate idle and request traces, and the Code Mode
+as app idle, short turns, [one offline app-server workload](../../scripts/pgo/workload/run.py),
+children, TUI idle, short headless exec and history. The scripted case runs two
+waves of agents, follows up with a worker, resets context after writing a note,
+reads, resumes and forks history, then runs concurrent threads with MCP.
+It replaces the six cases used for the checked-in orders. Expect a narrower
+set of code paths on refresh. Each case contributes its largest QEMU trace.
+The executor gets separate idle and request traces, and the Code Mode
 host runs the `evals/v8/run.py --smoke` cases. The standalone app-server trainer
 needs only QEMU, `llvm-nm` and the footprint scenarios.
 
@@ -82,7 +85,7 @@ for bin in codex codex-exec-server; do
 done
 ```
 
-Block training uses only the footprint scenarios, not the scripted workloads.
+Block training uses only the footprint scenarios, not the scripted workload.
 Unset `SEN_V3_TRAIN_BLOCKS`, rebuild with symbols, then refresh the function
 orders above. The second pass places the split fragments used by each binary.
 Compare the stripped package against the baseline. Do not ship the training build.
