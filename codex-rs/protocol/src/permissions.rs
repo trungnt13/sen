@@ -325,6 +325,7 @@ pub struct FileSystemSandboxPolicyContext<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedFileSystemEntry {
+    ambient_temp: bool,
     path: AbsolutePathBuf,
     access: FileSystemAccessMode,
 }
@@ -1719,6 +1720,7 @@ impl FileSystemSandboxPolicy {
                 })
                 .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
                 .map(|path| ResolvedFileSystemEntry {
+                    ambient_temp: false,
                     path,
                     access: FileSystemAccessMode::Read,
                 })
@@ -2166,6 +2168,13 @@ impl FileSystemSandboxPolicy {
             .filter_map(|entry| {
                 resolve_entry_path(&entry.path, cwd_absolute.as_ref()).map(|path| {
                     ResolvedFileSystemEntry {
+                        ambient_temp: matches!(
+                            entry.path,
+                            FileSystemPath::Special {
+                                value: FileSystemSpecialPath::Tmpdir
+                                    | FileSystemSpecialPath::SlashTmp
+                            }
+                        ),
                         path,
                         access: entry.access,
                     }
@@ -2221,7 +2230,11 @@ impl FileSystemSandboxPolicy {
     }
 
     fn semantic_signature(&self, cwd: &Path) -> io::Result<ResolvedFileSystemPermissions> {
-        let resolved = self.resolve_for_enforcement(cwd, FileSystemPolicyProjection::Native)?;
+        let resolved = self.resolve_policy(
+            cwd,
+            FileSystemPolicyProjection::Native,
+            &self.resolved_entries_with_cwd(cwd),
+        )?;
         Ok(ResolvedFileSystemPermissions {
             readable_roots: sorted_absolute_paths(resolved.readable_roots),
             writable_roots: sorted_writable_roots(resolved.writable_roots),
