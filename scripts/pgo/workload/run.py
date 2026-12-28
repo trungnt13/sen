@@ -112,7 +112,7 @@ class Case:
             path.mkdir()
         self.project = Project(self.work)
         self.threads = []
-        git_env = {
+        self.env = {
             "PATH": os.environ["PATH"],
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -126,7 +126,7 @@ class Case:
                 "-c",
                 "user.email=fixture@localhost",
             ]
-            subprocess.run([*cmd, *args], cwd=self.work, env=git_env, check=True)
+            subprocess.run([*cmd, *args], cwd=self.work, env=self.env, check=True)
 
         git("init", "--template=", "-q")
         for pattern in ("logs", "src", "."):
@@ -147,6 +147,7 @@ class Case:
         await site.start()
         base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
         self.env = {
+            **self.env,
             "HOME": str(self.home),
             "CODEX_HOME": str(self.home),
             "TMPDIR": str(self.temporary),
@@ -257,7 +258,7 @@ async def team(case):
     note = {"path": "checkpoint", "text": "resume the audit"}
     reset = [
         root.tool("write_file", note, "memo", "checkpoint"),
-        root.tool("new_context", {}),
+        root.tool("new_context", {}, expect="Previous context window id:"),
         root.tool("list_items", {"limit": 20}, "recall"),
     ]
     case.script(

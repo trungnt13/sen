@@ -96,6 +96,7 @@ class Provider:
         return thread, None
 
     def absorb(self, thread, body):
+        thread.output = ""
         for item in body["input"]:
             if item.get("call_id") == thread.last_call and item["type"].endswith(
                 "_output"
@@ -105,11 +106,9 @@ class Provider:
                     output = "\n".join(part.get("text", "") for part in output)
                 thread.output = output
                 return
-        # A fresh context window starts without the output of the last call.
-        if any(
-            "Previous context window id" in str(i.get("content")) for i in body["input"]
-        ):
-            thread.expect = None
+            # A reset replaces the tool result with a fresh context-window message.
+            if "Previous context window id:" in str(item.get("content")):
+                thread.output = str(item["content"])
 
     def events(self, body):
         self.serial += 1
