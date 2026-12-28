@@ -381,7 +381,7 @@ async fn reject_native_operation(sess: &Session, sub_id: &str, operation: &str) 
     true
 }
 /// Marks the turn created by `Op::Compact`. Inline compaction stays on the original turn.
-pub(super) struct StandaloneCompaction;
+pub(crate) struct StandaloneCompaction;
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let model = sess.thread_settings_snapshot().await.model;

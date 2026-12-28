@@ -619,6 +619,19 @@ impl Session {
         Ok(self.input_queue.has_pending_mailbox_items())
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn queued_input_tokens(&self, context: &TurnContext) -> i64 {
+        let mut active = self.active_turn.lock().await;
+        active
+            .as_mut()
+            .and_then(|turn| turn.task_for_mut(context))
+            .map_or(0, |task| {
+                super::turn::pending_input_tokens(
+                    task.pending_input.items.iter().map(|entry| &entry.input),
+                )
+            })
+    }
+
     /// Keep the batch queued if the HTTP window must rotate. Check and drain
     /// under one lock so a steer cannot slip past the size check.
     #[tracing::instrument(skip_all)]
@@ -637,7 +650,7 @@ impl Session {
             && let Some(limit) = context.capture_current_model_info().usable_context_window()
         {
             let tokens =
-                super::turn::pending_text_tokens(queue.items.iter().map(|entry| &entry.input));
+                super::turn::pending_input_tokens(queue.items.iter().map(|entry| &entry.input));
             if tokens > 0
                 && state
                     .history

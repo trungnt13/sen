@@ -5,6 +5,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::context_window::ResetRequest;
+use super::handlers::StandaloneCompaction;
+use super::note_status::SavingNote;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -18,6 +21,7 @@ use crate::compact_token_budget::run_context_reset;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
 use crate::context::UserVerificationNotice;
+use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -144,7 +148,6 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_tools::filter_request_plugin_install_discoverable_tools_for_client;
 use codex_user_input::ResolvedUserInput;
-use codex_utils_output_truncation::approx_tokens_from_byte_count;
 use codex_utils_path_uri::PathUri;
 use codex_utils_stream_parser::AssistantTextChunk;
 use codex_utils_stream_parser::AssistantTextStreamParser;
@@ -253,7 +256,12 @@ pub(crate) async fn run_turn(
             Ok(_) => Err(unsupported_uploaded_audio_error()),
         };
     }
-    let auto_compaction_enabled = sess.allows_auto_compaction();
+    // A manual compaction samples only to save a note. Its task owns the reset.
+    let auto_compaction_enabled = sess.allows_auto_compaction()
+        && turn_context
+            .extension_data
+            .get::<StandaloneCompaction>()
+            .is_none();
     let use_token_budget = turn_context.config.features.enabled(Feature::TokenBudget);
     let auto_reset_enabled = auto_compaction_enabled && use_token_budget;
     let auto_summarization_enabled = auto_compaction_enabled && !use_token_budget;
@@ -269,7 +277,12 @@ pub(crate) async fn run_turn(
         FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
-    let pending_tokens = pending_text_tokens(&input);
+    // Upstream summary compaction counts only what the user typed.
+    let pending_tokens = pending_input_tokens(
+        input
+            .iter()
+            .filter(|item| use_token_budget || matches!(item, TurnInput::UserInput { .. })),
+    );
     let initial_compaction = if auto_compaction_enabled {
         preserve_initial_input_during(
             &sess,
@@ -328,6 +341,7 @@ pub(crate) async fn run_turn(
     let mut after_auto_reset = auto_reset_enabled && matches!(initial_compaction, Ok(true));
     let mut defer_soft_reset = after_auto_reset
         || (auto_reset_enabled
+            && turn_context.extension_data.get::<SavingNote>().is_none()
             && model_info
                 .auto_compact_token_limit()
                 .is_some_and(|limit| pending_tokens >= limit));
@@ -577,6 +591,16 @@ pub(crate) async fn run_turn(
             sess.take_for_sampling(&turn_context).await?
         } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
             batch
+        } else if sess
+            .hold_reset_for_note(
+                &turn_context,
+                &turn_context.capture_current_model_info(),
+                /*pending_tokens*/ 0,
+            )
+            .await
+        {
+            // Keep the input queued for the fresh window.
+            Vec::new()
         } else {
             let step = sess
                 .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
@@ -643,7 +667,10 @@ pub(crate) async fn run_turn(
         }
 
         // Capture once so context, advertised tools, and tool calls share one request view.
+        // A queued steer waits for the save. It must not cancel the request for it.
+        let saving_note = turn_context.extension_data.get::<SavingNote>().is_some();
         let check_late_steer = attempted_sampling
+            && !saving_note
             && can_take_input
             && next_step_context.is_none()
             && pending_input.is_empty()
@@ -727,7 +754,9 @@ pub(crate) async fn run_turn(
                 step
             }
         };
-        let input_watch = if let Some(preempt) = &step_context.preempt {
+        let input_watch = if let Some(preempt) = &step_context.preempt
+            && !saving_note
+        {
             let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
             if check_late_steer && preempt.is_cancelled() {
                 // The continuation's empty drain raced a steer. Do not retain or send this step.
@@ -796,6 +825,7 @@ pub(crate) async fn run_turn(
                 cancellation_token.child_token(),
             )
             .await?;
+            sess.record_model_response().await;
             sess.check_rollout_budget()?;
             Ok(response)
         }
@@ -855,12 +885,24 @@ pub(crate) async fn run_turn(
                 let token_limit_reached = token_status.full_context_window_limit_reached
                     || (token_status.token_limit_reached && !defer_soft_reset);
 
-                let new_context_requested = auto_compaction_enabled
-                    && (needs_follow_up || worker_self_stop)
-                    && sess
-                        .take_new_context_window_request(&turn_context)
-                        .await
-                        .is_some();
+                let new_context_requested =
+                    if auto_compaction_enabled && (needs_follow_up || worker_self_stop) {
+                        match sess.take_new_context_window_request(&turn_context).await {
+                            Some(ResetRequest::Run(_)) => true,
+                            Some(ResetRequest::Stale(message)) => {
+                                sess.record_conversation_items(
+                                    &turn_context,
+                                    &step_context.settings.model_info,
+                                    &[ContextualUserFragment::into(message)],
+                                )
+                                .await;
+                                false
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    };
                 if !new_context_requested {
                     super::async_compaction::maybe_start(
                         &sess,
@@ -954,7 +996,24 @@ pub(crate) async fn run_turn(
                 let should_roll_over = new_context_requested
                     || (can_roll_over
                         && (fallback != CompactionFallback::Skip || candidate.is_some()));
-                if auto_compaction_enabled && !should_roll_over {
+                // Save first. The active request survives the reset either way.
+                let should_roll_over = should_roll_over
+                    && !(auto_reset_enabled
+                        && !new_context_requested
+                        && !after_auto_reset
+                        && sess
+                            .hold_reset_for_note(
+                                &turn_context,
+                                smaller_model
+                                    .as_ref()
+                                    .unwrap_or(&step_context.settings.model_info),
+                                /*pending_tokens*/ 0,
+                            )
+                            .await);
+                if auto_compaction_enabled
+                    && !should_roll_over
+                    && turn_context.extension_data.get::<SavingNote>().is_none()
+                {
                     super::token_budget::maybe_record(&sess, &step_context, &token_status).await;
                 }
 
@@ -1308,12 +1367,22 @@ pub(crate) async fn turn_diff_display_roots(
     display_roots
 }
 
-pub(super) fn pending_text_tokens<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> i64 {
-    let bytes = user_input_items(input)
-        .filter_map(ResolvedUserInput::as_text)
-        .map(str::len)
-        .sum();
-    i64::try_from(approx_tokens_from_byte_count(bytes)).unwrap_or(i64::MAX)
+/// Estimates input before it reaches history, with the estimator that history uses.
+pub(crate) fn pending_input_tokens<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> i64 {
+    input
+        .into_iter()
+        .map(|input| match input {
+            TurnInput::UserInput { content, .. } => estimate_item_token_count(
+                &Session::response_item_from_user_input_with_image_positions(content).0,
+            ),
+            TurnInput::FunctionCallOutput { item, .. } | TurnInput::ResponseItem(item) => {
+                estimate_item_token_count(&item.item)
+            }
+            TurnInput::InterAgentCommunication(message) => {
+                estimate_item_token_count(&message.to_model_input_item())
+            }
+        })
+        .fold(0, i64::saturating_add)
 }
 
 pub(crate) fn user_input_items<'a>(
@@ -1706,6 +1775,12 @@ async fn run_pre_sampling_compact(
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
+            if sess
+                .hold_reset_for_note(turn_context, model_info, pending_tokens)
+                .await
+            {
+                return Ok(false);
+            }
             return run_context_reset(sess, &step_context, ContextTransitionActor::Auto).await;
         }
         return run_auto_compact(
@@ -1799,6 +1874,10 @@ async fn maybe_run_previous_model_inline_compact(
             || previous_model_turn_context.model_info().slug == model_info.slug
             || old_context_window <= new_context_window
         {
+            return Ok(false);
+        }
+        if turn_context.config.features.enabled(Feature::TokenBudget) {
+            // The normal limit check asks for a note before it resets.
             return Ok(false);
         }
         CompactionReason::ModelDownshift
