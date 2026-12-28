@@ -60,15 +60,7 @@ Check inputs, conflicts and fork interactions. Trace affected APIs, raw events (
 
 Reuse evidence only if source, generated files, dependencies, toolchain, features, flags and binary origin still match. If a base or version change affects inputs, rebuild the pair and repeat affected checks before merge. Never copy fingerprints to simulate a current build.
 
-### Tool budgets
-
-Measure serialized Code Mode Only tools, including Responses Lite `additional_tools`. Use o200k on the read-only Linux Terra 6.1 CLI with agents, Memento and no connectors. Count decoded nested text and compact wire JSON for direct tools and namespaces. [Budgets](docs/porting-from-codex.md#defer-built-ins-in-code-mode-only) overlap. Never truncate contracts. Compare total cost, success and retrieval-only rounds separately.
-
-### System1 evaluations
-
-Use the [Harbor runner](evals/system1/README.md) and [shared infrastructure](evals/infra/) only on request. Vary one factor. Keep the five [tasks](evals/system1/tasks/) separate from the [harness](evals/harness/README.md), `golden` and [Fixed Medium](evals/harness/fixed-medium.toml). The `private` group means SEN tasks. Use `--check` without model calls. Exclude live matrices from routine checks and CI.
-
-Compare profiles such as [SEN Optimized](evals/harness/sen-optimized.toml) with `--configs`, one binary and one model. Use [API keys or Codex login](evals/harness/README.md#authentication). Prepare images online with `--prepare`. Check controls and grade offline. Permit only inference and Decisions endpoints. Keep credentials and results private and outside Git. Use [V8](evals/v8/README.md) for host measurements and [Footprint](evals/footprint/README.md) for package memory and latency.
+Run evaluation suites and their shared infrastructure only on request. Exclude live matrices from routine checks and CI.
 
 ### Shared compatibility gate
 

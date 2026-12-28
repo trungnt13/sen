@@ -1,5 +1,10 @@
 # SEN System1 evaluation
 
+Keep this suite separate from the [harness](../harness/README.md) and its
+`golden` group. Each suite has its own Fixed Medium control. For host performance
+use [V8](../v8/README.md); for package memory and latency use
+[Footprint](../footprint/README.md).
+
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
 `evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
 syncs the shared Python 3.14.11 `.venv` from the [hash-locked requirements](../infra/requirements.txt).

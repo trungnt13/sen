@@ -400,7 +400,9 @@ Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when
 
 Use a fresh JavaScript context for each `exec`, even when the [runtime](../codex-rs/code-mode-protocol/src/description.rs) reuses the underlying isolate. A shared Code Mode host does not share cell state. Preserve tool routing and session isolation across yields, cancellation, and reuse.
 
-SEN has review budgets for tool descriptions. These are not runtime limits. See the [measurement procedure](../AGENTS.md#tool-budgets).
+These review budgets overlap. They are not runtime limits. Never truncate tool contracts to meet them.
+
+Measure serialized Code Mode Only tools, including Responses Lite `additional_tools`, with o200k on the read-only Linux Terra 6.1 CLI with agents, Memento and no connectors. Count decoded nested text and compact wire JSON for direct tools and namespaces. Compare total cost, success and retrieval-only rounds separately.
 
 | Surface | Review budget (tokens) |
 | --- | --- |
