@@ -5,8 +5,4 @@ description: Sync SEN with upstream Codex and collect the live backend catalog. 
 
 # Upstream Sync
 
-Read the [fork guide](../../../docs/porting-from-codex.md#upstream-sync) first. It remains authoritative.
-
-Read the guide’s sync policy, compatibility gate, accepted limitations, and current baseline. Preserve the requested method and existing push permissions. For live checks, also use the repository’s `sen-live-check` skill.
-
-Before the applicable task, read [the procedure](references/procedure.md). Follow its relevant steps and the guide’s gates. Skill use does not expand task scope or authorization.
+Read the [sync instructions](../../../AGENTS.md#upstream-sync) and the [fork baseline](../../../docs/porting-from-codex.md#upstream-sync). Follow the [procedure](references/procedure.md). Keep the requested method and existing push permissions. Use `sen-live-check` for live validation.
