@@ -2190,13 +2190,8 @@ async fn steers_yield_exec_and_wait_without_stopping_the_cell(instant_interrupt:
             }
             config
                 .features
-                .enable(Feature::CodeMode)
-                .expect("enable CodeMode feature");
-            config
-                .features
                 .enable(Feature::CodeModeHost)
                 .expect("enable CodeModeHost feature");
-            config.code_mode.disable_in_process_fallback = true;
             config
                 .features
                 .disable(Feature::EnableRequestCompression)
@@ -2494,13 +2489,8 @@ async fn input_preempts_response_and_yields_running_code_mode_call() {
                 .expect("enable InstantInterrupt feature");
             config
                 .features
-                .enable(Feature::CodeMode)
-                .expect("enable CodeMode feature");
-            config
-                .features
                 .enable(Feature::CodeModeHost)
                 .expect("enable CodeModeHost feature");
-            config.code_mode.disable_in_process_fallback = true;
             config
                 .features
                 .disable(Feature::EnableRequestCompression)

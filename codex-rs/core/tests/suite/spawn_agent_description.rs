@@ -6,15 +6,22 @@ use codex_features::Feature;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
-use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
+use serde_json::Value;
 use test_case::test_case;
 
-const MULTI_AGENT_V2_NAMESPACE: &str = "agents";
-const SPAWN_AGENT_TOOL_NAME: &str = "spawn_agent";
+fn exec_tool_description(body: &Value) -> &str {
+    body["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .and_then(|tool| tool["description"].as_str())
+        .expect("exec tool description")
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_agent_requires_agent_type_without_configured_roles() -> Result<()> {
@@ -41,12 +48,11 @@ async fn spawn_agent_requires_agent_type_without_configured_roles() -> Result<()
     test.submit_turn("hello").await?;
 
     let body = response.single_request().body_json();
-    let tool = namespace_child_tool(&body, MULTI_AGENT_V2_NAMESPACE, SPAWN_AGENT_TOOL_NAME)
-        .expect("spawn_agent tool");
-    let required = tool["parameters"]["required"]
-        .as_array()
-        .expect("required spawn_agent arguments");
-    assert!(required.iter().any(|name| name == "agent_type"));
+    let declaration = exec_tool_description(&body)
+        .lines()
+        .find(|line| line.starts_with("tools.agents__spawn_agent(args:"))
+        .expect("spawn_agent declaration");
+    assert!(declaration.contains("agent_type:"));
     Ok(())
 }
 
@@ -69,9 +75,6 @@ sleep_tool = true
     };
     let config_toml = format!(
         r#"
-[features]
-code_mode = false
-code_mode_only = false
 
 [features.multi_agent_v2]
 enabled = true
@@ -96,13 +99,14 @@ wait_agent_enabled = {wait_agent_enabled}
 
     let request = response.single_request();
     let body = request.body_json();
-    assert!(namespace_child_tool(&body, MULTI_AGENT_V2_NAMESPACE, SPAWN_AGENT_TOOL_NAME).is_some());
+    let description = exec_tool_description(&body);
+    assert!(description.contains("tools.agents__spawn_agent(args:"));
     assert_eq!(
-        namespace_child_tool(&body, MULTI_AGENT_V2_NAMESPACE, "wait_agent").is_some(),
+        description.contains("agents__wait_agent("),
         wait_agent_enabled
     );
     assert_eq!(
-        namespace_child_tool(&body, "clock", "sleep").is_some(),
+        request.tool_by_name("clock", "sleep").is_some(),
         sleep_tool_enabled
     );
     assert_eq!(

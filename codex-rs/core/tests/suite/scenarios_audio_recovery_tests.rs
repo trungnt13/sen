@@ -360,7 +360,6 @@ async fn audio_retry_protects_the_active_upload_and_unsampled_tool_output() -> R
                 .disable(Feature::FileBackedToolAudio)
                 .expect("use inline tool audio");
         })
-        .with_model_info_override("gpt-5.5", |model| model.tool_mode = Some(ToolMode::Direct))
         .build_with_auto_env(&server)
         .await?;
     test.codex

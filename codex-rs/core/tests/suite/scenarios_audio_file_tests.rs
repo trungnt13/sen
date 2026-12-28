@@ -211,7 +211,6 @@ async fn successive_tool_audio_batches_compact_within_one_turn(
             })
             .with_model_info_override("gpt-5.5", |model| {
                 model.input_modalities.push(InputModality::Audio);
-                model.tool_mode = Some(ToolMode::Direct);
                 model.truncation_policy =
                     codex_protocol::openai_models::TruncationPolicyConfig::tokens(
                         /*limit*/ 20_000,

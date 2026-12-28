@@ -25,7 +25,6 @@ use codex_protocol::openai_models::MultiAgentMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -1411,7 +1410,6 @@ async fn persistent_child_receives_budget_only_through_history(
 
     let builder = test_codex().with_model_info_override(V2_DEFAULT_MODEL, |model| {
         // This fixture calls spawn_agent directly, not through Code Mode.
-        model.tool_mode = Some(ToolMode::Direct);
         model.default_reasoning_level = Some(ReasoningEffort::Persistent);
         model
             .supported_reasoning_levels
@@ -2758,7 +2756,6 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
 
     let mut builder = test_codex()
         .with_model_info_override(V2_DEFAULT_MODEL, |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.use_responses_lite = false;
         })
         .with_config(|config| {
@@ -2770,6 +2767,7 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable V2 spawn");
+            config.code_mode.direct_only_tool_namespaces = vec![MULTI_AGENT_V2_NAMESPACE.to_string()];
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
             let role_path = config.codex_home.join("custom-role.toml");
             std::fs::write(

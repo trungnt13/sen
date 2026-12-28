@@ -1508,7 +1508,12 @@ async fn thread_start_omits_empty_instruction_overrides_from_model_request() -> 
 async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
     let server = responses::start_mock_server().await;
     let search = responses::sse(vec![
-        responses::ev_tool_search_call("search", &json!({"query": "goal"})),
+        responses::ev_custom_tool_call(
+            "search",
+            "exec",
+            r#"const result = await tools.tool_search({ query: "goal" });
+                text(result.tools.map(({ name }) => name).sort());"#,
+        ),
         responses::ev_completed("resp-1"),
     ]);
     let read = responses::sse(vec![
@@ -1523,10 +1528,7 @@ async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
-        // Excluding goals from Code Mode must not affect native discovery.
-        .with_extra_config(
-            "[features.code_mode]\nenabled = false\nexcluded_tool_namespaces = ['goals']",
-        )
+        .enable_feature(Feature::CodeModeToolSearch)
         .write(home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(home.path())
@@ -1546,7 +1548,7 @@ async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
     let requests = mock.requests();
     let initial = requests[0].body_json();
     let eager = initial["tools"].as_array().expect("initial tools");
-    assert!(eager.iter().any(|tool| tool["type"] == "tool_search"));
+    assert!(!eager.iter().any(|tool| tool["type"] == "tool_search"));
     assert!(!eager.iter().any(|tool| tool["name"] == "goals"));
     assert!(
         requests[0]
@@ -1554,10 +1556,15 @@ async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
             .iter()
             .any(|text| text.contains("<tools>") && text.contains("- goals"))
     );
-    let search = requests[1].tool_search_output("search");
+    let search = requests[1].custom_tool_call_output("search");
+    let discovered: Vec<String> = serde_json::from_str(
+        search["output"][1]["text"]
+            .as_str()
+            .expect("search results"),
+    )?;
     for name in ["create_goal", "get_goal", "update_goal"] {
         assert!(!eager.iter().any(|tool| tool["name"] == name));
-        assert!(responses::namespace_child_tool(&search, "goals", name).is_some());
+        assert!(discovered.contains(&format!("goals__{name}")));
     }
     let output = requests[2]
         .function_call_output_text("read-goal")

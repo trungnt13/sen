@@ -57,7 +57,6 @@ impl CodeModeElicitationHarness {
             test_codex()
                 .with_model("test-gpt-5.1-codex")
                 .with_config(move |config| {
-                    let _ = config.features.enable(Feature::CodeMode);
                     configure(config);
                 });
         let test = builder.build_with_auto_env(&server).await?;

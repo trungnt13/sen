@@ -852,10 +852,6 @@ async fn hosted_verification_thread(
             if code_mode {
                 config
                     .features
-                    .enable(Feature::CodeMode)
-                    .expect("enable Code Mode");
-                config
-                    .features
                     .set_enabled(Feature::InstantInterrupt, instant_interrupt)
                     .expect("set the interruption policy for the selected scenario");
             }

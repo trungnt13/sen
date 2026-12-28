@@ -1240,11 +1240,6 @@ fn register_code_mode_executors(
         code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
     }
 
-    // Internal requests with every tool off, such as chat titles, get no executor.
-    if code_mode_tool_names.is_empty() {
-        return (code_mode_tool_names, None);
-    }
-
     let ranked_search = code_mode_nested_tool_specs
         .iter()
         .any(|(spec, _)| matches!(spec.as_ref(), ToolSpec::ToolSearch { .. }));

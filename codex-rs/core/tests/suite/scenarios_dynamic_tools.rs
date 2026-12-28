@@ -14,10 +14,6 @@ fn configure_dynamic_tool_scenario(config: &mut Config) {
     config.model = Some("gpt-6-astra".into());
     configure_scenario_catalog(config);
     config.include_environment_context = false;
-    config
-        .features
-        .disable(Feature::CodeMode)
-        .expect("disable code mode");
     let model = config
         .model_catalog
         .as_mut()
@@ -27,7 +23,6 @@ fn configure_dynamic_tool_scenario(config: &mut Config) {
         .find(|model| model.slug == "gpt-6-astra")
         .expect("Astra model");
     model.use_responses_lite = false;
-    model.tool_mode = Some(ToolMode::Direct);
 }
 
 fn tool(name: &str) -> DynamicToolSpec {
@@ -440,11 +435,8 @@ async fn dynamic_tools_update_preserves_pending_calls_and_survives_resume() -> R
     Ok(())
 }
 
-#[test_case::test_case(None; "bundled")]
-#[test_case::test_case(Some("Find in ALL_TOOLS:"); "catalog")]
-#[test_case::test_case(Some(""); "empty_exec_header")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static str>) -> Result<()> {
+async fn direct_tools_move_to_deferred_discovery() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
     let server = start_mock_server().await;
@@ -464,21 +456,6 @@ async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static st
         .with_model_info_override("gpt-5.5", move |model| {
             model.use_responses_lite = true;
             model.supports_search_tool = true;
-            model.tool_mode = Some(ToolMode::CodeMode);
-            if let Some(exec_header) = exec_header {
-                model
-                    .model_messages
-                    .get_or_insert_default()
-                    .tools
-                    .get_or_insert_default()
-                    .incremental_tools = Some(
-                    serde_json::from_value(json!({
-                        "deferred_tools_exec_header": exec_header,
-                        "deferred_tools_search_header": "Available through tool_search:"
-                    }))
-                    .expect("decode the catalog's deferred tool headers"),
-                );
-            }
         })
         .with_config(move |config| {
             config.allow_persistent_dynamic_tool_updates = true;
@@ -569,35 +546,6 @@ async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static st
     for pair in requests.windows(2) {
         assert!(pair[1].input().starts_with(&pair[0].input()));
     }
-    if let Some(exec_header) = exec_header {
-        let notices = requests[1].message_input_texts("developer");
-        let notice = notices
-            .iter()
-            .find(|text| text.contains("- tickets.close"))
-            .expect("mixed tool update");
-        if exec_header.is_empty() {
-            insta::assert_snapshot!(notice, @r"
-        The following tools are no longer available. Do not call them:
-        - tickets.close
-
-        Available through tool_search:
-        - tickets.status
-        ");
-        } else {
-            insta::assert_snapshot!(notice, @r"
-        The following tools are no longer available. Do not call them:
-        - tickets.close
-
-        Find in ALL_TOOLS:
-        - builds.status → builds__status
-        - functions.echo → echo
-        - message_user.request_user_input → message_user__request_user_input
-
-        Available through tool_search:
-        - tickets.status
-        ");
-        }
-    }
     Ok(())
 }
 
@@ -628,16 +576,37 @@ async fn dynamic_tools_resume_override_stays_local_after_compaction() -> Result<
     let path = initial.thread.rollout_path().expect("rollout path");
     let load_history = || codex_rollout::RolloutRecorder::get_rollout_history(&path);
     let check_tools = async |thread: &codex_core::CodexThread, present: &str, absent: &str| {
-        let response = responses::mount_sse_once(&server, responses::sse_completed(present)).await;
+        let response = responses::mount_sse_sequence(
+            &server,
+            vec![
+                responses::sse(vec![
+                    responses::ev_custom_tool_call(
+                        "inspect",
+                        "exec",
+                        "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+                    ),
+                    responses::ev_completed("inspect"),
+                ]),
+                responses::sse_completed(present),
+            ],
+        )
+        .await;
         thread
             .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
                 "Check the release.",
             )]))
             .await?;
         wait_for_event(thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        let request = response.single_request();
-        assert!(has_tool(request.body_json(), present));
-        assert!(!has_tool(request.body_json(), absent));
+        let requests = response.requests();
+        assert_eq!(requests.len(), 2);
+        let inventory = super::super::code_mode::custom_tool_output_last_non_empty_text(
+            &requests[1],
+            "inspect",
+        )
+        .expect("exec inventory");
+        let names: Vec<String> = serde_json::from_str(&inventory)?;
+        assert!(names.iter().any(|name| name == present), "{names:?}");
+        assert!(!names.iter().any(|name| name == absent), "{names:?}");
         Ok::<_, anyhow::Error>(())
     };
 

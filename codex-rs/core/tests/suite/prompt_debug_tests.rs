@@ -17,7 +17,6 @@ use codex_home::CodexHomeUserInstructionsProvider;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses::received_responses_requests;
 use core_test_support::responses::start_mock_server;
@@ -132,7 +131,6 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
             .with_model("gpt-5.5")
             .with_model_info_override("gpt-5.5", move |model| {
                 model.use_responses_lite = use_responses_lite;
-                model.tool_mode = Some(ToolMode::Direct);
             })
             .with_user_instructions_provider(user_instructions_provider.clone())
             .with_config(move |config| {
@@ -233,29 +231,23 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
             );
             &request["tools"]
         };
-        let exec_command = tools
-            .as_array()
-            .expect("full tool definitions")
+        let tools = tools.as_array().expect("full tool definitions");
+        let exec = tools
             .iter()
             .flat_map(|tool| {
                 tool["tools"]
                     .as_array()
                     .map_or_else(|| std::slice::from_ref(tool), Vec::as_slice)
             })
-            .find(|tool| tool["name"] == "exec_command")
-            .expect("exec_command definition");
-        assert_eq!(exec_command["type"], "function");
+            .find(|tool| tool["name"] == "exec")
+            .unwrap_or_else(|| panic!("expected exec definition in {tools:?}"));
+        assert_eq!(exec["type"], "custom");
+        let description = exec["description"].as_str().expect("tool description");
+        assert!(description.contains("exec_command("), "{description}");
         assert!(
-            !exec_command["description"]
-                .as_str()
-                .expect("tool description")
-                .is_empty()
+            description.contains("cmd: string") || description.contains("exec_command({cmd,"),
+            "{description}"
         );
-        assert_eq!(
-            exec_command["parameters"]["properties"]["cmd"]["type"],
-            "string"
-        );
-        assert_eq!(exec_command["parameters"]["required"], json!(["cmd"]));
         test.codex.shutdown_and_wait().await?;
     }
     assert!(received_responses_requests(&server).await.is_empty());

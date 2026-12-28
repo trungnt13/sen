@@ -38,7 +38,6 @@ use codex_mcp_extension::install_plugin_providers;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::WindowsSandboxLevel;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
@@ -2189,6 +2188,9 @@ impl PluginProvider for Cloud {
 impl ToolLifecycleContributor for Cloud {
     fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
         Box::pin(async move {
+            if input.call_id.starts_with("inspect-") {
+                return;
+            }
             let (resume, wait) = oneshot::channel();
             let client = input
                 .session_store
@@ -2305,10 +2307,16 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
                     r#"{"package":"skill://inert-sentinel@market/inert-sentinel"}"#,
                 ));
             }
+            events.push(responses::ev_custom_tool_call(
+                &format!("inspect-{step}"),
+                "exec",
+                "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+            ));
             events.push(responses::ev_completed(&format!("response-{step}")));
             responses::sse(events)
         })
         .collect::<Vec<_>>();
+    model_responses.push(responses::sse_completed("finished"));
     model_responses.push(responses::sse(vec![
         responses::ev_response_created("cached-turn"),
         responses::ev_completed("cached-turn"),
@@ -2318,7 +2326,6 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
         .with_exec_server_url(executor.url.clone())
         .with_model_info_override("gpt-5.5", |model| {
             model.supports_search_tool = false;
-            model.tool_mode = Some(ToolMode::Direct);
         })
         .with_auth(CodexAuth::from_external_chatgpt_tokens(
             "header.e30.initial",
@@ -2390,8 +2397,8 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
     test.submit_turn("Check the same skills again.").await?;
     assert_eq!(cloud.plugins.load(Ordering::SeqCst), 3);
     let requests = model.requests();
-    assert_eq!(requests.len(), cases.len() + 1);
-    for (request, (_, available)) in requests.iter().zip(cases) {
+    assert_eq!(requests.len(), cases.len() + 2);
+    for (step, (request, (_, available))) in requests.iter().zip(cases).enumerate() {
         let instructions = request.message_input_texts("developer");
         let skills = instructions
             .iter()
@@ -2402,8 +2409,18 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
             available
         );
         assert!(!skills.contains(SKILL_NAME));
+        let output = super::code_mode::custom_tool_output_last_non_empty_text(
+            &requests[step + 1],
+            &format!("inspect-{step}"),
+        )
+        .expect("exec inventory");
+        let names: Vec<String> = serde_json::from_str(&output)?;
         for (_, namespace, _) in installations {
-            assert_eq!(request.tool_by_name(namespace, "echo").is_some(), available);
+            assert_eq!(
+                names.contains(&format!("{namespace}__echo")),
+                available,
+                "{names:?}"
+            );
         }
     }
     for (environment, _, executor) in installations {

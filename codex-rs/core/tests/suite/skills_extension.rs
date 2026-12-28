@@ -44,7 +44,6 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelsResponse;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -2974,12 +2973,6 @@ async fn production_turn_host_paths_follow_code_mode_exposure(
                 .features
                 .set_enabled(Feature::PathlessHostSkills, flag)
                 .expect("set pathless host skills");
-            for feature in [Feature::CodeMode, Feature::CodeModeOnly] {
-                config
-                    .features
-                    .enable(feature)
-                    .expect("enable test feature");
-            }
             if excluded {
                 config.code_mode.excluded_tool_namespaces = vec!["skills".into()];
             }
@@ -3085,7 +3078,6 @@ async fn production_turn_reads_host_skill_by_name(
         });
     if deferred {
         builder = builder.with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.supports_search_tool = true;
             model.defer_skill_tools = Some(true);
             model.short_skill_tool_descriptions = Some(true);

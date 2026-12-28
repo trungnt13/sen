@@ -64,6 +64,11 @@ decision = "prompt"
                 "exec_command",
                 &json!({"cmd": command, "timeout_ms": 10_000}).to_string(),
             ),
+            responses::ev_custom_tool_call(
+                "command-inventory",
+                "exec",
+                "text(JSON.stringify(ALL_TOOLS.map(({name}) => name).filter(name => ['exec_command', 'write_stdin'].includes(name))));",
+            ),
             responses::ev_completed("command"),
         ]),
     )
@@ -104,15 +109,14 @@ decision = "prompt"
         (thread.id.clone(), call_id.to_string(), Some(environment_id)),
     );
 
-    let body = command_response.single_request().body_json();
-    let command_tools = body["tools"]
-        .as_array()
-        .context("model request must advertise tools")?
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .filter(|name| matches!(*name, "exec_command" | "write_stdin"))
-        .collect::<Vec<_>>();
-    assert_eq!(command_tools, vec!["exec_command"]);
+    let request = command_response.single_request();
+    let body = request.body_json();
+    let tools = body["tools"].as_array().context("model tools")?;
+    assert!(
+        tools
+            .iter()
+            .all(|tool| !matches!(tool["name"].as_str(), Some("exec_command" | "write_stdin")))
+    );
 
     app.send_response(
         request_id,
@@ -148,8 +152,17 @@ decision = "prompt"
     assert_eq!(completed.turn.status, TurnStatus::Completed);
 
     // Check the model continuation because early stdout can precede event subscription.
-    let output = continuation
-        .single_request()
+    let request = continuation.single_request();
+    let inventory = request.custom_tool_call_output("command-inventory");
+    let command_tools = inventory["output"]
+        .as_array()
+        .context("exec output items")?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .context("nested command tools")?;
+    assert_eq!(command_tools, vec!["exec_command"]);
+    let output = request
         .function_call_output_text(call_id)
         .context("model must receive command output")?;
     assert!(output.contains("managed-exec-ok"), "{output}");

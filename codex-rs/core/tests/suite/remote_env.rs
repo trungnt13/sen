@@ -874,7 +874,7 @@ async fn step_world_state_gates_deferred_prompt_independently_of_host_config() -
                 usize::from(deferred_executor_enabled),
             );
             assert_eq!(
-                tool_names(&request.body_json()).contains(&"wait_for_environment".to_string()),
+                exec_declares_tool(&request.body_json(), "wait_for_environment"),
                 deferred_executor_enabled,
             );
         }
@@ -924,7 +924,7 @@ async fn initial_environment_guidance_matches_wait_tool_exposure(
 
     let request = response.single_request();
     assert_eq!(
-        tool_names(&request.body_json()).contains(&"wait_for_environment".to_string()),
+        exec_declares_tool(&request.body_json(), "wait_for_environment"),
         wait_available,
     );
     let developer = request.message_input_texts("developer");
@@ -1465,11 +1465,10 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
     .await;
 
     let requests = response_mock.requests();
-    assert!(
-        requests[2]
-            .tool_by_name("mcp__deferred", "calendar_list_events")
-            .is_some()
-    );
+    assert!(exec_declares_tool(
+        &requests[2].body_json(),
+        "mcp__deferred__calendar_list_events"
+    ));
     let (patch_error, _) = requests[2]
         .custom_tool_call_output_content_and_success("ambiguous-patch")
         .unwrap();
@@ -1734,6 +1733,19 @@ fn tool_names(body: &Value) -> Vec<String> {
         .iter()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
         .collect()
+}
+
+fn exec_declares_tool(body: &Value, name: &str) -> bool {
+    body["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec")
+        .and_then(|tool| tool["description"].as_str())
+        .is_some_and(|description| {
+            description.contains(&format!("{name}(args:"))
+                || description.contains(&format!("tools.{name}("))
+        })
 }
 
 #[derive(Default)]
@@ -2303,10 +2315,11 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
     })
     .await;
     let empty_requests = response_mock.requests();
-    let first_tool_names = tool_names(&empty_requests[0].body_json());
+    let first_body = empty_requests[0].body_json();
+    let first_tool_names = tool_names(&first_body);
     for tool in ["exec_command", "write_stdin", "apply_patch", "view_image"] {
         assert!(
-            first_tool_names.contains(&tool.to_string()),
+            exec_declares_tool(&first_body, tool),
             "missing tool: {tool}"
         );
     }
@@ -2343,7 +2356,10 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
         tool_names(&pending_requests[2].body_json()),
         first_tool_names
     );
-    assert!(first_tool_names.contains(&"wait_for_environment".to_string()));
+    assert!(exec_declares_tool(
+        &pending_requests[2].body_json(),
+        "wait_for_environment"
+    ));
     for call_id in [EXEC_CALL_ID, STDIN_CALL_ID, SELECTED_ENV_CALL_ID] {
         let (output, _) = pending_requests[3]
             .function_call_output_content_and_success(call_id)
@@ -3158,9 +3174,9 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     // Provisioning was reported ready before selection, but selection materialization remains
     // nonblocking while the transport starts.
     // The first request may legally see either Starting or Ready; the wait makes step two ready.
-    let first_tools = tool_names(&requests[0].body_json());
-    assert!(first_tools.contains(&"wait_for_environment".to_string()));
-    assert!(first_tools.contains(&"exec_command".to_string()));
+    let first_body = requests[0].body_json();
+    assert!(exec_declares_tool(&first_body, "wait_for_environment"));
+    assert!(exec_declares_tool(&first_body, "exec_command"));
     let first_user_context = requests[0].message_input_texts("user");
     let first_environment_context = first_user_context
         .iter()
@@ -3179,7 +3195,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
         .function_call_output_content_and_success(WAIT_CALL_ID)
         .context("wait_for_environment output should be model visible")?;
     assert_ne!(wait_succeeded, Some(false));
-    assert!(tool_names(&requests[1].body_json()).contains(&"exec_command".to_string()));
+    assert!(exec_declares_tool(&requests[1].body_json(), "exec_command"));
     let user_context = requests[1].message_input_texts("user");
     let environment_context = user_context
         .iter()
@@ -3320,8 +3336,10 @@ async fn deferred_executor_stays_pending_after_materialization(
     };
     assert_eq!(error, Some(expected_error));
     let starting_request_body = requests[0].body_json();
-    let starting_tools = tool_names(&starting_request_body);
-    assert!(starting_tools.contains(&"wait_for_environment".to_string()));
+    assert!(exec_declares_tool(
+        &starting_request_body,
+        "wait_for_environment"
+    ));
     let wait_tool = starting_request_body["tools"]
         .as_array()
         .and_then(|tools| {
@@ -4042,9 +4060,9 @@ async fn exec_command_routing_output(
         .into_iter()
         .next()
         .context("initial model request should be recorded")?;
-    let tools = tool_names(&request.body_json());
-    assert!(tools.contains(&"exec_command".to_string()));
-    assert!(tools.contains(&"write_stdin".to_string()));
+    let body = request.body_json();
+    assert!(exec_declares_tool(&body, "exec_command"));
+    assert!(exec_declares_tool(&body, "write_stdin"));
 
     Ok(output)
 }

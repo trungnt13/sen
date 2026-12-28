@@ -681,7 +681,6 @@ mod tests {
     use crate::turn_diff_tracker::TurnDiffTracker;
     use codex_protocol::models::FunctionCallOutputBody;
     use codex_protocol::models::FunctionCallOutputPayload;
-    use codex_protocol::openai_models::ToolMode;
     use codex_tools::ToolName;
     use pretty_assertions::assert_eq;
     use tokio::sync::Notify;
@@ -902,7 +901,6 @@ mod tests {
         let router = Arc::new(ToolRouter::from_parts(
             ToolRegistry::from_tools([handler]),
             Vec::new(),
-            ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,
@@ -1121,7 +1119,6 @@ mod tests {
         let router = Arc::new(ToolRouter::from_parts(
             ToolRegistry::from_tools(handlers),
             Vec::new(),
-            ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,

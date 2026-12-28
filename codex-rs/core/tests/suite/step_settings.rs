@@ -54,7 +54,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::ToolMessage;
 use codex_protocol::openai_models::ToolMessages;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG;
@@ -176,7 +175,6 @@ fn step_settings_test() -> TestCodexBuilder {
 fn direct_tool_settings_test() -> TestCodexBuilder {
     step_settings_test().with_config(|config| {
         for model in &mut config.model_catalog.as_mut().expect("test models").models {
-            model.tool_mode = Some(ToolMode::Direct);
             model.use_responses_lite = false;
             model.apply_patch_tool_type =
                 (model.slug != MODEL_A).then_some(ApplyPatchToolType::Freeform);
@@ -648,11 +646,9 @@ async fn custom_tool_output_replay_preserves_originating_budget() -> Result<()> 
     let test = step_settings_test()
         .with_model(MODEL_B)
         .with_config(|config| {
-            config.features.enable(Feature::CodeMode).unwrap();
             for model in &mut config.model_catalog.as_mut().expect("models").models {
                 model.truncation_policy =
                     TruncationPolicyConfig::tokens(if model.slug == MODEL_B { 400 } else { 100 });
-                model.tool_mode = Some(ToolMode::CodeModeOnly);
                 model.use_responses_lite = false;
             }
         })
@@ -1618,7 +1614,11 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             StreamingSseChunk {
                 gate: Some(patch_gate),
                 body: sse(vec![
-                    ev_apply_patch_custom_tool_call(call_id, &patch),
+                    ev_custom_tool_call(
+                        call_id,
+                        "exec",
+                        &format!("text(await tools.apply_patch({patch:?}));"),
+                    ),
                     ev_completed("resp-b"),
                 ]),
             },
@@ -1701,28 +1701,18 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             .collect::<Vec<_>>(),
         vec![json!(MODEL_A), json!(MODEL_B), json!(MODEL_A)],
     );
-    assert_eq!(
-        requests
+    for request in &requests {
+        let declaration = request["input"]
+            .as_array()
+            .expect("provider input")
             .iter()
-            .map(|request| {
-                let declaration = request["input"]
-                    .as_array()
-                    .expect("provider input")
-                    .iter()
-                    .rfind(|item| item["type"] == "additional_tools")
-                    .expect("latest tool declaration");
-                ["apply_patch", "exec_command", "write_stdin"]
-                    .into_iter()
-                    .filter(|name| namespace_child_tool(declaration, "functions", name).is_some())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>(),
-        vec![
-            vec!["exec_command", "write_stdin"],
-            vec!["apply_patch"],
-            vec!["exec_command", "write_stdin"]
-        ],
-    );
+            .rfind(|item| item["type"] == "additional_tools")
+            .expect("latest tool declaration");
+        assert!(
+            core_test_support::responses::namespace_child_tool(declaration, "functions", "exec")
+                .is_some()
+        );
+    }
     let metadata = requests
         .iter()
         .map(|request| {
@@ -1737,12 +1727,18 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
         metadata
             .iter()
             .map(|metadata| {
-                metadata["tool_namespaces_info"]["functions"]["functions"]
-                    .get("apply_patch")
-                    .is_some()
+                let tools = &metadata["tool_namespaces_info"]["functions"]["functions"];
+                ["apply_patch", "exec_command", "write_stdin"]
+                    .into_iter()
+                    .filter(|name| tools[*name]["code_mode_name"] == *name)
+                    .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>(),
-        vec![false, true, false],
+        vec![
+            vec!["exec_command", "write_stdin"],
+            vec!["apply_patch"],
+            vec!["exec_command", "write_stdin"]
+        ],
     );
     assert!(
         requests[2]["input"]
@@ -1768,7 +1764,7 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn captured_model_enables_and_executes_code_mode() -> Result<()> {
+async fn captured_model_updates_code_mode_tool_schema_and_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -1799,7 +1795,6 @@ async fn captured_model_enables_and_executes_code_mode() -> Result<()> {
                         .input_modalities
                         .push(codex_protocol::openai_models::InputModality::Image);
                     model.supports_image_detail_original = true;
-                    model.tool_mode = Some(ToolMode::CodeModeOnly);
                 }
             }
         })
@@ -1850,7 +1845,7 @@ async fn captured_model_enables_and_executes_code_mode() -> Result<()> {
                     .any(|tool| tool["type"] == "custom" && tool["name"] == "exec")
             })
             .collect::<Vec<_>>(),
-        vec![false, true, true],
+        vec![true, true, true],
     );
     let output = requests[2].custom_tool_call_output("code-b");
     assert_eq!(
@@ -2354,14 +2349,12 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
             config.ephemeral = false;
             config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
             config.multi_agent_v2.non_code_mode_only = true;
-            config.code_mode.disable_in_process_fallback = true;
             for model in &mut config
                 .model_catalog
                 .as_mut()
                 .expect("controlled model catalog")
                 .models
             {
-                model.tool_mode = Some(ToolMode::CodeMode);
                 model.use_responses_lite = false;
                 model.supports_search_tool = false;
                 model.deferred_message_user_tools = true;
@@ -3300,6 +3293,7 @@ async fn captured_step_controls_mcp_resource_output() -> Result<()> {
     let command = remote_aware_stdio_server_bin()?;
     let test = direct_tool_settings_test()
         .with_config(move |config| {
+            config.code_mode.direct_only_tool_namespaces = vec!["mcp_utils".to_string()];
             for model in &mut config.model_catalog.as_mut().expect("models").models {
                 model.supports_search_tool = false;
                 model.truncation_policy =

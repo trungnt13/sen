@@ -59,7 +59,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::AsyncCompactionMessages;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ToolMessage;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
@@ -83,7 +82,6 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::ev_tool_search_call;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
@@ -472,7 +470,6 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
                 .find(|model| Some(&model.slug) == config.model.as_ref())
                 .expect("test model");
             model.default_reasoning_level = Some(ReasoningEffort::Persistent);
-            model.tool_mode = Some(ToolMode::Direct);
             let messages = model.model_messages.get_or_insert_default();
             messages.persistent_instructions = Some("Check the balance.".into());
             messages.persistent_cost_budget = Some(
@@ -667,7 +664,6 @@ async fn persistent_deadline_refreshes_only_on_new_turns() -> Result<()> {
             config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
         })
         .with_model_info_override("gpt-6-astra", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             let messages = model.model_messages.get_or_insert_default();
             messages.persistent_instructions = Some("Use the report as the reference.".into());
             messages.persistent_turn_budget = Some(PersistentTurnBudget {
@@ -721,7 +717,6 @@ async fn unattended_persistent_requests(
             config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
         })
         .with_model_info_override("gpt-6-astra", move |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             let messages = model.model_messages.get_or_insert_default();
             messages.persistent_instructions = Some("Track the requested duration.".into());
             messages.persistent_turn_budget = Some(PersistentTurnBudget {
@@ -1445,16 +1440,8 @@ fn enable_async_framing(config: &mut Config) {
     });
 }
 
-#[derive(Clone, Copy)]
-enum ExecCatalogRefresh {
-    Hybrid,
-    Metadata,
-}
-
-#[test_case::test_case(ExecCatalogRefresh::Hybrid; "hybrid mode")]
-#[test_case::test_case(ExecCatalogRefresh::Metadata; "exec metadata refresh")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefresh) -> Result<()> {
+async fn astra_async_compaction_preserves_exec_catalog() -> Result<()> {
     use codex_models_manager::manager::RefreshStrategy;
     use core_test_support::responses::mount_models_once_with_etag;
 
@@ -1508,7 +1495,6 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .iter_mut()
         .find(|model| model.slug == "gpt-6-astra")
         .expect("bundled Astra model");
-    model.tool_mode = Some(ToolMode::CodeModeOnly);
     model.supports_image_detail_original = false;
     mount_models_once_with_etag(&model_server, catalog.clone(), "\"exec-mode-v1\"").await;
     let model_catalog_url = format!("{}/models", model_server.uri());
@@ -1524,7 +1510,6 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
                 .expect("use the model's image detail capability");
             config.model_catalog = None;
             config.model_provider.model_catalog_url = Some(model_catalog_url.clone().into());
-            config.code_mode.disable_in_process_fallback = true;
         },
     )
     .await?;
@@ -1539,22 +1524,16 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .iter_mut()
         .find(|model| model.slug == "gpt-6-astra")
         .expect("bundled Astra model");
-    match change {
-        ExecCatalogRefresh::Hybrid => model.tool_mode = Some(ToolMode::CodeMode),
-        ExecCatalogRefresh::Metadata => {
-            model.supports_image_detail_original = true;
-            let messages = model
-                .model_messages
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .code_mode
-                .get_or_insert_default();
-            messages.exec.get_or_insert_default().description =
-                Some("Previous exec instructions.".into());
-            messages.mcp_typescript_preamble = Some("type PreviousResult = string;".into());
-        }
-    }
+    model.supports_image_detail_original = true;
+    let messages = model
+        .model_messages
+        .get_or_insert_default()
+        .tools
+        .get_or_insert_default()
+        .code_mode
+        .get_or_insert_default();
+    messages.exec.get_or_insert_default().description = Some("Previous exec instructions.".into());
+    messages.mcp_typescript_preamble = Some("type PreviousResult = string;".into());
     mount_models_once_with_etag(&model_server, catalog.clone(), "\"exec-mode-v2\"").await;
     test.thread_manager
         .get_models_manager()
@@ -1663,11 +1642,7 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
             _ => None,
         })
         .expect("adopted full checkpoint");
-    let changed_hashes: &[&str] = match change {
-        ExecCatalogRefresh::Hybrid => &["/functions.exec"],
-        ExecCatalogRefresh::Metadata => &["/tools/functions.exec", "/exec/Tool: tools.view_image"],
-    };
-    for path in changed_hashes {
+    for path in ["/tools/functions.exec", "/exec/Tool: tools.view_image"] {
         let live = history[..adoption_index]
             .iter()
             .rev()
@@ -1685,42 +1660,32 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
             "{path}"
         );
     }
-    if matches!(change, ExecCatalogRefresh::Metadata) {
-        let initial_exec = requests[0]["input"]
-            .as_array()
-            .expect("initial input")
-            .iter()
-            .find_map(|item| {
-                core_test_support::responses::namespace_child_tool(item, "functions", "exec")
-            })
-            .expect("initial exec declaration");
-        let live_exec = requests[2]["input"]
-            .as_array()
-            .expect("input before adoption")
-            .iter()
-            .rev()
-            .find_map(|item| {
-                core_test_support::responses::namespace_child_tool(item, "functions", "exec")
-            })
-            .expect("full exec refresh during background compaction");
-        let live_description = live_exec["description"].as_str().expect("exec description");
-        assert!(live_description.starts_with("Previous exec instructions."));
-        assert!(
-            live_description
-                .split_once("### `view_image`\n")
-                .and_then(|(_, tool)| tool.split("\n### ").next())
-                .is_some_and(|tool| tool.contains("detail?: \"high\" | \"original\""))
-        );
-        assert_eq!(exec_declarations, vec![initial_exec, live_exec]);
-        assert!(
-            exec_positions[0] < compaction
-                && compaction < exec_positions[1]
-                && exec_positions[1] < user
-        );
-        return Ok(());
-    }
-    assert_eq!(exec_declarations.len(), 2);
-    assert_ne!(exec_declarations[0], exec_declarations[1]);
+    let initial_exec = requests[0]["input"]
+        .as_array()
+        .expect("initial input")
+        .iter()
+        .find_map(|item| {
+            core_test_support::responses::namespace_child_tool(item, "functions", "exec")
+        })
+        .expect("initial exec declaration");
+    let live_exec = requests[2]["input"]
+        .as_array()
+        .expect("input before adoption")
+        .iter()
+        .rev()
+        .find_map(|item| {
+            core_test_support::responses::namespace_child_tool(item, "functions", "exec")
+        })
+        .expect("full exec refresh during background compaction");
+    let live_description = live_exec["description"].as_str().expect("exec description");
+    assert!(live_description.starts_with("Previous exec instructions."));
+    assert!(
+        live_description
+            .split_once("### `view_image`\n")
+            .and_then(|(_, tool)| tool.split("\n### ").next())
+            .is_some_and(|tool| tool.contains("detail?: \"high\" | \"original\""))
+    );
+    assert_eq!(exec_declarations, vec![initial_exec, live_exec]);
     assert!(
         exec_positions[0] < compaction
             && compaction < exec_positions[1]

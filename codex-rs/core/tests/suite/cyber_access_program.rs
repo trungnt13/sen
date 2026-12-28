@@ -68,10 +68,6 @@ async fn recover_turn_restores_start_options_without_making_them_sticky(
     let apps = AppsTestServer::mount_searchable(&server).await?;
     let builder = || {
         search_capable_apps_builder(apps.chatgpt_base_url.clone()).with_config(|config| {
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("enable code mode only");
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_owned()];
         })

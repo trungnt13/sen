@@ -345,11 +345,13 @@ async fn sample_preserves_context_and_keeps_source_unchanged(
                 defer_loading: false,
             })]),
             config: Some(std::collections::HashMap::from([
+                (
+                    "features.tool_registry.turn_metadata_includes_tool_info".to_string(),
+                    json!(true),
+                ),
                 ("features.request_permissions_tool".to_string(), json!(true)),
                 // Compare shared context without per-fork budget windows or host-only tools.
                 ("features.token_budget".to_string(), json!(false)),
-                ("features.code_mode".to_string(), json!(false)),
-                ("features.code_mode_only".to_string(), json!(false)),
                 ("features.agent_message_board".to_string(), json!(false)),
                 ("model_auto_compact_token_limit".to_string(), json!(200_000)),
                 (
@@ -503,26 +505,34 @@ async fn sample_preserves_context_and_keeps_source_unchanged(
         comparable_request(requests[sample_index + 2].body_json())
     );
     assert_eq!(prediction.body_json()["service_tier"], "priority");
-    assert!(prediction.body_json().to_string().contains("parent_tool"));
-    assert!(
-        prediction
-            .body_json()
-            .to_string()
-            .contains("request_permissions")
-    );
     let metadata: Value = serde_json::from_str(
         &prediction
             .header("x-codex-turn-metadata")
             .expect("turn metadata"),
     )?;
+    let prediction_body = prediction.body_json();
+    let mut body_metadata: Value = serde_json::from_str(
+        prediction_body["client_metadata"]["x-codex-turn-metadata"]
+            .as_str()
+            .expect("prediction should include tool metadata"),
+    )?;
+    for (namespace, name) in [
+        ("functions", "parent_tool"),
+        ("permissions", "request_permissions"),
+    ] {
+        let tool = &body_metadata["tool_namespaces_info"][namespace]["functions"][name];
+        assert_eq!(
+            tool["direct"], false,
+            "missing nested {namespace}.{name}: {body_metadata:?}"
+        );
+    }
     assert_eq!(metadata["thread_source"], "composer_predictions");
     assert_eq!(metadata["turn_trigger"], "composer_predictions");
     assert_eq!(metadata["generation_trigger"], "composer_prediction");
-    let body_metadata: Value = serde_json::from_str(
-        prediction.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("body turn metadata"),
-    )?;
+    body_metadata
+        .as_object_mut()
+        .expect("turn metadata object")
+        .remove("tool_namespaces_info");
     assert_eq!(body_metadata, metadata);
     let parent_metadata: Value = serde_json::from_str(
         &requests[sample_index + 2]

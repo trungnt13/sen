@@ -8,7 +8,6 @@ use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
-use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
@@ -128,9 +127,6 @@ async fn terminated_cell_persists_failure_and_excludes_late_reply_from_context()
     let server = responses::start_mock_server().await;
     let test = test_codex()
         .with_model("test-gpt-5.1-codex")
-        .with_config(|config| {
-            let _ = config.features.enable(Feature::CodeMode);
-        })
         .build_with_auto_env(&server)
         .await?;
     let thread = test

@@ -536,8 +536,6 @@ async fn idle_child_unloads_while_observer_and_message_board_stay_connected(
             "[mcp_servers.fixture]\nurl = \"{url}/api/codex/ps/mcp\""
         ))
         .enable_feature(Feature::MultiAgentV2)
-        .disable_feature(Feature::CodeMode)
-        .disable_feature(Feature::CodeModeOnly)
         .with_root_config("thread_unload_delay_secs = 0")
         .write(codex_home.path())?;
     let (mut process, address) = spawn_websocket_server(codex_home.path()).await?;

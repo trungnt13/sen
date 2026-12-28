@@ -145,12 +145,7 @@ async fn command_start_receives_command_and_executor_workdir(mode: CommandCallMo
     extensions.tool_lifecycle_contributor(recorder.clone());
     let builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(configure_command_test_permissions)
-        .with_config(move |config| {
-            if matches!(mode, CommandCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
-            }
-        });
+        .with_config(configure_command_test_permissions);
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let (test, server) = (harness.test(), harness.server());
 
@@ -272,7 +267,6 @@ async fn interrupting_command_preparation_does_not_start_the_command(
         .with_config(configure_command_test_permissions)
         .with_config(move |config| {
             if matches!(mode, CommandCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
                 let _ = config.features.enable(Feature::CodeModeInterrupt);
             }
         });

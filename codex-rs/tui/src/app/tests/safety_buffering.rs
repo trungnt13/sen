@@ -9,7 +9,6 @@ use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::models::ManagedFileSystemPermissions;
 use codex_protocol::openai_models::ModelAccessPrograms;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxEntry;
@@ -995,7 +994,6 @@ async fn run_safety_retry(
         .iter_mut()
         .filter(|model| matches!(model.slug.as_str(), CURRENT_MODEL | FASTER_MODEL))
     {
-        model.tool_mode = Some(ToolMode::Direct);
         if scenario == SafetyRetryScenario::UnsupportedPermissions && model.slug == FASTER_MODEL {
             model.available_access_programs = Some(ModelAccessPrograms {
                 daybreak_availability: Default::default(),

@@ -4,14 +4,13 @@ use super::*;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use pretty_assertions::assert_eq;
 
-#[test_case::test_case(ToolMode::CodeMode; "exec")]
-#[test_case::test_case(ToolMode::CodeModeOnly; "yield_then_wait")]
+#[test_case::test_case(false; "exec")]
+#[test_case::test_case(true; "yield_then_wait")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_dynamic_calls_share_one_blocking_stage(mode: ToolMode) -> Result<()> {
+async fn code_mode_dynamic_calls_share_one_blocking_stage(yield_first: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    let yield_first = mode == ToolMode::CodeModeOnly;
     let observer = Arc::new(ResponseIdObserver::default());
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_lifecycle_contributor(observer.clone());
@@ -19,10 +18,8 @@ async fn code_mode_dynamic_calls_share_one_blocking_stage(mode: ToolMode) -> Res
         .with_extensions(Arc::new(extensions.build()))
         .with_model_info_override("gpt-5.5", move |model_info| {
             model_info.use_responses_lite = true;
-            model_info.tool_mode = Some(mode);
         })
         .with_config(|config| {
-            config.features.enable(Feature::CodeMode).unwrap();
             config.features.enable(Feature::CriticalPathTiming).unwrap();
         });
     let mut test = builder.build_with_auto_env(&server).await?;
@@ -75,7 +72,7 @@ text(JSON.stringify(results));
             &server,
             sse(vec![
                 ev_response_created("resp-wait"),
-                responses::ev_function_call("call-wait", "wait", r#"{"cell_id":"1"}"#),
+                responses::ev_function_call("call-wait", "wait", r#"{"cell_id":"1","reason":""}"#),
                 ev_completed("resp-wait"),
             ]),
         )

@@ -3,6 +3,9 @@
 use anyhow::Result;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::ToolPolicy;
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
@@ -12,9 +15,9 @@ use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::user_input::UserInput;
+use codex_tools::ToolName;
 use core_test_support::responses;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::skip_if_no_network;
@@ -25,9 +28,9 @@ use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::metrics::data::ScopeMetrics;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Transport retries must not inflate registrations or include hosted tools in the inventory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -55,12 +58,28 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
         )
         .with_runtime_reader(),
     )?;
+    let policy = Arc::new(ToolPolicy {
+        allowed_tools: Some(vec![
+            ToolName::plain("exec"),
+            ToolName::plain("wait"),
+            ToolName::plain("tool_search"),
+            ToolName::plain("web_search"),
+            ToolName::namespaced("workspace_tools", "status"),
+            ToolName::namespaced("workspace_tools", "search"),
+            ToolName::namespaced("message_user", "request_user_input"),
+        ]),
+        ..Default::default()
+    });
+    let extensions =
+        ExtensionRegistryBuilder::new().build_with_tool_policy(Some(Arc::new(move |_, _, _| {
+            Some(ToolRestriction::Remove(Arc::clone(&policy)))
+        })));
     let test = test_codex()
         .with_model(MODEL)
+        .with_extensions(Arc::new(extensions))
         .with_model_info_override(MODEL, |model| {
             model.supports_search_tool = true;
             model.use_responses_lite = false;
-            model.tool_mode = Some(ToolMode::Direct);
             model.experimental_supported_tools.clear();
         })
         .with_config(|config| {
@@ -131,7 +150,10 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
     assert_eq!(requests.len(), 2, "incomplete stream must retry");
     let body = requests[0].body_json();
     assert_eq!(requests[1].body_json()["tools"], body["tools"]);
-    assert!(namespace_child_tool(&body, "workspace_tools", "status").is_some());
+    assert_eq!(
+        namespace_child_tool(&body, "workspace_tools", "status"),
+        None
+    );
     assert_eq!(
         namespace_child_tool(&body, "workspace_tools", "search"),
         None
@@ -139,17 +161,6 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
     let tools = body["tools"].as_array().expect("request tools");
     assert!(tools.iter().any(|tool| tool["type"] == "web_search"));
     assert!(namespace_child_tool(&body, "message_user", "request_user_input").is_none());
-    // Count direct registrations, including each namespace child separately.
-    let direct_count = tools
-        .iter()
-        .filter(|tool| tool["type"] != "web_search")
-        .map(|tool| {
-            tool.get("tools")
-                .and_then(Value::as_array)
-                .map_or(1, Vec::len)
-        })
-        .sum::<usize>();
-
     let snapshot = metrics.snapshot()?;
     let mut samples = BTreeMap::new();
     for metric in snapshot.scope_metrics().flat_map(ScopeMetrics::metrics) {
@@ -165,7 +176,6 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
                 .map(|attribute| (attribute.key.as_str(), attribute.value.as_str().to_string()))
                 .collect::<BTreeMap<_, _>>();
             assert_eq!(attributes.get("model").map(String::as_str), Some(MODEL));
-            assert_eq!(attributes["tool_mode"], "direct");
             assert_eq!(attributes["incremental_tools"], "false");
             assert!(
                 attributes.keys().all(|key| matches!(
@@ -177,7 +187,6 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
                         | "model"
                         | "app.version"
                         | "exposure"
-                        | "tool_mode"
                         | "incremental_tools"
                 )),
                 "registration telemetry must not label tool names or descriptions"
@@ -191,10 +200,10 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
     assert_eq!(
         samples,
         BTreeMap::from([
-            ("direct".to_string(), (1, direct_count as f64)),
+            ("direct".to_string(), (1, 3.0)),
             ("direct_model_only".to_string(), (1, 0.0)),
-            ("deferred".to_string(), (1, 1.0)),
-            ("deferred_model_only".to_string(), (1, 1.0)),
+            ("deferred".to_string(), (1, 3.0)),
+            ("deferred_model_only".to_string(), (1, 0.0)),
             ("code_mode_only".to_string(), (1, 0.0)),
             ("hidden".to_string(), (1, 0.0)),
         ])

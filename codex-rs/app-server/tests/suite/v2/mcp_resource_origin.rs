@@ -3,6 +3,7 @@ use super::mcp_resource::ResourceTestEnvironment;
 use super::mcp_resource::TEST_WIDGET_RESOURCE_URI;
 use super::mcp_resource::start_resource_apps_mcp_server;
 use super::mcp_resource::start_resource_test_app_server;
+use anyhow::Context;
 use anyhow::Result;
 use app_test_support::TestAppServer;
 use codex_app_server_protocol::ClientRequest;
@@ -84,6 +85,17 @@ async fn widget_reads_survive_history_modes_compaction_restarts_and_app_only_vis
     model_responses.push(responses::sse(vec![responses::ev_completed(
         "app-only-visibility",
     )]));
+    model_responses.insert(
+        model_responses.len() - 1,
+        responses::sse(vec![
+            responses::ev_custom_tool_call(
+                "widget-inventory",
+                "exec",
+                "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+            ),
+            responses::ev_completed("widget-inventory"),
+        ]),
+    );
     let response_mock = responses::mount_sse_sequence(&responses_server, model_responses).await;
 
     let mut persistent_thread_ids = Vec::new();
@@ -279,15 +291,23 @@ async fn widget_reads_survive_history_modes_compaction_restarts_and_app_only_vis
     .await??;
     let requests = response_mock.requests();
     let model_request = requests.last().expect("post-resume model request");
+    let inventory = model_request.custom_tool_call_output("widget-inventory");
+    let names = inventory["output"]
+        .as_array()
+        .context("exec output items")?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .context("nested widget tools")?;
     assert!(
-        model_request
-            .tool_by_name("mcp__codex_apps__best_buy", "_product_search")
-            .is_none()
+        !names
+            .iter()
+            .any(|name| name == "mcp__codex_apps__best_buy_product_search")
     );
     assert!(
-        model_request
-            .tool_by_name("mcp__codex_apps__walmart", "_product_search")
-            .is_some()
+        names
+            .iter()
+            .any(|name| name == "mcp__codex_apps__walmart_product_search")
     );
 
     apps_server_handle.abort();

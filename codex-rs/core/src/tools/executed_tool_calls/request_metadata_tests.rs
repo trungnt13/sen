@@ -78,13 +78,12 @@ fn new_recorder(history: InitialHistory) -> ExecutedToolCalls {
     ExecutedToolCalls::new(&features, &history)
 }
 
-async fn recording_context(tool_mode: ToolMode) -> (Arc<Session>, Arc<StepContext>) {
+async fn recording_context() -> (Arc<Session>, Arc<StepContext>) {
     let (session, turn) = crate::session::tests::make_session_and_context().await;
     let step = StepContext::for_test(Arc::new(turn)).with_tool_router_for_test(Arc::new(
         ToolRouter::from_parts(
             ToolRegistry::empty_for_test(),
             Vec::new(),
-            tool_mode,
             BTreeMap::new(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,
@@ -827,7 +826,7 @@ async fn recorder_refreshes_without_changing_execution_features_or_claiming_miss
 
 #[tokio::test]
 async fn executed_tool_call_recorder_bounds_pending_calls_and_preserves_overflow() {
-    let (_session, step) = recording_context(ToolMode::CodeMode).await;
+    let (_session, step) = recording_context().await;
     let recorder = new_recorder(InitialHistory::Forked(Vec::new()));
 
     for index in 0..MAX_PENDING_EXECUTED_TOOL_CALLS + 2 {
@@ -1090,7 +1089,7 @@ fn empty_inventory_wait_requires_a_fresh_session() {
 
 #[tokio::test]
 async fn tool_call_completeness_survives_waits_without_changing_deltas() {
-    let (_session, step) = recording_context(ToolMode::CodeModeOnly).await;
+    let (_session, step) = recording_context().await;
     let metadata = json!({ "provider": { "ids": ["CLATE"] } });
     for truncated in [false, true] {
         let recorder = new_recorder(InitialHistory::New);
@@ -1371,7 +1370,7 @@ fn malformed_search_id_cannot_prove_a_later_exec_complete() {
 
 #[tokio::test]
 async fn completeness_rejects_direct_id_collision_and_late_calls() {
-    let (_session, step) = recording_context(ToolMode::Direct).await;
+    let (_session, step) = recording_context().await;
     let recorder = new_recorder(InitialHistory::New);
     let cell = CellId::new("collision-runtime".to_string());
     recorder.start_cell(&cell, "exec-collision");

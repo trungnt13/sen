@@ -393,7 +393,7 @@ Optional `[memories] extract_reasoning_effort` and `consolidation_reasoning_effo
 
 ### Defer built-ins in Code Mode Only
 
-SEN runs tools only through Code Mode. Do not restore upstream direct or mixed modes in a sync. If the host is unavailable, warn that the chat cannot run tools. Never fall back to direct tools. Register no executor when no nested tool exists, as in chat-title requests, or when a session accepts only client tools.
+SEN runs tools only through Code Mode. Do not restore upstream direct or mixed modes in a sync. If the host is unavailable, warn that the chat cannot run tools. Never fall back to direct tools. Only sessions limited to client tools run without `exec`.
 
 Enable `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools`, and `defer_image_generation` by default. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the Board as a side effect.
 

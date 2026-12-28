@@ -423,10 +423,6 @@ async fn check_configured_server_recovery(cancel: bool) -> Result<()> {
                 .mcp_servers
                 .set(HashMap::from([("calendar".to_string(), calendar)]))
                 .expect("test config should accept MCP servers");
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("test config should allow code mode");
             config.code_mode.direct_only_tool_namespaces = vec!["mcp__calendar".to_string()];
         })
         .build(&server)
@@ -548,10 +544,6 @@ impl CloudRefreshFixture {
                     .mcp_servers
                     .set(configured)
                     .expect("test config should accept MCP servers");
-                config
-                    .features
-                    .enable(Feature::CodeModeOnly)
-                    .expect("test config should allow code mode");
                 config.code_mode.direct_only_tool_namespaces =
                     vec!["mcp__calendar".to_string(), "mcp__local".to_string()];
             })
@@ -776,10 +768,6 @@ async fn deferred_mcp_reprojection_waits_for_turn_start_and_binds_refreshed_tool
                 .mcp_servers
                 .set(HashMap::from([("initial".to_string(), mcp_config)]))
                 .expect("test config should allow MCP servers");
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("test config should allow feature update");
             config.code_mode.direct_only_tool_namespaces = vec!["mcp__refreshed".to_string()];
         });
     let test = builder.build_with_auto_env(&server).await?;
@@ -881,10 +869,6 @@ async fn root_reconciliation_reuses_pending_apps_startup() -> Result<()> {
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url)
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("test config should allow feature update");
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_string()];
         });
@@ -1481,10 +1465,6 @@ async fn code_mode_only_exposes_direct_model_only_mcp_namespaces() -> Result<()>
 
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
         .with_config(move |config| {
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("test config should allow feature update");
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_string()];
         });
@@ -1554,10 +1534,6 @@ async fn code_mode_refreshes_direct_tool_routing_between_turns(
             model.use_responses_lite = use_responses_lite
         })
         .with_config(|config| {
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("enable code mode only");
             config
                 .features
                 .enable(Feature::IncrementalTools)
@@ -2047,15 +2023,8 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
         search_capable_apps_builder(apps.chatgpt_base_url.clone())
             .with_extensions(Arc::clone(&extensions))
             .with_code_mode_host_program(code_mode_host.clone())
-            .with_model_info_override("gpt-5.5", |model| {
-                model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
-            })
             .with_config(|config| {
                 config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
-                config
-                    .features
-                    .enable(Feature::CodeMode)
-                    .expect("test config should allow Code Mode");
                 config
                     .features
                     .enable(Feature::CodeModeHost)
@@ -2287,10 +2256,6 @@ async fn later_follow_up_uses_background_recovered_apps_after_mid_thread_startup
                 .permissions
                 .set_permission_profile(PermissionProfile::Disabled)
                 .expect("test config should allow disabled permissions");
-            config
-                .features
-                .enable(Feature::CodeModeOnly)
-                .expect("test config should allow feature update");
             config.code_mode.direct_only_tool_namespaces =
                 vec![SEARCH_CALENDAR_NAMESPACE.to_string()];
         });

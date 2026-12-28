@@ -62,7 +62,21 @@ const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 #[tokio::test]
 async fn goal_deferral_preserves_client_tool_search() -> Result<()> {
     let server = responses::start_mock_server().await;
-    let mock = responses::mount_sse_once(&server, responses::sse_completed("resp-1")).await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_custom_tool_call(
+                    "client-search-inventory",
+                    "exec",
+                    "text(JSON.stringify(ALL_TOOLS.map(({name}) => name)));",
+                ),
+                responses::ev_completed("resp-1"),
+            ]),
+            responses::sse_completed("resp-2"),
+        ],
+    )
+    .await;
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
@@ -95,21 +109,25 @@ async fn goal_deferral_preserves_client_tool_search() -> Result<()> {
         ..Default::default()
     })
     .await?;
-    let request = mock.single_request().body_json();
-    let tools = request["tools"].as_array().expect("initial tools");
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool["type"] == "function" && tool["name"] == "tool_search")
-    );
-    assert!(
-        responses::namespace_child_tool(&request, "message_user", "request_user_input").is_some()
-    );
-    for name in ["create_goal", "get_goal", "update_goal"] {
-        assert!(
-            responses::namespace_child_tool(&request, "goals", name).is_some(),
-            "missing {name}"
-        );
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(find_tool(&requests[0].body_json(), "tool_search").is_none());
+    let inventory = requests[1].custom_tool_call_output("client-search-inventory");
+    let names = inventory["output"]
+        .as_array()
+        .context("exec output items")?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .context("nested tool inventory")?;
+    for name in [
+        "tool_search",
+        "message_user__request_user_input",
+        "goals__create_goal",
+        "goals__get_goal",
+        "goals__update_goal",
+    ] {
+        assert!(names.iter().any(|nested| nested == name), "missing {name}");
     }
     Ok(())
 }
@@ -261,6 +279,9 @@ async fn thread_start_rejects_hidden_dynamic_tools_without_namespace() -> Result
     let thread_req = mcp
         .send_thread_start_request_with_auto_env(ThreadStartParams {
             dynamic_tools: Some(vec![dynamic_tool]),
+            isolated_dynamic_tools: true,
+            base_instructions: Some("Use the supplied client tools.".to_string()),
+            developer_instructions: Some(String::new()),
             ..Default::default()
         })
         .await?;
@@ -788,7 +809,7 @@ text(JSON.stringify(results));
     .await;
 
     let home = TempDir::new()?;
-    let config = MockResponsesConfig::new(&server.uri()).enable_feature(Feature::CodeModeOnly);
+    let config = MockResponsesConfig::new(&server.uri());
     if dedup {
         config.enable_feature(Feature::CodeModeMcpResultDedup)
     } else {

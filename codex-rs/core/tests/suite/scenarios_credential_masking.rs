@@ -108,7 +108,6 @@ credential_masking = true
             }
         })
         .with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.use_responses_lite = false;
         })
         .build(&server)

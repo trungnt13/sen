@@ -576,7 +576,6 @@ mod tests {
         let router = ToolRouter::from_parts(
             registry,
             Vec::new(),
-            codex_protocol::openai_models::ToolMode::Direct,
             Default::default(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,

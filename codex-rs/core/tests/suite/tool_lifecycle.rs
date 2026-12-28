@@ -301,14 +301,6 @@ async fn tool_start_receives_executed_mcp_call_for_connector(
     }
     let test = apps_enabled_builder(apps_server.chatgpt_base_url)
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(move |config| {
-            if matches!(mode, McpCallMode::CodeMode) {
-                config
-                    .features
-                    .enable(Feature::CodeMode)
-                    .expect("enable Code Mode");
-            }
-        })
         .build_with_auto_env(&server)
         .await?;
     wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
@@ -474,7 +466,6 @@ async fn mcp_result_processing_precedes_completion(
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             if matches!(mode, McpCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
             } else {
                 config.model_provider.include_internal_metadata = true;
                 config.model_provider.requires_openai_auth = true;

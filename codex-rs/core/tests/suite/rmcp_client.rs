@@ -73,7 +73,6 @@ use codex_protocol::openai_models::ModelServiceTier;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffortPreset;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -764,7 +763,6 @@ async fn mixed_mcp_output(mixed_output_enabled: bool) -> anyhow::Result<()> {
     }))?;
     let fixture = test_codex()
         .with_model_info_override("gpt-6-astra", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.use_responses_lite = false;
             model.input_modalities = vec![
                 InputModality::Text,
@@ -1261,21 +1259,10 @@ async fn discovers_and_calls_new_mcp_tool_in_same_turn(
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
-    mcp_tool_discovery_scenario(ToolMode::Direct, invalidation, enabled)
-        .await
-        .map(|_| ())
-}
-
-pub(super) async fn mcp_tool_discovery_scenario(
-    tool_mode: ToolMode,
-    invalidation: Option<&'static str>,
-    enabled: bool,
-) -> anyhow::Result<Vec<responses::ResponsesRequest>> {
     let server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
     let test = test_codex()
         .with_config(move |config| {
-            config.code_mode.disable_in_process_fallback = true;
             config
                 .features
                 .enable(Feature::CodeModeHost)
@@ -1304,7 +1291,6 @@ pub(super) async fn mcp_tool_discovery_scenario(
             );
         })
         .with_model_info_override("gpt-5.5", move |model| {
-            model.tool_mode = Some(tool_mode);
             model.supports_search_tool = false;
             model.use_responses_lite = false;
         })
@@ -1319,15 +1305,13 @@ pub(super) async fn mcp_tool_discovery_scenario(
         if !enabled && tool == "echo" {
             break;
         }
-        let call = if tool_mode == ToolMode::CodeModeOnly {
-            responses::ev_custom_tool_call(
-                call_id,
-                "exec",
-                &format!("text(await tools.mcp__discovery__{tool}({arguments}));"),
-            )
-        } else {
-            responses::ev_function_call_with_namespace(call_id, "mcp__discovery", tool, arguments)
-        };
+        let call = responses::ev_custom_tool_call(
+            call_id,
+            "exec",
+            &format!(
+                "text(JSON.stringify(ALL_TOOLS.map(({{ name }}) => name).filter(name => name.startsWith('mcp__discovery__')).sort())); text(await tools.mcp__discovery__{tool}({arguments}));"
+            ),
+        );
         mocks.push(
             responses::mount_sse_once(
                 &server,
@@ -1347,45 +1331,37 @@ pub(super) async fn mcp_tool_discovery_scenario(
         .iter()
         .map(responses::ResponseMock::single_request)
         .collect::<Vec<_>>();
-    if tool_mode == ToolMode::Direct {
-        assert!(
-            requests[0]
-                .tool_by_name("mcp__discovery", "search_tools")
-                .is_some()
-        );
-        assert_eq!(
-            requests[0].tool_by_name("mcp__discovery", "echo").is_some(),
-            invalidation == Some("startup")
-        );
-        if !enabled {
-            assert_eq!(
-                requests[1].body_json()["tools"],
-                requests[0].body_json()["tools"]
-            );
-            return Ok(requests);
-        }
-        assert!(requests[1].tool_by_name("mcp__discovery", "echo").is_some());
-        let output = requests[2]
-            .function_call_output_text("invoke")
-            .expect("echo output");
-        let (_, payload) = output
-            .split_once("\nOutput:\n")
-            .expect("wrapped MCP output");
-        assert_eq!(
-            serde_json::from_str::<Value>(payload)?,
-            json!({
-                "echo": "ECHOING: hello", "env": "discovered",
-            })
-        );
+    let first_output = requests[1].custom_tool_call_output("discover");
+    let expected = if invalidation == Some("startup") {
+        r#"["mcp__discovery__echo","mcp__discovery__search_tools"]"#
     } else {
-        assert!(
-            requests[2]
-                .custom_tool_call_output("invoke")
-                .to_string()
-                .contains("ECHOING: hello")
+        r#"["mcp__discovery__search_tools"]"#
+    };
+    assert!(
+        first_output
+            .to_string()
+            .contains("mcp__discovery__search_tools")
+    );
+    let first_text = first_output["output"][1]["text"]
+        .as_str()
+        .expect("exec inventory");
+    assert_eq!(first_text.lines().next(), Some(expected));
+    if enabled {
+        let output = requests[2].custom_tool_call_output("invoke");
+        let text = output["output"][1]["text"].as_str().expect("echo output");
+        assert_eq!(
+            text.lines().next(),
+            Some(r#"["mcp__discovery__echo","mcp__discovery__search_tools"]"#)
+        );
+        let echo = output["output"][2]["text"].as_str().expect("echo result");
+        assert!(echo.contains("ECHOING: hello") && echo.contains("discovered"));
+    } else {
+        assert_eq!(
+            requests[1].body_json()["tools"],
+            requests[0].body_json()["tools"]
         );
     }
-    Ok(requests)
+    Ok(())
 }
 
 #[test_case("rmcp", "mcp__rmcp"; "simple name")]
@@ -2000,7 +1976,8 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         "requires a Windows test_stdio_server in the Wine-exec environment"
     );
     skip_if_no_network!(Ok(()));
-    let use_responses_lite = scenario == PrewarmMcpScenario::ResponsesLite;
+    let turn_during_discovery = scenario == PrewarmMcpScenario::TurnDuringDiscovery;
+    let use_responses_lite = turn_during_discovery || scenario == PrewarmMcpScenario::ResponsesLite;
     let close_eager_socket = scenario == PrewarmMcpScenario::EagerSocketCloses;
 
     let warmup_events = vec![
@@ -2012,7 +1989,6 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         responses::ev_assistant_message("message-1", "done"),
         responses::ev_completed("turn-1"),
     ];
-    let turn_during_discovery = scenario == PrewarmMcpScenario::TurnDuringDiscovery;
     // Only a real turn invokes this callback, under the catalog lock and before
     // waiting for the delayed MCP server to finish starting.
     #[derive(Default)]
@@ -2054,9 +2030,6 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         .with_model_info_override("gpt-5.4", move |model| {
             model.supports_search_tool = false;
             model.use_responses_lite = use_responses_lite;
-            if use_responses_lite {
-                model.tool_mode = Some(ToolMode::CodeMode);
-            }
             model.service_tiers.push(ModelServiceTier {
                 id: service_tier.to_string(),
                 name: "Fast".to_string(),
@@ -2069,7 +2042,14 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
                 .enable(Feature::FastMode)
                 .expect("enable Fast Mode for routing hint");
             config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
-            config.tool_registry.turn_metadata_includes_tool_info = use_responses_lite;
+            config.tool_registry.turn_metadata_includes_tool_info = true;
+            if !use_responses_lite {
+                config.code_mode.direct_only_tool_namespaces = vec!["mcp__delayed_prewarm".into()];
+                config
+                    .features
+                    .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                    .expect("configure direct MCP fixture");
+            }
             config.mcp_optional_startup_grace = Duration::ZERO;
             let barrier_file = config.cwd.join("allow-prewarm-mcp-initialize");
             insert_mcp_server(
@@ -2113,6 +2093,25 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
             "the eager socket must close before MCP discovery is released"
         );
     }
+    let namespace = "mcp__delayed_prewarm";
+    let assert_echo_metadata = |body: &Value| -> anyhow::Result<()> {
+        let metadata: Value = serde_json::from_str(
+            body["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .context("request should include turn metadata")?,
+        )?;
+        if use_responses_lite {
+            let echo = &metadata["tool_namespaces_info"][namespace]["functions"]["echo"];
+            assert_eq!(
+                echo["code_mode_name"], "mcp__delayed_prewarm__echo",
+                "request should advertise discovered echo: {metadata:?}"
+            );
+            assert_eq!(echo["direct"], false);
+        } else {
+            assert!(responses::namespace_child_tool(body, namespace, "echo").is_some());
+        }
+        Ok(())
+    };
     if turn_during_discovery {
         fixture.start_text_turn("hello").await?;
         tokio::time::timeout(Duration::from_secs(5), foreground.0.notified())
@@ -2131,14 +2130,13 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         let first = requests[0].body_json();
         assert!(first.get("generate").is_none());
         assert!(first.get("previous_response_id").is_none());
-        assert!(responses::namespace_child_tool(&first, "mcp__delayed_prewarm", "echo").is_some());
+        assert_echo_metadata(&first)?;
         fixture.codex.shutdown_and_wait().await?;
         server.shutdown().await;
         return Ok(());
     }
     wait_for_mcp_server(&fixture.codex, "delayed_prewarm").await?;
 
-    let namespace = "mcp__delayed_prewarm";
     let connection_index = usize::from(close_eager_socket);
     let prewarm = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -2158,17 +2156,7 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     assert_eq!(prewarm["generate"].as_bool(), Some(false));
     assert!(prewarm.get("previous_response_id").is_none());
     assert_eq!(prewarm["service_tier"].as_str(), Some(service_tier));
-    let metadata: Value = serde_json::from_str(
-        prewarm["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("prewarm should include turn metadata")?,
-    )?;
-    if use_responses_lite {
-        assert!(
-            metadata["tool_namespaces_info"][namespace]["functions"]["echo"].is_object(),
-            "Responses Lite prewarm metadata should reflect discovered MCP tools: {metadata:?}"
-        );
-    }
+    assert_echo_metadata(&prewarm)?;
 
     fixture.submit_text_turn("hello").await?;
     let first_turn = tokio::time::timeout(
@@ -2181,18 +2169,9 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     assert_eq!(first_turn["type"], "response.create");
     assert!(first_turn.get("generate").is_none());
     assert_eq!(first_turn["previous_response_id"], "warm-1");
-    let tool_body = if use_responses_lite {
-        first_turn["input"]
-            .as_array()
-            .and_then(|items| items.iter().find(|item| item["type"] == "additional_tools"))
-            .context("first Responses Lite turn should declare discovered tools")?
-    } else {
-        &prewarm
-    };
-    assert!(
-        responses::namespace_child_tool(tool_body, namespace, "echo").is_some(),
-        "startup should declare the discovered MCP echo tool before sampling: {tool_body:?}"
-    );
+    if use_responses_lite {
+        assert_echo_metadata(&first_turn)?;
+    }
     let handshakes = server.handshakes();
     assert_eq!(handshakes.len(), connection_index + 1);
     if close_eager_socket {
@@ -3455,7 +3434,6 @@ async fn oversized_executor_reply_fails_only_that_call() -> anyhow::Result<()> {
             );
         })
         .with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(ToolMode::Direct);
             model.supports_search_tool = false;
             model.use_responses_lite = false;
         })

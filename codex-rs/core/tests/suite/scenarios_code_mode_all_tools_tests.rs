@@ -7,14 +7,12 @@ use super::*;
 use anyhow::Context;
 use pretty_assertions::assert_eq;
 
-#[test_case::test_case(ToolMode::CodeModeOnly, None, true, true; "runtime_structured")]
-#[test_case::test_case(ToolMode::CodeModeOnly, None, false, false; "runtime_legacy")]
-#[test_case::test_case(ToolMode::CodeModeOnly, Some(true), false, true; "model_enables")]
-#[test_case::test_case(ToolMode::CodeModeOnly, Some(false), true, false; "model_disables")]
-#[test_case::test_case(ToolMode::CodeMode, None, false, false; "with_direct_tools")]
+#[test_case::test_case(None, true, true; "runtime_structured")]
+#[test_case::test_case(None, false, false; "runtime_legacy")]
+#[test_case::test_case(Some(true), false, true; "model_enables")]
+#[test_case::test_case(Some(false), true, false; "model_disables")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_all_tools_schema(
-    tool_mode: ToolMode,
     model_override: Option<bool>,
     runtime_feature: bool,
     structured: bool,
@@ -52,7 +50,6 @@ async fn code_mode_all_tools_schema(
         })
         .with_model_info_override("gpt-5.5", move |model| {
             model.code_mode_all_tools_schema = model_override;
-            model.tool_mode = Some(tool_mode);
             model.model_messages.as_mut().expect("model messages").tools = Some(
                 serde_json::from_value(json!({
                     "functions_namespace_functions_description_prefixes": {
@@ -173,19 +170,7 @@ text({echo: (await tools[echo.name]({message: "catalog works"})).structuredConte
             "description"
         };
         let declaration = entry[field].as_str().context("shell declaration")?;
-        if tool_mode == ToolMode::CodeMode {
-            let direct = tools
-                .iter()
-                .find(|tool| tool["name"] == name)
-                .context("direct shell tool")?;
-            assert_eq!(direct["description"], declaration);
-            assert_eq!(
-                direct["parameters"]["properties"]["max_output_tokens"]["description"],
-                "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy."
-            );
-        } else {
-            assert!(exec.contains(declaration));
-        }
+        assert!(exec.contains(declaration));
         let lines = declaration.lines().collect::<Vec<_>>();
         let limit = lines
             .windows(2)
