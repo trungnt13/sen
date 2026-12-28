@@ -209,10 +209,8 @@ enum Subcommand {
     /// Diagnose local SEN installation, config, auth, and runtime health.
     Doctor(DoctorCommand),
 
-    /// Inspect local System1 decisions.
-    #[command(subcommand)]
+    #[command(subcommand, about = "Inspect local System1 decisions")]
     System1(system1_cmd::System1Command),
-
     /// Run commands within a SEN-provided sandbox.
     Sandbox(SandboxCommand),
 

@@ -786,7 +786,9 @@ impl ClaudeDriver {
                         }
                         ClaudeBatchDecision::Continue | ClaudeBatchDecision::ChangeEffort(_) | ClaudeBatchDecision::StopForContextReset => {
                             release_batch_hook(&mut self.process, &hook.id).await?;
-                            batch_hook = None;
+                            if let Some(hook) = batch_hook.take() && matches!(decision, ClaudeBatchDecision::Continue) {
+                                let _ = hook.applied.send(());
+                            }
                         }
                     }
                     continue;
@@ -877,8 +879,8 @@ impl ClaudeDriver {
                     let hook = batch_hook
                         .take()
                         .context("missing queued Claude tool-batch hook")?;
-                    let _ = hook.applied.send(());
                     release_batch_hook(&mut self.process, &hook.id).await?;
+                    let _ = hook.applied.send(());
                     continue;
                 }
                 anyhow::ensure!(

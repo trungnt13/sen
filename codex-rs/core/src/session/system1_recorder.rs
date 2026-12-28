@@ -1,9 +1,7 @@
 use super::*;
-use chrono::NaiveDate;
 use std::io::prelude::*;
-use std::path::Path;
-use std::path::PathBuf;
-use tokio_util::task::TaskTracker;
+use std::path::*;
+use tokio_util::task::task_tracker::*;
 type E = Option<ReasoningEffort>;
 type T = Option<System1Trigger>;
 type N = Option<u64>;
@@ -20,10 +18,11 @@ static WRITES: std::sync::LazyLock<async_channel::Sender<Job>> = std::sync::Lazy
     });
     tx
 });
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Writes(AtomicU64, AtomicBool, TaskTracker);
 #[derive(Default, Debug)]
 pub(in crate::session) struct Recorder {
+    pending: Option<(Arc<Writes>, TaskTrackerToken)>,
     rows: Vec<Row>,
     model: String,
     number: u64,
@@ -44,18 +43,17 @@ impl TurnContext {
         self.outcome(label, /*selected*/ None, /*http*/ false);
     }
     pub(in crate::session) fn outcome(&self, label: impl Into<String>, selected: E, http: bool) {
-        let mut guard = self.rows();
-        let Some(r) = &mut guard else { return };
-        let Some(start) = r.start else { return };
-        let Some(row) = r.rows.last_mut() else { return };
+        let Some(mut r) = self.rows() else { return };
+        let state = r.start.zip(r.rows.last_mut());
+        let Some((start, row)) = state else { return };
         let ms = start.elapsed().as_millis() as u64;
         (row.3, row.4, row.7, row.9) = (label.into(), ms, selected, http);
     }
 }
 impl Session {
     pub(crate) fn sampled(&self, step: &crate::session::step_context::StepContext, effort: E) {
-        let t = &step.turn;
-        self.record_step(t, /*trigger*/ None, &step.settings.model_info, effort);
+        let model = &step.settings.model_info;
+        self.record_step(&step.turn, /*trigger*/ None, model, effort);
     }
     pub(super) fn record_step(&self, t: &TurnContext, trigger: T, model: &ModelInfo, effort: E) {
         use System1Trigger::*;
@@ -64,8 +62,11 @@ impl Session {
             if trigger.is_none() && !self.system1_enabled(t.config.system1.enabled) {
                 return;
             }
-            if r.model != model.slug || r.rows.len() == 16 {
+            if r.rows.is_empty() || r.model != model.slug || r.rows.len() == 16 {
                 self.write_steps(t, &mut r);
+                let data = &self.services.thread_extension_data;
+                let writes = data.get_or_init(Writes::default);
+                r.pending = Some((writes.clone(), writes.2.token()));
                 r.model.clone_from(&model.slug);
             }
             let at = chrono::Utc::now().timestamp_millis();
@@ -90,7 +91,8 @@ impl Session {
         row.10 = fallback && row.5 == row.8;
     }
     pub(in crate::session) fn write_steps(&self, t: &TurnContext, r: &mut Recorder) {
-        let Some(row) = r.rows.last_mut() else { return };
+        let job = r.pending.take().zip(r.rows.last_mut());
+        let Some(((w, token), row)) = job else { return };
         if let Some(start) = r.start.take().filter(|_| row.3 == "interrupted") {
             row.4 = start.elapsed().as_millis() as u64;
         }
@@ -98,20 +100,17 @@ impl Session {
         let (id, turn, model) = (self.thread_id(), t.sub_id.clone(), r.model.clone());
         let backend = self.system1_decision_connection().map(|c| c.backend);
         let (config, tx) = (t.config.clone(), self.get_tx_event());
-        let data = &self.services.thread_extension_data;
-        let writes = data.get_or_init(Writes::default);
-        let pending = writes.2.token();
         let job = move |budget: Option<&mut Budget>| {
-            let _pending = pending;
+            let _pending = token;
             use Ordering::Relaxed;
             use codex_protocol::protocol::*;
-            let dropped = writes.0.swap(/*val*/ 0, Relaxed);
+            let dropped = w.0.swap(/*val*/ 0, Relaxed);
             let backend = backend.as_deref().unwrap_or("unresolved");
             let timeout = config.system1.decision_timeout_ms;
             let record = (id, &turn, model, backend, timeout, dropped, &rows);
             if budget.is_none_or(|b| append(&config.codex_home, &record, b).is_err()) {
-                writes.0.fetch_add(rows.len() as u64 + dropped, Relaxed);
-                if !writes.1.swap(/*val*/ true, Relaxed) {
+                w.0.fetch_add(rows.len() as u64 + dropped, Relaxed);
+                if !w.1.swap(/*val*/ true, Relaxed) {
                     let message = "System1 decision recorder lost steps.".into();
                     let msg = EventMsg::Warning(WarningEvent { message });
                     let _ = tx.try_send(Event { id: turn, msg });
@@ -135,15 +134,13 @@ impl Session {
 fn append(home: &Path, record: &impl serde::Serialize, budget: &mut Budget) -> anyhow::Result<()> {
     let today = chrono::Utc::now().date_naive();
     let mut f = super::super::decision_log::open_log(home, "", &format!("v1-{today}.jsonl"))?;
-    let len = f.metadata()?.len();
-    let mut tail = *b"\n";
+    let (len, mut tail) = (f.metadata()?.len(), *b"\n");
     f.seek(std::io::SeekFrom::Start(len.saturating_sub(1)))?;
     let _ = f.read(&mut tail)?;
     let mut bytes = vec![b'\n'; usize::from(tail != *b"\n")];
     serde_json::to_writer(&mut bytes, record)?;
     bytes.push(b'\n');
-    let size = len + bytes.len() as u64;
-    let mut cap = 32 << 20;
+    let (size, mut cap) = (len + bytes.len() as u64, 32 << 20);
     anyhow::ensure!(size <= cap, "daily limit reached");
     let path = home.join(format!("v1-{today}.jsonl"));
     if path != budget.0 || size > budget.1 {
@@ -162,18 +159,16 @@ fn append(home: &Path, record: &impl serde::Serialize, budget: &mut Budget) -> a
     }
     Ok(f.write_all(&bytes)?)
 }
-pub fn decision_files(home: &Path) -> anyhow::Result<Vec<(NaiveDate, PathBuf)>> {
-    let dir = home.join("system1");
-    let mut files = vec![];
+pub fn decision_files(home: &Path) -> anyhow::Result<Vec<(chrono::NaiveDate, PathBuf)>> {
+    let (dir, mut files) = (home.join("system1"), vec![]);
     anyhow::ensure!(!dir.is_symlink(), "unsafe System1 directory");
     if dir.try_exists()? {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if let Ok(d) = NaiveDate::parse_from_str(&s, "v1-%Y-%m-%d.jsonl")
-                && s == format!("v1-{d}.jsonl")
-            {
+            let date = chrono::NaiveDate::parse_from_str(&name.to_string_lossy(), "v1-%F.jsonl");
+            let Ok(d) = date else { continue };
+            if name == format!("v1-{d}.jsonl").as_str() {
                 files.push((d, entry.path()));
             }
         }
