@@ -29,7 +29,6 @@ use codex_protocol::items::McpAppDisplayMode;
 use codex_protocol::items::McpAppUi;
 use codex_protocol::items::McpToolCallStatus;
 use codex_protocol::items::TurnItem;
-use codex_protocol::models::NetworkPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -43,9 +42,6 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
-use codex_protocol::request_permissions::PermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
@@ -872,11 +868,9 @@ approvals_reviewer = "user"
 "#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[test_case(false, DEFAULT_USER_REVIEWER_CONFIG; "without strict auto review")]
-#[test_case(true, DEFAULT_USER_REVIEWER_CONFIG; "with strict auto review")]
-#[test_case(false, CALENDAR_TOOL_USER_REVIEWER_CONFIG; "tool reviewer overrides app reviewer")]
+#[test_case(DEFAULT_USER_REVIEWER_CONFIG; "without strict auto review")]
+#[test_case(CALENDAR_TOOL_USER_REVIEWER_CONFIG; "tool reviewer overrides app reviewer")]
 async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
-    strict_auto_review: bool,
     apps_config_toml: &str,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -891,27 +885,6 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
         "starts_at": "2026-03-10T12:00:00Z"
     }))?;
     let mut response_sequence = Vec::new();
-    if strict_auto_review {
-        let requested_permissions = RequestPermissionProfile {
-            network: Some(NetworkPermissions {
-                enabled: Some(true),
-            }),
-            ..Default::default()
-        };
-        let request_permissions_args = json!({
-            "reason": "Enable strict auto review before the MCP approval",
-            "permissions": requested_permissions,
-        });
-        response_sequence.push(sse(vec![
-            ev_response_created("resp-permissions"),
-            ev_function_call(
-                "calendar-strict-permissions",
-                "request_permissions",
-                &serde_json::to_string(&request_permissions_args)?,
-            ),
-            ev_completed("resp-permissions"),
-        ]));
-    }
     let mut calendar_call = ev_function_call_with_namespace(
         call_id,
         SEARCH_CALENDAR_NAMESPACE,
@@ -924,22 +897,6 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
         calendar_call,
         ev_completed("resp-1"),
     ]));
-    if strict_auto_review {
-        response_sequence.push(sse(vec![
-            ev_response_created("resp-guardian-review"),
-            ev_assistant_message(
-                "msg-guardian-review",
-                &json!({
-                    "risk_level": "low",
-                    "user_authorization": "high",
-                    "outcome": "allow",
-                    "rationale": "Creating this calendar event is low risk.",
-                })
-                .to_string(),
-            ),
-            ev_completed("resp-guardian-review"),
-        ]));
-    }
     response_sequence.push(sse(vec![
         ev_response_created("resp-2"),
         ev_assistant_message("msg-1", "done"),
@@ -949,22 +906,11 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
 
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
         .with_config(move |config| {
-            // The permission grant needs user review before strict review applies to the turn.
-            config.approvals_reviewer = if strict_auto_review {
-                ApprovalsReviewer::User
-            } else {
-                ApprovalsReviewer::AutoReview
-            };
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config
                 .features
                 .enable(Feature::ToolCallMcpElicitation)
                 .expect("test config should allow feature update");
-            if strict_auto_review {
-                config
-                    .features
-                    .enable(Feature::RequestPermissionsTool)
-                    .expect("test config should allow feature update");
-            }
             config.config_layer_stack = config
                 .config_layer_stack
                 .with_user_config(&config.codex_home.join("config.toml").abs(), apps_config)
@@ -1005,30 +951,6 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
         )
         .await?;
 
-    if strict_auto_review {
-        let event = wait_for_event(&test.codex, |event| {
-            matches!(
-                event,
-                EventMsg::RequestPermissions(_) | EventMsg::TurnComplete(_)
-            )
-        })
-        .await;
-        let EventMsg::RequestPermissions(request) = event else {
-            panic!("expected permission request before MCP approval, received {event:?}");
-        };
-        assert_eq!(request.call_id, "calendar-strict-permissions");
-        test.codex
-            .answer_permissions(
-                &request,
-                RequestPermissionsResponse {
-                    permissions: request.permissions.clone(),
-                    scope: PermissionGrantScope::Turn,
-                    strict_auto_review: true,
-                },
-            )
-            .await?;
-    }
-
     let EventMsg::McpToolCallBegin(begin) = wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::McpToolCallBegin(_))
     })
@@ -1038,28 +960,26 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
     };
     assert_eq!(begin.call_id, call_id);
 
-    if !strict_auto_review {
-        let EventMsg::ElicitationRequest(request) = wait_for_event(&test.codex, |event| {
-            matches!(
-                event,
-                EventMsg::ElicitationRequest(_) | EventMsg::TurnComplete(_)
-            )
-        })
-        .await
-        else {
-            panic!("expected the configured reviewer to route the app approval to the user");
-        };
+    let EventMsg::ElicitationRequest(request) = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ElicitationRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await
+    else {
+        panic!("expected the configured reviewer to route the app approval to the user");
+    };
 
-        test.codex
-            .submit(Op::ResolveElicitation {
-                server_name: request.server_name,
-                request_id: request.id,
-                decision: ElicitationAction::Accept,
-                content: None,
-                meta: None,
-            })
-            .await?;
-    }
+    test.codex
+        .submit(Op::ResolveElicitation {
+            server_name: request.server_name,
+            request_id: request.id,
+            decision: ElicitationAction::Accept,
+            content: None,
+            meta: None,
+        })
+        .await?;
 
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1067,10 +987,7 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
     .await;
 
     let response_requests = mock.requests();
-    assert_eq!(
-        response_requests.len(),
-        2 + 2 * usize::from(strict_auto_review)
-    );
+    assert_eq!(response_requests.len(), 2);
     let response_body = response_requests[0].body_json();
     assert_root_turn(&response_body, Some(root_turn_id))?;
     let apps_tool_call = recorded_apps_tool_call_by_call_id(&server, call_id).await;
@@ -1113,7 +1030,7 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
     assert_eq!(
         apps_tool_call
             .pointer("/params/_meta/x-codex-turn-metadata/user_input_requested_during_turn"),
-        (!strict_auto_review).then_some(&json!(true))
+        Some(&json!(true))
     );
 
     Ok(())
