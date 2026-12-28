@@ -26,7 +26,7 @@ SEN is an opinionated agent runtime. Optimize for my actual workflows, not hypot
 
 ## Transparency and information ownership
 
-Keep data, decisions, actions, state and history inspectable even when the UI collapses details. Report gaps, limits and uncertainty. Never invent evidence.
+**Let the owner inspect SEN data, decisions, actions, state and history.** You can collapse details, but do not hide records. Report gaps, limits and uncertainty. Never invent evidence.
 
 Keep personal and local data in the authorized environment. Owner access does not permit external disclosure. Never commit credentials or personal history.
 
