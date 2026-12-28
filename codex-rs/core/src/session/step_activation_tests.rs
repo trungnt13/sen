@@ -13,6 +13,7 @@ use crate::session::system1_task::System1DecisionGuard;
 use crate::session::tests::HeldStepTask;
 use crate::session::tests::finish_active_task;
 use crate::session::tests::make_session_and_context;
+use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
 use crate::session::tests::update_selected_settings_for_test;
 use crate::session::tests::update_turn_settings_for_test;
 use crate::session::turn_context::TurnEnvironment;
@@ -31,6 +32,7 @@ use codex_extension_api::ThreadInstructionsProvider;
 use codex_extension_api::UserInstructionsProvider;
 use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
+use codex_login::CodexAuth;
 use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::bundled_models_response;
 use codex_models_manager::manager::ModelsManager;
@@ -43,6 +45,7 @@ use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::ServiceTier;
+use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
@@ -855,7 +858,7 @@ fn settings_submission(
 #[tokio::test]
 async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
     let mut models = activation_models();
-    for model in &mut models {
+    for (model, reminder_threshold_tokens) in models.iter_mut().zip([2_000, 3_000]) {
         model
             .model_messages
             .as_mut()
@@ -865,7 +868,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
             use_history_notes_extension: false,
             history_notes_tools_in_code_mode: false,
             history_notes_api_version: None,
-            reminder_threshold_tokens: 2_000,
+            reminder_threshold_tokens,
             reminder_message_template: "{n_remaining} tokens remain.".into(),
             guidance_message: format!("Guidance for {}.", model.slug).into(),
             auto_compact_fallback_prompt: "Save state before rollover.".into(),
@@ -1029,21 +1032,18 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
             origin: ModelOrigin::ExplicitConfig
         }
     );
-    let initial_budget = turn
-        .config
-        .token_budget
-        .clone()
-        .expect("initial model budget");
+    let initial_budget = before.token_budget.as_ref().expect("initial model budget");
     let destination_budget = crate::config::TokenBudgetConfig {
-        guidance_message: Some(format!("Guidance for {MODEL_B}.")),
+        reminder_threshold_tokens: Some(3_000),
         ..initial_budget.clone()
     };
+    assert_eq!(initial_budget.reminder_threshold_tokens, Some(2_000));
     assert_eq!(
-        [&before, &during, &after].map(|step| step.token_budget.clone()),
+        [&before, &during, &after].map(|step| step.token_budget.as_ref()),
         [
-            Some(initial_budget.clone()),
             Some(initial_budget),
-            Some(destination_budget),
+            Some(initial_budget),
+            Some(&destination_budget)
         ]
     );
     assert_eq!(
@@ -1062,7 +1062,10 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
     );
     assert_eq!(desired_step_settings(&session).await, desired);
     assert!(Arc::ptr_eq(&before.settings, &during.settings));
-    assert!(Arc::ptr_eq(&before.settings, &turn.initial_settings));
+    assert!(Arc::ptr_eq(
+        &before.settings.model_info,
+        &turn.initial_settings.model_info
+    ));
     assert_eq!(turn.model_info().slug, MODEL_A);
 
     let turn_state = {
@@ -1458,11 +1461,22 @@ enum ManagedPolicyChange {
 #[test_case(ManagedPolicyChange::IgnorePrefixRules; "prefix rule policy changed since admission")]
 #[tokio::test]
 async fn activation_must_match_the_retained_turn_authority(change: ManagedPolicyChange) {
-    let (mut session, mut turn) = make_session_and_context().await;
-    session
-        .features
-        .enable(Feature::GuardianApproval)
-        .expect("enable Guardian for the test");
+    let (session, mut turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::read_only())
+                .expect("admit a restricted turn");
+            config
+                .features
+                .enable(Feature::GuardianApproval)
+                .expect("enable Guardian for the test");
+        },
+    )
+    .await;
+    let turn = Arc::get_mut(&mut turn).expect("unshared test turn");
     let config = Arc::make_mut(&mut turn.config);
     config.approvals_reviewer = ApprovalsReviewer::AutoReview;
     config.config_layer_stack = ConfigLayerStack::new(
@@ -1475,7 +1489,7 @@ async fn activation_must_match_the_retained_turn_authority(change: ManagedPolicy
         ConfigRequirementsToml::default(),
     )
     .expect("build admitted requirements");
-    update_turn_settings_for_test(&mut turn, |settings| {
+    update_turn_settings_for_test(turn, |settings| {
         update_selected_settings_for_test(settings, |selected| {
             selected.approvals_reviewer = ApprovalsReviewer::AutoReview;
         });
@@ -1490,7 +1504,7 @@ async fn activation_must_match_the_retained_turn_authority(change: ManagedPolicy
             .has_full_disk_write_access()
     );
 
-    let prepared = Arc::new(turn);
+    let prepared = turn;
     let current = &prepared.initial_settings;
     let mut model_info = current.model_info.as_ref().clone();
     model_info.slug = "step-settings-policy-destination".to_string();

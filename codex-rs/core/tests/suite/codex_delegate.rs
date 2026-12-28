@@ -359,7 +359,7 @@ async fn codex_delegate_rejects_skill_mcp_dependency_installation_without_prompt
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn guardian_delegate_rejects_escalation_requests_without_prompting() {
+async fn required_guardian_review_denies_escalation_without_prompting() {
     skip_if_wine_exec!("Guardian approval actions require host-native paths");
     skip_if_no_network!();
 
@@ -378,23 +378,11 @@ async fn guardian_delegate_rejects_escalation_requests_without_prompting() {
         .expect("build guardian delegate with escalation support");
 
     let parent_call_id = "parent-escalation-call";
-    let guardian_call_id = "guardian-escalation-call";
-    let guardian_output_file = test.cwd.path().join("guardian-escalation-marker.txt");
+    let output_file = test.cwd.path().join("escalation-marker.txt");
     let parent_command = serde_json::json!({
-        "cmd": "echo parent command",
+        "cmd": format!("echo unexpected-execution > \"{}\"", output_file.display()),
         "sandbox_permissions": "require_escalated",
         "justification": "Trigger Guardian approval review."
-    });
-    let guardian_command = serde_json::json!({
-        "cmd": format!("echo guardian-ran > \"{}\"", guardian_output_file.display()),
-        "sandbox_permissions": "require_escalated",
-        "justification": "Guardian must not escalate its own commands."
-    });
-    let assessment = serde_json::json!({
-        "risk_level": "high",
-        "user_authorization": "low",
-        "outcome": "deny",
-        "rationale": "Guardian could not execute an escalated command."
     });
     let response_mock = mount_sse_sequence(
         &server,
@@ -403,20 +391,6 @@ async fn guardian_delegate_rejects_escalation_requests_without_prompting() {
                 ev_response_created("resp-parent-command"),
                 ev_function_call(parent_call_id, "exec_command", &parent_command.to_string()),
                 ev_completed("resp-parent-command"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-guardian-command"),
-                ev_function_call(
-                    guardian_call_id,
-                    "exec_command",
-                    &guardian_command.to_string(),
-                ),
-                ev_completed("resp-guardian-command"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-guardian-assessment"),
-                ev_assistant_message("msg-guardian-assessment", &assessment.to_string()),
-                ev_completed("resp-guardian-assessment"),
             ]),
             sse(vec![
                 ev_response_created("resp-parent-denied"),
@@ -451,36 +425,23 @@ async fn guardian_delegate_rejects_escalation_requests_without_prompting() {
     .await;
     assert!(
         matches!(event, EventMsg::TurnComplete(_)),
-        "guardian delegate should reject escalation requests without prompting: {event:?}"
+        "required Guardian review must deny instead of prompting: {event:?}"
     );
 
     let requests = response_mock.requests();
-    let guardian_requests = requests
-        .iter()
-        .filter(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(guardian_requests.len(), 2);
-    let guardian_output = guardian_requests
-        .iter()
-        .find_map(|request| request.function_call_output_text(guardian_call_id))
-        .expect("guardian continuation should include the rejected command output");
+    let [_, continuation] = requests.as_slice() else {
+        panic!("expected only the parent turn and its denial continuation");
+    };
     assert!(
-        guardian_output.contains("approval policy is Never"),
-        "guardian escalation should be rejected by its never approval policy: {guardian_output}"
-    );
-    assert!(
-        !guardian_output_file.exists(),
-        "guardian command requiring approval should never execute"
+        !output_file.exists(),
+        "command requiring Guardian review should never execute"
     );
 
-    let parent_output = requests
-        .iter()
-        .find_map(|request| request.function_call_output_text(parent_call_id))
-        .expect("parent continuation should include the guardian denial");
+    let parent_output = continuation
+        .function_call_output_text(parent_call_id)
+        .expect("parent continuation should include the Guardian denial");
     assert!(
-        parent_output.contains("Guardian could not execute an escalated command."),
-        "guardian denial rationale should reach the parent: {parent_output}"
+        parent_output.contains("Guardian review is not supported in SEN"),
+        "Guardian denial rationale should reach the parent: {parent_output}"
     );
 }

@@ -4,7 +4,6 @@ use super::SavedIntent;
 use super::eligible_owner;
 use super::saved_choice;
 use super::turn::DaybreakTurnAdmission;
-use super::turn::SavedProgramContext;
 use super::turn::SavedProgramResolution;
 use super::turn::select_program;
 use crate::CodexThread;
@@ -135,7 +134,7 @@ impl QueuedDaybreak {
             .and_then(|owner| {
                 let choice = SavedDaybreakChoice::from(Some(self.enabled));
                 let model = turn.model_info();
-                let program = select_program(model, choice, SavedProgramContext::Helper)?;
+                let program = select_program(model, choice)?;
                 // A queued user message can wait for a compatible model instead of
                 // falling back to Standard like an automatic goal or helper.
                 if self.enabled

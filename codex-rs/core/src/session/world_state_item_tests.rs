@@ -5,6 +5,7 @@ use super::tests::make_session_and_context;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
+use crate::context::TokenBudgetContext;
 use crate::context::UserInstructions;
 use crate::context::world_state::Placement;
 use crate::context::world_state::PreviousSectionState;
@@ -91,6 +92,10 @@ async fn initial_context_preserves_world_state_items_and_snapshot() {
         .build_initial_context_with_world_state(&step_context, &world_state)
         .await;
     let (prefix, context) = split_prefix_updates(updates);
+    let window_ids = session.state.lock().await.auto_compact_window_ids().clone();
+    let window = TokenBudgetContext::for_step(&step_context, window_ids)
+        .expect("managed context window")
+        .render_with_hints(Vec::new());
     assert_eq!(
         strip_metadata_from_items(&prefix),
         strip_metadata_from_items(&[
@@ -103,18 +108,19 @@ async fn initial_context_preserves_world_state_items_and_snapshot() {
         strip_metadata_from_items(&[
             ContextualUserFragment::into(DeveloperInstructions::new("before item")),
             ContextualUserFragment::into(DeveloperInstructions::new("separate before item")),
+            additional_tools("middle"),
+            additional_tools("adjacent"),
+            ContextualUserFragment::into(DeveloperInstructions::new("after item")),
+            additional_tools("trailing"),
             ContextualUserFragment::into(UserInstructions {
                 directory: None,
                 text: "user before item".to_string(),
             }),
-            additional_tools("middle"),
-            additional_tools("adjacent"),
-            ContextualUserFragment::into(DeveloperInstructions::new("after item")),
             ContextualUserFragment::into(UserInstructions {
                 directory: None,
                 text: "user after item".to_string(),
             }),
-            additional_tools("trailing"),
+            window,
         ]),
     );
     assert_eq!(

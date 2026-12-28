@@ -3121,7 +3121,9 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             let (items, client_user_message_id) = loop {
                 match rx.recv().await.unwrap() {
                     AppEvent::ImagesPrepared(id) => chat.on_images_prepared(id),
-                    AppEvent::InsertHistoryCell(cell) => {
+                    AppEvent::InsertHistoryCell(cell)
+                        if !cell.as_any().is::<history_cell::TurnActivityBoundary>() =>
+                    {
                         rendered.push(cell.display_lines(/*width*/ 80))
                     }
                     AppEvent::CodexOp(AppCommand::UserTurn {

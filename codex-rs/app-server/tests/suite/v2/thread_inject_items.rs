@@ -65,6 +65,7 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
 
     let codex_home = TempDir::new()?;
     let config = MockResponsesConfig::new(&server.uri())
+        .with_provider_name("OpenAI")
         .enable_feature(Feature::Sqlite)
         .enable_feature(Feature::MultiAgentV2)
         .enable_feature(Feature::RetainClientDeveloperMessages)
@@ -175,6 +176,7 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
                 .inputs_of_type("agent_message")
                 .into_iter()
                 .map(strip_response_item_ids_from_json)
+                .map(responses::strip_metadata_from_json)
                 .collect::<Vec<_>>(),
             vec![serde_json::to_value(&agent_mail)?],
         );
@@ -343,6 +345,7 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
         .input()
         .into_iter()
         .map(strip_response_item_ids_from_json)
+        .map(responses::strip_metadata_from_json)
         .collect();
     assert_eq!(
         model_input
@@ -459,8 +462,20 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
         .await?;
     let ThreadResumeResponse { thread, .. } =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_req)).await??;
-    assert_eq!(thread.turns.len(), expected_requests + 1);
-    assert!(thread.turns.iter().any(|turn| {
+    // Legacy replay groups the idle mail into a synthetic turn. Standard clients
+    // retain that boundary but do not opt in to inter-agent display items.
+    let turns = match history_mode {
+        ThreadHistoryMode::Legacy => {
+            let (mail, turns) = thread.turns.split_first().expect("idle injection turn");
+            assert!(mail.id.starts_with("rollout-"));
+            assert!(mail.items.is_empty());
+            assert_eq!(mail.status, TurnStatus::Completed);
+            turns
+        }
+        ThreadHistoryMode::Paginated => thread.turns.as_slice(),
+    };
+    assert_eq!(turns.len(), expected_requests + 1);
+    assert!(turns.iter().any(|turn| {
         turn.id == turn_started.turn.id
             && turn.status == TurnStatus::Completed
             && turn.items.contains(&item_completed.item)

@@ -98,7 +98,16 @@ async fn fresh_v2_subagent_can_call_parent_dynamic_tool_when_enabled() -> Result
     .await;
 
     let mut test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(
+                home.join("config.toml"),
+                "[subagent_tools]\ndynamic_tools = true\n",
+            )
+            .unwrap();
+        })
+        .with_direct_tools()
         .with_config(|config| {
+            config.multi_agent_v2.require_spawn_agent_model = false;
             for feature in [
                 Feature::Collab,
                 Feature::MultiAgentV2,

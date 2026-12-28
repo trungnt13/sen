@@ -62,9 +62,7 @@ async fn saved_grant_cannot_open_loopback_under_fixed_allowlist() -> anyhow::Res
         Some(vec!["127.0.0.1:*".to_owned()])
     );
 
-    core_test_support::skip_if_no_network!(Ok(()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let proxy = spec
+    let error = spec
         .start_proxy(
             &profile,
             ManagedProxyRouting::DedicatedListeners,
@@ -74,28 +72,18 @@ async fn saved_grant_cannot_open_loopback_under_fixed_allowlist() -> anyhow::Res
             /*enable_network_approval_flow*/ false,
             NetworkProxyAuditMetadata::default(),
         )
-        .await?;
-    let request = codex_http_client::HttpClientBuilder::new()
-        .build_direct()?
-        .get(format!("http://{}/", proxy.proxy().http_addr()))
-        .header(http::header::HOST, listener.local_addr()?.to_string())
-        .timeout(std::time::Duration::from_secs(5))
-        .send();
-    tokio::select! {
-        biased;
-        connection = listener.accept() => anyhow::bail!("loopback destination reached: {:?}", connection?.1),
-        response = request => {
-            let response = response?;
-            assert_eq!(response.status(), http::StatusCode::FORBIDDEN);
-            assert_eq!(response.json::<serde_json::Value>().await?["reason"], "not_allowed_local");
-        }
-    }
+        .await
+        .err()
+        .expect("the retired managed proxy must not start");
+    assert_eq!(
+        error.to_string(),
+        "managed network proxy runtime is not supported in SEN"
+    );
     Ok(())
 }
 
-#[tokio::test]
-async fn attachment_socket_grants_respect_configured_restrictions_at_remote_launch()
--> anyhow::Result<()> {
+#[test]
+fn attachment_socket_grants_respect_configured_restrictions() -> anyhow::Result<()> {
     let profile = PermissionProfile::workspace_write();
     let owner = environment_policy_from_config(
         &NetworkProxyConfig {
@@ -154,75 +142,15 @@ async fn attachment_socket_grants_respect_configured_restrictions_at_remote_laun
             Some(expected),
             "{name}"
         );
-        let state = Arc::new(controller.build_state_with_audit_metadata(
-            Default::default(),
-            Platform::Linux,
-            DefaultFalse,
-        )?);
-        let proxy = NetworkProxy::builder()
-            .state(Arc::clone(&state))
-            .managed_by_codex(false)
-            .build()
-            .await?;
-        let scoped = proxy.for_execution(
-            "socket-test",
-            name,
-            format!("socket-{name}"),
-            Some(composed.environment_policy()),
-            /*fallback_policy_decider*/ None,
-        )?;
-        let launch = scoped
-            .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-            .await?;
-        assert_eq!(
-            launch.proxy.dangerously_allow_all_unix_sockets, expected,
-            "{name}"
-        );
-        assert_eq!(
-            launch.proxy.unix_sockets, composed.config.unix_sockets,
-            "{name}"
-        );
-        if name == "finite" {
-            assert_eq!(launch.proxy.unix_sockets, controller.config.unix_sockets);
+        if matches!(name, "finite" | "empty") {
+            assert_eq!(
+                composed.config.unix_sockets.unwrap_or_default(),
+                controller.config.unix_sockets.unwrap_or_default()
+            );
         }
         if name == "omitted" {
-            // Inheritance must not grant sockets to ordinary controller-only commands.
-            assert!(
-                !proxy
-                    .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                    .await?
-                    .proxy
-                    .dangerously_allow_all_unix_sockets
-            );
-            state.add_allowed_domain("granted.example").await?;
-            assert!(
-                scoped
-                    .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                    .await?
-                    .proxy
-                    .dangerously_allow_all_unix_sockets
-            );
-
-            // A live handle must also honor a subsequently installed explicit restriction.
-            let restricted = NetworkProxySpec::from_config_and_constraints(
-                NetworkProxyConfig {
-                    enabled: true,
-                    dangerously_allow_all_unix_sockets: Some(false),
-                    ..Default::default()
-                },
-                /*requirements*/ None,
-                &profile,
-            )?;
-            proxy
-                .replace_config_state(restricted.build_config_state_for_spec(Platform::Linux)?)
-                .await?;
-            assert!(
-                !scoped
-                    .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                    .await?
-                    .proxy
-                    .dangerously_allow_all_unix_sockets
-            );
+            // Resolving an attachment must not grant sockets to controller-only commands.
+            assert_eq!(controller.config.dangerously_allow_all_unix_sockets, None);
         }
     }
     Ok(())
@@ -949,37 +877,20 @@ async fn environment_local_binding_preserves_explicit_denials_and_inherits_omitt
                 },
                 "{name}: {local_binding_policy:?}, owner={owner_binding:?}"
             );
-            let carrier = controller.as_ref().unwrap_or(&composed);
-            // Exercise both directions of a mixed-executor route when the controller
-            // leaves binding unspecified. An explicit denial cannot start an MXC proxy.
-            let (primary_os, primary_binding) = if local_binding_policy == DefaultFalse
-                && carrier.config.allow_local_binding.is_none()
-            {
-                (Platform::Windows, RequireTrue)
-            } else {
-                (Platform::Linux, DefaultFalse)
-            };
-            let proxy = NetworkProxy::builder()
-                .state(Arc::new(carrier.build_state_with_audit_metadata(
-                    Default::default(),
-                    primary_os,
-                    primary_binding,
-                )?))
-                .managed_by_codex(/*managed_by_codex*/ false)
-                .build()
-                .await?;
-            for policy in [Some(owner), Some(composed.environment_policy()), None] {
-                if policy.is_none() && (controller.is_none() || owner_binding.is_some()) {
-                    continue;
-                }
-                if let Some(controller) = &controller {
+            if let Some(controller) = &controller {
+                // The controller can supply MCP policy metadata without running a proxy.
+                let composed_policy = composed.environment_policy();
+                for policy in [Some(&owner), Some(&composed_policy), None] {
+                    if policy.is_none() && owner_binding.is_some() {
+                        continue;
+                    }
                     let mcp = NetworkProxySpec::mcp_network_policy(
                         Some(controller),
                         &profile,
                         McpNetworkRoute {
                             target_allows_proxy: true,
                             local_binding: local_binding_policy,
-                            owner: policy.as_ref(),
+                            owner: policy,
                         },
                         &profile,
                         AskForApproval::OnRequest,
@@ -999,17 +910,21 @@ async fn environment_local_binding_preserves_explicit_denials_and_inherits_omitt
                         assert!(mcp.hard_deny_allowlist_misses);
                     }
                 }
-                let scoped = proxy.for_execution(
-                    "remote",
-                    "binding-test",
-                    "binding-token".to_string(),
-                    policy,
-                    Some(Arc::new(|_request| async { NetworkDecision::Allow })),
-                )?;
-                let launch = scoped
+            } else {
+                // With no controller proxy, commands use the composed attachment policy.
+                let proxy = NetworkProxy::builder()
+                    .state(Arc::new(composed.build_state_with_audit_metadata(
+                        Default::default(),
+                        Platform::Linux,
+                        DefaultFalse,
+                    )?))
+                    .managed_by_codex(/*managed_by_codex*/ false)
+                    .build()
+                    .await?;
+                let launch = proxy
                     .remote_launch_config(local_binding_policy, RemoteCredentialMasking::Disabled)
                     .await;
-                assert_eq!(proxy.current_cfg().await?, carrier.config, "{name}");
+                assert_eq!(proxy.current_cfg().await?, composed.config, "{name}");
                 if local_binding_policy == RequireTrue && !expected {
                     assert!(
                         launch
@@ -1018,41 +933,9 @@ async fn environment_local_binding_preserves_explicit_denials_and_inherits_omitt
                             .contains("MXC cannot enforce allow_local_binding=false"),
                         "{name}"
                     );
-                    continue;
+                } else {
+                    assert_eq!(launch?.proxy.allow_local_binding, expected, "{name}");
                 }
-                let launch = launch?;
-                assert_eq!(launch.proxy.allow_local_binding, expected, "{name}");
-                let Some(decider) = scoped.remote_policy_decider(launch.proxy.allow_local_binding)
-                else {
-                    assert_eq!(name, "managed_omitted");
-                    continue;
-                };
-                let decision = decider
-                    .decide(codex_network_proxy::NetworkPolicyRequest::new(
-                        codex_network_proxy::NetworkPolicyRequestArgs {
-                            protocol: codex_network_proxy::NetworkProtocol::HttpsConnect,
-                            host: "10.0.0.1".to_string(),
-                            port: 443,
-                            environment_id: None,
-                            client_addr: None,
-                            method: None,
-                            command: None,
-                            exec_policy_hint: None,
-                        },
-                    ))
-                    .await;
-                assert_eq!(
-                    decision,
-                    if expected {
-                        NetworkDecision::Allow
-                    } else {
-                        NetworkDecision::deny_with_source(
-                            "not_allowed_local",
-                            codex_network_proxy::NetworkDecisionSource::BaselinePolicy,
-                        )
-                    },
-                    "{name}"
-                );
             }
         }
         assert_eq!(controller, original_controller, "{name}");

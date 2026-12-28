@@ -8,5 +8,5 @@ expression: normalized_backend_snapshot(terminal.backend())
 "                                                                           Main "
 "› Ask SEN to do anything                                                        "
 "                                                                                "
-"  GPT-5.6-Sol default                                                           "
+"  sol56 def                                                                     "
 "  ? for shortcuts · Side starting...                                            "

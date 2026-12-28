@@ -1047,6 +1047,7 @@ async fn exec_command_consumes_pushed_remote_process_events(
                     "write_stdin",
                     &json!({
                         "session_id": 1000,
+                        "reason": "collect the remaining remote output",
                         // Exit is already observed; skip stdin but still collect the tail.
                         "chars": if output_after_yield { "ignored\n" } else { "" },
                         // The final poll receives output after the five-second background drain.

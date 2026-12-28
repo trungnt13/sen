@@ -302,7 +302,10 @@ async fn background_refresh_blocks_invalid_requirements_then_recovers() -> anyho
     let worker = spawn_with_interval(&catalog, Duration::from_millis(/*millis*/ 10));
     tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
         for expected in 1..=2 {
-            checks_rx.recv().await.unwrap().send(/*t*/ None).unwrap();
+            // The default-catalog check precedes validation of the retained provider.
+            for _ in 0..2 {
+                checks_rx.recv().await.unwrap().send(/*t*/ None).unwrap();
+            }
             endpoint.wait_for_fetch_count(expected).await;
         }
 
@@ -314,18 +317,22 @@ async fn background_refresh_blocks_invalid_requirements_then_recovers() -> anyho
             "model_provider = []",
             "[model_providers.gateway]\nexperimental_bearer_token = 'private-provider-token-marker' trailing",
         ] {
-            next_check
+            next_check.send(/*t*/ None).unwrap();
+            checks_rx
+                .recv()
+                .await
+                .unwrap()
                 .send(Some(
                     CloudConfigBundleFixture::enterprise_requirement(requirements).into_bundle(),
                 ))
                 .unwrap();
-            // Reaching the next check proves the previous refresh completed. Keep
-            // this check blocked while asserting that the previous one did not fetch.
+            // The next check proves the previous refresh did not fetch.
             next_check = checks_rx.recv().await.unwrap();
             assert_eq!(endpoint.fetch_purposes.lock().unwrap().len(), 2);
         }
 
         next_check.send(/*t*/ None).unwrap();
+        checks_rx.recv().await.unwrap().send(/*t*/ None).unwrap();
         endpoint.wait_for_fetch_count(/*expected*/ 3).await;
     })
     .await?;
@@ -452,6 +459,7 @@ async fn catalog_reload_recovers_original_project_after_startup_fallback() -> an
     assert_eq!(
         models
             .iter()
+            .filter(|model| codex_models_manager::bundled_model(&model.id).is_none())
             .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         vec!["project-model"]

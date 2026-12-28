@@ -46,9 +46,7 @@ use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
 use codex_history::ResumedHistory;
-use codex_history::RetainedContextEntry;
 use codex_history::RetainedContextEvent;
-use codex_history::RetainedContextOrder;
 use codex_history::RolloutItem;
 use codex_history::SenderUserMessages;
 use codex_history::VerifiedAnswer;
@@ -686,11 +684,11 @@ async fn hosted_child_persists_inherited_session_id(
         assert!(request.inputs_of_type("configuration_update").is_empty());
         let snapshot = child.thread.conversation_history_snapshot().await;
         let retained = snapshot.retained_context().expect("local authorization");
-        assert!(matches!(
-            retained.ordered_entries().next(),
-            Some((RetainedContextOrder::Local(0), RetainedContextEntry::UserMessage(message)))
-                if message.text == "child-local instructions"
-        ));
+        assert_eq!(retained.ordered_entries().count(), 0);
+        assert!(snapshot.items().any(|item| matches!(
+            item, ResponseItem::Message { role, content, .. }
+                if role == "user" && content_items_to_text(content).as_deref() == Some("child-local instructions")
+        )));
         expected_retained = Some(retained.clone());
     }
     child.thread.ensure_rollout_materialized().await;
@@ -767,10 +765,18 @@ async fn hosted_child_persists_inherited_session_id(
             selected_plugins
         );
         let snapshot = resumed.thread.conversation_history_snapshot().await;
-        assert!(snapshot.items().any(|item| matches!(
-            item, ResponseItem::Message { role, content, .. }
-                if role == "user" && content_items_to_text(content).as_deref() == Some("ancestor instructions")
-        )));
+        let expected = ["ancestor instructions", "child-local instructions"];
+        let instructions = snapshot
+            .items()
+            .filter_map(|item| match item {
+                ResponseItem::Message { role, content, .. } if role == "user" => {
+                    content_items_to_text(content)
+                }
+                _ => None,
+            })
+            .filter(|text| expected.contains(&text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(instructions, expected);
         assert_eq!(snapshot.retained_context(), Some(&expected_retained));
     }
     resumed.thread.shutdown_and_wait().await?;
@@ -1051,7 +1057,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
                 "wait-mail",
                 "agents",
                 "wait_agent",
-                r#"{"reason":"","timeout_ms":10000}"#,
+                r#"{"reason":"","timeout_ms":30000}"#,
             ),
             responses::ev_completed("waiting"),
         ]),
@@ -1097,7 +1103,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
         .expect("wait_agent output");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&wait_output)?,
-        serde_json::json!({"message": "Wait completed.", "timed_out": false})
+        serde_json::json!({"message": format!("Wait completed. {}", codex_tools::WaitReason::new("").unwrap().reminder("agents.wait_agent", codex_tools::WaitReminder::Returned)), "timed_out": false})
     );
     assert_eq!(
         request

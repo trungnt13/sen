@@ -2182,6 +2182,10 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
                 ..
             },
             RolloutLine {
+                item: RolloutItem::ResponseItem(pending_output),
+                ..
+            },
+            RolloutLine {
                 item: RolloutItem::ResponseItem(response_item),
                 ..
             },
@@ -2190,6 +2194,9 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
                 ..
             },
         ] if matches!(
+            pending_output.item.as_ref(),
+            ResponseItem::CustomToolCallOutput { call_id, .. } if call_id == "pending"
+        ) && matches!(
             response_item.item.as_ref(),
             codex_protocol::models::ResponseItem::Message { role, .. }
                 if role == expected_marker_role
@@ -3114,7 +3121,13 @@ async fn inheriting_fork_preserves_parent_config(history_mode: ThreadHistoryMode
     )
     .await;
     let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    MockResponsesConfig::new(&server.uri())
+        // Board membership and window guidance are thread-local, unlike this fork's config.
+        .disable_feature(Feature::AgentMessageBoard)
+        .disable_feature(Feature::TokenBudget)
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
+        .write(codex_home.path())?;
     write_models_cache(codex_home.path()).await?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -3330,7 +3343,8 @@ async fn fork_option_disables_mcp_servers(
     )?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.4")
-        .with_root_config(&format!("features.incremental_tools = {incremental_tools}"))
+        .disable_feature(Feature::AgentMessageBoard)
+        .with_features(&[(Feature::IncrementalTools, incremental_tools)].into())
         .with_extra_config(&format!(
             "[mcp_servers.fixture]\nurl = \"{}/mcp\"\nrequired = true\n",
             mcp_server.uri()

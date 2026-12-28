@@ -2069,6 +2069,7 @@ async fn includes_user_instructions_message_in_request() {
     .await;
 
     let mut builder = test_codex()
+        .with_single_agent_prompt()
         .with_auth(CodexAuth::from_api_key("Test API Key"))
         .with_pre_build_hook(|home| {
             std::fs::write(home.join("AGENTS.md"), "be nice").expect("write global instructions");
@@ -2108,8 +2109,12 @@ async fn includes_user_instructions_message_in_request() {
         "expected permissions message to mention sandbox_mode, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context = request
+        .inputs_of_type("message")
+        .into_iter()
+        .find(|message| message["role"] == "user")
+        .expect("contextual user message");
+    let user_context_texts = message_input_texts(&user_context);
     assert!(
         user_context_texts
             .iter()
@@ -3310,6 +3315,7 @@ async fn includes_developer_instructions_message_in_request() {
     )
     .await;
     let mut builder = test_codex()
+        .with_single_agent_prompt()
         .with_auth(CodexAuth::from_api_key("Test API Key"))
         .with_pre_build_hook(|home| {
             std::fs::write(home.join("AGENTS.md"), "be nice").expect("write global instructions");
@@ -3356,8 +3362,12 @@ async fn includes_developer_instructions_message_in_request() {
         "expected developer instructions in a developer message, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context = request
+        .inputs_of_type("message")
+        .into_iter()
+        .find(|message| message["role"] == "user")
+        .expect("contextual user message");
+    let user_context_texts = message_input_texts(&user_context);
     assert!(
         user_context_texts
             .iter()

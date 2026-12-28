@@ -171,10 +171,6 @@ use wiremock::matchers::path;
 #[path = "thread_resume_account_tests.rs"]
 mod account_tests;
 
-#[cfg(target_os = "linux")]
-#[path = "thread_resume_network_tests.rs"]
-mod network_tests;
-
 #[cfg(windows)]
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 #[cfg(not(windows))]
@@ -1613,6 +1609,8 @@ stream_max_retries = 0
             .send_thread_start_request(ThreadStartParams {
                 model: Some("gpt-5.4".to_string()),
                 history_mode: Some(history_mode),
+                // Implicit Full Access is resolved anew on resume, not restored as a grant.
+                sandbox: Some(SandboxMode::ReadOnly),
                 ..Default::default()
             })
             .await?;
