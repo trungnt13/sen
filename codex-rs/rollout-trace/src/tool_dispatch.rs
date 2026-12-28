@@ -14,7 +14,7 @@ use crate::ExecutionStatus;
 use crate::ModelVisibleCallId;
 use crate::ToolCallId;
 
-/// Tool dispatch trace handle that records nothing in ASM.
+/// Tool dispatch trace handle that records nothing in SEN.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ToolDispatchTraceContext;

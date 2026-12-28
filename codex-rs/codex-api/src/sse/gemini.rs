@@ -120,7 +120,7 @@ async fn decode_gemini_stream(
                     && matches_provider_id(&interaction["id"]) =>
             {
                 provider_id = interaction["id"].as_str().map(str::to_owned);
-                // Stateless Interactions omit the provider ID; ASM still needs a stream ID.
+                // Stateless Interactions omit the provider ID; SEN still needs a stream ID.
                 response_id = Some(
                     provider_id
                         .clone()

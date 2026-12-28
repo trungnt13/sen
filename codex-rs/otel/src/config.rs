@@ -71,7 +71,7 @@ impl fmt::Debug for OtelHeadersHelper {
 }
 
 /// Legacy built-in metrics settings retained for helper-process compatibility.
-/// ASM does not activate the Statsig exporter from these settings.
+/// SEN does not activate the Statsig exporter from these settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsigMetricsSettings {
     pub environment: String,
@@ -95,7 +95,7 @@ pub struct OtelTlsConfig {
 #[derive(Clone, Debug)]
 pub enum OtelExporter {
     None,
-    /// Legacy built-in metrics exporter selection, resolved to none in ASM.
+    /// Legacy built-in metrics exporter selection, resolved to none in SEN.
     Statsig,
     OtlpGrpc {
         endpoint: String,

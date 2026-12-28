@@ -21,7 +21,7 @@ use crate::ToolDispatchInvocation;
 use crate::ToolDispatchTraceContext;
 use crate::TraceCaptureLimits;
 
-/// Former environment variable for diagnostic trace recording. ASM ignores it.
+/// Former environment variable for diagnostic trace recording. SEN ignores it.
 pub const CODEX_ROLLOUT_TRACE_ROOT_ENV: &str = "CODEX_ROLLOUT_TRACE_ROOT";
 
 /// Metadata for the start of a thread.
@@ -49,7 +49,7 @@ pub struct AgentResultTracePayload<'a> {
     pub status: &'a AgentStatus,
 }
 
-/// Thread trace handle that records nothing in ASM.
+/// Thread trace handle that records nothing in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ThreadTraceContext;

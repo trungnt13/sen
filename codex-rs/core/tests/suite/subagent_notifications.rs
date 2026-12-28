@@ -1635,7 +1635,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
         ),
         expected_settings,
     );
-    // ASM delivers plaintext even when the server omits plaintext argument metadata.
+    // SEN delivers plaintext even when the server omits plaintext argument metadata.
     let content = vec![json!({
         "type": "input_text",
         "text": format!(

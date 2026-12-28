@@ -556,7 +556,7 @@ impl Session {
 }
 
 impl RuntimeSlot {
-    /// Reports a parent busy with an ASM-owned turn or live native background work.
+    /// Reports a parent busy with a SEN-owned turn or live native background work.
     pub(crate) fn is_busy(&self) -> bool {
         let state = self
             .state

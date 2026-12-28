@@ -61,7 +61,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let root = test
         .thread_manager
         .start_thread(StartThreadOptions {
-            // Catalog preferences cannot select V3 in ASM; inherited V3 remains supported.
+            // Catalog preferences cannot select V3 in SEN; inherited V3 remains supported.
             inherited_multi_agent_version: (version == MultiAgentVersion::V3).then_some(version),
             dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
                 name: "client_echo".to_string(),

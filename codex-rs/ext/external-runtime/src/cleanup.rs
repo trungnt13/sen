@@ -1,6 +1,6 @@
 pub(super) type ProcessBirth = (u64, u64);
 
-pub(super) const OWNER_ENV: &str = "ASM_NATIVE_PROCESS_OWNER";
+pub(super) const OWNER_ENV: &str = "SEN_NATIVE_PROCESS_OWNER";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use supported::kill_owned;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -130,7 +130,7 @@ mod supported {
                         }
                     }
                     found = true;
-                    // SAFETY: the PID belongs to this native runtime, not ASM's group.
+                    // SAFETY: the PID belongs to this native runtime, not SEN's group.
                     let result = unsafe { libc::kill(row.pid as i32, libc::SIGKILL) };
                     if result != 0 {
                         let error = std::io::Error::last_os_error();

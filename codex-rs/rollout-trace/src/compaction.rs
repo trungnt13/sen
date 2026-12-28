@@ -9,12 +9,12 @@ use crate::CodexTurnId;
 use crate::CompactionId;
 use crate::TraceWriter;
 
-/// Compaction trace handle that records nothing in ASM.
+/// Compaction trace handle that records nothing in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CompactionTraceContext;
 
-/// Upstream compaction request handle that records nothing in ASM.
+/// Upstream compaction request handle that records nothing in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CompactionTraceAttempt;

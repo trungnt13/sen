@@ -89,7 +89,19 @@ Other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs) use `min(availabl
 
 ### SEN branding
 
-The README, repository description, releases, workflows, terminal title, installer, TUI and CLI help use SEN. Hints use `sen`. OpenAI Codex retains credit. Branding excludes upstream product names, prompts that models receive, markers, internal identifiers, published assets, upstream installers and links.
+The README, repository description, releases, workflows, terminal title, installer, TUI and CLI help use SEN. Hints use `sen`. OpenAI Codex retains credit. Branding excludes upstream product names, prompts, markers, identifiers, published assets, upstream installers and links.
+
+Everything the fork owns uses `sen`, including model-visible text, `SEN_*` variables, new wire methods and new storage. Tool names must not contain the harness name. Native transcripts keep tool names, so a rename breaks saved chats. The native bridge server is `tools` (`mcp__tools__exec`).
+
+**Saved data and wire names must not change for branding.** Other releases still use the original names. A second name breaks rollback, splits data, leaves deleted chats behind or disables features until every process restarts. The former name, ASM, remains only for these purposes:
+
+- [Notes](../codex-rs/ext/history-notes/src/notes.rs) and the [install root](../scripts/install/install.sh) with its layout receipt keep their names on every home.
+- `asm_thread_history_3.sqlite`, `asm_turn_metadata_4.sqlite`, the [Gemini thought](../codex-rs/codex-api/src/requests/gemini.rs) prefix and the [native context](../codex-rs/core/src/external_runtime/input.rs) kinds and saved Page wrapper keep their names until their format changes.
+- `asmTranscript/enable` and `asm/interruptibleWait` connect TUIs and daemons of different releases.
+- The [installer](../scripts/install/install.sh) and release checks read `asm-*` archives, last published in `v0.176.1-alpha.5`.
+- The [Cursor SDK](../codex-rs/ext/external-runtime/src/cursor_sdk.mjs) still loads from its former default folder or `ASM_CURSOR_SDK_ROOT`.
+- [V8 152.2.0](../.github/scripts/verify-fork-v8.py) stays pinned to its immutable `asm-v8-v` tags. Later V8 releases use `sen-v8-v`.
+- The [local Cargo](../scripts/local-cargo.py) target lock must have the same name in every checkout.
 
 Linux process labels differ from executable names. Other platforms retain upstream behavior.
 

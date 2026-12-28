@@ -329,7 +329,7 @@ view_file wait wait_5_seconds write_to_file
         .copied()
         .filter(|name| name.starts_with("mcp_"));
     (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
-        || mcp.eq(["mcp_asm_direct_tool", "mcp_asm_exec", "mcp_asm_wait"])
+        || mcp.eq(["mcp_tools_direct_tool", "mcp_tools_exec", "mcp_tools_wait"])
 }
 
 #[tracing::instrument(skip_all)]

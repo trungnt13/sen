@@ -29,7 +29,7 @@ pub(super) fn tool_callback(
             None => Ok(ToolInput::Decoded(None)),
             Some(json) => {
                 let result = if matches!(
-                    option_env!("ASM_BUILD_VARIANT"),
+                    option_env!("SEN_BUILD_VARIANT"),
                     Some("x86-64-v3-pgo" | "pgo")
                 ) {
                     codex_code_mode_protocol::validate_json(&json)

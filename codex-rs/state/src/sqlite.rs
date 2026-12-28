@@ -62,6 +62,7 @@ const MEMORIES_DB_FILENAME: &str = "memories_v2_1.sqlite";
 const QUEUE_DB_FILENAME: &str = "queue_1.sqlite";
 const STATE_DB_FILENAME: &str = "state_5.sqlite";
 // Fork-only transcript items and migrations must not enter the stock reader's cache.
+// Use the sen_ prefix at the next format change; renaming alone would leave deleted chats behind.
 const THREAD_HISTORY_DB_FILENAME: &str = "asm_thread_history_3.sqlite";
 
 #[derive(Clone, Copy, Eq, PartialEq)]

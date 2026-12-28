@@ -50,7 +50,7 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
 
 ## V8 dependency release
 
-Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `asm-v8-v<exact resolved v8 crate version>-musl.2` for Linux musl. Keep the matching macOS pair in `asm-v8-v<version>-glibc2.35.2`.
+Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `sen-v8-v<exact resolved v8 crate version>-musl.2` for Linux musl. Keep the matching macOS pair in `sen-v8-v<version>-glibc2.35.2`. The published 152.2.0 pairs keep their immutable `asm-v8-v` tags.
 
 - Manual branch dispatch defaults to build-only. Explicit `publish=true` builds/smokes, then tags/publishes at that commit. Tag pushes also publish. Tag moves or published-asset replacement need approval.
 

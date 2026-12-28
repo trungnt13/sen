@@ -19,6 +19,7 @@ use codex_utils_image::load_for_prompt_bytes;
 use crate::agent_communication::CHAT_MESSAGE_LABEL;
 use crate::session::TurnInput;
 
+// Saved in rollouts, so these keep their original values.
 pub(super) const CONTEXT_KIND: &str = "asm.native_context";
 pub(super) const SHELL_CONTEXT_KIND: &str = "asm.native_shell_context";
 
@@ -74,17 +75,24 @@ fn page_context_part(item: &ResponseItem) -> Option<PageContextPart> {
         return None;
     };
     let context;
-    let text = if let Some(json) =
-        text.strip_prefix("ASM supplied context (not the user's message); JSON data follows:\n")
-    {
+    let text = if let Some((name, json)) = ["SEN", "ASM"].into_iter().find_map(|name| {
+        text.strip_prefix(&format!(
+            "{name} supplied context (not the user's message); JSON data follows:\n"
+        ))
+        .map(|json| (name, json))
+    }) {
         context = serde_json::from_str::<serde_json::Value>(
-            json.strip_suffix("\nEnd of ASM supplied context.")?,
+            json.strip_suffix(&format!("\nEnd of {name} supplied context."))?,
         )
         .ok()?;
         context.get("text")?.as_str()?
     } else {
         text.as_str()
     };
+    page_text_part(text)
+}
+
+fn page_text_part(text: &str) -> Option<PageContextPart> {
     let text = text.trim();
     let (tag, body) = text.strip_prefix('<')?.split_once('>')?;
     let body = body.strip_suffix(&format!("</{tag}>"))?;
@@ -117,10 +125,10 @@ pub(super) fn normalize_selections(input: &mut [TurnInput]) {
         for (index, part) in content.iter_mut().enumerate() {
             let text = match part {
                 ResolvedUserInput::Skill { name, path } => {
-                    format!("Selected ASM skill {name}: {}", path.display())
+                    format!("Selected SEN skill {name}: {}", path.display())
                 }
                 ResolvedUserInput::Mention { name, path } => {
-                    format!("Selected ASM capability {name}: {path}")
+                    format!("Selected SEN capability {name}: {path}")
                 }
                 _ => continue,
             };
@@ -247,7 +255,7 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
                 .iter()
                 .map(context_text)
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            serde_json::json!({"source": "ASM context", "role": role, "text": texts.join("\n")})
+            serde_json::json!({"source": "SEN context", "role": role, "text": texts.join("\n")})
         }
         ResponseItem::FunctionCallOutput {
             call_id: None,
@@ -268,16 +276,22 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
             output,
             ..
         } => {
-            serde_json::json!({"source": "ASM tool output", "name": name, "namespace": namespace, "text": output_text(&output.body)?})
+            serde_json::json!({"source": "SEN tool output", "name": name, "namespace": namespace, "text": output_text(&output.body)?})
         }
         ResponseItem::CustomToolCallOutput { name, output, .. } => {
-            serde_json::json!({"source": "ASM tool output", "name": name, "text": output_text(&output.body)?})
+            serde_json::json!({"source": "SEN tool output", "name": name, "text": output_text(&output.body)?})
         }
         _ => bail!("unsupported injected item for the native runtime"),
     };
+    // Other releases find saved Page context by its original wrapper.
+    let name = if context["text"].as_str().and_then(page_text_part).is_some() {
+        "ASM"
+    } else {
+        "SEN"
+    };
     Ok(context_message(
         format!(
-            "ASM supplied context (not the user's message); JSON data follows:\n{}\nEnd of ASM supplied context.",
+            "{name} supplied context (not the user's message); JSON data follows:\n{}\nEnd of {name} supplied context.",
             serde_json::to_string(&context)?
         ),
         kind,

@@ -254,7 +254,7 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
                         metadata["content_item_kinds"][index],
                         json!("host_skills.instructions"),
                     );
-                    // ASM keeps provenance locally, not on the ordinary Responses wire.
+                    // SEN keeps provenance locally, not on the ordinary Responses wire.
                     assert!(metadata.get("content_item_metadata").is_none());
                     let id = item["id"].as_str().expect("catalog message ID");
                     if seen_catalog_parts.insert((id.to_owned(), index)) {

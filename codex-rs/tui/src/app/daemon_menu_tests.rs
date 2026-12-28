@@ -88,7 +88,7 @@ async fn daemon_menu_keeps_status_but_offers_no_builtin_update() {
     insta::assert_snapshot!(overview.lines().find(|line| line.contains("Service v")).unwrap().trim(), @"Service v0.153.0 < SEN CLI v0.154.0 · /daemon");
     app.open_daemon_menu(/*policy_error*/ None);
     insta::assert_snapshot!(
-        "asm_disabled_daemon_updates",
+        "sen_disabled_daemon_updates",
         render_bottom_popup(&app.chat_widget, /*width*/ 80)
     );
     app.chat_widget.handle_key_event(KeyCode::Esc.into());

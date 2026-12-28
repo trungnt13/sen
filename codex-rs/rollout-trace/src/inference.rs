@@ -13,12 +13,12 @@ use crate::AgentThreadId;
 use crate::CodexTurnId;
 use crate::TraceWriter;
 
-/// Turn-local inference trace handle that records nothing in ASM.
+/// Turn-local inference trace handle that records nothing in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct InferenceTraceContext;
 
-/// Upstream inference attempt handle that records nothing in ASM.
+/// Upstream inference attempt handle that records nothing in SEN.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct InferenceTraceAttempt;
