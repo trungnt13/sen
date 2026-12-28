@@ -202,7 +202,7 @@ impl Session {
         }
         self.flush_rollout().await?;
         // A Side cannot rely on its own notes to recover the parent reference or its boundary.
-        let items = if side {
+        let mut items = if side {
             crate::handoff::project_side_switch(
                 self.clone_history().await.annotated_items(),
                 config.handoff.max_history_bytes.get(),
@@ -249,6 +249,17 @@ impl Session {
         } else {
             None
         };
+        // The Side projection contains only its conversation, not its own pending mail.
+        if let Some(native) = &native {
+            items.extend_from_slice(&native.unread);
+        } else {
+            let history = self.shared_history_items().await;
+            let sampled = crate::context_manager::sampled_through(&history);
+            items.extend(
+                crate::external_runtime::unread_mail(&history, sampled)
+                    .map(|(_, item)| item.clone()),
+            );
+        }
         let previous_config = Box::new(Self::build_effective_session_config(
             &self.state.lock().await.session_configuration,
         ));

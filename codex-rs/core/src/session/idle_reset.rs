@@ -1,8 +1,8 @@
 //! Opens a fresh window when the user returns to a large chat after a long idle period.
 //! By then the provider's prompt cache has usually expired, so the next request would pay
 //! full price for the whole context. The saved note and a transcript replace it.
-use super::context_window::TaskMail;
 use super::SubmittedAdditionalContext;
+use super::context_window::TaskMail;
 use super::note_status::saves_note;
 use super::session::Session;
 use super::turn_context::TurnContext;
@@ -58,11 +58,16 @@ impl Session {
             .extension_data
             .get::<SubmittedAdditionalContext>()
             .map_or(pending_tokens, |context| {
-                context.entries.values().fold(pending_tokens, |total, entry| {
-                    total.saturating_add(
-                        approx_token_count(&entry.value).min(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS) as i64,
-                    )
-                })
+                context
+                    .entries
+                    .values()
+                    .fold(pending_tokens, |total, entry| {
+                        total.saturating_add(
+                            approx_token_count(&entry.value)
+                                .min(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS)
+                                as i64,
+                        )
+                    })
             });
         let config = &turn.config;
         let idle_secs = chrono::Utc::now().timestamp().saturating_sub(ended_at);
@@ -87,8 +92,19 @@ impl Session {
         };
         // Mail that wakes this turn is retained as its task instead.
         let task_mail = turn.extension_data.get::<TaskMail>();
-        let transcript = items[note + 1..]
+        let unread = turn
+            .extension_data
+            .get::<crate::external_runtime::UnreadNativeMail>();
+        let transcript = items
             .iter()
+            .enumerate()
+            .skip(note + 1)
+            .filter(|(index, _)| {
+                unread
+                    .as_ref()
+                    .is_none_or(|mail| !mail.0.contains_key(index))
+            })
+            .map(|(_, item)| item)
             .filter(|item| {
                 item.metadata.as_ref().is_none_or(|meta| {
                     meta.retain_across_windows != Some(false)

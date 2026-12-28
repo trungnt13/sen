@@ -12,6 +12,7 @@ use super::has_prior_native_input;
 pub(crate) struct NativeHandoff<'a> {
     session: &'a Session,
     _ownership: Option<File>,
+    pub(crate) unread: Vec<codex_history::ResponseItemEnvelope>,
 }
 
 impl NativeHandoff<'_> {
@@ -84,6 +85,10 @@ pub(crate) async fn prepare_handoff<'a>(
     }
 
     let path = Checkpoint::path(session, turn);
+    let live_through = lease
+        .runtime
+        .as_ref()
+        .map(|runtime| runtime.checkpoint.mail_through);
     let ownership = if let Some(mut runtime) = lease.runtime.take() {
         let stopped = runtime.runtime.shutdown().await;
         let drained = runtime.bridge.shutdown().await;
@@ -102,6 +107,8 @@ pub(crate) async fn prepare_handoff<'a>(
     }
 
     let window = session.current_window().await.2;
+    let history = session.shared_history_items().await;
+    let mut through = crate::context_manager::sampled_through(&history);
     if let Some(mut checkpoint) =
         Checkpoint::read(&path)?.filter(|saved| !saved.is_retired(&window))
     {
@@ -113,16 +120,15 @@ pub(crate) async fn prepare_handoff<'a>(
             );
             checkpoint.validate_version()?;
         }
+        through = checkpoint.mail_through;
         if checkpoint.retired_in.is_none() {
             checkpoint.retired_in = Some(window);
             checkpoint.save(&path)?;
         }
     } else if source_runtime.is_some() && !turn.config.ephemeral {
-        let history = session.clone_history().await;
-        // Messages carried into this window are not evidence of native activity.
-        let inherited = super::portable::inherited_prefix(history.annotated_items())?.len();
+        let inherited = super::portable::inherited_prefix(&history)?.len();
         anyhow::ensure!(
-            !has_prior_native_input(history.annotated_items().iter().skip(inherited))?,
+            !has_prior_native_input(history.iter().skip(inherited))?,
             "Native checkpoint could not be confirmed; keeping the current window"
         );
     }
@@ -130,5 +136,8 @@ pub(crate) async fn prepare_handoff<'a>(
     Ok(NativeHandoff {
         session,
         _ownership: ownership,
+        unread: super::messages::unread_mail(&history, live_through.unwrap_or(through))
+            .map(|(_, item)| item.clone())
+            .collect(),
     })
 }

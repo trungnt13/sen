@@ -21,6 +21,8 @@ mod messages;
 mod portable;
 mod state;
 use bridge::ExternalMessageBridge;
+pub(crate) use context::MailBarrier;
+pub(crate) use context::UnreadNativeMail;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
@@ -34,6 +36,7 @@ pub(crate) use messages::has_prior_native_input;
 use messages::input_messages;
 use messages::input_messages_after;
 use messages::prompt_content;
+pub(crate) use messages::unread_mail;
 use messages::validate_pending_prompt;
 pub(crate) use portable::reference_message;
 use state::Checkpoint;
@@ -633,7 +636,7 @@ async fn run_conversation(
             let original_history = session.clone_history().await;
             // Only a context-only start must inspect the projected backlog for blank input.
             let (history_input_count, messages) = input_messages_after(
-                original_history.raw_items(),
+                messages::ordinary_history(original_history.annotated_items()),
                 if input.is_empty() { 0 } else { usize::MAX },
             )?;
             let current_window = session.current_window().await.2;
@@ -738,6 +741,7 @@ async fn run_conversation(
                             session_id: id.clone(),
                             in_flight: false,
                             input_count,
+                            mail_through: 0,
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
@@ -754,8 +758,7 @@ async fn run_conversation(
             // The finalizer can record deferred mail after the last callback.
             // Only a contiguous mail suffix can be sent on clean native resume.
             let mail_start = || {
-                let trailing_mail = original_history
-                    .raw_items()
+                let trailing_mail = messages::ordinary_history(original_history.annotated_items())
                     .rev()
                     .take_while(|item| {
                         matches!(item, ResponseItem::AgentMessage { .. })
@@ -796,8 +799,13 @@ async fn run_conversation(
                     NativeRuntime::ClaudeCode => {}
                 }
             }
+            let has_unread =
+                messages::unread_mail(original_history.annotated_items(), checkpoint.mail_through)
+                    .next()
+                    .is_some();
             drop(original_history);
             if input.is_empty()
+                && !has_unread
                 && messages[checkpoint.input_count..]
                     .iter()
                     .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
@@ -1026,20 +1034,22 @@ async fn run_conversation(
                         checkpoint.validate_model(model)?;
                     }
                     messages.extend(generated?);
-                    validate_pending_prompt(session, &messages, input, boundary, |prompt| {
-                        match process {
-                            Some(RuntimeProcess::Claude(_)) => {
-                                codex_external_runtime::validate_claude_prompt(prompt)
+                    let validate = |messages: &[Value]| {
+                        validate_pending_prompt(session, messages, input, boundary, |prompt| {
+                            match process {
+                                Some(RuntimeProcess::Claude(_)) => {
+                                    codex_external_runtime::validate_claude_prompt(prompt)
+                                }
+                                Some(RuntimeProcess::Cursor(process)) => {
+                                    process.validate_prompt(prompt)
+                                }
+                                Some(RuntimeProcess::Agy(_)) | None => {
+                                    codex_external_runtime::AgyRuntime::validate_prompt(prompt)
+                                }
                             }
-                            Some(RuntimeProcess::Cursor(process)) => {
-                                process.validate_prompt(prompt)
-                            }
-                            Some(RuntimeProcess::Agy(_)) | None => {
-                                codex_external_runtime::AgyRuntime::validate_prompt(prompt)
-                            }
-                        }
-                    })
-                    .map_err(|error| {
+                        })
+                    };
+                    validate(&messages).map_err(|error| {
                         *preserve = false;
                         input_rejection(error)
                     })?;
@@ -1191,6 +1201,9 @@ async fn run_conversation(
             .runtime
             .as_mut()
             .context("native session was not initialized")?;
+        let user_prompt = input
+            .iter()
+            .any(|item| matches!(item, TurnInput::UserInput { .. }));
         for item in input.drain(..) {
             // Reject native setup or effort changes before recording input for later delivery.
             record_pending_input(
@@ -1217,7 +1230,32 @@ async fn run_conversation(
             prompt_start <= input_count,
             "native input history was truncated"
         );
-        let reminder = if pending_messages.is_empty() {
+        let history = session.shared_history_items().await;
+        let mut mail = Vec::new();
+        let mut start = 0;
+        let mut ordinary = 0;
+        for (index, item) in unread_mail(&history, runtime.checkpoint.mail_through) {
+            ordinary += input_messages_after(
+                messages::ordinary_history(&history[start..index]),
+                usize::MAX,
+            )?
+            .0;
+            start = index + 1;
+            let sequence = item
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.history_sequence)
+                .context("missing mail sequence")?;
+            for message in input_messages([item.item.as_ref()])? {
+                mail.push(messages::PendingMail {
+                    sequence,
+                    after: ordinary.saturating_sub(prompt_start),
+                    value: message,
+                });
+            }
+        }
+        drop(history);
+        let reminder = if pending_messages.is_empty() && mail.is_empty() {
             None
         } else {
             session.native_reminder(&prepared_step).await
@@ -1225,14 +1263,60 @@ async fn run_conversation(
         if let Some(reminder) = &reminder {
             pending_messages.push(Value::String(reminder.message().to_owned()));
         }
-        if pending_messages
-            .iter()
-            .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
+        let count = if mail.is_empty() {
+            0
+        } else {
+            let recovery = (native_runtime == NativeRuntime::CursorAgent)
+                .then(|| Value::String(cursor::RECOVERY_CONTEXT.to_owned()));
+            messages::fit_mail(
+                &mail,
+                runtime.initial_context.as_ref(),
+                &pending_messages,
+                recovery.as_ref(),
+                |prompt| match &runtime.runtime {
+                    RuntimeProcess::Claude(_) => {
+                        codex_external_runtime::validate_claude_prompt(prompt)
+                    }
+                    RuntimeProcess::Cursor(process) => process.validate_prompt(prompt),
+                    RuntimeProcess::Agy(_) => {
+                        codex_external_runtime::AgyRuntime::validate_prompt(prompt)
+                    }
+                },
+            )?
+        };
+        let remaining = mail
+            .get(count..)
+            .and_then(|suffix| suffix.last())
+            .map(|item| item.sequence);
+        if remaining.is_none() {
+            turn.extension_data.remove::<MailBarrier>();
+        } else {
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message:
+                            "Some agent mail did not fit this native prompt and remains pending."
+                                .to_owned(),
+                    }),
+                )
+                .await;
+        }
+        mail.truncate(count);
+        let mail_through = mail.last().map(|item| item.sequence);
+        if mail.is_empty()
+            && pending_messages
+                .iter()
+                .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
         {
             return Ok(last_message);
         }
         let prompt_boundary = runtime.initial_context.take();
-        let mut prompt = prompt_content(prompt_boundary.iter().chain(&pending_messages))?;
+        let mut prompt = prompt_content(
+            prompt_boundary
+                .iter()
+                .chain(messages::with_mail(&pending_messages, &mail)),
+        )?;
         drop(pending_messages);
         if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
             runtime
@@ -1326,6 +1410,35 @@ async fn run_conversation(
             let (mut activity, mut pending_activity) = session
                 .subscribe_input_activity(|ctx| ctx.same_execution(turn))
                 .await;
+            // The helper may still reject or cancel before its first write. Keep
+            // the old durable watermark until the transport reaches that write.
+            let submission = mail_through
+                .filter(|seq| *seq > runtime.checkpoint.mail_through)
+                .map(|seq| {
+                    let mut checkpoint = runtime.checkpoint.clone();
+                    checkpoint.mail_through = seq;
+                    let path = matches!(runtime.linkage, Linkage::Saved)
+                        .then(|| runtime.checkpoint_path.clone());
+                    (checkpoint, path)
+                });
+            let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mark_written = Arc::clone(&written);
+            let before_write = move || {
+                if let Some((checkpoint, path)) = submission {
+                    if let Some(path) = path {
+                        checkpoint.save(&path)?;
+                    }
+                    mark_written.store(true, std::sync::atomic::Ordering::Release);
+                }
+                Ok(())
+            };
+            let sync_mail = |checkpoint: &mut Checkpoint| {
+                if written.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some(sequence) = mail_through
+                {
+                    checkpoint.mail_through = sequence;
+                }
+            };
             let result = {
                 let (steering, receiver) = SteeringSender::channel();
                 let (batches, mut batch_rx) = matches!(&runtime.runtime,
@@ -1337,14 +1450,25 @@ async fn run_conversation(
                     match &mut runtime.runtime {
                         RuntimeProcess::Claude(process) => {
                             process
-                                .run_turn(&prompt, events_tx, cancel, Some(receiver), batches)
+                                .run_turn(
+                                    &prompt,
+                                    events_tx,
+                                    cancel,
+                                    Some(receiver),
+                                    batches,
+                                    before_write,
+                                )
                                 .await
                         }
                         RuntimeProcess::Cursor(process) => {
-                            process.run_turn(&prompt, events_tx, cancel, receiver).await
+                            process
+                                .run_turn(&prompt, events_tx, cancel, receiver, before_write)
+                                .await
                         }
                         RuntimeProcess::Agy(process) => {
-                            process.run_turn(&prompt, events_tx, cancel).await
+                            process
+                                .run_turn(&prompt, events_tx, cancel, before_write)
+                                .await
                         }
                     }
                 });
@@ -1376,6 +1500,7 @@ async fn run_conversation(
                                     stream.submitted_steering_count += 1;
                                 }
                             } else {
+                                sync_mail(&mut runtime.checkpoint);
                                 continuation::submit_steering(session, turn, &mut runtime.checkpoint,
                                     (&runtime.linkage, &runtime.checkpoint_path), page_context, &steering, &mut stream, cancellation).await?;
                             }
@@ -1392,6 +1517,7 @@ async fn run_conversation(
                             }
                         }
                         Some(batch) = async { batch_rx.as_mut()?.recv().await }, if batch_rx.is_some() => {
+                            sync_mail(&mut runtime.checkpoint);
                             context::after_claude_tools(
                                 session, &prepared_step, &mut runtime.checkpoint, &mut runtime.reconfirm_effort,
                                 batch, decision_eligible, cancellation,
@@ -1400,6 +1526,7 @@ async fn run_conversation(
                     }
                 }
             };
+            sync_mail(&mut runtime.checkpoint);
             while let Ok(frame) = events_rx.try_recv() {
                 if let Some(text) =
                     record_frame(native_runtime, session, turn, &frame, &mut stream).await?
@@ -1494,7 +1621,7 @@ async fn run_conversation(
                     prompt = prompt_content(
                         prompt_boundary
                             .iter()
-                            .chain(&pending_messages)
+                            .chain(messages::with_mail(&pending_messages, &mail))
                             .chain([&recovery]),
                     )?;
                     if input_count > runtime.checkpoint.input_count {
@@ -1526,6 +1653,13 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
+        // A user prompt can leave no room for mail. Give the backlog one
+        // standalone wake, but do not spin on an empty wake that made no progress.
+        if mail_through.is_some() || (user_prompt && remaining.is_some()) {
+            session
+                .advance_native_mail(runtime.checkpoint.mail_through, remaining)
+                .await;
+        }
         if context::reset_if_requested(session, &prepared_step, &mut lease, input, cancellation)
             .await?
         {
@@ -1539,6 +1673,7 @@ async fn run_conversation(
                 "Claude stopped for a context reset, but new activity prevented retirement. The turn is incomplete; the current window was kept."
             )).into());
         }
+
         last_message = final_answer.or(last_message);
         if native_runtime == NativeRuntime::CursorAgent {
             return Ok(last_message);

@@ -374,6 +374,10 @@ async fn install_reset(
     path: &std::path::Path,
     actor: ContextTransitionActor,
 ) -> anyhow::Result<()> {
+    let history = session.shared_history_items().await;
+    step.turn
+        .extension_data
+        .insert(UnreadNativeMail::capture(&history, checkpoint.mail_through));
     checkpoint.reset_from = Some(session.current_window().await.2);
     checkpoint.save(path)?;
     anyhow::ensure!(
@@ -393,6 +397,23 @@ async fn install_reset(
 // Rearm after seeing a request below threshold in the new conversation.
 pub(super) struct FreshWindow;
 
+/// New callback mail cannot bypass a partially dispatched history batch.
+pub(crate) struct MailBarrier;
+
+pub(crate) struct UnreadNativeMail(
+    pub(crate) std::collections::BTreeMap<usize, ResponseItemEnvelope>,
+);
+
+impl UnreadNativeMail {
+    fn capture(history: &[ResponseItemEnvelope], through: u64) -> Self {
+        Self(
+            super::messages::unread_mail(history, through)
+                .map(|(index, item)| (index, item.clone()))
+                .collect(),
+        )
+    }
+}
+
 #[tracing::instrument(skip_all, err)]
 pub(super) async fn before_prompt(
     session: &Arc<Session>,
@@ -401,6 +422,47 @@ pub(super) async fn before_prompt(
     pending_tokens: i64,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
+    let history = session.shared_history_items().await;
+    if super::messages::unread_mail(&history, /*through*/ 0)
+        .next()
+        .is_some()
+    {
+        let through = if let Some(runtime) = &lease.runtime {
+            runtime.checkpoint.mail_through
+        } else if turn.config.ephemeral {
+            0
+        } else {
+            let window = session.current_window().await.2;
+            super::Checkpoint::read(&super::Checkpoint::path(session, turn))?
+                .filter(|saved| !saved.is_retired(&window))
+                .map_or(0, |saved| saved.mail_through)
+        };
+        let unread = UnreadNativeMail::capture(&history, through);
+        if turn.extension_data.get::<UnreadNativeMail>().is_none()
+            && let Some(task) = turn
+                .extension_data
+                .remove::<crate::session::context_window::TaskMail>()
+        {
+            // HTTP sampling receipts do not advance on native turns.
+            let mut task = Arc::unwrap_or_clone(task);
+            task.0 = unread
+                .0
+                .values()
+                .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+                .filter(|seq| task.0.contains(seq))
+                .collect();
+            if !task.0.is_empty() {
+                turn.extension_data.insert(task);
+            }
+        }
+        // The ordinary input count excludes mail. Keep automatic rollover
+        // blocked until the last deferred message joins a prompt.
+        if !unread.0.is_empty() {
+            turn.extension_data.insert(MailBarrier);
+        }
+        turn.extension_data.insert(unread);
+    }
+    drop(history);
     // A cold Claude session can have a measured input count only in its checkpoint.
     let cold_claude = lease.runtime.is_none()
         && !turn.config.ephemeral
@@ -533,6 +595,7 @@ impl Session {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
             || !self.allows_auto_compaction()
+            || turn.extension_data.get::<MailBarrier>().is_some()
         {
             return false;
         }
