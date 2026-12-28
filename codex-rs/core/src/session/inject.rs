@@ -61,6 +61,18 @@ pub(crate) fn plaintext_agent_messages<'a>(
         .collect()
 }
 
+/// Only unsent plaintext mail belongs to the native delivery cursor.
+/// Callback deliveries are already consumed and stay in ordinary history.
+pub(super) fn defer_injected_mail(item: &mut ResponseItemEnvelope) {
+    if let ResponseItem::AgentMessage { content, .. } = item.item.as_ref()
+        && content
+            .iter()
+            .all(|part| matches!(part, AgentMessageInputContent::InputText { .. }))
+    {
+        item.metadata.get_or_insert_default().deferred_native_mail = true;
+    }
+}
+
 impl Session {
     pub(crate) fn validate_injected_response_item(&self, item: &ResponseItem) -> CodexResult<()> {
         if self.tool_policy.dynamic_tools_only
@@ -93,12 +105,26 @@ impl Session {
     pub(crate) async fn mark_deferred_mail_for_wake(
         &self,
         turn: &TurnContext,
-        recorded_through: u64,
+        recorded: &super::turn_recording::RecordedInputs,
     ) -> bool {
-        if !turn.session_source.is_non_root_agent() && self.hosted_mail_can_wake_root() {
+        let native = recorded.native_mail_sequence.filter(|_| {
+            crate::external_runtime::is_native_model(&turn.model_info().slug)
+                && (self.enabled(Feature::WakeOnAgentMessages)
+                    || self.has_outstanding_durable_sleep())
+        });
+        let hosted = recorded.deferred_mail_sequence.filter(|_| {
+            !turn.session_source.is_non_root_agent() && self.hosted_mail_can_wake_root()
+        });
+        if let Some(recorded_through) = native.max(hosted) {
             let mut state = self.state.lock().await;
             state.pending_recorded_mail_sequence =
                 state.pending_recorded_mail_sequence.max(recorded_through);
+            if native.is_some()
+                && let Some(terminal) = recorded.terminal_result_sequence
+            {
+                state.pending_terminal_result_sequence =
+                    state.pending_terminal_result_sequence.max(terminal);
+            }
             // Check before this turn publishes its own completion. An interrupt
             // also releases the slot, but must not restart the parent.
             matches!(*self.agent_status.borrow(), AgentStatus::Completed(_))
@@ -340,8 +366,11 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        items: Vec<ResponseItemEnvelope>,
+        mut items: Vec<ResponseItemEnvelope>,
     ) -> u64 {
+        if crate::external_runtime::is_native_model(&model_info.slug) {
+            items.iter_mut().for_each(defer_injected_mail);
+        }
         let (annotated_items, image_preparations) = self
             .prepare_conversation_items_for_history(turn_context, model_info, items)
             .await;

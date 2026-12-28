@@ -292,7 +292,7 @@ impl Drop for DecisionAttempt {
     }
 }
 
-fn open_private_log(log_dir: &Path, thread_id: ThreadId) -> io::Result<File> {
+pub(super) fn open_log(log_dir: &Path, thread_id: impl ToString, name: &str) -> io::Result<File> {
     let mut directories = std::fs::DirBuilder::new();
     directories.recursive(/*recursive*/ true);
     let mut options = OpenOptions::new();
@@ -332,7 +332,7 @@ fn open_private_log(log_dir: &Path, thread_id: ThreadId) -> io::Result<File> {
         }
         directories.create(child)?;
     }
-    let path = directory.join("decision.jsonl");
+    let path = directory.join(name);
     if std::fs::symlink_metadata(&path)
         .is_ok_and(|metadata| !metadata.is_file() || metadata.file_type().is_symlink())
     {
@@ -383,7 +383,7 @@ fn write_records(
     receiver: mpsc::Receiver<Vec<u8>>,
     stopping: &AtomicBool,
 ) -> io::Result<()> {
-    let mut file = open_private_log(log_dir, thread_id)?;
+    let mut file = open_log(log_dir, thread_id, "decision.jsonl")?;
     let mut bytes = file.metadata()?.len();
     let mut drain_started = None;
     loop {

@@ -218,6 +218,7 @@ SEN saves the sampled effort and baseline separately from preferences. A manual 
 | Setting | Default | Validation |
 | --- | --- | --- |
 | `enabled` | `false` | Opt-in only |
+| `record_decisions` | `true` | With System1 active, save timing, IDs and effort (not content) in private `$CODEX_HOME/system1/v1-YYYY-MM-DD.jsonl` files outside history. Excludes ephemeral turns. Retain up to 30 UTC days or 32 MiB. `sen system1 report` accepts `--since 7d`, `--thread UUID` and `--group-by model` or `backend`. Unsampled decisions count only toward outcomes; fallback means a return to baseline. Crashes or failed writes can leave gaps. Older SEN can reject this key. |
 | `profile` | Absent | A built-in or configured profile is required when enabled |
 | `profiles.<name>` | No overrides | Explicit `protocol` (`openai` or `typesafe`), ASCII identifier `api_key_env`; optional full `endpoint` URL |
 | `profiles.<name>.model` | `jev-1.16.0` for TypeSafe; required for OpenAI | Not blank when specified |

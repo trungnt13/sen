@@ -536,6 +536,7 @@ impl ClaudeDriver {
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
         batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+        before_write: impl FnOnce() -> Result<()> + Send,
     ) -> Result<ExternalTurnOutcome> {
         if !self.usable {
             bail!("Claude session requires explicit recovery after an unfinished turn");
@@ -560,7 +561,10 @@ impl ClaudeDriver {
                 _ = cancel.cancelled() => {
                     bail!("Claude turn cancelled during submission; explicit recovery is required");
                 }
-                result = self.process.write_frame(user_frame(prompt, &user_message_uuid)) => result?,
+                result = async {
+                    before_write()?;
+                    self.process.write_frame(user_frame(prompt, &user_message_uuid)).await
+                } => result?,
             }
             self.read_result(&events, cancel, &user_message_uuid, steering, batches)
                 .await
@@ -782,7 +786,9 @@ impl ClaudeDriver {
                         }
                         ClaudeBatchDecision::Continue | ClaudeBatchDecision::ChangeEffort(_) | ClaudeBatchDecision::StopForContextReset => {
                             release_batch_hook(&mut self.process, &hook.id).await?;
-                            batch_hook = None;
+                            if let Some(hook) = batch_hook.take() && matches!(decision, ClaudeBatchDecision::Continue) {
+                                let _ = hook.applied.send(());
+                            }
                         }
                     }
                     continue;
@@ -873,8 +879,8 @@ impl ClaudeDriver {
                     let hook = batch_hook
                         .take()
                         .context("missing queued Claude tool-batch hook")?;
-                    let _ = hook.applied.send(());
                     release_batch_hook(&mut self.process, &hook.id).await?;
+                    let _ = hook.applied.send(());
                     continue;
                 }
                 anyhow::ensure!(

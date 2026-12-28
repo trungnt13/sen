@@ -35,6 +35,7 @@ HISTORICAL_MUSL_SOURCES = {
 HISTORICAL_LINUX_ONLY_RELEASES = {
     "v0.181.1-alpha.22": ("df73a2d467b4d6af344fb33a66e9063e7c7950db", 497446653),
     "v0.181.1-alpha.32": ("07adc69a42be8021579f4bd8cfae6734f30ff229", 500065923),
+    "v0.181.1-alpha.33": ("9b6e48f187da142d2c989bb4a39c36c972953256", 500421458),
 }
 PUBLICATION_JOB = "Complete and verify immutable release"
 SYNC_JOB = "Advance main only after release verification"

@@ -23,7 +23,7 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
     /// Never reopen the retired process if SEN committed a new Memento window.
@@ -41,6 +41,9 @@ pub(super) struct Checkpoint {
     pub(super) session_id: String,
     pub(super) in_flight: bool,
     pub(super) input_count: usize,
+    /// Deferred mail is dispatched independently of the ordinary prompt cursor.
+    #[serde(default)]
+    pub(super) mail_through: u64,
     /// Final native message of the last successful turn.
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -90,7 +90,12 @@ async fn turn(runtime: &mut ClaudeRuntime, interrupt: bool) -> Outcome {
     let run = async |events, cancel| {
         runtime
             .run_turn(
-                &prompt, events, cancel, /*steering*/ None, /*batches*/ None,
+                &prompt,
+                events,
+                cancel,
+                /*steering*/ None,
+                /*batches*/ None,
+                || Ok(()),
             )
             .await
     };
@@ -163,6 +168,7 @@ async fn claude_submits_input_queued_while_the_idle_frame_is_forwarded() -> anyh
         CancellationToken::new(),
         Some(steering),
         /*batches*/ None,
+        || Ok(()),
     );
     let (outcome, ()) = tokio::join!(turn, async {
         received.recv().await;

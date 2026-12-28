@@ -499,6 +499,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         warn!("failed to shut down realtime conversation: {err}");
     }
     crate::external_runtime::shutdown(sess).await;
+    sess.drain_decision_writes().await;
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.wait().await;
     }
@@ -532,7 +533,9 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .map(|mail| mail.communication)
             .filter(crate::PendingAgentMessage::awaits_result_write)
             .collect();
-        if !pending.is_empty() && sess.live_thread().is_some() {
+        let recorded_wake =
+            wakes_root && sess.state.lock().await.pending_recorded_mail_sequence > 0;
+        if (!pending.is_empty() || recorded_wake) && sess.live_thread().is_some() {
             let turn_id = {
                 let state = sess.state.lock().await;
                 state.last_started_turn_id.clone().or_else(|| {
@@ -554,15 +557,17 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
                     ));
                 }
             }
-            let context = sess
-                .new_turn_with_default_settings(
-                    turn_id.unwrap_or_else(super::new_submission_id),
-                    Default::default(),
-                )
-                .await;
-            for result in pending {
-                sess.record_inter_agent_communication(&context, context.model_info(), result)
+            if !pending.is_empty() {
+                let context = sess
+                    .new_turn_with_default_settings(
+                        turn_id.unwrap_or_else(super::new_submission_id),
+                        Default::default(),
+                    )
                     .await;
+                for result in pending {
+                    sess.record_inter_agent_communication(&context, context.model_info(), result)
+                        .await;
+                }
             }
         }
     }
