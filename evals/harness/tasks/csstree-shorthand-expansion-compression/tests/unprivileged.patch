@@ -13,8 +13,8 @@
 +  HOME=$dir TMPDIR=$dir NODE_PATH=/app/node_modules "${nobody[@]}" ./node_modules/.bin/mocha "$@" \
 +    --reporter-options "outputDir=$dir,outputFile=$report"
 +  rc=$?
-+  # No live process may outlive its suite. Zombies stay when the container has no init.
-+  while pkill -KILL -r R,S,D,T,t -u nobody; do sleep 0.1; done
++  # No live thread may outlive its suite. Zombies stay when the container has no init.
++  while ps -L -u nobody -o stat= | grep -qv '^Z'; do pkill -KILL -u nobody; sleep 0.1; done
 +  [ -f "$dir/$report" ] && [ ! -L "$dir/$report" ] && cp "$dir/$report" /logs/verifier/
 +  return "$rc"
 +}
