@@ -1,7 +1,6 @@
 //! Local execution of the model-facing notes and history tools.
 use crate::notes::Notes;
 use crate::requests::Namespace;
-use crate::tools::ToolResponse;
 use codex_core::ThreadManager;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
@@ -29,23 +28,19 @@ pub(crate) trait Backend: Clone + Send + Sync + 'static {
     type Input<R: Request>: DeserializeOwned + Send;
 }
 
-/// Implements one operation. Each backend chooses its result type for this request.
+/// Implement a single registered request and return its bounded JSON result.
 pub(crate) trait Handle<R: Request>: Backend {
-    type Output: ToolResponse;
-
     fn handle(
         &self,
         budget: TruncationPolicy,
         input: Self::Input<R>,
-        call_id: &str,
-    ) -> impl Future<Output = Result<Self::Output, String>> + Send;
+    ) -> impl Future<Output = Result<serde_json::Value, String>> + Send;
 }
 
 #[derive(Clone)]
 pub(crate) struct LocalBackend {
     pub(crate) manager: Weak<ThreadManager>,
     pub(crate) notes: Arc<Notes>,
-    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) session: SessionId,
     pub(crate) thread: ThreadId,
     pub(crate) agent: AgentPath,

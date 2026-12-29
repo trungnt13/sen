@@ -1,6 +1,7 @@
 use super::context_window::ContextWindowTokenStatus;
 use super::session::Session;
 use super::step_context::StepContext;
+use super::turn_context::TurnContext;
 use crate::config::Config;
 use crate::config::TokenBudgetConfig;
 use crate::context::ContextualUserFragment;
@@ -10,16 +11,13 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolName;
 use std::borrow::Cow;
 
-const CONTEXT_COST_REMINDER: &str = "This context has reached {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. Do not reset in the middle of a step.";
-const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
+const CONTEXT_COST_REMINDER: &str = "This context has reached {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. When you switch focus or finish a part of the work and more remains, update your checkpoint if needed with tools.memo__write_file inside exec, then call new_context. Do not reset in the middle of a step.";
+const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. When you switch focus or finish a part of the work and more remains, update your checkpoint if needed with tools.memo__write_file inside exec, then call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
 
-/// Installed by the notes backend. Legacy stores have no write identity until
-/// the first tracked mutation; a read failure must not certify a checkpoint.
+/// Installed by the notes backend to query whether this thread has a nonempty note.
 pub struct HistoryNotesAvailable {
-    /// A reset excludes writes to this thread until installation.
-    pub writes: std::sync::Arc<tokio::sync::Mutex<()>>,
-    pub latest_write: Box<
-        dyn Fn() -> codex_extension_api::ExtensionFuture<'static, Result<Option<String>, String>>
+    pub has_saved_note: Box<
+        dyn Fn() -> codex_extension_api::ExtensionFuture<'static, Result<bool, String>>
             + Send
             + Sync,
     >,
@@ -68,7 +66,7 @@ pub(super) fn resolve_token_budget(
     }
     if budget.reminder_message_template == TokenBudgetConfig::default().reminder_message_template {
         budget.reminder_message_template = if local_notes_available {
-            "Estimated remaining context: {n_remaining} tokens. If the task is not close to completion, finish the current short step, save a checkpoint with memo.write_file, then call new_context before the next long step. Saving notes alone does not start a fresh window."
+            "Estimated remaining context: {n_remaining} tokens. If the task is not close to completion, finish the current short step, update your checkpoint if needed with tools.memo__write_file inside exec, then call new_context before the next long step. Saving notes alone does not start a fresh window."
         } else {
             "Estimated remaining context: {n_remaining} tokens. If your remaining work and answer do not fit, finish the current short step and call new_context before the next long step."
         }.into();
@@ -147,7 +145,8 @@ pub(crate) async fn claim_reminder(
             .claim_token_budget_reminder()
             .then(|| {
                 TokenBudgetReminder::new(
-                    &step.turn.with_note_tool_names(
+                    &reminder_tool_names(
+                        &step.turn,
                         &step.settings.model_info,
                         config.reminder_message_template.as_str(),
                     ),
@@ -185,13 +184,25 @@ pub(crate) async fn claim_reminder(
     } else {
         return None;
     };
-    let status = sess.note_status().await.describe();
-    Some(TokenBudgetReminder::from_message(
-        step.turn.with_note_tool_names(
-            &step.settings.model_info,
-            message.replace("{note_status}", status),
-        ),
-    ))
+    Some(TokenBudgetReminder::from_message(reminder_tool_names(
+        &step.turn,
+        &step.settings.model_info,
+        &message,
+    )))
+}
+
+fn reminder_tool_names(turn: &TurnContext, model: &ModelInfo, message: &str) -> String {
+    if !turn.local_notes_available(model) {
+        return message.to_owned();
+    }
+    // Older configured reminders can use the dotted notes tool names.
+    let mut message = message
+        .replace("memo.write_file", "tools.memo__write_file inside exec")
+        .replace("memo.read_file", "tools.memo__read_file inside exec");
+    if crate::external_runtime::is_native_model(&model.slug) {
+        message.push_str(" Call new_context separately via direct_tool.");
+    }
+    message
 }
 
 pub(super) async fn maybe_record(

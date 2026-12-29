@@ -235,7 +235,7 @@ impl ContextManager {
         };
         // A fork can replay a foreign prefix under its own header. Ignore
         // unscoped legacy records there until a local settings record proves
-        // ownership. Scoped receipts and checkpoints identify their own writer.
+        // ownership. Scoped checkpoints identify their own writer.
         let mut inherited = header.is_some_and(|meta| meta.forked_from_id.is_some());
         for item in rollout_items {
             if let Some(meta) = header {
@@ -256,10 +256,6 @@ impl ContextManager {
                                 })
                             })
                             .is_none_or(|id| id == meta.id),
-                        RolloutItem::ResponseItem(record) => {
-                            record.memo_activity(meta.id).is_some()
-                                || record.memo_receipts(meta.id).next().is_some()
-                        }
                         _ => false,
                     };
                 }

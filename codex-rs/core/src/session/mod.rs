@@ -313,7 +313,6 @@ mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
 pub(crate) mod idle_reset;
-pub(crate) mod note_status;
 mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
@@ -5186,13 +5185,7 @@ impl Session {
         };
         let mut response_items = items
             .iter()
-            .map(|envelope| {
-                (
-                    envelope.item.clone(),
-                    envelope.memo_record(self.thread_id()),
-                    envelope.memo_receipts(self.thread_id()).cloned().collect(),
-                )
-            })
+            .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
         let mut pending_handoff = None;
         {
@@ -5208,15 +5201,6 @@ impl Session {
                 {
                     continue;
                 }
-                if envelope.is_memo_write_request() {
-                    envelope.metadata.get_or_insert_default().memo =
-                        Some(Box::new(codex_protocol::items::MemoRecord {
-                            thread_id: self.thread_id(),
-                            activity: codex_protocol::items::MemoActivity::Requested,
-                            detail: None,
-                        }));
-                }
-                state.context_counts.record(self.thread_id(), envelope);
                 if matches!(envelope.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant")
                     || matches!(envelope.item.as_ref(), ResponseItem::FunctionCall { .. })
                     || crate::context::is_user_authorization_message(&envelope.item)
@@ -5261,7 +5245,7 @@ impl Session {
                     )
                     .await?;
                 pending_handoff = Some((prepared, guard));
-                response_items = vec![(envelope.item.clone(), None, Vec::new())];
+                response_items = vec![envelope.item.clone()];
                 items = vec![envelope];
             } else if matches!(&durable, Some(DurableRecord::RealtimeChunk)) {
                 let [envelope] = items.as_slice() else {
@@ -5277,7 +5261,7 @@ impl Session {
                         policy,
                     )
                     .await?;
-                response_items = vec![(envelope.item, None, Vec::new())];
+                response_items = vec![envelope.item];
             } else {
                 if items.iter().any(|envelope| {
                     matches!(envelope.item.as_ref(),
@@ -5341,18 +5325,12 @@ impl Session {
                 .map(RolloutItem::EventMsg)
                 .chain(items.into_iter().map(RolloutItem::ResponseItem))
                 .collect::<Vec<_>>();
-            if !self.persist_rollout_items(&rollout_items).await
-                && response_items
-                    .iter()
-                    .any(|(_, activity, receipts)| activity.is_some() || !receipts.is_empty())
-            {
-                self.state.lock().await.context_counts.incomplete = true;
-            }
+            self.persist_rollout_items(&rollout_items).await;
             drop(settings_guard);
         }
         drop(early_guard);
         if turn_context.config.memories.disable_on_external_context
-            && let Some((item, ..)) = response_items.iter().find(|(item, ..)| {
+            && let Some(item) = response_items.iter().find(|item| {
                 matches!(
                     item.as_ref(),
                     ResponseItem::FunctionCallOutput { call_id: None, .. }
@@ -6192,8 +6170,6 @@ impl Session {
         self.send_event(
             turn_context,
             EventMsg::RawResponseItem(RawResponseItemEvent {
-                memo: None,
-                memo_receipts: Vec::new(),
                 item: item.as_ref().clone(),
                 spawn_arguments: communication.spawn_arguments.clone(),
             }),
@@ -6677,16 +6653,8 @@ impl Session {
     }
 
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = items.len()))]
-    async fn send_raw_response_items(
-        &self,
-        sub_id: &str,
-        items: Vec<(
-            Arc<ResponseItem>,
-            Option<codex_protocol::items::MemoRecord>,
-            Vec<codex_protocol::items::MemoReceipt>,
-        )>,
-    ) {
-        for (item, memo, memo_receipts) in items {
+    async fn send_raw_response_items(&self, sub_id: &str, items: Vec<Arc<ResponseItem>>) {
+        for item in items {
             self.services
                 .rollout_thread_trace
                 .record_history_item_accepted(sub_id, &item, /*source_tool_call_id*/ None);
@@ -6695,8 +6663,6 @@ impl Session {
                 msg: EventMsg::RawResponseItem(RawResponseItemEvent {
                     item: item.as_ref().clone(),
                     spawn_arguments: None,
-                    memo,
-                    memo_receipts,
                 }),
             })
             .await;
@@ -7104,7 +7070,6 @@ impl Session {
         // can already be in history, but the previous turn's task must not be replayed.
         // Never turn a manual reset into a replay.
         let mut continuation = None;
-        let mut require_note_read = false;
         let idle = turn_context
             .extension_data
             .remove::<idle_reset::IdleTranscript>();
@@ -7136,16 +7101,14 @@ impl Session {
                 } else if !notes_available {
                     "SEN started a fresh context partway through the retained request. Continue from the available context without guessing at past actions. Long inputs may be truncated and prior actions may already have succeeded. Check current state rather than repeating completed operations, and ask for clarification if essential details cannot be verified."
                 } else if actor == ContextTransitionActor::Agent {
-                    "Your new_context call succeeded. You are already in the fresh window. The request above is retained for reference, not a new submission. First read your newest note with memo.read_file. Continue only the unfinished work. Do not repeat the save or reset that brought you here. Long inputs may be truncated."
+                    "Your new_context call succeeded. You are already in the fresh window. The request above is retained for reference, not a new submission. If you saved a checkpoint, read it first with tools.memo__read_file inside exec. Use recall for missing context and check current state. Continue only the unfinished work. Do not repeat the reset that brought you here. Long inputs may be truncated."
                 } else {
-                    "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                    "The context limit interrupted the request above partway through. If you saved a checkpoint, read it first with tools.memo__read_file inside exec. Continue only the unfinished work. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
-                let mut notice: ResponseItem = ContextualUserFragment::into(
-                    DeveloperInstructions::new(turn_context.with_note_tool_names(model, message)),
-                );
+                let mut notice: ResponseItem =
+                    ContextualUserFragment::into(DeveloperInstructions::new(message));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
-                require_note_read = notes_available;
             }
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)
@@ -7232,17 +7195,6 @@ impl Session {
             return Err(std::io::Error::other(
                 "Could not confirm local context checkpoint. Reopen the thread to recover.",
             ));
-        }
-        turn_context
-            .extension_data
-            .remove::<note_status::SavingNote>();
-        turn_context
-            .extension_data
-            .remove::<note_status::UnreadNote>();
-        if require_note_read {
-            turn_context
-                .extension_data
-                .insert(note_status::UnreadNote::default());
         }
         drop(history);
         if crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {

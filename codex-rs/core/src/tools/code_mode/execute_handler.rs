@@ -198,7 +198,7 @@ impl CodeModeExecuteHandler {
             &exec.turn,
             reminder,
         );
-        output.collect_memo_receipts(&waits, &exec.session).await;
+        output.mark_memento_observation(&waits);
         Ok(output)
     }
 

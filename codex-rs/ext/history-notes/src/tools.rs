@@ -2,7 +2,6 @@
 
 use crate::backend::Handle;
 use crate::backend::Request;
-use crate::notes::NoteResponse;
 use crate::requests::HISTORY;
 use crate::requests::HistoryListItems;
 use crate::requests::HistoryListWindows;
@@ -29,7 +28,6 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
-use codex_protocol::items::MemoRecord;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::openai_models::HistoryToolMessages;
@@ -195,10 +193,10 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
             let input = parse_arguments(call.function_arguments()?)?;
             let response = self
                 .backend
-                .handle(call.truncation_policy, input, &call.call_id)
+                .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            response.into_tool_output()
+            Ok(Box::new(HistoryNotesToolOutput::new(response)?) as Box<dyn ToolOutput>)
         })
     }
 }
@@ -212,28 +210,7 @@ fn parse_arguments<T: DeserializeOwned>(arguments: &str) -> Result<T, FunctionCa
     .map_err(|err| FunctionCallError::RespondToModel(err.to_string()))
 }
 
-/// Converts a local result to JavaScript output and preserves any host-only receipt.
-pub(crate) trait ToolResponse {
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
-}
-
-impl ToolResponse for Value {
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        Ok(Box::new(HistoryNotesToolOutput::new(self)?))
-    }
-}
-
-impl ToolResponse for NoteResponse {
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        let (result, memo) = self;
-        let mut output = HistoryNotesToolOutput::new(result)?;
-        output.memo = memo;
-        Ok(Box::new(output))
-    }
-}
-
 struct HistoryNotesToolOutput {
-    memo: Option<MemoRecord>,
     result: Value,
 }
 
@@ -247,15 +224,11 @@ impl HistoryNotesToolOutput {
         if let Some(message) = result.get("error").and_then(Value::as_str) {
             return Err(FunctionCallError::RespondToModel(message.to_owned()));
         }
-        Ok(Self { result, memo: None })
+        Ok(Self { result })
     }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {
-    fn memo_record(&self) -> Option<MemoRecord> {
-        self.memo
-    }
-
     fn log_output(&self) -> String {
         "null".to_string()
     }

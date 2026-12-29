@@ -5,14 +5,11 @@ use super::*;
 use codex_app_server_protocol::ContextAuditSection as Section;
 use codex_app_server_protocol::ThreadContextAuditParams;
 use codex_app_server_protocol::ThreadContextAuditResponse as Response;
-use codex_protocol::items::MemoActivity;
-use codex_protocol::items::MemoNote;
 use codex_rollout::ContextCounts;
 use codex_rollout::ContextTransitionKind;
 use codex_rollout::RolloutLine;
 use codex_thread_store::MementoHistoryRecord as Record;
 use codex_thread_store::MementoScan;
-use std::collections::BTreeSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -100,11 +97,12 @@ impl ThreadRequestProcessor {
         let source = cursor.source.as_deref();
         let next = match section {
             Section::Board => board::read(&thread, id, source, &mut page).await?,
-            Section::Memento if let Some(after) = source => {
+            Section::Memento => {
                 let data = thread.thread_extension_data();
-                let note = codex_history_notes_extension::audit_note(data, after)
-                    .await
-                    .map_err(internal_error)?;
+                let note =
+                    codex_history_notes_extension::audit_note(data, source.unwrap_or_default())
+                        .await
+                        .map_err(internal_error)?;
                 if let Some((path, updated, body)) = note {
                     let time = chrono::DateTime::from_timestamp_micros(updated)
                         .map_or_else(|| "?".into(), |t| t.to_rfc3339());
@@ -112,11 +110,15 @@ impl ThreadRequestProcessor {
                     page.push(&body);
                     Some(path)
                 } else {
-                    page.push("No further saved notes.");
+                    page.push(if source.is_some() {
+                        "No further saved notes."
+                    } else {
+                        "No saved notes."
+                    });
                     None
                 }
             }
-            Section::Context | Section::Memento | Section::Instructions => {
+            Section::Context | Section::Instructions => {
                 let snapshot = thread.config_snapshot().await;
                 let agent = snapshot
                     .session_source
@@ -128,12 +130,8 @@ impl ThreadRequestProcessor {
                 ));
                 if section == Section::Instructions {
                     instructions::read_current(&thread, &mut page).await;
-                }
-                if section == Section::Memento {
-                    page.push("Recorded operations · current files follow the timeline");
-                }
-                if section == Section::Context {
-                    page.push("SEN transitions only · N shows confirmed note writes and appends / nonempty reads. * excludes unclassified boundaries. Provider-internal changes are not counted.");
+                } else {
+                    page.push("SEN transitions only. Provider-internal changes are not counted.");
                 }
                 let store = self
                     .local_store()
@@ -144,10 +142,11 @@ impl ThreadRequestProcessor {
                         ..History::default()
                     };
                     let visit = move |h: &mut History, record: Record<'_>| match record {
-                        Record::Window(window) if section != Section::Instructions => {
+                        Record::Window(window) if section == Section::Context => {
                             h.page.push(&format!("\nWindow {window}"))
                         }
-                        Record::Original(line) => h.observe(section, id, line),
+                        Record::Original(line) if section == Section::Context => h.observe(line),
+                        Record::Original(line) => instructions::observe(&mut h.page, line),
                         _ => {}
                     };
                     match store
@@ -156,22 +155,16 @@ impl ThreadRequestProcessor {
                     {
                         Ok((mut history, _)) => {
                             if section == Section::Context {
-                                history.report_unread();
-                                set_counts(&mut response, history.counts);
                                 let counts = history.counts;
-                                if counts.ambiguous {
-                                    history.page.push(
-                                        "Note write total unknown · older unverified writes.",
-                                    );
-                                }
+                                set_counts(&mut response, counts);
                                 if counts.legacy {
                                     history
                                         .page
                                         .push("Incomplete coverage · unclassified records.");
                                 }
                                 history.page.push(&format!(
-                                    "\nConfirmed · note writes {} · note reads {} · resets {} · summaries {}",
-                                    counts.note_writes, counts.note_reads, counts.resets, counts.summaries
+                                    "\nConfirmed · resets {} · summaries {}",
+                                    counts.resets, counts.summaries
                                 ));
                             }
                             page = history.page;
@@ -181,7 +174,7 @@ impl ThreadRequestProcessor {
                 } else {
                     page.push("Durable history unavailable for this thread.");
                 }
-                (section == Section::Memento).then(String::new)
+                None
             }
             Section::Counts => unreachable!(),
         };
@@ -213,53 +206,34 @@ impl ThreadRequestProcessor {
 }
 
 fn set_counts(response: &mut Response, counts: ContextCounts) {
-    if !counts.incomplete {
-        response.note_writes = (!counts.ambiguous).then_some(counts.note_writes);
-        response.note_reads = (!counts.reads_unknown).then_some(counts.note_reads);
-        if !counts.legacy || counts.has_activity() {
-            response.resets = Some(counts.resets);
-            response.summaries = Some(counts.summaries);
-        }
+    if !counts.incomplete && (!counts.legacy || counts.has_activity()) {
+        response.resets = Some(counts.resets);
+        response.summaries = Some(counts.summaries);
     }
 }
 
-// Fold original records in order. Never follow replacement histories, which can
-// repeat an operation. Correlation is per path and only spans the next window.
+// Fold original records in order, never following replacement histories.
 #[derive(Default)]
 struct History {
     page: Page,
     counts: ContextCounts,
-    pending: HashMap<String, String>,
-    saved: BTreeSet<String>,
-    unread: BTreeSet<String>,
 }
 
 impl History {
-    fn report_unread(&mut self) {
-        for path in std::mem::take(&mut self.unread) {
-            self.page
-                .push(&format!("Note · no matching read after reset · {path}"));
-        }
-    }
-
-    fn observe(&mut self, section: Section, owner: ThreadId, line: &RolloutLine) {
-        if section == Section::Instructions {
-            return instructions::observe(&mut self.page, line);
-        }
+    fn observe(&mut self, line: &RolloutLine) {
         let time = &line.timestamp;
-        let context = section == Section::Context;
         match &line.item {
             RolloutItem::EventMsg {
                 event: EventMsg::ThreadSettingsApplied(event),
                 ..
-            } if context => {
+            } => {
                 let settings = &event.thread_settings;
                 self.page.push(&format!(
                     "{time} · Settings · {} · {}",
                     settings.model, settings.model_provider_id
                 ));
             }
-            RolloutItem::TurnContext(turn) if context => {
+            RolloutItem::TurnContext(turn) => {
                 self.page.push(&format!(
                     "{time} · Turn {} · {}",
                     turn.turn_id.as_deref().unwrap_or("?"),
@@ -267,10 +241,6 @@ impl History {
                 ));
             }
             RolloutItem::Compacted(item) => {
-                self.pending.clear();
-                if !context {
-                    return;
-                }
                 let transition = item.context_transition().unwrap_or_default();
                 self.counts.transition(transition.kind);
                 let outcome = match transition.kind {
@@ -281,108 +251,8 @@ impl History {
                 };
                 self.page
                     .push(&format!("{time} · {outcome} · {:?}", transition.actor));
-                self.report_unread();
-                if transition.kind == ContextTransitionKind::Reset {
-                    self.unread = std::mem::take(&mut self.saved);
-                    if self.unread.is_empty() {
-                        self.page
-                            .push("No confirmed note save in the preceding window.");
-                    }
-                } else {
-                    self.saved.clear();
-                }
-            }
-            RolloutItem::ResponseItem(record) => {
-                if context {
-                    self.counts.record(owner, record);
-                }
-                for receipt in record.memo_receipts(owner) {
-                    let path = receipt.note.as_ref().map(|note| note.path.as_str());
-                    if context {
-                        self.note(time, receipt.record.activity, path);
-                    } else {
-                        self.page.push(&format!(
-                            "{time} · Confirmed nested {:?} · {} · {}",
-                            receipt.record.activity,
-                            receipt.call_id,
-                            path.unwrap_or("path unavailable"),
-                        ));
-                    }
-                }
-                let activity = record.memo_activity(owner);
-                match record.item.as_ref() {
-                    ResponseItem::FunctionCall {
-                        namespace: Some(ns),
-                        name,
-                        arguments,
-                        call_id,
-                        ..
-                    } if matches!(ns.as_str(), "memo" | "recall") => {
-                        let op = format!("{ns}.{name}");
-                        if !context {
-                            self.page
-                                .push(&format!("{time} · Request · {op} · {call_id}"));
-                            self.page.push(arguments);
-                        }
-                        self.pending.insert(call_id.clone(), op);
-                    }
-                    ResponseItem::FunctionCallOutput {
-                        call_id: Some(id),
-                        output,
-                        ..
-                    } => {
-                        let op = self.pending.remove(id);
-                        if let Some(activity) = activity.filter(|a| *a != MemoActivity::Requested) {
-                            if context {
-                                let note: Option<MemoNote> = output
-                                    .text_content()
-                                    .and_then(|text| serde_json::from_str(text).ok());
-                                return self.note(
-                                    time,
-                                    activity,
-                                    note.as_ref().map(|note| note.path.as_str()),
-                                );
-                            }
-                            self.page
-                                .push(&format!("{time} · Confirmed local result · {id}"));
-                        } else if let Some(op) = op {
-                            self.page.push(&format!(
-                                "{time} · Recorded result · {op} · {id} · execution unverified"
-                            ));
-                        } else {
-                            return;
-                        }
-                        if !context {
-                            self.page.push(&output.body.to_text().unwrap_or_default());
-                        }
-                    }
-                    _ => {}
-                }
             }
             _ => {}
         }
-    }
-
-    fn note(&mut self, time: &str, activity: MemoActivity, path: Option<&str>) {
-        let Some(path) = path else {
-            self.page
-                .push(&format!("{time} · {activity:?} · path unavailable"));
-            return;
-        };
-        let pending = self.unread.remove(path);
-        let label = match activity {
-            MemoActivity::NoteRead if pending => "Read after reset",
-            MemoActivity::NoteRead => "Note read",
-            MemoActivity::Requested => return,
-            MemoActivity::NoteUpdated => {
-                if pending {
-                    self.page
-                        .push(&format!("Updated before a matching read · {path}"));
-                }
-                self.saved.insert(path.to_owned());
-                "✓ Notes updated"
-            }
-        };
-        self.page.push(&format!("{time} · {label} · {path}"));
     }
 }

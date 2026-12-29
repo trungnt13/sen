@@ -28,8 +28,6 @@ use codex_code_mode::RuntimeResponse;
 use codex_code_mode::SharedExecuteRequest;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
-use codex_protocol::items::MemoNote;
-use codex_protocol::items::MemoReceipt;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_tool_call_id::ToolCallId;
 use futures::future::join_all;
@@ -525,13 +523,6 @@ fn handle_runtime_response(
     {
         turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
-    let completed = matches!(
-        &response,
-        RuntimeResponse::Result {
-            error_text: None,
-            ..
-        }
-    );
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
     let host_duration = response
@@ -587,9 +578,7 @@ fn handle_runtime_response(
             output.append_wait_reminder(text, policy);
         }
     }
-    let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
-    result.completed = completed;
-    result
+    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
 
 // Leave 30 seconds for bridge admission and result delivery.
@@ -737,48 +726,13 @@ fn submit_nested_tool(
             let mut waits = waits
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            waits.pending_nested_calls += 1;
             waits.ran_memento |= is_memento;
             waits.ran_other_tool |= !is_memento;
         }
         let output = result.await;
-        let mut waits = waits.as_ref().map(|waits| {
-            waits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
-        if let Some(waits) = waits.as_mut() {
-            waits.pending_nested_calls -= 1;
-            // Even a failed or aborted operation can have committed partial work.
-            waits.last_memo_save = None;
-        }
         let output = output?;
         let aborted = output.result.was_aborted();
-        let receipt = output.result.memo_record();
-        let result_id = receipt.is_some().then(|| output.call_id.to_string());
         let result = output.code_mode_result();
-        if !aborted && let Some(mut waits) = waits {
-            if let Some((record, call_id)) = receipt.zip(result_id) {
-                let note = match &result {
-                    CodeModeToolResult::Json(value) => {
-                        value["path"].as_str().map(|path| MemoNote {
-                            path: path.into(),
-                            start_line: value["start_line"].as_u64(),
-                            stop_line: value["stop_line"].as_u64(),
-                            total_lines: value["total_lines"].as_u64(),
-                            next_offset_chars: value["next_offset_chars"].as_u64(),
-                        })
-                    }
-                    _ => None,
-                };
-                waits.last_memo_save = record.saves_note().then(|| call_id.clone());
-                waits.memo_receipts.push(MemoReceipt {
-                    call_id,
-                    record,
-                    note,
-                });
-            }
-        }
         match result {
             // A surviving cell must not treat the abort message as a successful write.
             CodeModeToolResult::Json(JsonValue::String(message)) if is_write_stdin && aborted => {

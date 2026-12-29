@@ -1744,9 +1744,7 @@ async fn run_conversation(
                 .advance_native_mail(runtime.checkpoint.mail_through, remaining)
                 .await;
         }
-        if context::reset_if_requested(session, &prepared_step, &mut lease, input, cancellation)
-            .await?
-        {
+        if context::reset_if_requested(session, &prepared_step, &mut lease, cancellation).await? {
             last_message = None;
             continue;
         }

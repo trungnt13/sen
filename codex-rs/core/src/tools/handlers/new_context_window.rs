@@ -1,5 +1,4 @@
 use crate::function_tool::FunctionCallError;
-use crate::session::StandaloneCompaction;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -44,22 +43,6 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 return Err(FunctionCallError::RespondToModel(
                     "Context changes are disabled for this thread.".to_string(),
                 ));
-            }
-
-            let turn = &invocation.step_context.turn;
-            if turn.extension_data.get::<StandaloneCompaction>().is_some() {
-                return Err(FunctionCallError::RespondToModel(
-                    "SEN opens the fresh window after your reply. Save your note, then end your reply.".to_string(),
-                ));
-            }
-            let status = invocation.session.note_status().await;
-            if turn.local_notes_available(&invocation.step_context.settings.model_info)
-                && status.needs_save()
-            {
-                return Err(FunctionCallError::RespondToModel(format!(
-                    "Context was not reset. {} Then call new_context as the next action.",
-                    status.describe()
-                )));
             }
 
             let message = if crate::external_runtime::is_native_model(

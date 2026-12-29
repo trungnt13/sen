@@ -323,12 +323,11 @@ fn prior_counts(
     cancelled: impl Fn() -> bool,
 ) -> Option<(ThreadId, ContextCounts)> {
     scanner.limit_lookback(8 * 1024 * 1024);
-    let mut delta = ContextCounts::default();
-    while !cancelled() && !delta.incomplete {
+    while !cancelled() {
         let ScanOutcome::Parsed(line) = scanner.scan_next_model_context_line().ok()?? else {
             return None;
         };
-        match &line.item {
+        match line.item {
             RolloutItem::Compacted(item) => {
                 let Some((id, mut totals)) = item.resume_metadata.as_ref()?.context_counts else {
                     continue;
@@ -336,21 +335,15 @@ fn prior_counts(
                 if id != owner || totals.incomplete {
                     return None;
                 }
-                totals.note_writes += delta.note_writes;
-                totals.note_reads += delta.note_reads;
-                totals.ambiguous |= delta.ambiguous;
                 totals.legacy = true;
                 return Some((owner, totals));
             }
-            RolloutItem::SessionMeta(header) => {
-                delta.legacy = true;
-                return (header.meta.id == owner
-                    && header.meta.history_base.is_none()
-                    && header.meta.forked_from_id.is_none()
-                    && delta.has_activity())
-                .then_some((owner, delta));
-            }
-            _ => delta.restore(owner, &line.item),
+            RolloutItem::SessionMeta(_)
+            | RolloutItem::EventMsg {
+                event: EventMsg::ThreadRolledBack(_),
+                ..
+            } => return None,
+            _ => {}
         }
     }
     None

@@ -219,15 +219,6 @@ impl ToolCallRuntime {
         let session = Arc::clone(&self.session);
         let turn = Arc::clone(&step_context.turn);
         let tracker = Arc::clone(&self.tracker);
-        // Memo mutations acquire the destination thread's reset barrier in
-        // the backend. Do not serialize them behind unrelated waits.
-        let note_write = supports_parallel
-            && matches!(source, ToolCallSource::CodeMode { .. })
-            && call.tool_name.namespace.as_deref() == Some("memo")
-            && matches!(
-                call.tool_name.name.as_str(),
-                "write_file" | "append_to_file"
-            );
         let lock = Arc::clone(&self.parallel_execution);
         let invocation_cancellation_token = cancellation_token.clone();
         let started = Instant::now();
@@ -346,20 +337,18 @@ impl ToolCallRuntime {
                     }
 
                     let admission_started = Instant::now();
-                    let guard = if note_write {
-                        None
-                    } else if supports_parallel {
-                        Some(Either::Left(
+                    let guard = if supports_parallel {
+                        Either::Left(
                             lock.read()
                                 .instrument(trace_span!("tool_dispatch.parallel_lock"))
                                 .await,
-                        ))
+                        )
                     } else {
-                        Some(Either::Right(
+                        Either::Right(
                             lock.write()
                                 .instrument(trace_span!("tool_dispatch.exclusive_lock"))
                                 .await,
-                        ))
+                        )
                     };
                     (guard, admission_started)
                 }

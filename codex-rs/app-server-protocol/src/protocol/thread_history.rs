@@ -470,15 +470,6 @@ impl ThreadHistoryBuilder {
             RolloutItem::Compacted(payload) => self.handle_compacted(payload),
             RolloutItem::ResponseItem(item) => {
                 let metadata = item.metadata.as_ref();
-                if let (Some(turn_id), Some(metadata)) = (item.item.turn_id(), metadata)
-                    && let Some(note) = ThreadItemPayload::memo_activity(
-                        &item.item,
-                        metadata.memo.as_deref().copied(),
-                        &metadata.memo_receipts,
-                    )
-                {
-                    self.upsert_item_in_turn_id(turn_id, note);
-                }
                 self.handle_response_item(
                     &item.item,
                     metadata.and_then(|m| m.spawn_arguments.as_deref()),

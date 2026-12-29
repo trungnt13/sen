@@ -44,13 +44,10 @@ const MAX_PREVIEW_CHARS: usize = 1_000;
 const MAX_DEFERRED_ITEM_BYTES: usize = 1_024 * 1_024;
 
 impl Handle<HistoryListWindows> for LocalBackend {
-    type Output = Value;
-
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: HistoryListWindows,
-        _call_id: &str,
     ) -> Result<Value, String> {
         let thread = self.history_target(input.agent_name.as_deref()).await?;
         let page = Page::new(thread, input.cursor, input.limit, input.recent_first)?;
@@ -75,13 +72,10 @@ impl Handle<HistoryListWindows> for LocalBackend {
 }
 
 impl Handle<HistoryListItems> for LocalBackend {
-    type Output = Value;
-
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: HistoryListItems,
-        _call_id: &str,
     ) -> Result<Value, String> {
         let thread = self.history_target(input.agent_name.as_deref()).await?;
         let page = Page::new(thread, input.cursor, input.limit, input.recent_first)?;
@@ -103,13 +97,10 @@ impl Handle<HistoryListItems> for LocalBackend {
 }
 
 impl Handle<HistorySearchContents> for LocalBackend {
-    type Output = Value;
-
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: HistorySearchContents,
-        _call_id: &str,
     ) -> Result<Value, String> {
         if input.query.is_empty() || input.query.len() > MAX_QUERY_BYTES {
             return Err("Search requires a nonempty query of at most 4000 bytes".into());
@@ -134,13 +125,10 @@ impl Handle<HistorySearchContents> for LocalBackend {
 }
 
 impl Handle<HistoryReadItem> for LocalBackend {
-    type Output = Value;
-
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: HistoryReadItem,
-        _call_id: &str,
     ) -> Result<Value, String> {
         let thread = self.history_target(input.agent_name.as_deref()).await?;
         let HistoryReadItem {

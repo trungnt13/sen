@@ -20,5 +20,5 @@ expression: "crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
                                                                                                                        │
 ›                                                                                                                      │
                                                                                                                        │
-  ast63 def·/tmp/project·Ctx0%·N0/0·R0·S0                                                                              │
+  ast63 def·/tmp/project·Ctx0%·R0·S0                                                                                   │
                                                                                                                        │↑/↓ read · f3 find · ⌃x [ select

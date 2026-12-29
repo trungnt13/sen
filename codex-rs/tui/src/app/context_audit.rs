@@ -1,4 +1,4 @@
-//! Read-only context audit for the selected thread. The server owns the projection.
+//! Memento inspection for the selected thread. The server owns the projection.
 
 use super::App;
 use crate::app_event::AppEvent;
@@ -36,7 +36,7 @@ pub(crate) enum Event {
 
 pub(crate) fn menu(thread: Option<ThreadId>) -> SelectionViewParams {
     let Some(thread) = thread else {
-        return super::provider::load_error("Context audit", "No active thread to inspect.".into());
+        return super::provider::load_error("Memento", "No active thread to inspect.".into());
     };
     let item = |section| {
         let params = Params {
@@ -45,7 +45,7 @@ pub(crate) fn menu(thread: Option<ThreadId>) -> SelectionViewParams {
             cursor: None,
         };
         SelectionItem {
-            name: format!("{section:?}"),
+            name: section_label(section).into(),
             actions: vec![Box::new(move |tx| {
                 tx.send(AppEvent::ContextAudit(Event::Page(params.clone())))
             })],
@@ -55,7 +55,7 @@ pub(crate) fn menu(thread: Option<ThreadId>) -> SelectionViewParams {
     SelectionViewParams {
         view_id: Some(MENU),
         allow_input_when_disconnected: true,
-        title: Some("Context audit".into()),
+        title: Some("Memento".into()),
         subtitle: Some("Read-only inspection of the current thread".into()),
         items: [
             Section::Instructions,
@@ -69,6 +69,16 @@ pub(crate) fn menu(thread: Option<ThreadId>) -> SelectionViewParams {
     }
 }
 
+fn section_label(section: Section) -> &'static str {
+    match section {
+        Section::Instructions => "Instructions",
+        Section::Memento => "Saved notes",
+        Section::Board => "Board",
+        Section::Context => "Context",
+        Section::Counts => "Counts",
+    }
+}
+
 pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &mut AppServerSession, event: Event) {
     let (params, mut dismissed) = match event {
         Event::Page(params) => {
@@ -78,7 +88,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &mut AppServerSession
             {
                 return;
             }
-            let title = format!("Loading {:?}…", params.section);
+            let title = format!("Loading {}…", section_label(params.section));
             let (view, dismissed) = super::provider::progress(LOADING, &title);
             app.chat_widget.show_selection_view(view);
             (params, dismissed)
@@ -117,11 +127,11 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &mut AppServerSession
                     ("No records on this page.".into(), response.next_cursor)
                 }
                 Ok(response) => (response.data.join("\n"), response.next_cursor),
-                Err(error) => (format!("Context audit unavailable: {error}"), None),
+                Err(error) => (format!("Memento inspection unavailable: {error}"), None),
             };
             let mut pager = StaticOverlay::with_title(
                 Text::from(sanitize_terminal_text(body.into()).into_owned()).lines,
-                format!("Context audit · {:?}", params.section),
+                format!("Memento · {}", section_label(params.section)),
                 app.keymap.pager.clone(),
             );
             if let Some(cursor) = next {
@@ -146,7 +156,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &mut AppServerSession
     let unavailable = if app.reconnect.offline {
         Some("Reconnect to the app server to inspect context.")
     } else if !server.supports_context_audit() {
-        Some("This server does not support context audit.")
+        Some("This server does not support Memento inspection.")
     } else {
         None
     };

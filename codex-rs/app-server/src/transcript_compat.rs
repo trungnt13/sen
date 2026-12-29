@@ -64,26 +64,18 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
             item.payload = ThreadItemPayload::context_activity(
                 std::mem::take(id),
                 "↻ New context started · Memento".to_string(),
-                /*read_only_hint*/ None,
             );
         }
         // Desktop folds tool rows into collapsed activity but keeps async messages in the chat.
         // Leave summaries alone: Desktop already shows their native row.
         if presentation == Presentation::Desktop
-            && let Some((source, label, read_only_hint)) = item.payload.as_context_activity()
-            && (read_only_hint.is_some() || source.starts_with("reset:"))
+            && let Some((source, label)) = item.payload.as_context_activity()
+            && source.starts_with("reset:")
         {
-            let text = match label.split_once(" · ") {
-                // Message text is Markdown; keep a title like plan.md from becoming a web link.
-                Some((status, title)) if read_only_hint.is_some() => {
-                    format!("{status} · `{title}`")
-                }
-                _ => label.to_string(),
-            };
             item.payload = ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: item.id().to_string(),
-                text,
+                text: label.to_string(),
                 phase: Some(MessagePhase::FinalAnswer),
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),

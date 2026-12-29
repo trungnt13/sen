@@ -220,8 +220,7 @@ impl ChatWidget {
                     && notification.turn.status != TurnStatus::InProgress
                     && std::mem::take(&mut self.memento_status.activity_in_turn)
                 {
-                    // Coalesce all live receipts in this turn. Never read history on
-                    // ordinary turn completion or before writes have been flushed.
+                    // Coalesce live context transitions. Do not refresh after ordinary turns.
                     // Keep the last confirmed value while refreshing the same history.
                     self.memento_status.valid_for = None;
                     self.memento_status.request = None;

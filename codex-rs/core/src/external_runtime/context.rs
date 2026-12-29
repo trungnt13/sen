@@ -22,9 +22,6 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
-use crate::session::context_window::ResetRequest;
-use crate::session::note_status;
-use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn;
@@ -213,7 +210,7 @@ pub(super) async fn after_claude_tools(
     let turn = &step.turn;
     if batch.can_stop_for_context_reset
         && !cancellation.is_cancelled()
-        && ((turn.reset_pending() && !session.reset_request_is_stale(turn).await)
+        && (turn.reset_pending()
             || (turn
                 .extension_data
                 .get::<super::events::RequestContext>()
@@ -294,45 +291,11 @@ pub(super) async fn reset_if_requested(
     session: &Arc<Session>,
     step: &StepContext,
     lease: &mut super::RuntimeLease<'_>,
-    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
-    let turn = &step.turn;
-    if !turn.reset_pending() {
+    let Some(actor) = session.take_new_context_window_request(&step.turn).await else {
         return Ok(false);
-    }
-    let _writes = session.exclude_note_writes().await;
-    let actor = match session.take_new_context_window_request(turn).await {
-        Some(ResetRequest::Run(actor)) => actor,
-        Some(ResetRequest::Stale(message)) => {
-            // The agent already ended its response, so it needs a prompt to continue.
-            input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
-                ContextualUserFragment::into(message),
-            )));
-            return Ok(true);
-        }
-        None => return Ok(false),
     };
-    // A Claude tool-batch stop was decided before response accounting.
-    // Recheck the save after admitted writes settle, without preventing a
-    // hard-limit reset or the fallback after unanswered save requests.
-    if actor == ContextTransitionActor::Auto
-        && session
-            .native_budget_usage(
-                turn,
-                lease.runtime.as_ref().map(|runtime| &runtime.checkpoint),
-            )
-            .await
-            .is_some_and(|(input, window)| note_status::fits_save(input, window))
-        && session.awaiting_note(turn).await
-    {
-        input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
-            ContextualUserFragment::into(crate::context::DeveloperInstructions::new(
-                "Context was not reset because the checkpoint changed. Save a current note before continuing.".to_string(),
-            )),
-        )));
-        return Ok(true);
-    }
     reset_window(session, step, lease, actor, cancellation).await
 }
 
@@ -511,7 +474,6 @@ pub(super) async fn before_prompt(
     {
         return Ok(());
     }
-    let _writes = session.exclude_note_writes().await;
     // A cold Claude session can have a measured input count only in its checkpoint.
     let cold_claude = lease.runtime.is_none()
         && !turn.config.ephemeral
@@ -683,7 +645,7 @@ impl Session {
             NativeRuntime::Agy => result
                 .and_then(super::completion::agy_last_request_usage)
                 .map(|usage| usage.input_tokens)
-                .zip(step.settings.model_info.resolved_context_window()),
+                .zip(launch_window.filter(|window| *window > 0)),
             NativeRuntime::ClaudeCode if result.is_none() => {
                 self.native_budget_usage(turn, /*checkpoint*/ None).await
             }
@@ -719,7 +681,10 @@ impl Session {
         {
             return false;
         }
-        if self.idle_reset_due(turn, input, pending_tokens).await {
+        if self
+            .idle_reset_due(turn, input, pending_tokens, Some(window))
+            .await
+        {
             return true;
         }
         if input < native_reset_limit(turn, window) {
@@ -727,8 +692,6 @@ impl Session {
             return false;
         }
         turn.extension_data.get::<FreshWindow>().is_none()
-            && !(note_status::fits_save(input.saturating_add(pending_tokens), window)
-                && self.awaiting_note(turn).await)
     }
 
     #[tracing::instrument(skip_all)]
@@ -744,19 +707,6 @@ impl Session {
             .native_budget_usage(&step.turn, /*checkpoint*/ None)
             .await?;
         let limit = native_reset_limit(&step.turn, window);
-        if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
-            if !note_status::fits_save(input, window) {
-                step.turn.extension_data.remove::<note_status::SavingNote>();
-                return None;
-            }
-            return match self
-                .request_note(&step.turn, &step.settings.model_info)
-                .await
-            {
-                SaveRequest::Ask(request) => Some(request),
-                SaveRequest::Asked | SaveRequest::Proceed => None,
-            };
-        }
         crate::session::token_budget::claim_reminder(
             self,
             step,

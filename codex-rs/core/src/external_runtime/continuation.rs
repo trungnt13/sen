@@ -246,7 +246,7 @@ pub(super) async fn run(
         )?;
     }
     let reset =
-        super::context::reset_if_requested(session, &step, &mut lease, input, cancellation).await?;
+        super::context::reset_if_requested(session, &step, &mut lease, cancellation).await?;
     drop(lease);
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());

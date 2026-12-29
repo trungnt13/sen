@@ -107,8 +107,6 @@ pub(crate) struct SessionState {
     previous_turn_settings: Option<PreviousTurnSettings>,
     /// Unix seconds when the latest turn ended. Taken by the next turn's idle check.
     pub(crate) last_turn_ended_at: Option<i64>,
-    /// Main-model responses in this runtime. One response can make several tool calls.
-    pub(crate) model_responses: u64,
     /// Latest task admitted in this runtime, retained across completion and history edits.
     /// Cleared by standalone settings changes to invalidate pending continuation.
     pub(crate) last_started_turn_id: Option<String>,
@@ -170,7 +168,6 @@ impl SessionState {
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
             last_turn_ended_at: None,
-            model_responses: 0,
             last_started_turn_id: None,
             turn_attribution: None,
             restored_turn_routing: None,
