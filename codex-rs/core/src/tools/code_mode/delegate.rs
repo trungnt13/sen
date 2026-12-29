@@ -146,6 +146,9 @@ struct CellDispatchGate {
 
 enum CellDispatchState {
     Active(watch::Sender<bool>),
+    // Keep a tombstone until the host confirms closure. A late callback
+    // must not recreate an unregistered gate and block the next worker.
+    Revoked,
     // The host owns the completion. This gate keeps only its observation scope.
     Parked(Arc<ParkedCellScope>),
 }
@@ -159,12 +162,51 @@ impl CellDispatchGate {
     fn ready(&self) -> Option<&watch::Sender<bool>> {
         match &self.state {
             CellDispatchState::Active(ready) => Some(ready),
-            CellDispatchState::Parked(_) => None,
+            CellDispatchState::Parked(_) | CellDispatchState::Revoked => None,
         }
     }
 }
 
 impl super::CodeModeService {
+    // Use the existing per-cell admission gate. Work already admitted can
+    // finish, but no new callback enters while the provider has no turn.
+    pub(crate) fn pause_native_cells(&self) {
+        self.set_native_dispatch(/*ready*/ false);
+    }
+
+    pub(crate) fn resume_native_cells(&self) {
+        self.set_native_dispatch(/*ready*/ true);
+    }
+
+    pub(crate) fn revoke_native_cells(&self) {
+        let mut gates = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, gate) in gates.iter_mut() {
+            gate.state = CellDispatchState::Revoked;
+            self.dispatch_broker
+                .executed_tool_calls
+                .finish_cell_recording(id);
+        }
+    }
+
+    fn set_native_dispatch(&self, ready: bool) {
+        let gates = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for gate in gates.values() {
+            if gate.yielded.is_some()
+                && let Some(sender) = gate.ready()
+            {
+                sender.send_replace(ready);
+            }
+        }
+    }
+
     pub(crate) fn cell_waits(&self, cell_id: String) -> Option<Arc<Mutex<CellWaits>>> {
         let gates = self
             .dispatch_broker
@@ -252,9 +294,20 @@ impl CodeModeDispatchBroker {
         let Some(gate) = gates.get_mut(cell_id) else {
             return false;
         };
+        if gate.ready().is_none() {
+            return false;
+        }
         gate.state = CellDispatchState::Parked(scope);
         self.executed_tool_calls.finish_cell_recording(cell_id);
         true
+    }
+
+    pub(super) fn revoked(&self, cell_id: &CellId) -> bool {
+        self.dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(cell_id)
+            .is_some_and(|gate| matches!(gate.state, CellDispatchState::Revoked))
     }
 
     pub(super) fn parked_cell_scope(&self, cell_id: &CellId) -> Option<Arc<ParkedCellScope>> {
@@ -264,11 +317,22 @@ impl CodeModeDispatchBroker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &gates.get(cell_id)?.state {
             CellDispatchState::Parked(scope) => Some(Arc::clone(scope)),
-            CellDispatchState::Active(_) => None,
+            CellDispatchState::Active(_) | CellDispatchState::Revoked => None,
         }
     }
 
     pub(super) fn active_cell_ids(&self) -> Vec<CellId> {
+        self.dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, gate)| !matches!(gate.state, CellDispatchState::Revoked))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    // Retry termination even when we already revoked callback authority.
+    pub(super) fn tracked_cell_ids(&self) -> Vec<CellId> {
         self.dispatch_gates
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -290,13 +354,14 @@ impl CodeModeDispatchBroker {
         });
         let dispatch_rx = self.dispatch_rx.clone();
         let dispatch_gates = Arc::clone(&self.dispatch_gates);
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
+        let shutdown = CancellationToken::new();
+        let stop = shutdown.clone();
         let task = tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
             let mut failure = None;
             loop {
                 let message = tokio::select! {
-                    _ = &mut shutdown_rx => break,
+                    _ = stop.cancelled() => break,
                     result = tasks.join_next(), if !tasks.is_empty() => {
                         if let Some(Err(error)) = result {
                             failure = Some(error.to_string());
@@ -321,6 +386,7 @@ impl CodeModeDispatchBroker {
                             &dispatch_gates,
                             &cell_id,
                             &cancellation_token,
+                            &stop,
                         )
                         .await
                         {
@@ -344,6 +410,7 @@ impl CodeModeDispatchBroker {
                             &dispatch_gates,
                             &cell_id,
                             &cancellation_token,
+                            &stop,
                         )
                         .await
                         {
@@ -421,10 +488,7 @@ impl CodeModeDispatchBroker {
             }
             failure.map_or(Ok(()), Err)
         });
-        CodeModeDispatchWorker {
-            shutdown_tx: Some(shutdown_tx),
-            task,
-        }
+        CodeModeDispatchWorker { shutdown, task }
     }
 }
 
@@ -458,6 +522,7 @@ fn remove_dispatch_gate(
     };
     if dispatch_gates
         .get(cell_id)
+        .filter(|gate| gate.yielded.is_none())
         .and_then(CellDispatchGate::ready)
         .is_some_and(|ready| !*ready.borrow())
     {
@@ -469,6 +534,7 @@ async fn wait_until_cell_ready_for_dispatch(
     dispatch_gates: &Mutex<HashMap<CellId, CellDispatchGate>>,
     cell_id: &CellId,
     cancellation_token: &CancellationToken,
+    stop: &CancellationToken,
 ) -> bool {
     if cancellation_token.is_cancelled() {
         return false;
@@ -487,6 +553,7 @@ async fn wait_until_cell_ready_for_dispatch(
                 }
             }
             _ = cancellation_token.cancelled() => return false,
+            _ = stop.cancelled() => return false,
         }
     }
 }
@@ -615,25 +682,21 @@ enum DispatchMessage {
 }
 
 pub(crate) struct CodeModeDispatchWorker {
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
 impl CodeModeDispatchWorker {
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain(&mut self) -> Result<(), String> {
-        if let Some(shutdown_tx) = self.shutdown_tx.take() {
-            let _ = shutdown_tx.send(());
-        }
+        self.shutdown.cancel();
         (&mut self.task).await.map_err(|error| error.to_string())?
     }
 }
 
 impl Drop for CodeModeDispatchWorker {
     fn drop(&mut self) {
-        if let Some(shutdown_tx) = self.shutdown_tx.take() {
-            let _ = shutdown_tx.send(());
-        }
+        self.shutdown.cancel();
     }
 }
 

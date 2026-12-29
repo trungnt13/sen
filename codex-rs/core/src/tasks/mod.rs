@@ -1199,7 +1199,7 @@ impl Session {
         if task.kind == TaskKind::Regular
             && crate::external_runtime::is_native_model(&task.turn_context.model_info().slug)
         {
-            crate::external_runtime::abort(self, &task.turn_context).await;
+            crate::external_runtime::abort(self).await;
         }
         if task.kind == TaskKind::Review {
             review::abort_review(Arc::clone(self), Arc::clone(&task.turn_context)).await;
@@ -1315,6 +1315,7 @@ impl FinishingTask {
             }
         };
         if let Err(error) = joined {
+            crate::external_runtime::abort_rollover(session).await;
             tracing::warn!(%error, turn_id = %task.turn_context.sub_id, "task did not finish gracefully");
             let reason = if error.is_cancelled() {
                 IncompleteReason::ForcedTeardown

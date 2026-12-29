@@ -326,14 +326,16 @@ impl CodeModeService {
         // Inspect only a bounded candidate batch; stopping a live candidate can
         // use a slot without retaining a result. Stop all cells concurrently.
         let mut slots = MAX_RETAINED_CELLS;
-        let mut ids = self.dispatch_broker.active_cell_ids();
+        let mut ids = self.dispatch_broker.tracked_cell_ids();
         ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         let mut pending = 0;
         let mut terminals = BTreeSet::new();
         let outcomes =
             join_all(ids.into_iter().map(|cell_id| {
                 let yielded = retain.as_ref().and_then(|_| {
-                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some() {
+                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some()
+                        || self.dispatch_broker.revoked(&cell_id)
+                    {
                         return None;
                     }
                     self.dispatch_broker.yielded_cell(&cell_id)

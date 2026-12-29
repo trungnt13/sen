@@ -471,7 +471,7 @@ pub(super) async fn before_prompt(
     drop(history);
     // Between prompts, do not invalidate results parked by a previous response.
     if session.services.code_mode_service.has_active_cells()
-        && (!super::bridge::rollover_pending(turn) || lease.runtime.is_none())
+        && (session.external_runtime.rollover.load().is_none() || lease.runtime.is_none())
     {
         return Ok(());
     }
@@ -604,13 +604,6 @@ impl Session {
         checkpoint: Option<&super::Checkpoint>,
         pending_tokens: i64,
     ) -> bool {
-        if turn.config.ephemeral
-            || !turn.config.features.enabled(Feature::TokenBudget)
-            || !self.allows_auto_compaction()
-            || turn.extension_data.get::<MailBarrier>().is_some()
-        {
-            return false;
-        }
         let usage = self.native_budget_usage(turn).await.or_else(|| {
             let saved = checkpoint.filter(|saved| saved.model == turn.model_info().slug)?;
             Some((
@@ -621,6 +614,58 @@ impl Session {
         let Some((input, window)) = usage else {
             return false;
         };
+        self.rollover_due_for_usage(turn, input, window, pending_tokens)
+            .await
+    }
+
+    // Before accounting, the saved counters still describe the previous
+    // request. Only the response that just ended can qualify its cells.
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn queued_rollover_due(
+        &self,
+        step: &StepContext,
+        runtime: NativeRuntime,
+        result: Option<&serde_json::Value>,
+    ) -> bool {
+        let turn = &step.turn;
+        if !matches!(self.has_input_for_sampling(turn).await, Ok(true)) {
+            return false;
+        }
+        let usage = match runtime {
+            NativeRuntime::Agy => result
+                .and_then(super::completion::agy_last_request_usage)
+                .map(|usage| usage.input_tokens)
+                .zip(step.settings.model_info.resolved_context_window()),
+            NativeRuntime::ClaudeCode => turn
+                .extension_data
+                .get::<super::events::RequestContext>()
+                .zip(turn.extension_data.get::<ClaudeReminderWindow>())
+                .map(|(context, window)| (context.usage.input_tokens, window.0)),
+            NativeRuntime::CursorAgent => None,
+        };
+        let Some((input, window)) = usage.filter(|(input, window)| *input > 0 && *window > 0)
+        else {
+            return false;
+        };
+        self.rollover_due_for_usage(turn, input, window, self.queued_input_tokens(turn).await)
+            .await
+    }
+
+    #[tracing::instrument(skip_all)]
+    async fn rollover_due_for_usage(
+        &self,
+        turn: &TurnContext,
+        input: i64,
+        window: i64,
+        pending_tokens: i64,
+    ) -> bool {
+        if turn.config.ephemeral
+            || !turn.config.features.enabled(Feature::TokenBudget)
+            || !self.allows_auto_compaction()
+            || turn.extension_data.get::<MailBarrier>().is_some()
+        {
+            return false;
+        }
         if self.idle_reset_due(turn, input, pending_tokens).await {
             return true;
         }

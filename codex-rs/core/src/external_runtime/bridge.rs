@@ -42,7 +42,6 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::AgySteerReminder;
 use crate::tools::code_mode::ParkedCellCleanup;
 use crate::tools::context::ToolPayload;
@@ -86,7 +85,7 @@ struct BridgeState {
     message_tools: Mutex<Option<Vec<MessageTool>>>,
 }
 
-struct BridgeTurn {
+pub(super) struct BridgeTurn {
     runtime: NativeRuntime,
     session: Weak<Session>,
     stop: CancellationToken,
@@ -267,16 +266,20 @@ impl ExternalMessageBridge {
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
         }
-        let (tracker, worker) = if let Some(previous) = step.turn.extension_data.get::<BridgeTurn>()
+        let code_mode = &session.services.code_mode_service;
+        let mut previous = session.external_runtime.rollover.load_full();
+        if let Some(prior) = &previous
+            && (!prior.step.turn.same_execution(&step.turn)
+                || !step.tool_router.requires_code_mode_worker()
+                || !code_mode.can_continue_native_cells(&step))
         {
-            anyhow::ensure!(
-                step.tool_router.requires_code_mode_worker()
-                    && session
-                        .services
-                        .code_mode_service
-                        .can_continue_native_cells(&step),
-                "Native Code Mode scope changed during context reset"
-            );
+            // A grant can change while a nested call finishes. Retire the cells,
+            // not the already-installed replacement conversation.
+            finish_rollover(&session, CellEnd::Stop).await?;
+            previous = None;
+        }
+        let (tracker, worker) = if let Some(previous) = previous {
+            code_mode.resume_native_cells();
             (Arc::clone(&previous.tracker), Arc::clone(&previous.worker))
         } else {
             let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
@@ -360,17 +363,26 @@ impl ExternalMessageBridge {
                     .context("SEN thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
                 let retain = retain && !turn.parent_cancel.is_cancelled();
-                // A steer can arrive during accounting. Keep eligible cells until
-                // the native loop decides whether there is another prompt and
-                // whether that prompt needs a fresh provider conversation.
+                // Only an already pending follow-up can require automatic
+                // rollover. Later input must not extend a finished response.
                 if retain
-                    && (turn.step.turn.reset_pending()
-                        || self.state.runtime != NativeRuntime::CursorAgent)
                     && code_mode.has_active_cells()
                     && turn.step.tool_router.requires_code_mode_worker()
+                    && (turn.step.turn.reset_pending()
+                        || session
+                            .queued_rollover_due(
+                                &turn.step,
+                                self.state.runtime,
+                                outcome.and_then(|outcome| outcome.result.as_ref()),
+                            )
+                            .await)
                     && code_mode.can_continue_native_cells(&turn.step)
                 {
-                    turn.step.turn.extension_data.insert_arc(Arc::clone(&turn));
+                    code_mode.pause_native_cells();
+                    session
+                        .external_runtime
+                        .rollover
+                        .store(Some(Arc::clone(&turn)));
                     return Ok(());
                 }
                 let end = if retain && !turn.step.turn.reset_pending() {
@@ -431,19 +443,9 @@ pub(super) enum CellEnd {
     Stop,
 }
 
-// Only a cancelled provider endpoint may hand its worker to the same SEN
-// execution. Keep the handle reachable even if interruption drops a drain.
-pub(super) fn rollover_pending(turn: &TurnContext) -> bool {
-    turn.extension_data.get::<BridgeTurn>().is_some()
-}
-
 #[tracing::instrument(level = "trace", skip_all, err)]
-pub(super) async fn finish_rollover(
-    session: &Session,
-    turn: &TurnContext,
-    end: CellEnd,
-) -> anyhow::Result<()> {
-    if let Some(previous) = turn.extension_data.get::<BridgeTurn>() {
+pub(super) async fn finish_rollover(session: &Session, end: CellEnd) -> anyhow::Result<()> {
+    if let Some(previous) = session.external_runtime.rollover.load_full() {
         previous.drain(previous.finish_cells(session, end)).await?;
     }
     Ok(())
@@ -464,7 +466,10 @@ impl BridgeTurn {
         };
         result.inspect_err(|_| {
             self.stop.cancel();
-            self.step.turn.extension_data.remove::<BridgeTurn>();
+            if let Some(session) = self.session.upgrade() {
+                session.external_runtime.rollover.store(None);
+                session.services.code_mode_service.revoke_native_cells();
+            }
         })
     }
 
@@ -488,7 +493,7 @@ impl BridgeTurn {
         };
         let drained = active.drain().await;
         *worker = None;
-        turn.extension_data.remove::<BridgeTurn>();
+        session.external_runtime.rollover.store(None);
         drained.map_err(anyhow::Error::msg)?;
         let warning = cells.map_err(anyhow::Error::msg)?;
         if retain && (self.parent_cancel.is_cancelled() || turn.reset_pending()) {

@@ -137,6 +137,12 @@ impl CodeModeWaitHandler {
                 telemetry.cell_id = Some(args.cell_id.clone());
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
+                if code_mode.dispatch_broker.revoked(&cell_id) {
+                    telemetry.finish(/*success*/ false);
+                    return Err(FunctionCallError::RespondToModel(format!(
+                        "Code Mode cell {cell_id} is no longer available"
+                    )));
+                }
                 if let Some(parked) = code_mode.dispatch_broker.parked_cell_scope(&cell_id) {
                     let window = exec.session.current_window_id().await;
                     let original = &parked.step;

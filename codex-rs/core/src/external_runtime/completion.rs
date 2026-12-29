@@ -105,15 +105,12 @@ pub(super) async fn complete_response(
         .await
         .err();
         if native_runtime == NativeRuntime::Agy {
-            let latest = agy_usage_counts(&result["last_request_usage"])
-                .and_then(agy_token_usage)
-                .filter(|usage| usage.input_tokens > 0)
-                .zip(
-                    runtime
-                        .checkpoint
-                        .auto_compact_window
-                        .filter(|window| *window > 0),
-                );
+            let latest = agy_last_request_usage(&result).zip(
+                runtime
+                    .checkpoint
+                    .auto_compact_window
+                    .filter(|window| *window > 0),
+            );
             let (usage, window) = latest.map_or_else(
                 || (TokenUsage::default(), None),
                 |(usage, window)| (usage, Some(window)),
@@ -194,14 +191,6 @@ pub(super) async fn complete_response(
         return Err(failure.into());
     }
     budget_result?;
-    // Claude workers and autonomous continuations still hand queued work over at idle.
-    let drains_mail_at_idle = native_runtime == NativeRuntime::ClaudeCode
-        && (generation.is_some() || turn.session_source.is_non_root_agent());
-    let terminal_answer = stream.final_answer.is_some()
-        || (native_runtime != NativeRuntime::ClaudeCode && has_result);
-    if !drains_mail_at_idle && terminal_answer {
-        session.defer_mailbox_delivery_to_next_turn(turn).await;
-    }
     Ok(stream.final_answer)
 }
 
@@ -221,6 +210,12 @@ fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<To
     let current = agy_usage_counts(&result["usage"]);
     let previous = std::mem::replace(baseline, current)?;
     agy_token_usage(counter_delta(current?, previous)?)
+}
+
+pub(super) fn agy_last_request_usage(result: &Value) -> Option<TokenUsage> {
+    agy_usage_counts(&result["last_request_usage"])
+        .and_then(agy_token_usage)
+        .filter(|usage| usage.input_tokens > 0)
 }
 
 fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {

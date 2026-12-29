@@ -101,8 +101,28 @@ pub(crate) fn is_native_model(model: &str) -> bool {
     codex_protocol::openai_models::is_native_runtime_model(model)
 }
 
+/// A forced task drop bypasses run_turn_start, including on suspension.
 #[tracing::instrument(skip_all)]
-pub(crate) async fn abort(session: &Session, turn: &TurnContext) {
+pub(crate) async fn abort_rollover(session: &Session) {
+    if session.external_runtime.rollover.load().is_none() {
+        return;
+    }
+    let cleanup = bridge::finish_rollover(session, bridge::CellEnd::Stop);
+    match tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), cleanup).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Could not drain interrupted native context reset")
+        }
+        Err(_) => {
+            session.external_runtime.rollover.store(None);
+            session.services.code_mode_service.revoke_native_cells();
+            tracing::warn!("Timed out draining interrupted native context reset");
+        }
+    }
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn abort(session: &Session) {
     let preserve = match RuntimeLease::take(&session.external_runtime) {
         Ok(lease)
             if lease
@@ -142,9 +162,6 @@ pub(crate) async fn abort(session: &Session, turn: &TurnContext) {
     // Forced cancellation leaves it dirty and must still dispose of the process.
     if !preserve {
         shutdown(session).await;
-    }
-    if let Err(error) = bridge::finish_rollover(session, turn, bridge::CellEnd::Stop).await {
-        tracing::warn!(%error, "Could not drain interrupted native context reset");
     }
 }
 
@@ -270,7 +287,7 @@ async fn run_turn_start(
     } else {
         bridge::CellEnd::Stop
     };
-    let result = match bridge::finish_rollover(&session, &turn, end).await {
+    let result = match bridge::finish_rollover(&session, end).await {
         Ok(()) => result,
         Err(error) if result.is_ok() => Err(error),
         Err(error) => {
@@ -510,7 +527,7 @@ async fn run_conversation(
         .await?;
         if lease.runtime.is_some() {
             // The queued input stays in the old window: ordinary response cleanup applies.
-            bridge::finish_rollover(session, turn, bridge::CellEnd::Complete).await?;
+            bridge::finish_rollover(session, bridge::CellEnd::Complete).await?;
         }
         *preserve = turn.extension_data.get::<context::FreshWindow>().is_some();
         // Refuse a busy settings change before taking mail. The owner checks again
@@ -602,6 +619,7 @@ async fn run_conversation(
             }
         };
         let mut launch_agy = None;
+        let mut boundary_without_cells = None;
         let prepared_context = 'prepare: {
             if needs_binding {
                 let prepared = context::capture(
@@ -735,9 +753,10 @@ async fn run_conversation(
                                 "SEN started a fresh context without a summary. If resuming unfinished work, continue from the available context without guessing at past actions."
                             };
                             let mut message = message.to_owned();
-                            if bridge::rollover_pending(turn) {
+                            if session.external_runtime.rollover.load().is_some() {
                                 let ids = session.services.code_mode_service.native_cell_ids();
                                 if !ids.is_empty() {
+                                    boundary_without_cells = Some(Value::String(message.clone()));
                                     message.push_str(&format!(" Use wait to collect existing exec cell IDs: {}. Do not restart them.", ids.join(", ")));
                                 }
                             }
@@ -1340,13 +1359,6 @@ async fn run_conversation(
         {
             return Ok(last_message);
         }
-        let prompt_boundary = runtime.initial_context.take();
-        let mut prompt = prompt_content(
-            prompt_boundary
-                .iter()
-                .chain(messages::with_mail(&pending_messages, &mail)),
-        )?;
-        drop(pending_messages);
         if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
             runtime
                 .bridge
@@ -1357,6 +1369,20 @@ async fn run_conversation(
                 )
                 .await?;
         }
+        // Admission used the larger prompt. If scope changed during startup,
+        // omit the IDs discarded by the replacement bridge.
+        if let Some(boundary) = boundary_without_cells
+            && session.external_runtime.rollover.load().is_none()
+        {
+            runtime.initial_context = Some(boundary);
+        }
+        let prompt_boundary = runtime.initial_context.take();
+        let mut prompt = prompt_content(
+            prompt_boundary
+                .iter()
+                .chain(messages::with_mail(&pending_messages, &mail)),
+        )?;
+        drop(pending_messages);
         if first_prompt || native_runtime == NativeRuntime::ClaudeCode {
             let applied = match &runtime.runtime {
                 RuntimeProcess::Claude(_) | RuntimeProcess::Agy(_) => {
@@ -1585,6 +1611,19 @@ async fn run_conversation(
                 session
                     .request_new_context_window(turn, codex_history::ContextTransitionActor::Auto)
                     .await;
+            }
+            // Decide which input can start a follow-up before deciding whether
+            // to keep its cells. Claude workers and autonomous continuations
+            // still drain mail at idle.
+            if let Ok(outcome) = &result
+                && !outcome.interrupted
+                && outcome.failure.is_none()
+                && !(native_runtime == NativeRuntime::ClaudeCode
+                    && turn.session_source.is_non_root_agent())
+                && (stream.final_answer.is_some()
+                    || (native_runtime != NativeRuntime::ClaudeCode && outcome.result.is_some()))
+            {
+                session.defer_mailbox_delivery_to_next_turn(turn).await;
             }
             let cleanup = runtime.bridge.clear_turn(result.as_ref().ok()).await;
             match result {
