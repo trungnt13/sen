@@ -122,16 +122,7 @@ pub(super) async fn complete_response(
     } else if cumulative_usage {
         let context = turn.extension_data.remove::<events::RequestContext>();
         let model_context_window = context.as_ref().and_then(|context| {
-            result["modelUsage"].get(&context.model)?["contextWindow"]
-                .as_i64()
-                .filter(|window| *window > 0 && context.usage.input_tokens <= *window)
-                .map(|capacity| {
-                    // Claude can compact before reaching the model's full capacity.
-                    runtime
-                        .checkpoint
-                        .auto_compact_window
-                        .map_or(capacity, |window| window.min(capacity))
-                })
+            claude_verified_window(context, &result, runtime.checkpoint.auto_compact_window)
         });
         if model_context_window.is_none() {
             session.send_event(turn, EventMsg::Warning(WarningEvent {
@@ -192,6 +183,18 @@ pub(super) async fn complete_response(
     }
     budget_result?;
     Ok(stream.final_answer)
+}
+
+pub(super) fn claude_verified_window(
+    context: &events::RequestContext,
+    result: &Value,
+    launch_window: Option<i64>,
+) -> Option<i64> {
+    let capacity = result["modelUsage"].get(&context.model)?["contextWindow"]
+        .as_i64()
+        .filter(|window| *window > 0 && context.usage.input_tokens <= *window)?;
+    // Claude can compact before reaching the model's full capacity.
+    Some(launch_window.map_or(capacity, |window| window.min(capacity)))
 }
 
 fn claude_main_loop_usage(usage: &Value) -> Option<TokenUsage> {

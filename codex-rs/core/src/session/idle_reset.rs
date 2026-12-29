@@ -97,7 +97,8 @@ impl Session {
         };
         // A mixed observation can contain work after the save. Starting the
         // transcript after it would silently lose that work (or a delayed wait).
-        if NoteStatus::scan(owner, &items[..=note]).0 != NoteStatus::Current {
+        let (status, _, certified) = NoteStatus::scan(owner, &items[..=note]);
+        if status != NoteStatus::Current {
             return false;
         }
         // Mail that wakes this turn is retained as its task instead.
@@ -136,6 +137,11 @@ impl Session {
             .usable_context_window()
             .is_none_or(|window| pending_tokens.saturating_add(tokens as i64) <= window / 2);
         if tokens > limit || !fits {
+            return false;
+        }
+        let certified = certified.map(str::to_owned);
+        drop(state);
+        if !self.checkpoint_matches(certified.as_deref()).await {
             return false;
         }
         turn.extension_data.insert(IdleTranscript(format!(

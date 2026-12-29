@@ -592,26 +592,32 @@ pub(crate) async fn run_turn(
             sess.take_for_sampling(&turn_context).await?
         } else if let Some(batch) = sess.take_fitting_input(&turn_context).await? {
             batch
-        } else if sess
-            .hold_reset_for_note(
-                &turn_context,
-                &turn_context.capture_current_model_info(),
-                /*pending_tokens*/ 0,
-            )
-            .await
-        {
-            // Keep the input queued for the fresh window.
-            Vec::new()
         } else {
-            let step = sess
-                .capture_speculative_step_context(Arc::clone(&turn_context), &cancellation_token)
-                .await?;
-            after_auto_reset =
-                run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
-            defer_soft_reset = after_auto_reset;
-            sess.take_fitting_input(&turn_context)
-                .await?
-                .ok_or(CodexErr::ContextWindowExceeded)?
+            let _writes = sess.exclude_note_writes().await;
+            if sess
+                .hold_reset_for_note(
+                    &turn_context,
+                    &turn_context.capture_current_model_info(),
+                    /*pending_tokens*/ 0,
+                )
+                .await
+            {
+                // Keep the input queued for the fresh window.
+                Vec::new()
+            } else {
+                let step = sess
+                    .capture_speculative_step_context(
+                        Arc::clone(&turn_context),
+                        &cancellation_token,
+                    )
+                    .await?;
+                after_auto_reset =
+                    run_context_reset(&sess, &step, ContextTransitionActor::Auto).await?;
+                defer_soft_reset = after_auto_reset;
+                sess.take_fitting_input(&turn_context)
+                    .await?
+                    .ok_or(CodexErr::ContextWindowExceeded)?
+            }
         };
 
         // Preserve drained steers before any blocking tool discovery.
@@ -886,6 +892,13 @@ pub(crate) async fn run_turn(
                 let token_limit_reached = token_status.full_context_window_limit_reached
                     || (token_status.token_limit_reached && !defer_soft_reset);
 
+                // Keep the final freshness check and replacement on the same
+                // side of any in-flight background note mutation.
+                let mut _writes = if turn_context.reset_pending() {
+                    sess.exclude_note_writes().await
+                } else {
+                    None
+                };
                 let new_context_requested =
                     if auto_compaction_enabled && (needs_follow_up || worker_self_stop) {
                         match sess.take_new_context_window_request(&turn_context).await {
@@ -997,6 +1010,9 @@ pub(crate) async fn run_turn(
                 let should_roll_over = new_context_requested
                     || (can_roll_over
                         && (fallback != CompactionFallback::Skip || candidate.is_some()));
+                if should_roll_over && auto_reset_enabled && _writes.is_none() {
+                    _writes = sess.exclude_note_writes().await;
+                }
                 // Save first. The active request survives the reset either way.
                 let should_roll_over = should_roll_over
                     && !(auto_reset_enabled
@@ -1111,6 +1127,7 @@ pub(crate) async fn run_turn(
                     }
                 }
 
+                drop(_writes);
                 if !needs_follow_up {
                     last_agent_message = trailing_commentary.or(final_answer);
                     let stop_outcome = run_turn_stop_hooks(
@@ -1761,19 +1778,21 @@ async fn run_pre_sampling_compact(
         turn_context.token_budget_for_model(model_info).as_ref(),
     )
     .await;
-    if turn_context.config.features.enabled(Feature::TokenBudget)
-        && sess
+    if turn_context.config.features.enabled(Feature::TokenBudget) {
+        let _writes = sess.exclude_note_writes().await;
+        if sess
             .idle_reset_due(
                 turn_context,
                 token_status.active_context_tokens,
                 pending_tokens,
             )
             .await
-    {
-        let step = sess
-            .capture_step_context(Arc::clone(turn_context), cancellation_token)
-            .await?;
-        return run_context_reset(sess, &step, ContextTransitionActor::Auto).await;
+        {
+            let step = sess
+                .capture_step_context(Arc::clone(turn_context), cancellation_token)
+                .await?;
+            return run_context_reset(sess, &step, ContextTransitionActor::Auto).await;
+        }
     }
     let candidate = super::async_compaction::take_ready(sess, turn_context, &model_info.slug).await;
     let fallback =
@@ -1790,6 +1809,7 @@ async fn run_pre_sampling_compact(
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
+            let _writes = sess.exclude_note_writes().await;
             if sess
                 .hold_reset_for_note(turn_context, model_info, pending_tokens)
                 .await

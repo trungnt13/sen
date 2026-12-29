@@ -13,8 +13,17 @@ use std::borrow::Cow;
 const CONTEXT_COST_REMINDER: &str = "This context has reached {n_threshold} tokens. Every request resends the full conversation, so each one now costs more. Quality comes first. Reduce waste by batching independent tool calls, reusing valid results, delegating separable work, and avoiding unnecessary output. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. Do not reset in the middle of a step.";
 const TASK_BOUNDARY_REMINDER: &str = "This context is using about {n_used} tokens. Every request resends it, so larger contexts cost more. {note_status} When you switch focus or finish a part of the work and more remains, save your note as the last action, then call new_context. If the whole request is complete, just answer. Quality comes first: do not reset in the middle of a step.";
 
-/// Marks a thread with the native notes tools installed.
-pub struct HistoryNotesAvailable;
+/// Installed by the notes backend. Legacy stores have no write identity until
+/// the first tracked mutation; a read failure must not certify a checkpoint.
+pub struct HistoryNotesAvailable {
+    /// A reset excludes writes to this thread until installation.
+    pub writes: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub latest_write: Box<
+        dyn Fn() -> codex_extension_api::ExtensionFuture<'static, Result<Option<String>, String>>
+            + Send
+            + Sync,
+    >,
+}
 
 /// Detects explicit preferences before model defaults are applied to the turn config.
 pub(super) fn has_explicit_settings(config: &Config) -> bool {

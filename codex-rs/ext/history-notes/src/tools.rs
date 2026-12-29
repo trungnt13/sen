@@ -53,13 +53,12 @@ pub(crate) type Executor = Arc<dyn ToolExecutor>;
 // Keep the catalog key, tool name, request type and HTTP route in one registration.
 macro_rules! register_tools {
     ($( $catalog:ident: $messages:ty => $namespace:ident {
-        $( $name:ident: $request:ty => $response:ty $( [parallel = $parallel:literal] )? ),+ $(,)?
+        $( $name:ident: $request:ty => $response:ty ),+ $(,)?
     } ),+ $(,)?) => {
         $($(impl Request for $request {
             type Response = $response;
             const NAMESPACE: Namespace = $namespace;
             const NAME: &'static str = stringify!($name);
-            $(const PARALLEL: bool = $parallel;)?
         })+)+
 
         pub(crate) fn history_notes_tools<B>(
@@ -98,8 +97,8 @@ register_tools! {
         list_files_by_prefix: NotesListFilesByPrefix => responses::NoteFiles<responses::FileMetadata>,
         read_file: NotesReadFile => responses::NotesReadFileResult,
         search_contents: NotesSearchContents => responses::NoteFiles<responses::FileMatches>,
-        append_to_file: NotesAppendToFile => responses::WriteResult [parallel = false],
-        write_file: NotesWriteFile => responses::WriteResult [parallel = false],
+        append_to_file: NotesAppendToFile => responses::WriteResult,
+        write_file: NotesWriteFile => responses::WriteResult,
     },
 }
 
@@ -181,7 +180,9 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
-        R::PARALLEL
+        // The notes transaction orders mutations. Never wait for unrelated
+        // shell commands or agent waits to give up the global tool lock.
+        true
     }
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
@@ -194,7 +195,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
             let input = parse_arguments(call.function_arguments()?)?;
             let response = self
                 .backend
-                .handle(call.truncation_policy, input)
+                .handle(call.truncation_policy, input, &call.call_id)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
             response.into_tool_output()

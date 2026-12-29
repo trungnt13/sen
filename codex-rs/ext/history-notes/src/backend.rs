@@ -21,7 +21,6 @@ pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static 
 
     const NAMESPACE: Namespace;
     const NAME: &'static str;
-    const PARALLEL: bool = true;
 }
 
 /// Executes each tool using the wire representation its backend can read. The local backend accepts typed requests.
@@ -38,6 +37,7 @@ pub(crate) trait Handle<R: Request>: Backend {
         &self,
         budget: TruncationPolicy,
         input: Self::Input<R>,
+        call_id: &str,
     ) -> impl Future<Output = Result<Self::Output, String>> + Send;
 }
 
@@ -45,6 +45,7 @@ pub(crate) trait Handle<R: Request>: Backend {
 pub(crate) struct LocalBackend {
     pub(crate) manager: Weak<ThreadManager>,
     pub(crate) notes: Arc<Notes>,
+    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) session: SessionId,
     pub(crate) thread: ThreadId,
     pub(crate) agent: AgentPath,

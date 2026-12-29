@@ -334,6 +334,7 @@ impl ExternalMessageBridge {
     pub(super) async fn clear_turn(
         &self,
         outcome: Option<&codex_external_runtime::ExternalTurnOutcome>,
+        launch_window: Option<i64>,
     ) -> anyhow::Result<()> {
         let retry_requires_drain = matches!(
             self.state.runtime,
@@ -374,6 +375,7 @@ impl ExternalMessageBridge {
                                 &turn.step,
                                 self.state.runtime,
                                 outcome.and_then(|outcome| outcome.result.as_ref()),
+                                launch_window,
                             )
                             .await)
                     && code_mode.can_continue_native_cells(&turn.step)
@@ -409,7 +411,9 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn shutdown(&mut self) -> anyhow::Result<()> {
-        let drained = self.clear_turn(/*outcome*/ None).await;
+        let drained = self
+            .clear_turn(/*outcome*/ None, /*launch_window*/ None)
+            .await;
         self.stop.cancel();
         let discarded = if let Some(session) = self.session.get().and_then(Weak::upgrade) {
             tokio::time::timeout(

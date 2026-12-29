@@ -48,6 +48,10 @@ const SCHEMA: &str = "
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS notes_recent ON notes(session,thread,updated_at DESC,path);
     CREATE INDEX IF NOT EXISTS notes_thread ON notes(thread);
+    CREATE TABLE IF NOT EXISTS note_heads_v1 (
+        thread TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL, call_id TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS note_heads_session_v1 ON note_heads_v1(session);
     CREATE TABLE IF NOT EXISTS deleted_threads (id TEXT PRIMARY KEY NOT NULL);
     CREATE TABLE IF NOT EXISTS window_index_v1 (
         thread TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL, snapshot BLOB NOT NULL
@@ -114,6 +118,14 @@ impl Notes {
             history_cache: Default::default(),
             _path: guard,
         })
+    }
+
+    pub(crate) async fn latest_write(&self, thread: ThreadId) -> Result<Option<String>, String> {
+        sqlx::query_scalar("SELECT call_id FROM note_heads_v1 WHERE thread=?")
+            .bind(thread.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_error)
     }
 
     pub(crate) async fn hint(
@@ -194,6 +206,12 @@ pub(crate) async fn delete(sqlite: &SqliteConfig, threads: &[ThreadId]) -> Resul
             .await
             .map_err(storage_error)?;
         sqlx::query("DELETE FROM window_index_v1 WHERE session=? OR thread=?")
+            .bind(&id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_error)?;
+        sqlx::query("DELETE FROM note_heads_v1 WHERE session=? OR thread=?")
             .bind(&id)
             .bind(&id)
             .execute(&mut *tx)
@@ -287,6 +305,7 @@ impl LocalBackend {
         path: &str,
         text: &str,
         budget: TruncationPolicy,
+        call_id: &str,
         append: bool,
     ) -> Result<NoteResponse, String> {
         let path = self.note_path(Some(path)).await?;
@@ -304,6 +323,25 @@ impl LocalBackend {
         )?;
         let session = self.session.to_string();
         let thread = path.thread.to_string();
+        // Take just the destination lock, before opening the SQLite writer.
+        // Cross-writes must never hold one thread's gate while awaiting another.
+        let (peer, writes) = if path.thread == self.thread {
+            (None, self.writes.clone())
+        } else {
+            let manager = self.manager.upgrade().ok_or("Session has closed")?;
+            let peer = manager
+                .get_thread_with_extension::<Self>(path.thread, |peer| {
+                    peer.session == self.session && peer.agent.as_str() == path.agent
+                })
+                .await
+                .map_err(|_| "Notes of inactive agents are read-only.")?;
+            let backend = peer
+                .thread_extension_data()
+                .get::<Self>()
+                .ok_or("Notes unavailable.")?;
+            (Some(peer), backend.writes.clone())
+        };
+        let _admission = writes.lock().await;
         let mut tx = self
             .notes
             .pool
@@ -322,16 +360,10 @@ impl LocalBackend {
             return Err("A deleted thread cannot write notes.".into());
         }
         // Completed turns can leave a registered runtime. Check at write admission.
-        if path.thread != self.thread {
-            let manager = self.manager.upgrade().ok_or("Session has closed")?;
-            let peer = manager
-                .get_thread_with_extension::<Self>(path.thread, |peer| {
-                    peer.session == self.session && peer.agent.as_str() == path.agent
-                })
-                .await;
-            if !matches!(peer, Ok(ref thread) if thread.has_active_turn().await) {
-                return Err("Notes of inactive agents are read-only.".into());
-            }
+        if let Some(peer) = peer
+            && !peer.has_active_turn().await
+        {
+            return Err("Notes of inactive agents are read-only.".into());
         }
         let now =
             i64::try_from(UNIX_EPOCH.elapsed().unwrap_or_default().as_micros()).unwrap_or(i64::MAX);
@@ -348,6 +380,15 @@ impl LocalBackend {
         if written.rows_affected() == 0 {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
+        // A cell may yield, be cancelled, or never be collected. The committed
+        // write, not receipt delivery order, determines checkpoint freshness.
+        sqlx::query("INSERT OR REPLACE INTO note_heads_v1(thread,session,call_id) VALUES (?,?,?)")
+            .bind(&thread)
+            .bind(&session)
+            .bind(call_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
         let (lines, bytes) = (text.lines().count(), text.len());
         Ok((
@@ -372,9 +413,16 @@ impl Handle<NotesWriteFile> for LocalBackend {
         &self,
         budget: TruncationPolicy,
         input: NotesWriteFile,
+        call_id: &str,
     ) -> Result<NoteResponse, String> {
-        self.write_note(&input.path, &input.text, budget, /*append*/ false)
-            .await
+        self.write_note(
+            &input.path,
+            &input.text,
+            budget,
+            call_id,
+            /*append*/ false,
+        )
+        .await
     }
 }
 
@@ -385,9 +433,16 @@ impl Handle<NotesAppendToFile> for LocalBackend {
         &self,
         budget: TruncationPolicy,
         input: NotesAppendToFile,
+        call_id: &str,
     ) -> Result<NoteResponse, String> {
-        self.write_note(&input.path, &input.text, budget, /*append*/ true)
-            .await
+        self.write_note(
+            &input.path,
+            &input.text,
+            budget,
+            call_id,
+            /*append*/ true,
+        )
+        .await
     }
 }
 
@@ -398,6 +453,7 @@ impl Handle<NotesReadFile> for LocalBackend {
         &self,
         budget: TruncationPolicy,
         input: NotesReadFile,
+        _call_id: &str,
     ) -> Result<NoteResponse, String> {
         let path = self.note_path(Some(&input.path)).await?;
         if path.relative.is_empty() {
@@ -489,6 +545,7 @@ impl Handle<NotesListFilesByPrefix> for LocalBackend {
         &self,
         budget: TruncationPolicy,
         input: NotesListFilesByPrefix,
+        _call_id: &str,
     ) -> Result<Value, String> {
         let path = self.note_path(input.prefix.as_deref()).await?;
         let offset = page_offset(input.cursor.as_deref())?;
@@ -544,6 +601,7 @@ impl Handle<NotesSearchContents> for LocalBackend {
         &self,
         budget: TruncationPolicy,
         input: NotesSearchContents,
+        _call_id: &str,
     ) -> Result<Value, String> {
         let path = self.note_path(input.path_prefix.as_deref()).await?;
         let limit = input.max_files.unwrap_or(10).min(20);

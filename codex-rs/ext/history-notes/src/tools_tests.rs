@@ -87,6 +87,7 @@ async fn bundled_tool_contracts() {
     let thread = codex_protocol::ThreadId::new();
     let backend = crate::backend::LocalBackend {
         manager: std::sync::Weak::new(),
+        writes: Default::default(),
         notes: Arc::new(
             crate::notes::Notes::open(&sqlite, /*ephemeral*/ true)
                 .await

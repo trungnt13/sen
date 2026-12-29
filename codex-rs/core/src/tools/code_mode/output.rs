@@ -199,16 +199,32 @@ pub(super) struct CodeModeToolOutput {
 }
 
 impl CodeModeToolOutput {
-    pub(super) fn collect_memo_receipts(&mut self, waits: &Mutex<CellWaits>) {
-        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
-        // A yielded cell can still be running work after writing the note.
-        if self.completed && waits.pending_nested_calls == 0 {
-            self.observed_memo_save.clone_from(&waits.last_memo_save);
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(super) async fn collect_memo_receipts(
+        &mut self,
+        waits: &Mutex<CellWaits>,
+        session: &crate::session::session::Session,
+    ) {
+        {
+            let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+            // A yielded cell can still be running work after writing the note.
+            if self.completed && waits.pending_nested_calls == 0 {
+                self.observed_memo_save.clone_from(&waits.last_memo_save);
+            }
+            self.memo_receipts = std::mem::take(&mut waits.memo_receipts);
+            // The first item is the host header. Keep any script-emitted text or media.
+            self.memento_only_observation =
+                waits.ran_memento && !waits.ran_other_tool && self.output.body.len() == 1;
         }
-        self.memo_receipts = std::mem::take(&mut waits.memo_receipts);
-        // The first item is the host header. Keep any script-emitted text or media.
-        self.memento_only_observation =
-            waits.ran_memento && !waits.ran_other_tool && self.output.body.len() == 1;
+        // Preserve the receipt for audit, but never let a delayed observation
+        // of an overwritten save restart the automatic retry allowance.
+        if self.observed_memo_save.is_some()
+            && !session
+                .checkpoint_matches(self.observed_memo_save.as_deref())
+                .await
+        {
+            self.observed_memo_save = None;
+        }
     }
 
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {

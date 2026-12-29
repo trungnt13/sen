@@ -216,7 +216,10 @@ pub(super) async fn run(
         }
     }
     stream.activity.close(session, turn).await?;
-    runtime.bridge.clear_turn(result.as_ref().ok()).await?;
+    runtime
+        .bridge
+        .clear_turn(result.as_ref().ok(), runtime.checkpoint.auto_compact_window)
+        .await?;
     let outcome = result?;
     if outcome.result.is_some()
         || outcome.interrupted

@@ -130,7 +130,8 @@ impl NoteStatus {
     pub(super) fn scan(
         owner: ThreadId,
         items: &[ResponseItemEnvelope],
-    ) -> (Self, &[ResponseItemEnvelope]) {
+    ) -> (Self, &[ResponseItemEnvelope], Option<&str>) {
+        let mut certified = None;
         let mut since_save = items;
         let mut status = Self::NoWork;
         // A refused reset is not work: it must not make the note stale.
@@ -142,6 +143,7 @@ impl NoteStatus {
         for (index, item) in items.iter().enumerate() {
             if item.memo_record(owner).is_some_and(MemoRecord::saves_note) {
                 status = Self::Current;
+                certified = None;
                 since_save = &items[index + 1..];
                 active_exec = None;
                 continue;
@@ -211,6 +213,7 @@ impl NoteStatus {
                         && pending_save == metadata.and_then(|m| m.observed_memo_save.as_deref())
                     {
                         status = Self::Current;
+                        certified = pending_save;
                         since_save = &items[index + 1..];
                         active_exec = None;
                         continue;
@@ -239,7 +242,7 @@ impl NoteStatus {
                 };
             }
         }
-        (status, since_save)
+        (status, since_save, certified)
     }
 
     pub(crate) fn needs_save(self) -> bool {
@@ -326,41 +329,76 @@ impl Session {
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
-    pub(crate) async fn note_status(&self) -> NoteStatus {
+    pub(crate) async fn exclude_note_writes(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let notes = self
+            .services
+            .thread_extension_data
+            .get::<super::token_budget::HistoryNotesAvailable>()?;
+        Some(Arc::clone(&notes.writes).lock_owned().await)
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn checkpoint_matches(&self, certified: Option<&str>) -> bool {
+        let Some(notes) = self
+            .services
+            .thread_extension_data
+            .get::<super::token_budget::HistoryNotesAvailable>()
+        else {
+            return true;
+        };
+        match (notes.latest_write)().await {
+            Ok(Some(latest)) => Some(latest.as_str()) == certified,
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(%error, "Cannot verify the latest checkpoint");
+                false
+            }
+        }
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
+    async fn note_snapshot(&self) -> (NoteStatus, usize, u64) {
         let state = self.state.lock().await;
-        NoteStatus::scan(self.thread_id(), state.history.annotated_items()).0
+        let (mut status, since_save, certified) =
+            NoteStatus::scan(self.thread_id(), state.history.annotated_items());
+        let save_turns = unanswered_save_turns(since_save);
+        let responses = state.model_responses;
+        let certified = certified.map(str::to_owned);
+        drop(state);
+        if status == NoteStatus::Current && !self.checkpoint_matches(certified.as_deref()).await {
+            status = NoteStatus::Stale;
+        }
+        (status, save_turns, responses)
+    }
+
+    pub(crate) async fn note_status(&self) -> NoteStatus {
+        self.note_snapshot().await.0
     }
 
     /// Whether an automatic reset still has to wait for a note.
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn awaiting_note(&self, turn: &TurnContext) -> bool {
-        let state = self.state.lock().await;
-        let items = state.history.annotated_items();
-        let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
-        let save_turns = unanswered_save_turns(since_save);
+        let (status, save_turns, responses) = self.note_snapshot().await;
         turn.local_notes_available(&turn.capture_current_model_info())
             && status.needs_save()
-            && !SaveRequests::of(turn).exhausted(turn, state.model_responses, save_turns)
+            && !SaveRequests::of(turn).exhausted(turn, responses, save_turns)
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn request_note(&self, turn: &TurnContext, model: &ModelInfo) -> SaveRequest {
-        let state = self.state.lock().await;
-        let items = state.history.annotated_items();
-        let (status, since_save) = NoteStatus::scan(self.thread_id(), items);
-        let save_turns = unanswered_save_turns(since_save);
+        let (status, save_turns, responses) = self.note_snapshot().await;
         let mut requests = SaveRequests::of(turn);
         if !turn.local_notes_available(model)
             || !status.needs_save()
-            || requests.exhausted(turn, state.model_responses, save_turns)
+            || requests.exhausted(turn, responses, save_turns)
         {
             turn.extension_data.remove::<SavingNote>();
             return SaveRequest::Proceed;
         }
-        if requests.0.last() == Some(&state.model_responses) {
+        if requests.0.last() == Some(&responses) {
             return SaveRequest::Asked;
         }
-        requests.0.push(state.model_responses);
+        requests.0.push(responses);
         turn.extension_data.insert(requests);
         turn.extension_data.get_or_init(SavingNote::default);
         SaveRequest::Ask(TokenBudgetReminder::from_message(turn.with_note_tool_names(model, format!(

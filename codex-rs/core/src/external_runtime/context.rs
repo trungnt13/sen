@@ -298,6 +298,10 @@ pub(super) async fn reset_if_requested(
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
     let turn = &step.turn;
+    if !turn.reset_pending() {
+        return Ok(false);
+    }
+    let _writes = session.exclude_note_writes().await;
     let actor = match session.take_new_context_window_request(turn).await {
         Some(ResetRequest::Run(actor)) => actor,
         Some(ResetRequest::Stale(message)) => {
@@ -309,6 +313,38 @@ pub(super) async fn reset_if_requested(
         }
         None => return Ok(false),
     };
+    // A Claude tool-batch stop was decided before response accounting.
+    // Recheck the save after admitted writes settle, without preventing a
+    // hard-limit reset or the fallback after unanswered save requests.
+    if actor == ContextTransitionActor::Auto
+        && session
+            .native_budget_usage(
+                turn,
+                lease.runtime.as_ref().map(|runtime| &runtime.checkpoint),
+            )
+            .await
+            .is_some_and(|(input, window)| note_status::fits_save(input, window))
+        && session.awaiting_note(turn).await
+    {
+        input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
+            ContextualUserFragment::into(crate::context::DeveloperInstructions::new(
+                "Context was not reset because the checkpoint changed. Save a current note before continuing.".to_string(),
+            )),
+        )));
+        return Ok(true);
+    }
+    reset_window(session, step, lease, actor, cancellation).await
+}
+
+#[tracing::instrument(skip_all)]
+async fn reset_window(
+    session: &Arc<Session>,
+    step: &StepContext,
+    lease: &mut super::RuntimeLease<'_>,
+    actor: ContextTransitionActor,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<bool> {
+    let turn = &step.turn;
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     anyhow::ensure!(
         super::cursor::finalize(runtime, cancellation).await?,
@@ -475,6 +511,7 @@ pub(super) async fn before_prompt(
     {
         return Ok(());
     }
+    let _writes = session.exclude_note_writes().await;
     // A cold Claude session can have a measured input count only in its checkpoint.
     let cold_claude = lease.runtime.is_none()
         && !turn.config.ephemeral
@@ -512,10 +549,14 @@ pub(super) async fn before_prompt(
         let step = session
             .capture_speculative_step_context(Arc::clone(turn), cancellation)
             .await?;
-        session
-            .request_new_context_window(turn, ContextTransitionActor::Auto)
-            .await;
-        reset_if_requested(session, &step, lease, &mut Vec::new(), cancellation).await?;
+        reset_window(
+            session,
+            &step,
+            lease,
+            ContextTransitionActor::Auto,
+            cancellation,
+        )
+        .await?;
     } else {
         // Cold resume: retire the saved conversation without launching it first.
         // Aborting a warmup is not confirmation that its process and bridge stopped.
@@ -582,19 +623,31 @@ pub(super) struct ClaudeReminderWindow(pub(super) i64);
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    async fn native_budget_usage(&self, turn: &TurnContext) -> Option<(i64, i64)> {
+    async fn native_budget_usage(
+        &self,
+        turn: &TurnContext,
+        checkpoint: Option<&super::Checkpoint>,
+    ) -> Option<(i64, i64)> {
         let model = turn.model_info();
         let (runtime, _) = NativeRuntime::for_model(&model.slug)?;
         let verified = self.native_context_usage(turn, runtime, &model.slug).await;
-        verified.or_else(|| {
-            let window = turn.extension_data.get::<ClaudeReminderWindow>()?.0;
-            let input = turn
-                .extension_data
-                .get::<super::events::RequestContext>()?
-                .usage
-                .input_tokens;
-            (window > 0 && input > 0).then_some((input, window))
-        })
+        verified
+            .or_else(|| {
+                let window = turn.extension_data.get::<ClaudeReminderWindow>()?.0;
+                let input = turn
+                    .extension_data
+                    .get::<super::events::RequestContext>()?
+                    .usage
+                    .input_tokens;
+                (window > 0 && input > 0).then_some((input, window))
+            })
+            .or_else(|| {
+                let saved = checkpoint.filter(|saved| saved.model == model.slug)?;
+                Some((
+                    saved.claude_rollover_input?,
+                    saved.auto_compact_window.filter(|window| *window > 0)?,
+                ))
+            })
     }
 
     #[tracing::instrument(skip_all)]
@@ -604,13 +657,7 @@ impl Session {
         checkpoint: Option<&super::Checkpoint>,
         pending_tokens: i64,
     ) -> bool {
-        let usage = self.native_budget_usage(turn).await.or_else(|| {
-            let saved = checkpoint.filter(|saved| saved.model == turn.model_info().slug)?;
-            Some((
-                saved.claude_rollover_input?,
-                saved.auto_compact_window.filter(|window| *window > 0)?,
-            ))
-        });
+        let usage = self.native_budget_usage(turn, checkpoint).await;
         let Some((input, window)) = usage else {
             return false;
         };
@@ -626,6 +673,7 @@ impl Session {
         step: &StepContext,
         runtime: NativeRuntime,
         result: Option<&serde_json::Value>,
+        launch_window: Option<i64>,
     ) -> bool {
         let turn = &step.turn;
         if !matches!(self.has_input_for_sampling(turn).await, Ok(true)) {
@@ -636,11 +684,16 @@ impl Session {
                 .and_then(super::completion::agy_last_request_usage)
                 .map(|usage| usage.input_tokens)
                 .zip(step.settings.model_info.resolved_context_window()),
-            NativeRuntime::ClaudeCode => turn
-                .extension_data
-                .get::<super::events::RequestContext>()
-                .zip(turn.extension_data.get::<ClaudeReminderWindow>())
-                .map(|(context, window)| (context.usage.input_tokens, window.0)),
+            NativeRuntime::ClaudeCode if result.is_none() => {
+                self.native_budget_usage(turn, /*checkpoint*/ None).await
+            }
+            NativeRuntime::ClaudeCode => result.and_then(|result| {
+                let context = turn.extension_data.get::<super::events::RequestContext>()?;
+                let window =
+                    super::completion::claude_verified_window(&context, result, launch_window)
+                        .or(launch_window)?;
+                Some((context.usage.input_tokens, window))
+            }),
             NativeRuntime::CursorAgent => None,
         };
         let Some((input, window)) = usage.filter(|(input, window)| *input > 0 && *window > 0)
@@ -687,7 +740,9 @@ impl Session {
         {
             return None;
         }
-        let (input, window) = self.native_budget_usage(&step.turn).await?;
+        let (input, window) = self
+            .native_budget_usage(&step.turn, /*checkpoint*/ None)
+            .await?;
         let limit = native_reset_limit(&step.turn, window);
         if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
             if !note_status::fits_save(input, window) {
