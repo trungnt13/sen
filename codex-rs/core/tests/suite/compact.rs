@@ -1,3 +1,4 @@
+use self::summary_test_codex as test_codex;
 use anyhow::Result;
 use anyhow::anyhow;
 use codex_config::LoaderOverrides;
@@ -39,6 +40,7 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
@@ -57,8 +59,9 @@ use core_test_support::responses::strip_response_item_ids_from_json;
 use core_test_support::skip_if_no_network;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::local_requests;
-use core_test_support::test_codex::test_codex;
+use core_test_support::test_codex::test_codex as base_test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::test_path_buf;
 use core_test_support::wait_for_event;
@@ -87,6 +90,16 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use wiremock::MockServer;
 // --- Test helpers -----------------------------------------------------------
+
+pub(super) fn summary_test_codex() -> TestCodexBuilder {
+    base_test_codex().with_pre_build_hook(|home| {
+        fs::write(
+            home.join("config.toml"),
+            "[features]\ntoken_budget = false\n",
+        )
+        .expect("configure ordinary summary compaction");
+    })
+}
 
 pub(super) const FIRST_REPLY: &str = "FIRST_REPLY";
 pub(super) const SUMMARY_TEXT: &str = "SUMMARY_ONLY_CONTEXT";
@@ -436,7 +449,7 @@ fn format_history_snapshot(
 #[test_case::test_case(false, true; "custom instructions with checklist disabled")]
 #[test_case::test_case(true, true; "custom instructions with checklist enabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn summarize_context_three_requests_and_instructions(
+async fn manual_summary_compaction_preserves_instructions(
     enable_plan: bool,
     custom_instructions: bool,
 ) -> Result<()> {
@@ -709,10 +722,7 @@ async fn guardian_rejected_compaction_leaves_the_active_turn_running() -> Result
         body: sse(vec![ev_completed("active-turn")]),
     }]])
     .await;
-    let test = test_codex()
-        .with_config(|config| config.features.disable(Feature::TokenBudget).unwrap())
-        .build_with_streaming_server(&server)
-        .await?;
+    let test = test_codex().build_with_streaming_server(&server).await?;
     let codex = &test.codex;
     codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -5375,7 +5385,7 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
     let provider = non_openai_model_provider(&server);
     let test = test_codex()
         .with_model_info_override("gpt-5.4", |model| {
-            model.multi_agent_version = Some(codex_protocol::protocol::MultiAgentVersion::V2);
+            model.multi_agent_version = Some(MultiAgentVersion::V2);
         })
         .with_history_mode(codex_protocol::protocol::ThreadHistoryMode::Paginated)
         .with_config(move |config| {
@@ -5475,7 +5485,10 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
     else {
         panic!("bounded resume should start with session metadata and the compaction");
     };
-    assert_eq!(meta.meta.multi_agent_version, None);
+    assert_eq!(
+        meta.meta.multi_agent_version,
+        Some(MultiAgentVersion::Disabled)
+    );
     assert!(compacted.resume_metadata.is_some());
     let replacement_len = compacted
         .replacement_history
@@ -5508,7 +5521,7 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
     );
     assert_eq!(
         resumed.thread.multi_agent_version(),
-        Some(codex_protocol::protocol::MultiAgentVersion::V2)
+        Some(MultiAgentVersion::Disabled)
     );
     let submission = resumed
         .thread
@@ -6426,22 +6439,14 @@ async fn snapshot_request_shape_pre_turn_compaction_context_window_exceeded() {
 
     let server = start_mock_server().await;
 
-    let first_turn = sse(vec![
-        ev_assistant_message("m1", FIRST_REPLY),
-        ev_completed_with_tokens("r1", /*total_tokens*/ 500),
-    ]);
-    let mut responses = vec![first_turn];
-    responses.extend(
-        // One overflow per history item, including the current agent marker.
-        (0..6).map(|_| {
-            sse_failed(
-                "compact-failed",
-                "context_length_exceeded",
-                "Your input exceeds the context window of this model. Please adjust your input and try again.",
-            )
-        }),
-    );
-    let request_log = mount_sse_sequence(&server, responses).await;
+    let initial_request = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("m1", FIRST_REPLY),
+            ev_completed_with_tokens("r1", /*total_tokens*/ 500),
+        ]),
+    )
+    .await;
 
     let mut model_provider = non_openai_model_provider(&server);
     model_provider.stream_max_retries = Some(0);
@@ -6466,6 +6471,19 @@ async fn snapshot_request_shape_pre_turn_compaction_context_window_exceeded() {
         .expect("submit first user");
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
+    initial_request.single_request();
+    let overflow = sse_response(sse_failed(
+        "compact-failed",
+        "context_length_exceeded",
+        "Your input exceeds the context window of this model. Please adjust your input and try again.",
+    ));
+    let compaction_requests = responses::mount_response_handler(&server, move |request| {
+        assert!(request.body_contains_text(SUMMARIZATION_PROMPT));
+        assert!(!request.body_contains_text("USER_TWO"));
+        overflow.clone()
+    })
+    .await;
+
     codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "USER_TWO".to_string(),
@@ -6480,11 +6498,12 @@ async fn snapshot_request_shape_pre_turn_compaction_context_window_exceeded() {
     .await;
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    let requests = request_log.requests();
     assert!(
-        requests.len() >= 2,
-        "expected first turn and at least one compaction request"
+        error_message.contains("ran out of room in the model's context window"),
+        "expected context window exceeded message, got {error_message}"
     );
+    let requests = compaction_requests.requests();
+    let first_compaction = requests.first().expect("at least one compaction request");
 
     insta::assert_snapshot!(
         "pre_turn_compaction_context_window_exceeded_shapes",
@@ -6492,14 +6511,9 @@ async fn snapshot_request_shape_pre_turn_compaction_context_window_exceeded() {
             "Pre-turn auto-compaction context-window failure: compaction request excludes the incoming user message and the turn errors.",
             &[(
                 "Local Compaction Request (Incoming User Excluded)",
-                &requests[1]
-            ),]
+                first_compaction
+            )]
         )
-    );
-
-    assert!(
-        error_message.contains("ran out of room in the model's context window"),
-        "expected context window exceeded message, got {error_message}"
     );
 }
 
@@ -6811,10 +6825,25 @@ async fn remote_v2_compaction_refreshes_instructions_and_preserves_them_on_cold_
     assert_eq!(requests.len(), 4);
     assert_single_instruction_fragment(&requests[3], &new_fragment);
     let resumed_input = requests[3].input();
+    let mut replacement_history = replacement_history;
+    for item in &mut replacement_history {
+        // Responses Lite omits local content attribution from wire requests.
+        if let Some(metadata) = item
+            .get_mut("internal_chat_message_metadata_passthrough")
+            .and_then(Value::as_object_mut)
+        {
+            metadata.remove("content_item_metadata");
+            if metadata.is_empty() {
+                item.as_object_mut()
+                    .expect("replacement history item")
+                    .remove("internal_chat_message_metadata_passthrough");
+            }
+        }
+    }
     assert_eq!(
         resumed_input.get(..replacement_history.len()),
         Some(replacement_history.as_slice()),
-        "remote-v2 cold resume should replay persisted replacement history verbatim"
+        "remote-v2 cold resume should replay persisted replacement history without local attribution"
     );
     let post_compact_input = requests[2].input();
     assert_eq!(

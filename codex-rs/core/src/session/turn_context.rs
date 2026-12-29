@@ -5,7 +5,6 @@ pub(crate) use continuation_cyber_access_program::PredictionSource;
 pub(crate) use continuation_cyber_access_program::record_prediction_source;
 
 use super::step_settings::ResolvedStepSettings;
-use super::token_budget::ContextWindowAction;
 use super::token_budget::HistoryNotesAvailable;
 use super::token_budget::has_explicit_settings;
 use super::token_budget::resolve_token_budget;
@@ -271,7 +270,6 @@ pub(crate) struct NewTurnContextOptions {
     pub(crate) cyber_access_program: Option<CyberAccessProgram>,
     pub(crate) daybreak_admission:
         Option<Arc<crate::agent::helper_daybreak::turn::DaybreakTurnAdmission>>,
-    pub(crate) goal_daybreak: Option<crate::GoalDaybreakSnapshot>,
 }
 
 /// Unrecorded input shared with cleanup, even after the active task is detached.
@@ -294,11 +292,9 @@ pub struct TurnContext {
     pub config: Arc<Config>,
     /// Thread defaults displaced by an explicit routing override for this turn.
     pub(crate) overridden_direct_only_tool_namespaces: Option<Vec<String>>,
-    /// Preferences captured before token-budget defaults from the turn's initial model.
-    pub(crate) configured_token_budget: Option<TokenBudgetConfig>,
     /// Captured once so later steps do not re-read config layers to detect user preferences.
     pub(crate) use_model_token_budget_defaults: bool,
-    local_notes_available: bool,
+    pub(crate) local_notes_available: bool,
     pub(crate) auth_manager: Option<Arc<AuthManager>>,
     /// Frozen settings used to construct this context. Legacy turn consumers
     /// keep this view even when later steps use different settings.
@@ -339,6 +335,7 @@ pub struct TurnContext {
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
     pub(crate) extension_data: Arc<codex_extension_api::ExtensionData>,
+    pub(super) recorder: Option<Arc<StdMutex<super::system1::recorder::Recorder>>>,
     pub(crate) turn_timing_state: Arc<TurnTimingState>,
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     pub(super) retained_prompts: Arc<std::sync::OnceLock<crate::elicitation::Pause>>,
@@ -375,26 +372,19 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
-    // Native drivers can start a fresh conversation, not run Responses summary compaction.
-    pub(crate) fn supports_context_action(&self, model: &ModelInfo) -> bool {
-        !crate::external_runtime::is_native_model(&model.slug)
-            || self.context_window_action(model) == ContextWindowAction::ResetWithNotes
-    }
-
-    pub(crate) fn context_window_action(&self, model_info: &ModelInfo) -> ContextWindowAction {
-        ContextWindowAction::for_model(model_info, self.local_notes_available)
-    }
-
     pub(super) fn token_budget_for_model(
         &self,
         model_info: &ModelInfo,
     ) -> Option<TokenBudgetConfig> {
-        resolve_token_budget(
-            self.configured_token_budget.as_ref(),
+        if !self.config.features.enabled(Feature::TokenBudget) {
+            return None;
+        }
+        Some(resolve_token_budget(
+            self.config.token_budget.as_ref(),
             self.use_model_token_budget_defaults,
             model_info,
-            self.context_window_action(model_info),
-        )
+            self.local_notes_available,
+        ))
     }
 
     pub(crate) fn park_initial_input(&self, input: Vec<TurnInput>) {
@@ -439,10 +429,10 @@ impl TurnContext {
             realtime_active: self.realtime_active,
             code_mode_available: self.code_mode_available,
             overridden_direct_only_tool_namespaces: None,
-            configured_token_budget: config.token_budget.clone(),
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
             local_notes_available: self.local_notes_available,
+            recorder: (config.system1.record_decisions && !config.ephemeral).then(Arc::default),
             config,
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
@@ -861,7 +851,6 @@ impl TurnContext {
             overridden_direct_only_tool_namespaces: self
                 .overridden_direct_only_tool_namespaces
                 .clone(),
-            configured_token_budget: self.configured_token_budget.clone(),
             use_model_token_budget_defaults: self.use_model_token_budget_defaults,
             local_notes_available: self.local_notes_available,
             auth_manager: self.auth_manager.clone(),
@@ -892,6 +881,7 @@ impl TurnContext {
             prompt_cache_ttl: self.prompt_cache_ttl,
             turn_metadata_state: self.turn_metadata_state.clone(),
             extension_data: Arc::clone(&self.extension_data),
+            recorder: self.recorder.clone(),
             turn_timing_state: Arc::clone(&self.turn_timing_state),
             terminal_error: Arc::clone(&self.terminal_error),
             retained_prompts: Arc::clone(&self.retained_prompts),
@@ -1102,10 +1092,9 @@ impl Session {
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
         let history_notes = per_turn_config.history_notes();
-        let mut configured_token_budget = per_turn_config.token_budget.take();
-        // Both the config layers and the model catalog can supply instruction text.
+        // A caller that requests isolation must not inherit user-written prompts.
         if self.isolation == SessionIsolation::Explicit
-            && let Some(budget) = &mut configured_token_budget
+            && let Some(budget) = &mut per_turn_config.token_budget
         {
             budget.guidance_message = None;
             budget.reminder_message_template =
@@ -1115,15 +1104,9 @@ impl Session {
         }
         let local_notes_available = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
-            && per_turn_config.features.enabled(Feature::ContextManagement)
-            && history_notes.supports_reset()
+            && history_notes.history
+            && history_notes.notes
             && thread_store.get::<HistoryNotesAvailable>().is_some();
-        per_turn_config.token_budget = resolve_token_budget(
-            configured_token_budget.as_ref(),
-            use_model_token_budget_defaults,
-            model_info,
-            ContextWindowAction::for_model(model_info, local_notes_available),
-        );
         let persistent = per_turn_config
             .features
             .persistent_execution_enabled(step_settings.reasoning_effort());
@@ -1188,9 +1171,10 @@ impl Session {
             trace_id: current_span_trace_id(),
             realtime_active: false,
             code_mode_available: true,
+            recorder: (per_turn_config.system1.record_decisions && !per_turn_config.ephemeral)
+                .then(Arc::default),
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
-            configured_token_budget,
             use_model_token_budget_defaults,
             local_notes_available,
             auth_manager,
@@ -1549,9 +1533,6 @@ impl Session {
         if let Some(admission) = options.daybreak_admission {
             admission.capture_intent(self, &mut turn_context).await;
         }
-        if let Some(snapshot) = options.goal_daybreak {
-            snapshot.apply(self, &mut turn_context);
-        }
         // Tool observers retain this turn's selection even after a later turn starts.
         if let Some(program) = turn_context.cyber_access_program {
             turn_context.extension_data.insert(program);
@@ -1585,7 +1566,7 @@ impl Session {
 
         if !tc.code_mode_available
             && matches!(
-                crate::tools::requested_tool_mode(tc, tc.model_info()),
+                crate::tools::requested_tool_mode(&tc.config.features, tc.model_info()),
                 codex_protocol::openai_models::ToolMode::CodeMode
                     | codex_protocol::openai_models::ToolMode::CodeModeOnly
             )

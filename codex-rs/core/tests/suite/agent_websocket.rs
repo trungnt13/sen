@@ -74,7 +74,7 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let mut args = json!({ "message": "hello", "task_name": "worker", "fork_turns": "none" });
+    let mut args = json!({ "agent_type": "default", "message": "hello", "task_name": "worker", "fork_turns": "none" });
     if different_root_tier.is_some() {
         args["service_tier"] = json!(tier);
         args["fork_turns"] = json!("all");
@@ -839,7 +839,7 @@ async fn websocket_test_codex_shell_chain() -> Result<()> {
     Ok(())
 }
 
-fn assert_prewarm_timings(snapshot: &ResourceMetrics, state: &str, warmup: &str) {
+fn assert_prewarm_timings(snapshot: &ResourceMetrics) {
     let assert_sample = |name: &str, tags: &[(&str, &str)]| {
         let metric = snapshot
             .scope_metrics()
@@ -862,15 +862,12 @@ fn assert_prewarm_timings(snapshot: &ResourceMetrics, state: &str, warmup: &str)
         );
     };
     assert_sample(
-        "codex.startup_prewarm.wait_ms",
-        &[("state", state), ("status", "ready")],
+        codex_otel::STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC,
+        &[("status", "consumed")],
     );
     assert_sample(
         codex_otel::STARTUP_PHASE_DURATION_METRIC,
-        &[
-            ("phase", "startup_prewarm_after_preconnect"),
-            ("status", warmup),
-        ],
+        &[("phase", "startup_prewarm_resolve"), ("status", "ready")],
     );
 }
 
@@ -919,13 +916,7 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
     release_after_prewarm_claim(&mut claimed, release).await?;
     wait_for_successful_turn(&test.codex).await;
     let snapshot = test.codex.session_telemetry().snapshot_metrics()?;
-    assert_prewarm_timings(&snapshot, "in_flight", "completed");
-    super::client_websockets::assert_counter(
-        &snapshot,
-        "codex.startup_prewarm.consume",
-        ["state"],
-        &[(["in_flight"], 1)],
-    );
+    assert_prewarm_timings(&snapshot);
 
     assert_eq!(server.handshakes().len(), 1);
     let connection = server.single_connection();
@@ -1184,13 +1175,7 @@ async fn websocket_first_turn_skips_unsent_prewarm_during_handshake() -> Result<
     release_after_prewarm_claim(&mut claimed, release).await?;
     wait_for_successful_turn(&test.codex).await;
     let snapshot = test.codex.session_telemetry().snapshot_metrics()?;
-    assert_prewarm_timings(&snapshot, "before_warmup", "skipped");
-    super::client_websockets::assert_counter(
-        &snapshot,
-        "codex.startup_prewarm.skipped",
-        ["reason"],
-        &[(["consumer"], 1)],
-    );
+    assert_prewarm_timings(&snapshot);
 
     let requests = server.single_connection();
     assert_eq!(requests.len(), 1);

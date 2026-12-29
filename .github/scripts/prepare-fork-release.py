@@ -32,7 +32,11 @@ HISTORICAL_MUSL_SOURCES = {
     "v0.174.1-alpha.9.1": "0e567dac28678796a21d0f231f290841631fa293",
     "v0.174.1-alpha.10": "50e1d7837f1d05cd7537c4397b78150dde3cc6fe",
 }
-HISTORICAL_LINUX_ONLY_TAG = "v0.181.1-alpha.22"
+HISTORICAL_LINUX_ONLY_RELEASES = {
+    "v0.181.1-alpha.22": ("df73a2d467b4d6af344fb33a66e9063e7c7950db", 497446653),
+    "v0.181.1-alpha.32": ("07adc69a42be8021579f4bd8cfae6734f30ff229", 500065923),
+    "v0.181.1-alpha.33": ("9b6e48f187da142d2c989bb4a39c36c972953256", 500421458),
+}
 PUBLICATION_JOB = "Complete and verify immutable release"
 SYNC_JOB = "Advance main only after release verification"
 
@@ -391,7 +395,8 @@ def next_release_version(upstream):
             break
         page += 1
     superseded = validated_superseded_releases(candidates, tags, releases)
-    verify_historical_linux_only_release(tags, releases)
+    for tag, (source, release_id) in HISTORICAL_LINUX_ONLY_RELEASES.items():
+        verify_historical_linux_only_release(tags, releases, tag, source, release_id)
     occupied = set(tags) | set(releases)
     versions = {
         tag: semver_precedence(tag.removeprefix("v"))
@@ -430,7 +435,8 @@ def next_release_version(upstream):
                 f"Unfinished candidate {reference}; resume its original run"
             )
     active_musl_tags = sorted(
-        musl_tags - superseded - {HISTORICAL_LINUX_ONLY_TAG}, key=versions.__getitem__
+        musl_tags - superseded - HISTORICAL_LINUX_ONLY_RELEASES.keys(),
+        key=versions.__getitem__,
     )
     highest_active = versions[active_musl_tags[-1]] if active_musl_tags else None
     completed = set()
@@ -503,9 +509,7 @@ def next_release_version(upstream):
     return selected
 
 
-def verify_historical_linux_only_release(tags, releases):
-    tag = HISTORICAL_LINUX_ONLY_TAG
-    source = "df73a2d467b4d6af344fb33a66e9063e7c7950db"
+def verify_historical_linux_only_release(tags, releases, tag, source, release_id):
     release = releases.get(tag)
     required = (
         {"install.sh"}
@@ -519,7 +523,7 @@ def verify_historical_linux_only_release(tags, releases):
     if (
         tags.get(tag) != source
         or not release
-        or release["id"] != 497446653
+        or release["id"] != release_id
         or release["target_commitish"] != source
         or release["prerelease"]
         or not release["published_at"]

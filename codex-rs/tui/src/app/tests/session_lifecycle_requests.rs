@@ -3095,7 +3095,7 @@ async fn fork_keeps_a_collapsed_question_draft_in_the_source_chat() -> Result<()
     let (mut app, _home) = make_history_test_app().await?;
     let source = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "original")?;
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
-    app.bind_test_backend(server.backend_id());
+    app.app_server_backend_id = Some(server.backend_id());
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let session = test_thread_session(source, app.config.cwd.to_path_buf());
     app.enqueue_primary_thread_session(session, vec![]).await?;

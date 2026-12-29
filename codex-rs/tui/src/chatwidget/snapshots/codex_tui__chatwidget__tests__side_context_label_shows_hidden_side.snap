@@ -6,4 +6,5 @@ expression: terminal.backend()
 "                                                                           Main "
 "› Ask SEN to do anything                                                        "
 "                                                                                "
-"  sol56                                                        ctrl+/ for side  "
+"  sol56                                                                         "
+"  ? for shortcuts · ctrl+/ for side                                             "

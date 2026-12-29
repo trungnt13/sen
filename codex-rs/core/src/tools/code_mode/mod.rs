@@ -50,12 +50,12 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use crate::unified_exec::resolve_max_tokens;
 use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_function_output_items_with_policy;
+use codex_utils_output_truncation::with_serialization_allowance;
 
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
@@ -134,6 +134,13 @@ impl CodeModeService {
             unavailable_warning_emitted: AtomicBool::new(false),
             executed: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn clear_prepared_catalog(&self) {
+        self.prepared_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     /// Prewarming alone creates no state. An executed cell can leave store() values behind.
@@ -218,6 +225,10 @@ impl CodeModeService {
         if let Err(error) = self.drain_active_cells().await {
             tracing::warn!(%error, "failed to terminate interrupted code-mode cells");
         }
+    }
+
+    pub(crate) fn has_active_cells(&self) -> bool {
+        !self.dispatch_broker.active_cell_ids().is_empty()
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
@@ -439,10 +450,25 @@ impl CodeModeService {
     }
 }
 
+pub(super) fn default_output_tokens(
+    turn: &TurnContext,
+    model: &codex_protocol::openai_models::CatalogModel,
+) -> usize {
+    if let Some(limit) = turn.config.tool_output_token_limit {
+        return limit;
+    }
+    if model.origin == codex_protocol::openai_models::ModelOrigin::Synthetic {
+        return codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
+    }
+    TruncationPolicy::from(model.truncation_policy)
+        .token_budget()
+        .saturating_mul(2)
+}
+
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
     turn: &TurnContext,
@@ -481,8 +507,33 @@ fn handle_runtime_response(
         content_items = truncate_code_mode_result(content_items, max_output_tokens);
     }
     let mut output = FunctionToolOutput::from_content(content_items, Some(success));
-    if let Some(message) = reminder {
-        output.append_wait_reminder(message, model_info.truncation_policy.into());
+    // Keep the observation intact in both live and replayed history. An explicit
+    // tool_output_token_limit still takes precedence over the cell budget.
+    let mut policy = TruncationPolicy::from(model_info.truncation_policy);
+    let extend_history =
+        turn.config.tool_output_token_limit.is_none() && max_output_tokens > policy.token_budget();
+    if extend_history {
+        policy = TruncationPolicy::Tokens(max_output_tokens);
+    }
+    // Preserve the producer's text preview and its notices. Keep the existing
+    // history path for mixed media and overrides above the configured limit.
+    let bounded_text = max_output_tokens <= policy.token_budget()
+        && output
+            .body
+            .iter()
+            .all(|item| matches!(item, FunctionCallOutputContentItem::InputText { .. }));
+    if bounded_text || extend_history {
+        output.history_limit =
+            std::num::NonZeroUsize::new(with_serialization_allowance(policy).token_budget());
+    }
+    if let Some(text) = reminder {
+        if bounded_text {
+            output
+                .body
+                .push(FunctionCallOutputContentItem::InputText { text });
+        } else {
+            output.append_wait_reminder(text, policy);
+        }
     }
     CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
@@ -529,9 +580,8 @@ fn format_script_status(response: &RuntimeResponse) -> String {
 
 fn truncate_code_mode_result(
     items: Vec<FunctionCallOutputContentItem>,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
 ) -> Vec<FunctionCallOutputContentItem> {
-    let max_output_tokens = resolve_max_tokens(max_output_tokens);
     let policy = TruncationPolicy::Tokens(max_output_tokens);
     formatted_truncate_function_output_items_with_policy(
         items,
@@ -702,7 +752,16 @@ mod tests {
 
     #[tokio::test]
     async fn turn_worker_uses_step_router_mode_instead_of_admitted_turn() {
-        let (session, turn) = make_session_and_context().await;
+        let (session, mut turn) = make_session_and_context().await;
+        for feature in [
+            codex_features::Feature::CodeModeOnly,
+            codex_features::Feature::CodeMode,
+        ] {
+            Arc::make_mut(&mut turn.config)
+                .features
+                .disable(feature)
+                .unwrap();
+        }
         assert_eq!(
             crate::tools::effective_tool_mode(&turn, turn.model_info()),
             ToolMode::Direct
@@ -771,7 +830,7 @@ mod tests {
         }];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: concat!(
                     "Warning: truncated output (original token count: 10)\n",
@@ -791,7 +850,7 @@ mod tests {
         ))];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: "[omitted 1 audio items ...]".to_string(),
             }]

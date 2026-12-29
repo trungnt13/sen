@@ -35,6 +35,7 @@ use crate::session::InputQueueEntry;
 use crate::session::PendingWorkTurnReservation;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
+use crate::session::context_window::FirstMailboxWake;
 use crate::session::session::Session;
 use crate::session::turn::McpStartupRequirements;
 use crate::session::turn_context::NewTurnContextOptions;
@@ -374,11 +375,15 @@ impl Session {
         };
         // Record lineage only when the task starts: settings changes can invalidate a reservation.
         crate::cyber_access_program::record_prediction_source(self, &turn_context);
-        self.record_started_turn(
-            &turn_context.sub_id,
-            (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
-        )
-        .await;
+        let recorded_mail = self
+            .record_started_turn(
+                &turn_context.sub_id,
+                (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
+            )
+            .await;
+        if turn.from_recorded_mail && !recorded_mail.0.is_empty() {
+            turn_context.extension_data.insert(recorded_mail);
+        }
         self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
             .await;
         // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
@@ -563,11 +568,17 @@ impl Session {
             prompt_cache_ttl: start_options.prompt_cache_ttl,
             cyber_access_program: start_options.cyber_access_program,
             daybreak_admission: triggered.then_some(daybreak_admission).flatten(),
-            goal_daybreak: None,
         };
         let turn_context = self
             .new_turn_with_configuration(sub_id, configuration, options)
             .await;
+        if reservation.mailbox_wake
+            && !self.input_queue.has_mailbox_items_matching(|mail| {
+                mail.wake_submission_id.as_deref() == Some(turn_context.sub_id.as_str())
+            })
+        {
+            turn_context.extension_data.insert(FirstMailboxWake);
+        }
         if let Some(trigger) = start_options.turn_trigger {
             turn_context.turn_metadata_state.set_turn_trigger(trigger);
         }
@@ -702,6 +713,10 @@ impl Session {
         // A late steer cannot reopen the stopped rollout after the turn loop has finished.
         let can_continue =
             regular_output.is_some() && self.may_continue_sampling(&turn_context).await;
+        let persist_deferred_mail = matches!(
+            NativeRuntime::for_model(&turn_context.model_info().slug),
+            Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _))
+        );
         let (sampling_interrupted, unadmitted_review);
         let (turn_state, finish_recording);
         let (pending_input, outcome_handoff, slot_released) = {
@@ -718,11 +733,14 @@ impl Session {
             unadmitted_review =
                 matches!(task.admission, TaskAdmission::Pending) && task.kind == TaskKind::Review;
             let FinishingTask {
-                task,
+                mut task,
                 state,
                 recorded,
                 ..
             } = active_turn.finish()?;
+            if persist_deferred_mail {
+                self.input_queue.finish_native_mail(&mut task.pending_input);
+            }
             (turn_state, finish_recording) = (state, recorded);
             task.handle.detach();
             (task.pending_input, task.outcome_handoff, task.slot_released)
@@ -769,12 +787,11 @@ impl Session {
         )
         .await;
         let recheck_deferred_mail = if !pending_input.is_empty()
-            && can_continue
+            && (can_continue || persist_deferred_mail)
             && !sampling_interrupted
             && let Ok(recorded) = &record_result
-            && let Some(sequence) = recorded.deferred_mail_sequence
         {
-            self.mark_deferred_mail_for_wake(&turn_context, sequence)
+            self.mark_deferred_mail_for_wake(&turn_context, recorded)
                 .await
         } else {
             false
@@ -975,6 +992,13 @@ impl Session {
         };
         let saved_guardian_completion =
             matches!(event, EventMsg::TurnComplete(_)) && self.is_private_guardian_reviewer().await;
+        // Finished agents can stay loaded long after their last tool call.
+        // Active cells own their definitions; a follow-up can rebuild this cache.
+        if !followup && turn_context.session_source.parent_thread_id().is_some() {
+            self.services.code_mode_service.clear_prepared_catalog();
+            self.services.tool_search_handler_cache.clear_unindexed();
+        }
+        self.record_turn_end(completed_at).await;
         self.finish_turn_diff(&turn_context, &event).await;
         if !saved_guardian_completion {
             self.send_event(turn_context.as_ref(), event.clone()).await;
@@ -997,6 +1021,7 @@ impl Session {
                     turn_state: reservation,
                     previous_options: Default::default(),
                     admission: None,
+                    mailbox_wake: false,
                 })
             } else {
                 None
@@ -1231,6 +1256,7 @@ impl Session {
             completed_at,
             duration_ms,
         });
+        self.record_turn_end(completed_at).await;
         self.finish_turn_diff(&task.turn_context, &event).await;
         self.send_event(task.turn_context.as_ref(), event).await;
         // Regular items were flushed before this terminal event was appended; buffering

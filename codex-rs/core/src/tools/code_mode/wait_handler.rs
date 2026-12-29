@@ -65,12 +65,14 @@ impl ToolExecutor<ToolInvocation> for CodeModeWaitHandler {
 
 impl CodeModeWaitHandler {
     pub(crate) fn new(
+        default_output_tokens: usize,
         default_yield_time_ms: u64,
         description_override: Option<&str>,
         parameters_override: Option<&str>,
     ) -> Self {
         Self {
             spec: create_wait_tool(
+                default_output_tokens,
                 default_yield_time_ms,
                 description_override,
                 parameters_override,
@@ -122,6 +124,12 @@ impl CodeModeWaitHandler {
                 let args: ExecWaitArgs = parse_arguments(&arguments).inspect_err(|_error| {
                     telemetry.finish(/*success*/ false);
                 })?;
+                let max_output_tokens = args.max_tokens.unwrap_or_else(|| {
+                    super::default_output_tokens(
+                        &step_context.turn,
+                        &step_context.settings.model_info,
+                    )
+                });
                 let reason = codex_tools::WaitReason::new(&args.reason)
                     .map_err(FunctionCallError::RespondToModel)?;
                 let exec = ExecContext { session, turn };
@@ -185,7 +193,7 @@ impl CodeModeWaitHandler {
                     code_mode
                         .terminate(codex_code_mode::TerminateRequest {
                             cell_id: cell_id.clone(),
-                            max_output_tokens: args.max_tokens,
+                            max_output_tokens: Some(max_output_tokens),
                         })
                         .await
                 } else {
@@ -198,7 +206,7 @@ impl CodeModeWaitHandler {
                                     args.yield_time_ms
                                         .unwrap_or(code_mode.default_exec_yield_time_ms),
                                 ),
-                                max_output_tokens: args.max_tokens,
+                                max_output_tokens: Some(max_output_tokens),
                             },
                             step_context.preempt.clone(),
                         )
@@ -223,7 +231,7 @@ impl CodeModeWaitHandler {
                             wait_response,
                             &cell.waits,
                             args.yield_time_ms,
-                            args.max_tokens,
+                            Some(max_output_tokens),
                             &step_context,
                             started_at,
                         )
@@ -313,7 +321,7 @@ impl CodeModeWaitHandler {
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
-                    args.max_tokens,
+                    max_output_tokens,
                     code_mode.output_truncation(),
                     wall_time,
                     &exec.turn,

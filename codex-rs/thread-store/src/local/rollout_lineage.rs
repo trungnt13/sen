@@ -69,19 +69,30 @@ impl LocalThreadStore {
         &self,
         segment: &RolloutLineageSegment,
     ) -> ThreadStoreResult<()> {
-        let coordination = self
-            .live_writer_locks
-            .coordination(segment.rollout_id())
-            .await;
+        self.ensure_history_rollout_projection(
+            segment.rollout_id(),
+            &segment.rollout_path,
+            segment.end,
+        )
+        .await
+    }
+
+    async fn ensure_history_rollout_projection(
+        &self,
+        rollout_id: ThreadId,
+        path: &Path,
+        end: Option<HistoryPosition>,
+    ) -> ThreadStoreResult<()> {
+        let coordination = self.live_writer_locks.coordination(rollout_id).await;
         let _projection_guard = coordination.writer.lock().await;
         let mut completed = coordination.history_projection.lock().await;
-        let revision = super::history_revision::read(&segment.rollout_path).await;
-        let state = super::thread_history::projection_state(self, segment.rollout_id()).await?;
+        let revision = super::history_revision::read(path).await;
+        let state = super::thread_history::projection_state(self, rollout_id).await?;
         if let (Some(revision), Some(state), Some(previous)) = (&revision, &state, &*completed)
             && previous.revision == *revision
             && previous.next_byte_offset == state.next_byte_offset
             && previous.next_ordinal == state.next_ordinal
-            && match segment.end {
+            && match end {
                 Some(end) => {
                     state.next_byte_offset >= end.end_byte_offset
                         && previous
@@ -96,32 +107,23 @@ impl LocalThreadStore {
         // A committed batch is not a completed rebuild. Errors and cancellation must leave
         // the segment retryable, while unchanged successful reads avoid decoding it again.
         *completed = None;
-        let reads = match segment.end {
-            Some(end) => AncestorReads::new(
-                [(segment.rollout_path.clone(), (end, segment.rollout_id()))].into(),
-            ),
+        let reads = match end {
+            Some(end) => AncestorReads::new([(path.to_path_buf(), (end, rollout_id))].into()),
             None => AncestorReads::default(),
         };
         super::thread_history_materialization::materialize_to_sqlite_with_reads(
-            self,
-            segment.rollout_id(),
-            &segment.rollout_path,
-            &reads,
+            self, rollout_id, path, &reads,
         )
         .await?;
         if let Some(revision) = revision
-            && super::history_revision::read(&segment.rollout_path)
-                .await
-                .as_ref()
-                == Some(&revision)
-            && let Some(state) =
-                super::thread_history::projection_state(self, segment.rollout_id()).await?
+            && super::history_revision::read(path).await.as_ref() == Some(&revision)
+            && let Some(state) = super::thread_history::projection_state(self, rollout_id).await?
         {
             *completed = Some(CompletedHistoryProjection {
                 revision,
                 next_byte_offset: state.next_byte_offset,
                 next_ordinal: state.next_ordinal,
-                validated_end: segment.end.map(|end| end.end_byte_offset),
+                validated_end: end.map(|end| end.end_byte_offset),
             });
         }
         Ok(())
@@ -175,14 +177,11 @@ impl LocalThreadStore {
     }
 }
 
-/// A mid-turn fork starts with its header, settings, optional model guidance, and parent abort.
+/// A mid-turn fork starts with its header, settings, model-only responses, and parent abort.
 /// Stop before the first child event; a real child interruption follows its own turn start.
 async fn attached_history_start(path: &Path, start: u64) -> std::io::Result<u64> {
     let mut reader = codex_rollout::open_rollout_line_reader(path).await?;
-    for _ in 0..4 {
-        let Some(line) = reader.next_line().await? else {
-            break;
-        };
+    while let Some(line) = reader.next_line().await? {
         let Ok(line) = codex_rollout::parse_rollout_line(&line) else {
             break;
         };
@@ -258,6 +257,7 @@ async fn resolve_ancestor_rollout(
     requested_thread_id: ThreadId,
     end: HistoryPosition,
     mode: LineageResolutionMode,
+    project_history: bool,
     prefetched_path: Option<PathBuf>,
     excluded: Option<&FailedAncestor>,
 ) -> ThreadStoreResult<(PathBuf, RolloutBounds)> {
@@ -276,10 +276,19 @@ async fn resolve_ancestor_rollout(
         excluded,
     )
     .await?;
+    let prepare_page = async |path: &Path, bounds: &mut RolloutBounds| {
+        bounds
+            .read_history_page_bounds(path, requested_thread_id)
+            .await?;
+        if project_history {
+            store
+                .ensure_history_rollout_projection(end.thread_id, path, Some(end))
+                .await?;
+        }
+        Ok(())
+    };
     if matches!(mode, LineageResolutionMode::HistoryPage)
-        && let Err(error) = bounds
-            .read_history_page_bounds(&path, requested_thread_id)
-            .await
+        && let Err(error) = prepare_page(&path, &mut bounds).await
     {
         let failed = FailedAncestor {
             path: tokio::fs::canonicalize(&path).await.unwrap_or(path),
@@ -296,8 +305,7 @@ async fn resolve_ancestor_rollout(
         )
         .await
         .map_err(|_| failed.error.clone())?;
-        bounds
-            .read_history_page_bounds(&path, requested_thread_id)
+        prepare_page(&path, &mut bounds)
             .await
             .map_err(|_| failed.error)?;
         return Ok((path, bounds));

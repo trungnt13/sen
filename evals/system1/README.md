@@ -1,5 +1,10 @@
 # SEN System1 evaluation
 
+Keep this suite separate from the [harness](../harness/README.md) and its
+`golden` group. Each suite has its own Fixed Medium control. For host performance
+use [V8](../v8/README.md); for package memory and latency use
+[Footprint](../footprint/README.md).
+
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
 `evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
 syncs the shared Python 3.14.11 `.venv` from the [hash-locked requirements](../infra/requirements.txt).
@@ -19,14 +24,10 @@ Harbor starts fresh containers. First use downloads tasks and images.
 - Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
   immutable builds. The runner records both hashes and the config hash.
 - Default: `gpt-6.1-terra` at standard tier with adaptive System1 effort
-  (Medium fallback), using JEV `jev-latest` via `JEV_API_KEY`
-  ([SEN Optimized](sen-optimized.toml)). `jev-latest` can change. To pin it,
-  copy SEN Optimized and set `system1.profiles.jev.model` to a versioned JEV
-  model. Record the model, config hash and binary hashes with the results.
+  (Medium fallback) via [SEN Optimized](sen-optimized.toml).
 - [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1
   off. [Fixed High](fixed-high.toml) remains available for comparisons with the
-  previous baseline. [OpenAI Decisions](openai-decisions.toml) is an optional
-  selector comparator using `gpt-6-luna` instead of JEV.
+  previous baseline. [OpenAI Decisions](openai-decisions.toml) is an optional selector comparator.
 - Use `--models NAME [NAME ...]` for other SEN models. An explicit
   `--configs FILE [FILE ...]` replaces the full default config. The runner
   passes model names through to SEN. Provider endpoints must be reachable
@@ -38,30 +39,19 @@ and review the pins. Commit the export, not the local `uv.lock`.
 
 ## Authentication
 
-Inference defaults to the Codex ChatGPT login at `$CODEX_HOME/auth.json`
-(default `~/.codex/auth.json`); `--oauth` requests it explicitly. The runner
-copies temporary access credentials, not ID or refresh tokens, and does not
-refresh or modify your login. The access token must outlast the attempt.
+See [shared authentication and selector settings](../infra/README.md#authentication-and-selectors).
+SEN runs unsandboxed inside the task container. Task networks can allow public internet access.
+
 Use `--env OPENAI_API_KEY` or `--env CODEX_API_KEY` for API inference. Custom
 configs can repeat `--env NAME` to forward variables by name. This suite
 also accepts `SEN_EVAL_AUTH` pointing to a temporary access-only auth file
 without a refresh token. Do not combine `--oauth` with either alternative.
 
-The JEV selector needs `JEV_API_KEY`. The OpenAI Decisions comparator uses
-`OPENAI_API_KEY` with OAuth inference, or reuses the OpenAI inference key
-for standard API inference. With a custom inference route, pass the separate
+With a custom inference route, pass the separate
 selector key explicitly (`--env SEN_EVAL_DECISIONS_KEY`). The runner will not
 send your default login to a custom inference route. With a login, use a
 separate selector variable, not `OPENAI_API_KEY` or `CODEX_API_KEY`, to avoid
 enabling paid inference.
-Fixed controls need no selector key.
-
-**Only run trusted tasks and binaries with scoped credentials.** SEN runs
-unsandboxed inside the task container, where task code can access the config
-and credentials. Task networks can allow public internet access. No personal
-SEN home is mounted. System1 sends bounded task
-and conversation evidence to the selected provider; use only data you are
-authorized to send there. Keep credentials, trial directories and reports private.
 
 ## Tasks and budget
 
@@ -188,38 +178,8 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   `/app` smaller than 1 MB, including comments in the line count. Compare only
   correct solutions to the same coding task.
 
-### Shared behavior metrics
-
-Both suites append these diagnostics to the HTML report. They never add credit
-to a grade. Missing evidence is shown as —. Compare like tasks and outcomes:
-early failure can look cheap.
-
-- **Verifier checks** show passed / reported checks (including skips and errors
-  in the denominator) from multi-check pytest or RewardKit CTRF reports.
-  DeepSWE separates feature (f2p) from regression (p2p) counts. A no-op can
-  pass some checks. Do not pool counts across tasks or infer progress from
-  binary-only graders.
-- **Turns** count CLI turn starts. A **step** is a distinct root response
-  with recorded usage, not a tool event. This can include incomplete responses
-  and compaction, and misses requests without usage. Cache hit rate weights
-  by input tokens. Peak is the maximum reported per-response total tokens
-  divided by the model window, not a sum across the turn.
-- **Calls** are model-visible function and custom calls. One Code Mode cell
-  counts once. Failures include detected tool errors and nonzero command exits,
-  which can be intentional. Only calls with returned results enter the rate.
-  Activity labels use tool names, command evidence and simple patterns; opaque
-  or asynchronous cells can be misclassified. A step gets one activity; tools
-  take precedence over accompanying reasoning or commentary.
-- **Flags** count affected steps, not calls. A quiet poll needs evidence of
-  a still-running operation and no new output. Completion, launch and silence
-  alone do not count. Quiet cost covers only all-quiet steps, not the next
-  response or the price of waiting. Poll and retry loops require adjacent
-  steps polling the same quiet operation or repeating the same failed call
-  and result. Duplicates compare identical arguments and normalized results.
-  Output bloat means at least 16 KiB of text or a truncation marker.
-  Flags overlap and are diagnostic, not proof of waste.
-
-System1 uses the [collector](../infra/steps.py) inside the container.
-The [harness](../harness/README.md#audit) also keeps private audit files. SQLite metadata retains per-step labels, flags and counts, not
-arguments or outputs. Timeouts use the observed prefix. Without Python 3 or
-response usage records, step metrics are unavailable.
+See [shared behavior metrics](../infra/README.md#shared-behavior-metrics) for step, tool and verifier counts.
+System1 runs the [collector](../infra/steps.py) inside the container. SQLite
+metadata retains per-step labels, flags and counts, not arguments or outputs.
+Timeouts use the observed prefix. Without Python 3 or response usage records,
+step metrics are unavailable.

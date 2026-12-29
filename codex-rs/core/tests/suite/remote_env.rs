@@ -850,7 +850,7 @@ async fn step_world_state_gates_deferred_prompt_independently_of_host_config() -
             } else {
                 test_codex()
             };
-            let mut builder = builder.with_config(move |config| {
+            let mut builder = builder.with_direct_tools().with_config(move |config| {
                 if deferred_executor_enabled {
                     assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
                 }
@@ -909,6 +909,7 @@ async fn initial_environment_guidance_matches_wait_tool_exposure(
             })
         })));
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions))
         .with_config(|config| {
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
@@ -1314,6 +1315,7 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
     )
     .await;
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
@@ -2098,6 +2100,7 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
     extensions.thread_lifecycle_contributor(Arc::new(WaitForEnvironmentTestExtension));
     extensions.prompt_contributor(Arc::new(ReadyCapabilityRootsTestExtension::default()));
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
@@ -2975,6 +2978,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
         observed_roots: Some(Arc::clone(&observed_roots)),
     }));
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
@@ -3251,6 +3255,7 @@ async fn deferred_executor_stays_pending_after_materialization(
     )
     .await;
     let mut builder = test_codex_with_wait_for_environment()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
         .with_config(move |config| {
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
@@ -3362,8 +3367,7 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
     let spawn_call_id = "spawn-in-ready-environment";
     let message = "inspect the ready step environment";
     let namespace = "agents";
-    let mut spawn_arguments =
-        json!({ "message": message, "task_name": "worker", "fork_turns": "all" });
+    let mut spawn_arguments = json!({ "agent_type": "default", "message": message, "task_name": "worker", "fork_turns": "all" });
     let expose_environment_ids = environment_ids.is_some();
     if let Some(ids) = environment_ids {
         spawn_arguments["environment_ids"] = json!(ids);
@@ -3415,8 +3419,10 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
     )
     .await;
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
         .with_config(move |config| {
+            config.multi_agent_v2.require_spawn_agent_model = false;
             config.multi_agent_v2.expose_spawn_agent_environment_ids = expose_environment_ids;
             if expose_environment_ids {
                 config
@@ -3799,6 +3805,7 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
         .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
+            config.features.disable(Feature::TokenBudget).unwrap();
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
             assert!(
                 config

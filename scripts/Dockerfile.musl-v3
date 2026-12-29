@@ -1,5 +1,5 @@
 # Use the existing local Jammy toolchain. Verify its image ID before building.
-FROM asm-local-musl-v3:20261129 AS jammy
+FROM sen-local-musl-v3:20261129 AS jammy
 
 FROM jammy AS python
 ARG SOURCE_DATE_EPOCH

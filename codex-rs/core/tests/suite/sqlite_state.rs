@@ -472,7 +472,7 @@ async fn resume_restores_dynamic_tools_from_rollout_with_sqlite_enabled() -> Res
     .await;
 
     started.thread.shutdown_and_wait().await?;
-    let mut resume_builder = test_codex().with_config(|config| {
+    let mut resume_builder = test_codex().with_direct_tools().with_config(|config| {
         config
             .features
             .enable(Feature::Sqlite)
@@ -589,7 +589,7 @@ async fn resume_restores_legacy_dynamic_tools_from_rollout_with_sqlite_enabled()
         .join("\n");
     fs::write(&rollout_path, format!("{rollout}\n"))?;
 
-    let mut resume_builder = test_codex().with_config(|config| {
+    let mut resume_builder = test_codex().with_direct_tools().with_config(|config| {
         config
             .features
             .enable(Feature::Sqlite)
@@ -1077,12 +1077,17 @@ async fn tool_call_logs_include_thread_id() -> Result<()> {
     )
     .await;
 
-    let mut builder = test_codex().with_config(|config| {
-        config
-            .features
-            .enable(Feature::Sqlite)
-            .expect("test config should allow feature update");
-    });
+    let mut builder = test_codex()
+        .with_pre_build_hook(|home| {
+            fs::write(home.join("config.toml"), "diagnostic_log_capture = true")
+                .expect("opt in to SQLite diagnostics");
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::Sqlite)
+                .expect("enable SQLite");
+        });
     let test = builder.build(&server).await?;
     let db = test.codex.state_db().expect("state db enabled");
     let expected_thread_id = test.session_configured.thread_id.to_string();

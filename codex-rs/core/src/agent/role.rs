@@ -468,25 +468,7 @@ mod built_in {
                         config_file: None,
                         nickname_candidates: None,
                         fork_turns: None,
-                    },
-                ),
-                (
-                    "worker".to_string(),
-                    AgentRoleConfig {
-                        description: Some(
-                            r#"Use `worker` to answer codebase questions, diagnose issues, implement features, fix bugs, improve tests, and refactor.
-
-Rules:
-- Give workers a clear, bounded objective and expected outcome. Let them decide how to carry it out. If you only want findings, say “report findings; don’t edit files.”
-- Prefer cohesive, end-to-end assignments over splitting investigation from implementation. Reuse workers for related tasks when their existing context helps.
-- Trust worker findings unless conflicting evidence or material uncertainty warrants verification. Don’t repeat work without a reason.
-- Parallelize independent tasks when useful, and continue unblocked work while waiting.
-- For implementation, assign explicit file or module ownership and preserve concurrent edits. Give each shared prerequisite one owner, and resolve ownership overlaps before editing the affected files."#
-                                .to_string(),
-                        ),
-                        config_file: None,
-                        nickname_candidates: None,
-                        fork_turns: None,
+                        include_parent_user_messages: None,
                     },
                 ),
                 // Awaiter is temp removed

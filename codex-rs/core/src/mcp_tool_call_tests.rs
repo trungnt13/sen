@@ -43,11 +43,6 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::turn_input::ResponsesApiClientMetadataUpdate;
 use codex_utils_path_uri::PathUri;
-use core_test_support::responses::ev_assistant_message;
-use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_once;
-use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
@@ -1993,7 +1988,8 @@ async fn codex_apps_auth_elicitation_granular_mcp_disabled_returns_original_resu
 async fn codex_apps_auth_elicitation_enabled_by_default_requests_elicitation(
     source: SessionSource,
 ) {
-    let (session, mut turn_context, rx_event) = make_session_and_context_with_rx().await;
+    let (session, mut turn_context, rx_event) =
+        crate::session::tests::make_prompting_session_and_context_with_rx().await;
     Arc::get_mut(&mut turn_context)
         .expect("single turn context ref")
         .session_source = source;
@@ -2850,25 +2846,6 @@ async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
     approval_mode: AppToolApproval,
 ) {
     let server = start_mock_server().await;
-    let guardian_request_log = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-guardian"),
-            ev_assistant_message(
-                "msg-guardian",
-                &serde_json::json!({
-                    "risk_level": "high",
-                    "user_authorization": "low",
-                    "outcome": "deny",
-                    "rationale": "The tool call would expose private calendar data without clear user authorization.",
-                })
-                .to_string(),
-            ),
-            ev_completed("resp-guardian"),
-        ]),
-    )
-    .await;
-
     let (session, mut turn_context) = make_session_and_context().await;
     Arc::make_mut(&mut turn_context.config)
         .permissions
@@ -2968,12 +2945,8 @@ async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
     else {
         panic!("guardian-denied MCP approval should carry a rejection message");
     };
-    assert!(message.contains("Reason: The tool call would expose private calendar data"));
-    assert!(message.contains("policy circumvention"));
-    assert_eq!(
-        guardian_request_log.single_request().path(),
-        "/v1/responses"
-    );
+    assert_eq!(message, "Guardian review is not supported in SEN");
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2998,7 +2971,8 @@ async fn assert_mcp_user_approval_persistence(
     persistence: &'static str,
     expected_decision: ReviewDecision,
 ) {
-    let (session, turn_context, rx_event) = make_session_and_context_with_rx().await;
+    let (session, turn_context, rx_event) =
+        crate::session::tests::make_prompting_session_and_context_with_rx().await;
     *session.active_turn.lock().await = Some(ActiveTurn::default());
     let invocation = McpInvocation {
         server: "memory".to_string(),
@@ -3090,7 +3064,8 @@ async fn assert_mcp_user_approval_persistence(
 
 #[tokio::test]
 async fn prompt_mode_waits_for_approval_when_annotations_do_not_require_approval() {
-    let (session, turn_context, _rx_event) = make_session_and_context_with_rx().await;
+    let (session, turn_context, _rx_event) =
+        crate::session::tests::make_prompting_session_and_context_with_rx().await;
     {
         let mut active_turn = session.active_turn.lock().await;
         *active_turn = Some(ActiveTurn::default());

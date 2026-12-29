@@ -3,7 +3,7 @@ use codex_code_mode::RuntimeResponse;
 use crate::ModelVisibleCallId;
 use crate::ToolCallId;
 
-/// Code Mode cell trace handle that records nothing in ASM.
+/// Code Mode cell trace handle that records nothing in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CodeCellTraceContext;

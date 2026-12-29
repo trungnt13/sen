@@ -42,7 +42,7 @@ fn one_worker_slot(
     test_codex()
         .with_config(enable_optional_agent_tools)
         .with_extensions(Arc::new(extensions.build()))
-        // ASM honors inherited V3 but does not select V3 from the catalog.
+        // SEN honors inherited V3 but does not select V3 from the catalog.
         .with_inherited_multi_agent_version(MultiAgentVersion::V3)
         .with_model_info_override("gpt-5.6-sol", |model| {
             model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
@@ -84,7 +84,7 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
         call(
             id,
             "spawn_agent",
-            json!({"task_name": name, "message": task, "fork_turns": "none"}),
+            json!({"agent_type": "default", "task_name": name, "message": task, "fork_turns": "none"}),
         )
         .await
     };
@@ -234,7 +234,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -290,7 +290,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
         "spawn while child is idle",
         "replacement-spawn",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-spawn").await;

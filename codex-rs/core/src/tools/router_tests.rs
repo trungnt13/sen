@@ -512,6 +512,13 @@ async fn tools_without_handlers_do_not_support_parallel() -> anyhow::Result<()> 
 #[tokio::test]
 async fn specs_filter_deferred_dynamic_tools() -> anyhow::Result<()> {
     let (_, turn) = make_session_and_context().await;
+    let mut turn = turn;
+    for feature in [
+        codex_features::Feature::CodeModeOnly,
+        codex_features::Feature::CodeMode,
+    ] {
+        Arc::make_mut(&mut turn.config).features.disable(feature)?;
+    }
     let turn = Arc::new(turn);
     let step_context = StepContext::for_test(Arc::clone(&turn));
     let hidden_tool = "hidden_dynamic_tool";
@@ -614,6 +621,13 @@ fn mcp_runtime(tool_info: codex_mcp::ToolInfo) -> RegisteredTool {
 async fn extension_tool_executors_are_model_visible_and_dispatchable() -> anyhow::Result<()> {
     let (mut session, turn) = make_session_and_context().await;
     session.services.extensions = extension_tool_test_registry();
+    let mut turn = turn;
+    for feature in [
+        codex_features::Feature::CodeModeOnly,
+        codex_features::Feature::CodeMode,
+    ] {
+        Arc::make_mut(&mut turn.config).features.disable(feature)?;
+    }
     let turn = Arc::new(turn);
     let step_context = StepContext::for_test(Arc::clone(&turn));
     let history_item = ResponseItem::Message {

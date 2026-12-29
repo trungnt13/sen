@@ -1,4 +1,4 @@
-//! The native Cloud conversation backend is not part of ASM.
+//! The native Cloud conversation backend is not part of SEN.
 use crate::AppServerClient;
 use crate::legacy_core::config::Config;
 

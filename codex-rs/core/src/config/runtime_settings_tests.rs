@@ -526,7 +526,7 @@ async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
             config.tool_registry.turn_metadata_includes_tool_info,
             turn_metadata_includes_tool_info
         );
-        assert!(!config.features.enabled(Feature::CodeMode));
+        assert!(config.features.enabled(Feature::CodeMode));
     }
 
     Ok(())
@@ -558,7 +558,8 @@ auto_compact_fallback_prompt = "  Write notes immediately.  "
 auto_compact_fallback_buffer_tokens = 8000
 "#,
             Some(TokenBudgetConfig {
-                use_history_notes_extension: false,
+                // Chats always keep local notes.
+                use_history_notes_extension: true,
                 context_window_as_tool_output: false,
                 reminder_threshold_tokens: Some(16_000),
                 reminder_message_template: "Custom reminder: {n_remaining} tokens.".to_string(),

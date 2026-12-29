@@ -35,15 +35,12 @@ fn supported_elements_preserve_structure_at_narrow_and_wide_widths() {
 fn transformed_content_copies_visible_text_without_active_html_or_images() {
     for (source, expected) in [
         ("Soft break\nsame paragraph.", "Soft break\nsame paragraph."),
-        ("[**local**](/repo/file.rs)", "**local** (repo/file.rs)"),
+        ("[**local**](/repo/file.rs)", "**local**"),
         (
             "[label][reference]\n\n[reference]: https://example.com",
-            "[label (https://example.com)](https://example.com)",
+            "[label](https://example.com)",
         ),
-        (
-            "<https://example.com>",
-            "[https://example.com (https://example.com)](https://example.com)",
-        ),
+        ("<https://example.com>", "<https://example.com>"),
         ("![image alt](https://example.com/image.png)", "image alt"),
     ] {
         let layout = markdown_layout(source, /*width*/ 40);

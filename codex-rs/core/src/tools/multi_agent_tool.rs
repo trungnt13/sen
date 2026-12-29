@@ -28,7 +28,7 @@ pub(crate) fn multi_agent_v2_handler(
 ) -> Arc<dyn CoreToolRuntime> {
     let parameters_override = parameters_override.map(|parameters| -> Result<JsonSchema, &str> {
         let mut parameters = codex_tools::parse_catalog_tool_parameters(parameters)?;
-        // ASM delivers inter-agent messages as plaintext, so catalog markers must not
+        // SEN delivers inter-agent messages as plaintext, so catalog markers must not
         // make the server encrypt arguments.
         for property in parameters
             .properties
@@ -91,6 +91,12 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                         .required
                         .as_deref()
                         .is_some_and(|required| required.iter().any(|name| name == "model"));
+                let agent_type = tool
+                    .parameters
+                    .properties
+                    .as_ref()
+                    .and_then(|properties| properties.get("agent_type"))
+                    .cloned();
                 let service_tier = tool
                     .parameters
                     .properties
@@ -111,6 +117,12 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                             require_spawn_agent_model(&mut tool.parameters);
                         }
                         let properties = tool.parameters.properties.get_or_insert_default();
+                        if let Some(schema) = agent_type {
+                            properties
+                                .entry("agent_type".to_string())
+                                .and_modify(|role| role.schema_type.clone_from(&schema.schema_type))
+                                .or_insert(schema);
+                        }
                         // Catalog overrides cannot enable the environment selector or require it.
                         if let Some(schema) = environment_ids {
                             properties.insert("environment_ids".to_string(), schema);
@@ -128,6 +140,9 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                             let mut required = required.into_vec();
                             required
                                 .retain(|name| name != "service_tier" && name != "environment_ids");
+                            if !required.iter().any(|name| name == "agent_type") {
+                                required.push("agent_type".to_string());
+                            }
                             tool.parameters.required = Some(required.into_boxed_slice());
                         }
                     }

@@ -964,9 +964,14 @@ impl LocalAgentControl {
                 cyber_access_program = None;
             }
             if config.features.enabled(Feature::DaybreakProgramPropagation)
-                && let Some(enrollment) = parent
-                    .thread_extension_data()
-                    .get::<helper_daybreak::Enrollment>()
+                && let Some(enrollment) = turn
+                    .as_ref()
+                    .and_then(|turn| turn.extension_data.get::<helper_daybreak::Enrollment>())
+                    .or_else(|| {
+                        parent
+                            .thread_extension_data()
+                            .get::<helper_daybreak::Enrollment>()
+                    })
                 && parent
                     .session
                     .get_config()

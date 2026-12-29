@@ -38,6 +38,8 @@ use codex_otel::SessionTelemetry;
 use codex_otel::SpanLink;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ToolMode;
 
 #[derive(Debug)]
 pub(crate) enum PrewarmInput {
@@ -333,8 +335,15 @@ impl Session {
         }
         let previous = state.startup_prewarm.take();
 
-        if self.features().enabled(Feature::CodeModePrewarm)
+        if self.features.enabled(Feature::CodeModePrewarm)
             && self.services.code_mode_service.is_available()
+            && self
+                .services
+                .thread_extension_data
+                .get::<ModelInfo>()
+                .is_none_or(|model| {
+                    crate::tools::requested_tool_mode(&self.features, &model) != ToolMode::Direct
+                })
         {
             let session = Arc::clone(self);
             tokio::spawn(async move {

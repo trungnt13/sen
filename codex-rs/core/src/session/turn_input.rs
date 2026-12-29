@@ -14,6 +14,7 @@
 
 use super::TurnInput;
 use super::UserInputMetadata;
+use super::context_window::TaskMail;
 use super::input_queue::InputQueueEntry;
 use super::input_queue::SubmittedAdditionalContext;
 use super::session::Session;
@@ -23,7 +24,6 @@ use super::thread_settings;
 use super::turn_context::NewTurnContextOptions;
 use super::turn_context::TurnContext;
 use crate::WithTurnExtensionData;
-use crate::agent::helper_daybreak::goal::GoalDaybreakAdmission;
 use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::ContextualUserFragment;
@@ -64,6 +64,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Weak;
 
+pub(super) struct ResumedTask(pub(super) Option<String>);
+
 #[path = "turn_input_agent.rs"]
 mod agent;
 
@@ -76,6 +78,7 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
+    pub(crate) mailbox_wake: bool,
 }
 
 /// Why input is starting a turn; shared by admission and input delivery.
@@ -113,8 +116,7 @@ impl TurnStartKind {
 struct PreparedTurnInputSettings {
     thread_settings_update: Option<SessionSettingsUpdate>,
     start_options: TurnStartOptions,
-    goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
-    queued_daybreak: Option<Arc<DaybreakTurnAdmission>>,
+    idle_admission: Option<Arc<DaybreakTurnAdmission>>,
 }
 
 impl PreparedTurnInputSettings {
@@ -145,8 +147,7 @@ impl PreparedTurnInputSettings {
         Ok(Self {
             thread_settings_update,
             start_options,
-            goal_daybreak: None,
-            queued_daybreak: None,
+            idle_admission: None,
         })
     }
 
@@ -174,11 +175,14 @@ impl PreparedTurnInputSettings {
             inherited_client_metadata,
         } = self.start_options;
         // Child turns may inherit the queue trigger, but never the queue attachment.
-        let queued_input = self.queued_daybreak.is_some();
+        let queued_input = matches!(
+            self.idle_admission.as_deref(),
+            Some(DaybreakTurnAdmission::Queue(_))
+        );
         let daybreak_admission = if kind == TurnStartKind::User && !queued_input {
             DaybreakTurnAdmission::for_helper(session).map(Arc::new)
         } else {
-            self.queued_daybreak
+            self.idle_admission
         };
         let emit_thread_settings_applied = self.thread_settings_update.is_some();
         let _settings_guard = if emit_thread_settings_applied {
@@ -196,7 +200,6 @@ impl PreparedTurnInputSettings {
             prompt_cache_ttl,
             cyber_access_program,
             daybreak_admission,
-            goal_daybreak: self.goal_daybreak.map(|admission| admission.0.clone()),
         };
         let turn_context = match kind {
             TurnStartKind::User | TurnStartKind::Recovery => Some(
@@ -312,21 +315,12 @@ pub(super) struct RealtimeAdmission<'a> {
 pub(super) async fn admit(
     session: &Arc<Session>,
     dispatch_span: &tracing::Span,
-    mut request: WithTurnExtensionData<TurnInputRequest>,
+    request: WithTurnExtensionData<TurnInputRequest>,
     mode: TurnInputMode,
     submission_id: String,
     realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> CodexResult<TurnInputSubmission> {
     session.conversation.check_history_recovery()?;
-    let goal_daybreak = request
-        .turn_extension_init
-        .as_mut()
-        .and_then(codex_extension_api::ExtensionDataInit::remove::<GoalDaybreakAdmission>);
-    if goal_daybreak.is_some() {
-        // Only Core's goal-specific idle entry point can supply this attachment.
-        // It supplies no other data, so consuming it must not clear host defaults.
-        request.turn_extension_init = None;
-    }
     if request.request.start.service_tier.is_some()
         && let Some(reason) = crate::agent::host::service_tier_override_rejection(session)
     {
@@ -382,7 +376,6 @@ pub(super) async fn admit(
                 kind,
                 /*expected_previous_turn_id*/ None,
                 realtime_admission,
-                goal_daybreak.filter(|_| kind == TurnStartKind::Automatic),
             )
             .await
         }
@@ -413,7 +406,6 @@ pub(super) async fn admit(
                 TurnStartKind::Recovery,
                 Some(expected_previous_turn_id),
                 realtime_admission,
-                /*goal_daybreak*/ None,
             )
             .await
         }
@@ -469,7 +461,6 @@ pub(super) async fn handle_recovery(
         TurnStartKind::Recovery,
         /*expected_previous_turn_id*/ None,
         /*realtime_admission*/ None,
-        /*goal_daybreak*/ None,
     )
     .await;
     if let Ok(TurnInputSubmission::Started { turn_id, .. }) = &result {
@@ -651,22 +642,42 @@ impl TurnOffer {
         if !matches!(&self.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
         {
             task_input.push(pending_turn_input(session, self.input, self.metadata).await);
-        } else if crate::external_runtime::is_native_model(&turn_context.model_info().slug)
-            && turn_context
-                .turn_metadata_state
-                .current_turn_trigger()
-                .as_deref()
-                == Some("resume_interrupted_task")
+        } else if turn_context
+            .turn_metadata_state
+            .current_turn_trigger()
+            .as_deref()
+            == Some("resume_interrupted_task")
         {
-            // Desktop resumes interrupted work with an empty turn. Responses samples saved history,
-            // but a native runtime owns its transcript and needs a prompt to continue.
-            let resume: ResponseItem = ContextualUserFragment::into(
-                InternalModelContextFragment::new(
-                    InternalContextSource::from_static("resume_interrupted_task"),
-                    "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
-                ),
-            );
-            task_input.push(TurnInput::ResponseItem(resume.into()));
+            // Keep the interrupted task as the causal parent across empty retries, including
+            // cold resumes. Never search backwards for an unrelated user prompt.
+            let task_id = {
+                let state = session.state.lock().await;
+                state
+                    .turn_attribution
+                    .as_ref()
+                    .filter(|turn| {
+                        Some(&turn.turn_id) == state.last_started_turn_id.as_ref()
+                            && turn.turn_trigger.as_deref() == Some("resume_interrupted_task")
+                    })
+                    .and_then(|turn| turn.parent_turn_id.clone())
+                    .or_else(|| state.last_started_turn_id.clone())
+            };
+            if let Some(id) = &task_id {
+                turn_context
+                    .turn_metadata_state
+                    .set_parent_turn_id(id.clone());
+            }
+            turn_context.extension_data.insert(ResumedTask(task_id));
+            if crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
+                // A native runtime owns its transcript and needs a prompt to continue.
+                let resume: ResponseItem = ContextualUserFragment::into(
+                    InternalModelContextFragment::new(
+                        InternalContextSource::from_static("resume_interrupted_task"),
+                        "The previous turn was interrupted and the user asked to resume it. Continue the unfinished work from the saved conversation. Check the current state before repeating actions that may already have completed. If nothing is unfinished, say so and stop.",
+                    ),
+                );
+                task_input.push(TurnInput::ResponseItem(resume.into()));
+            }
         }
         Ok(session
             .spawn_task(turn_context, task_input, RegularTask::new())
@@ -746,17 +757,16 @@ async fn start_if_idle(
     kind: TurnStartKind,
     expected_previous_turn_id: Option<String>,
     realtime_admission: Option<RealtimeAdmission<'_>>,
-    goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         mut turn_extension_init,
     } = request;
-    let queued_daybreak = turn_extension_init
+    let idle_admission = turn_extension_init
         .as_mut()
         .and_then(codex_extension_api::ExtensionDataInit::remove::<DaybreakTurnAdmission>);
-    if queued_daybreak.is_some() {
-        // The queue attaches only a one-shot preference, not new thread defaults.
+    if idle_admission.is_some() {
+        // Goals and queued messages attach only a one-shot preference, not new thread defaults.
         turn_extension_init = None;
     }
     let input_metadata =
@@ -862,8 +872,13 @@ async fn start_if_idle(
             return Err(error);
         }
     };
-    settings.goal_daybreak = goal_daybreak;
-    settings.queued_daybreak = queued_daybreak.filter(|_| kind == TurnStartKind::User);
+    settings.idle_admission = idle_admission.filter(|admission| {
+        matches!(
+            (kind, admission.as_ref()),
+            (TurnStartKind::User, DaybreakTurnAdmission::Queue(_))
+                | (TurnStartKind::Automatic, DaybreakTurnAdmission::Goal(_))
+        )
+    });
     let turn_context = match settings
         .apply_started(session, submission_id.clone(), kind)
         .await
@@ -961,7 +976,7 @@ impl Session {
         )
         .extending();
         if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
-            let input = self.render_native_additional_context(section);
+            let input = self.render_native_additional_context(section, /*source*/ None);
             task.pending_input.extend(input);
             return;
         }
@@ -979,13 +994,27 @@ impl Session {
         &self,
         turn_id: &str,
         attribution: Option<codex_history::TurnAttribution>,
-    ) {
+    ) -> TaskMail {
         let mut state = self.state.lock().await;
         state.last_started_turn_id = Some(turn_id.to_owned());
+        let mut mail = TaskMail::default();
         if let Some(attribution) = attribution {
-            state.pending_recorded_mail_sequence = 0;
             state.turn_attribution = Some(attribution);
+            // Capture at registration, not reservation: hosted mail can arrive during setup.
+            let through = std::mem::take(&mut state.pending_recorded_mail_sequence);
+            if through > 0 {
+                let items = state.history.annotated_items();
+                let sampled = crate::context_manager::sampled_through(items);
+                mail.0.extend(items.iter().filter_map(|item| {
+                    let seq = item.metadata.as_ref()?.history_sequence?;
+                    (seq > sampled
+                        && seq <= through
+                        && matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }))
+                    .then_some(seq)
+                }));
+            }
         }
+        mail
     }
 
     #[expect(
@@ -998,17 +1027,21 @@ impl Session {
             return None;
         }
         let from_recorded_mail = !self.input_queue.has_pending_mailbox_items();
-        if from_recorded_mail {
+        let recorded_terminal = {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
-            if state.pending_recorded_mail_sequence == 0
-                || state.pending_recorded_mail_sequence
-                    <= crate::context_manager::sampled_through(state.history.annotated_items())
-            {
+            let sampled = if state.pending_recorded_mail_sequence > 0 {
+                crate::context_manager::sampled_through(state.history.annotated_items())
+            } else {
+                0
+            };
+            if from_recorded_mail && state.pending_recorded_mail_sequence <= sampled {
                 state.pending_recorded_mail_sequence = 0;
                 return None;
             }
-        }
+            state.pending_recorded_mail_sequence > 0
+                && state.pending_terminal_result_sequence > sampled
+        };
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
@@ -1025,6 +1058,7 @@ impl Session {
         // Explicit follow-ups and terminal child results finish already-admitted work.
         // Ordinary messages still need admission, even when their writes are tracked.
         let admission = if has_trigger_turn
+            || recorded_terminal
             || self
                 .input_queue
                 .has_mailbox_items_matching(crate::PendingAgentMessage::is_terminal_result)
@@ -1044,6 +1078,7 @@ impl Session {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
             admission,
+            mailbox_wake: !from_recorded_mail && !has_trigger_turn,
         })
     }
 
@@ -1100,6 +1135,24 @@ impl Session {
             return None;
         }
         Some(configuration.clone())
+    }
+
+    /// Only retry an overflowing wake after its previous prompt made progress.
+    pub(crate) async fn advance_native_mail(&self, delivered: u64, pending: Option<u64>) {
+        let wake =
+            self.has_outstanding_durable_sleep() || self.should_wake_on_agent_messages().await;
+        let mut state = self.state.lock().await;
+        // A later prompt in this turn can drain a previously scheduled wake.
+        if state.pending_recorded_mail_sequence <= delivered {
+            state.pending_recorded_mail_sequence = 0;
+        }
+        if state.pending_terminal_result_sequence <= delivered {
+            state.pending_terminal_result_sequence = 0;
+        }
+        if wake && let Some(pending) = pending {
+            state.pending_recorded_mail_sequence =
+                state.pending_recorded_mail_sequence.max(pending);
+        }
     }
 
     pub(crate) async fn should_wake_on_agent_messages(&self) -> bool {
@@ -1190,6 +1243,15 @@ impl Session {
                 } else if let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) {
                     if let Err(reason) = offer.check_steer(task, expected_turn_id) {
                         return reject(reason);
+                    }
+                    if let SubmittedTurnInput::UserInput { content, .. } = &offer.input
+                        && matches!(
+                            NativeRuntime::for_model(&task.turn_context.model_info().slug),
+                            Some((NativeRuntime::Agy, _))
+                        )
+                    {
+                        crate::external_runtime::validate_agy_attachments(content)
+                            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
                     }
                     let slot = Arc::downgrade(&task.turn_context);
                     if let Some((_, input)) = prepared

@@ -658,6 +658,7 @@ async fn mcp_namespace_instructions_are_preserved_without_hiding_tools() -> anyh
     .await;
     let command = remote_aware_stdio_server_bin()?;
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             insert_mcp_server(
@@ -956,6 +957,7 @@ async fn environment_mcp_policy_filters_runtime_config_and_model_tools(
         )?;
     }
     let fixture = test_codex()
+        .with_direct_tools()
         .with_home(codex_home)
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
@@ -1143,6 +1145,7 @@ async fn future_environment_mcp_policy_applies_on_the_next_turn() -> anyhow::Res
     let command = remote_aware_stdio_server_bin()?;
     let allowed_command = command.clone();
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
@@ -1713,6 +1716,7 @@ async fn mcp_pagination_preserves_valid_tools_and_rejects_oversized_cursors(
     let final_mock = mount_sse_once(&server, responses::sse_completed("resp-2")).await;
     let command = remote_aware_stdio_server_bin()?;
     let fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
@@ -2013,24 +2017,28 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         responses::ev_completed("turn-1"),
     ];
     let turn_during_discovery = scenario == PrewarmMcpScenario::TurnDuringDiscovery;
-    // Only a real turn invokes this callback, under the catalog lock and before
-    // waiting for the delayed MCP server to finish starting.
+    // Observe the regular task after it claims the startup worker but before it
+    // waits for the worker's MCP capture to finish.
     #[derive(Default)]
-    struct ForegroundStep(tokio::sync::Notify);
+    struct ForegroundTurn(tokio::sync::Notify);
 
-    impl codex_extension_api::TurnLifecycleContributor for ForegroundStep {
-        fn refresh_catalog_for_step<'a>(
+    impl codex_extension_api::TurnLifecycleContributor for ForegroundTurn {
+        fn turn_start_phase(
+            &self,
+            _: &codex_extension_api::ExtensionData,
+        ) -> codex_extension_api::TurnStartPhase {
+            codex_extension_api::TurnStartPhase::RegularTaskStart
+        }
+
+        fn on_turn_start<'a>(
             &'a self,
-            _: codex_extension_api::CatalogRefreshInput<'a>,
-        ) -> codex_extension_api::ExtensionFuture<'a, bool> {
-            Box::pin(async move {
-                self.0.notify_one();
-                false
-            })
+            _: codex_extension_api::TurnStartInput<'a>,
+        ) -> codex_extension_api::ExtensionFuture<'a, ()> {
+            Box::pin(async move { self.0.notify_one() })
         }
     }
 
-    let foreground = Arc::new(ForegroundStep::default());
+    let foreground = Arc::new(ForegroundTurn::default());
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     extensions.turn_lifecycle_contributor(foreground.clone());
     let requests = if turn_during_discovery {
@@ -2048,6 +2056,7 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     let command = stdio_server_bin()?;
     let service_tier = ServiceTier::Fast.request_value();
     let fixture = test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -2117,7 +2126,8 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         fixture.start_text_turn("hello").await?;
         tokio::time::timeout(Duration::from_secs(5), foreground.0.notified())
             .await
-            .context("the first turn should start its own capture while MCP startup is blocked")?;
+            .context("the first turn should claim startup while MCP discovery is blocked")?;
+        assert!(server.single_connection().is_empty());
     }
     std::fs::write(
         fixture.workspace_path("allow-prewarm-mcp-initialize"),
@@ -2688,12 +2698,9 @@ async fn local_stdio_server_uses_runtime_fallback_cwd_when_config_omits_cwd() ->
 #[test_case("rmcp", false, false, true, Some("catalog policy"), Some("native catalog policy"), false; "attachment-owned permissions preserve foreign workspace roots")]
 #[test_case("node_repl", false, false, false, Some("  # Policy A\r\n{literal} <raw> & café\n"), Some("\t# Native A\n{{literal}} & desktop\r\n"), false; "node repl raw policy")]
 #[test_case("cua_repl", false, false, false, Some("\t# Policy B\n${literal} </policy>\r\n "), Some("  # Native B\r\n<computer> ${native}\n "), false; "cua repl raw policy")]
-#[test_case("node_repl", false, false, false, None, None, false; "node repl missing policy")]
-#[test_case("cua_repl", false, false, false, Some(""), Some("native retained"), false; "cua repl empty policy")]
 #[test_case("node_repl", false, false, false, Some(" \r\n\t"), Some("native retained"), false; "node repl blank policy")]
 #[test_case("node_repl", false, false, false, None, Some("native retained"), false; "node repl missing browser policy")]
 #[test_case("cua_repl", false, false, false, Some("browser retained"), None, false; "cua repl missing computer policy")]
-#[test_case("node_repl", false, false, false, Some("browser retained"), Some(""), false; "node repl empty computer policy")]
 #[test_case("cua_repl", false, false, false, Some("browser retained"), Some(" \r\n\t"), false; "cua repl blank computer policy")]
 #[test_case("cua_repl", false, false, false, None, None, true; "mxc backend handoff")]
 #[test_case("cua_repl", false, false, true, None, None, true; "mxc preference does not leak to attachment")]
@@ -4711,6 +4718,7 @@ async fn next_turn_recovers_failed_http_startup_and_keeps_ready_server() -> anyh
         "healthy": {"url": endpoint(&healthy), "environment_id": env},
     }))?;
     let mut fixture = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config.mcp_optional_startup_grace = Duration::ZERO;

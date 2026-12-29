@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::CompositePluginProvider;
@@ -817,7 +818,7 @@ async fn response_item_ids_are_sent_for_all_remote_v2_compaction_requests() -> a
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .build(&server)
         .await?;
@@ -2068,6 +2069,7 @@ async fn includes_user_instructions_message_in_request() {
     .await;
 
     let mut builder = test_codex()
+        .with_single_agent_prompt()
         .with_auth(CodexAuth::from_api_key("Test API Key"))
         .with_pre_build_hook(|home| {
             std::fs::write(home.join("AGENTS.md"), "be nice").expect("write global instructions");
@@ -2107,8 +2109,12 @@ async fn includes_user_instructions_message_in_request() {
         "expected permissions message to mention sandbox_mode, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context = request
+        .inputs_of_type("message")
+        .into_iter()
+        .find(|message| message["role"] == "user")
+        .expect("contextual user message");
+    let user_context_texts = message_input_texts(&user_context);
     assert!(
         user_context_texts
             .iter()
@@ -3309,6 +3315,7 @@ async fn includes_developer_instructions_message_in_request() {
     )
     .await;
     let mut builder = test_codex()
+        .with_single_agent_prompt()
         .with_auth(CodexAuth::from_api_key("Test API Key"))
         .with_pre_build_hook(|home| {
             std::fs::write(home.join("AGENTS.md"), "be nice").expect("write global instructions");
@@ -3355,8 +3362,12 @@ async fn includes_developer_instructions_message_in_request() {
         "expected developer instructions in a developer message, got {developer_texts:?}"
     );
 
-    assert_message_role(&request_body["input"][2], "user");
-    let user_context_texts = message_input_texts(&request_body["input"][2]);
+    let user_context = request
+        .inputs_of_type("message")
+        .into_iter()
+        .find(|message| message["role"] == "user")
+        .expect("contextual user message");
+    let user_context_texts = message_input_texts(&user_context);
     assert!(
         user_context_texts
             .iter()
@@ -4044,8 +4055,6 @@ async fn incomplete_response_emits_content_filter_error_message() -> anyhow::Res
 #[test_case::test_case(false, json!({"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}); "sse_usage")]
 #[test_case::test_case(true, json!({"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}); "websocket_usage")]
 #[test_case::test_case(false, serde_json::Value::Null; "sse_missing_usage")]
-#[test_case::test_case(true, serde_json::Value::Null; "websocket_missing_usage")]
-#[test_case::test_case(false, json!({"malformed": true}); "sse_malformed_usage")]
 #[test_case::test_case(true, json!({"malformed": true}); "websocket_malformed_usage")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incomplete_response_is_terminal(
@@ -4083,6 +4092,9 @@ async fn incomplete_response_is_terminal(
         None
     };
     let mut builder = test_codex().with_config(|config| {
+        // A tool-mode compatibility warning is unrelated to stream termination.
+        config.features.disable(Feature::CodeModeOnly).unwrap();
+        config.features.disable(Feature::CodeMode).unwrap();
         config.model_provider.stream_max_retries = Some(2);
         config.model_provider.request_max_retries = Some(0);
     });

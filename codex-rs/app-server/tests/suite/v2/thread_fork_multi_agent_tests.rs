@@ -42,7 +42,9 @@ async fn fork_before_first_turn_preserves_model_selected_multi_agent_version(
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
-        .disable_feature(Feature::MultiAgentV2)
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
+        .disable_feature(Feature::AgentMessageBoard)
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let mut model = codex_core::test_support::construct_model_info_offline("mock-model", &config);
@@ -138,14 +140,11 @@ async fn fork_before_first_turn_preserves_model_selected_multi_agent_version(
                 .expect("tools")
                 .iter()
                 .filter_map(|tool| tool["name"].as_str())
-                .filter(|name| matches!(*name, "collaboration" | "multi_agent_v1"))
+                .filter(|name| matches!(*name, "agents" | "collaboration" | "multi_agent_v1"))
                 .map(str::to_owned)
                 .collect::<Vec<_>>(),
         );
     }
-    assert_eq!(
-        multi_agent_namespaces,
-        vec![vec!["collaboration"], vec!["collaboration"]]
-    );
+    assert_eq!(multi_agent_namespaces, vec![vec!["agents"], vec!["agents"]]);
     Ok(())
 }

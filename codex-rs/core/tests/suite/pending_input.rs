@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use core_test_support::enable_optional_agent_tools;
 use core_test_support::test_codex::local_requests;
 use std::sync::Arc;
@@ -787,7 +788,7 @@ async fn input_interrupts_wait_agent_and_is_sent_in_follow_up_request(input: Wai
                     WAIT_CALL_ID,
                     MULTI_AGENT_V2_NAMESPACE,
                     "wait_agent",
-                    r#"{"reason":"","timeout_ms":10000}"#,
+                    r#"{"reason":"","timeout_ms":30000}"#,
                 ),
                 ev_completed("resp-1"),
             ],
@@ -2885,7 +2886,7 @@ async fn terminal_compaction_error_does_not_retry_pending_input(
     let (server, _completions) = start_streaming_sse_server(streams).await;
     let config_server = responses::start_mock_server().await;
     let base_url = format!("{}/v1", server.uri());
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
@@ -3066,7 +3067,7 @@ async fn steered_user_input_waits_for_model_continuation_after_mid_turn_compact(
     ])
     .await;
 
-    let codex = test_codex()
+    let codex = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();
@@ -3152,7 +3153,7 @@ async fn steered_user_input_follows_compact_when_only_the_steer_needs_follow_up(
         start_streaming_sse_server(vec![first_chunks, compact_chunks, steered_follow_up_chunks])
             .await;
 
-    let codex = test_codex()
+    let codex = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();
@@ -3270,7 +3271,7 @@ async fn steered_user_input_waits_when_tool_output_triggers_compact_before_next_
     ])
     .await;
 
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
             config.features.disable(Feature::InstantInterrupt).unwrap();

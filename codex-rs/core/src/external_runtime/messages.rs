@@ -2,8 +2,11 @@ use std::borrow::Cow;
 
 use anyhow::Context;
 use anyhow::bail;
+use codex_history::NativeContextOrigin;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemNamespace;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
@@ -11,9 +14,186 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::input;
+use crate::context::MultiAgentRoleInstructions;
 use crate::context::TokenBudgetReminder;
+use crate::context::world_state::ModelCatalogState;
+use crate::context::world_state::ToolsState;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+
+/// Deferred messages remain pending across other history appends and window changes.
+/// The delivery cursor advances with the in-flight save, never with a preview.
+pub(crate) fn unread_mail(
+    items: &[ResponseItemEnvelope],
+    through: u64,
+) -> impl Iterator<Item = (usize, &ResponseItemEnvelope)> {
+    items.iter().enumerate().filter(move |(_, item)| {
+        is_deferred_mail(item)
+            && item
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.history_sequence)
+                .is_some_and(|seq| seq > through)
+    })
+}
+
+pub(super) struct PendingMail {
+    pub(super) sequence: u64,
+    pub(super) after: usize,
+    pub(super) value: Value,
+}
+
+/// Interleave only the admitted prefix, without promoting mail past a follow-up.
+/// Preview, submission and recovery must all use the same order.
+pub(super) fn with_mail<'a>(pending: &'a [Value], mail: &'a [PendingMail]) -> Vec<&'a Value> {
+    let mut messages = Vec::with_capacity(pending.len() + mail.len());
+    let mut start = 0;
+    for item in mail {
+        let end = item.after.min(pending.len());
+        messages.extend(&pending[start..end]);
+        messages.push(&item.value);
+        start = end;
+    }
+    messages.extend(&pending[start..]);
+    messages
+}
+
+/// Fit the final frame, including reminders, with logarithmically many full
+/// validations. A rejected head stays pending without blocking ordinary input.
+pub(super) fn fit_mail(
+    mail: &[PendingMail],
+    boundary: Option<&Value>,
+    pending: &[Value],
+    recovery: Option<&Value>,
+    validate: impl Fn(&codex_external_runtime::Prompt) -> anyhow::Result<()>,
+) -> anyhow::Result<usize> {
+    let fits = |count: usize| {
+        let prompt = prompt_content(
+            boundary
+                .into_iter()
+                .chain(with_mail(pending, &mail[..count]))
+                .chain(recovery.filter(|_| count > 0)),
+        )?;
+        validate(&prompt)
+    };
+    if fits(mail.len()).is_ok() {
+        return Ok(mail.len());
+    }
+    fits(/*count*/ 0)?;
+    let mut low = 0;
+    let mut high = mail.len();
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if fits(middle).is_ok() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+pub(super) fn ordinary_history(
+    items: &[ResponseItemEnvelope],
+) -> impl DoubleEndedIterator<Item = &ResponseItem> {
+    items
+        .iter()
+        .filter(|item| !is_deferred_mail(item))
+        .map(|item| item.item.as_ref())
+}
+
+fn is_deferred_mail(item: &ResponseItemEnvelope) -> bool {
+    matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. })
+        && item
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.deferred_native_mail)
+}
+
+/// Bootstrap instructions can be saved before a native process has accepted any input.
+pub(crate) fn has_prior_native_input<'a>(
+    mut items: impl Iterator<Item = &'a ResponseItemEnvelope> + Clone,
+) -> anyhow::Result<bool> {
+    let previous_input = items
+        .clone()
+        .filter(|item| !is_bootstrap_message(item) && !is_deferred_mail(item))
+        .map(|item| item.item.as_ref());
+    Ok(
+        input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
+            || items.any(
+                |item| matches!(item.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant"),
+            ),
+    )
+}
+
+// Match each part by its producer's metadata, never by prompt text, position or grouping.
+fn is_bootstrap_message(envelope: &ResponseItemEnvelope) -> bool {
+    let ResponseItem::Message {
+        role,
+        content,
+        internal_chat_message_metadata_passthrough: Some(metadata),
+        ..
+    } = envelope.item.as_ref()
+    else {
+        return false;
+    };
+    let kinds = metadata.content_item_kinds.as_deref().unwrap_or_default();
+    if matches!(kinds, [kind] if kind.as_str() == input::SHELL_CONTEXT_KIND) {
+        return true;
+    }
+    let Some(parts) = &metadata.content_item_metadata else {
+        return false;
+    };
+    if !matches!(role.as_str(), "user" | "developer")
+        || content.is_empty()
+        || parts.len() != content.len()
+        || !content
+            .iter()
+            .all(|part| matches!(part, ContentItem::InputText { .. }))
+    {
+        return false;
+    }
+    parts
+        .iter()
+        .enumerate()
+        .all(|(index, part)| match &part.provenance {
+            ContentItemProvenance::Harness { hook: false }
+            | ContentItemProvenance::DeveloperInstructions { .. }
+            | ContentItemProvenance::Skills
+            | ContentItemProvenance::AgentsMd => true,
+            ContentItemProvenance::Tool { namespace } if role == "developer" => {
+                // Initial tool instructions can change independently of the runtime.
+                // The harness records the origin separately from client-supplied part kinds.
+                if let Some(meta) = &envelope.metadata {
+                    if meta.client_authored {
+                        return false;
+                    }
+                    if let Some(origin) = meta.native_context_origin {
+                        return origin == NativeContextOrigin::Initial;
+                    }
+                }
+                // Unmarked history must still have a recognized instruction kind.
+                if kinds.len() != parts.len() {
+                    return false;
+                }
+                let kind = kinds[index].as_str();
+                match namespace {
+                    Some(ContentItemNamespace::ToolSearch) => kind == ToolsState::KIND,
+                    Some(_) if kind == ModelCatalogState::KIND => true,
+                    _ => matches!(
+                        kind,
+                        "multi_agent.mode_instructions"
+                            | MultiAgentRoleInstructions::KIND
+                            | MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND
+                    ),
+                }
+            }
+            ContentItemProvenance::Tool { .. }
+            | ContentItemProvenance::Harness { hook: true }
+            | ContentItemProvenance::Unknown
+            | ContentItemProvenance::User => false,
+        })
+}
 
 pub(super) fn input_messages<'a>(
     items: impl IntoIterator<Item = &'a ResponseItem>,
@@ -28,7 +208,7 @@ impl Session {
         delivered: usize,
     ) -> anyhow::Result<(usize, Vec<Value>)> {
         let items = self.shared_history_items().await;
-        input_messages_after(items.iter().map(|item| item.item.as_ref()), delivered)
+        input_messages_after(ordinary_history(&items), delivered)
     }
 }
 
@@ -260,6 +440,11 @@ pub(super) fn validate_pending_prompt(
     // Preview normalized pending input before recording it or advancing delivery.
     let items = pending
         .iter()
+        .filter(|item| match item {
+            TurnInput::InterAgentCommunication(mail) => !mail.deferred_native_mail,
+            TurnInput::ResponseItem(item) => !is_deferred_mail(item),
+            TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => true,
+        })
         .map(|item| match item {
             TurnInput::UserInput { content, .. } => {
                 Cow::Owned(session.response_item_from_user_input(content))

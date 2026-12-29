@@ -5,11 +5,11 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 #[test]
-fn spawn_agent_tool_v2_requires_task_name_message_and_fork_turns() {
+fn spawn_agent_tool_v2_requires_task_name_message_agent_type_and_fork_turns() {
     let tool = create_spawn_agent_tool_v2(
         SpawnAgentToolOptions {
             agent_type_description: "role help".to_string(),
-            expose_agent_type: true,
+
             hide_agent_type_model_reasoning: false,
             expose_spawn_agent_model_overrides: true,
             expose_service_tier: true,
@@ -66,7 +66,7 @@ fn spawn_agent_tool_v2_requires_task_name_message_and_fork_turns() {
     assert_eq!(
         parameters.required.as_deref(),
         Some(
-            ["task_name", "message", "fork_turns"]
+            ["task_name", "message", "agent_type", "fork_turns"]
                 .map(str::to_string)
                 .as_slice()
         )
@@ -99,7 +99,7 @@ fn spawn_agent_catalog_description_preserves_generated_context(
             "supported_in_api": true
         }))
         .expect("model preset")],
-        agent_type_description: "Available agent roles: worker".to_string(),
+        agent_type_description: "Available agent roles: default".to_string(),
         expose_spawn_agent_model_overrides: true,
         include_model_catalog_in_spawn_agent_list,
         model_catalog_in_context,
@@ -176,7 +176,7 @@ fn spawn_agent_tool_keeps_model_controls_when_spawn_metadata_is_hidden(
     let tool = create_spawn_agent_tool_v2(
         SpawnAgentToolOptions {
             agent_type_description: "role help".to_string(),
-            expose_agent_type: false,
+
             hide_agent_type_model_reasoning: true,
             expose_spawn_agent_model_overrides: true,
             expose_service_tier: true,
@@ -201,7 +201,7 @@ fn spawn_agent_tool_keeps_model_controls_when_spawn_metadata_is_hidden(
         .as_ref()
         .expect("spawn_agent should use object params");
 
-    assert!(!properties.contains_key("agent_type"));
+    assert!(properties.contains_key("agent_type"));
     assert!(properties.contains_key("model"));
     assert!(properties.contains_key("reasoning_effort"));
     assert!(properties.contains_key("service_tier"));
@@ -221,7 +221,7 @@ fn spawn_agent_tool_hides_model_controls_without_override_exposure() {
     let tool = create_spawn_agent_tool_v2(
         SpawnAgentToolOptions {
             agent_type_description: "role help".to_string(),
-            expose_agent_type: false,
+
             hide_agent_type_model_reasoning: true,
             expose_spawn_agent_model_overrides: false,
             expose_service_tier: true,
@@ -244,7 +244,7 @@ fn spawn_agent_tool_hides_model_controls_without_override_exposure() {
         .as_ref()
         .expect("spawn_agent should use object params");
 
-    for property in ["agent_type", "model", "reasoning_effort", "service_tier"] {
+    for property in ["model", "reasoning_effort", "service_tier"] {
         assert!(!properties.contains_key(property));
     }
     assert!(!description.contains(SPAWN_AGENT_INHERITED_MODEL_GUIDANCE));

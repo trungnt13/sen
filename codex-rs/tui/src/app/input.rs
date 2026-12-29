@@ -23,9 +23,13 @@ impl App {
         }
     }
 
-    pub(super) fn resolve_key_layout(&self, tui: &tui::Tui, key: KeyEvent) -> KeyEvent {
+    pub(super) fn resolve_key_layout(
+        &self,
+        tui: &tui::Tui,
+        key: KeyEvent,
+    ) -> (KeyEvent, BaseCommandCopy) {
         self.keymap
-            .resolve_layout(key, &self.key_chord_matcher, || {
+            .resolve_layout_with_copy(key, &self.key_chord_matcher, || {
                 self.key_chord_contexts(tui)
             })
     }
@@ -114,6 +118,15 @@ impl App {
         tui: &mut tui::Tui,
         key_event: KeyEvent,
     ) -> Option<KeyEvent> {
+        self.route_key_chord_event_with_copy(tui, key_event, BaseCommandCopy::Allowed)
+    }
+
+    pub(super) fn route_key_chord_event_with_copy(
+        &mut self,
+        tui: &mut tui::Tui,
+        key_event: KeyEvent,
+        base_command_copy: BaseCommandCopy,
+    ) -> Option<KeyEvent> {
         self.routed_key_activation = None;
         self.expire_pending_key_chord(tui);
         if self
@@ -140,26 +153,27 @@ impl App {
             return None;
         }
         let contexts = self.key_chord_contexts(tui);
-        let select_mode_chord = self.select_mode_owns_chord(tui, key_event);
+        let selection_key = base_command_copy.selection_key(key_event);
+        let select_mode_chord = self.select_mode_owns_chord(tui, selection_key);
         if (self
             .overlay
             .as_ref()
             .and_then(Overlay::input_transcript)
-            .is_some_and(|view| view.owns_interaction_key(key_event))
+            .is_some_and(|view| view.owns_interaction_key(selection_key))
             || (tui.is_owned_screen()
                 && self.overlay.is_none()
                 && !self.focused_sidebar_chooser(tui)
                 && self.chat_widget.no_modal_or_popup_active()
                 && self.focused_document().map_or_else(
                     || {
-                        self.transcript_view.owns_interaction_key(key_event)
+                        self.transcript_view.owns_interaction_key(selection_key)
                             && (self.transcript_view.has_active_interaction()
                                 || self.backtrack.overlay_preview_active
                                 || crate::transcript_view::JumpTarget::from_key(key_event)
                                     .is_none())
                     },
                     |document| {
-                        document.owns_interaction_key(key_event)
+                        document.owns_interaction_key(selection_key)
                             && (!document.allows_tab_shortcut(key_event, &self.keymap)
                                 || crate::transcript_view::JumpTarget::from_key(key_event)
                                     .is_none())
@@ -245,7 +259,7 @@ impl App {
         if let KeyChordMatch::Pending(prefix) = matched
             && self.inactive_pane_prefix(prefix, contexts)
             && (self.fixed_composer_shortcut(key_event)
-                || self.transcript_view.owns_interaction_key(key_event))
+                || self.transcript_view.owns_interaction_key(selection_key))
         {
             self.cancel_pending_key_chord();
             return Some(key_event);
@@ -431,7 +445,9 @@ impl App {
         if self.chat_widget.no_modal_or_popup_active()
             && let Some(doc) = self.focused_document()
         {
-            return if doc.path_actions.scroll.is_some() || doc.directory().is_some() {
+            return if doc.directory().is_some() && doc.path_actions.can_reveal_folder() {
+                KeymapContextSet::sidebar_folder()
+            } else if doc.path_actions.scroll.is_some() || doc.directory().is_some() {
                 KeymapContextSet::new(KeymapContext::List)
             } else if doc.is_search_editing() {
                 KeymapContextSet::new(KeymapContext::Editor)

@@ -8,6 +8,7 @@ use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
@@ -43,6 +44,14 @@ const MULTI_AGENT_V2_NAMESPACE: &str = "agents";
 fn body_contains(request: &wiremock::Request, text: &str) -> bool {
     serde_json::from_slice::<serde_json::Value>(&request.body)
         .is_ok_and(|body| body.to_string().contains(text))
+}
+
+fn is_agent_request(request: &wiremock::Request, agent_name: &str) -> bool {
+    request
+        .headers
+        .get("x-codex-turn-metadata")
+        .and_then(|value| serde_json::from_slice::<serde_json::Value>(value.as_bytes()).ok())
+        .is_some_and(|metadata| metadata["agent_name"] == agent_name)
 }
 
 fn has_function_call_output(request: &wiremock::Request, call_id: &str) -> bool {
@@ -122,10 +131,12 @@ async fn mount_completed_worker(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()> {
+async fn v2_child_cannot_spawn_another_worker() -> Result<()> {
     let server = start_mock_server().await;
     let first_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": FIRST_TASK,
+        "model": "gpt-5.6-sol",
         "task_name": "first",
         "fork_turns": "all",
     }))?;
@@ -145,15 +156,16 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     )
     .await;
     let second_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": SECOND_TASK,
+        "model": "gpt-5.6-sol",
         "task_name": "second",
         "fork_turns": "all",
     }))?;
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
-            body_contains(request, FIRST_TASK)
-                && body_contains(request, r#"\"agent_name\":\"/root/first\""#)
+            body_contains(request, FIRST_TASK) && is_agent_request(request, "/root/first")
         },
         sse(vec![
             ev_response_created("first-worker-response"),
@@ -180,8 +192,7 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
-            has_function_call_output(request, "first-call")
-                && body_contains(request, r#"\"agent_name\":\"/root\""#)
+            has_function_call_output(request, "first-call") && is_agent_request(request, "/root")
         },
         sse(vec![
             ev_response_created("first-followup-response"),
@@ -192,7 +203,9 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     .await;
 
     let mut builder = test_codex()
-        .with_model("gpt-5.6-sol")
+        .with_model_info_override("gpt-5.6-sol", |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+        })
         .with_config(|config| {
             config
                 .features
@@ -216,10 +229,7 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
         }
     })
     .await?;
-    assert_eq!(
-        second_output,
-        "collab spawn failed: agent thread limit reached"
-    );
+    assert_eq!(second_output, "unsupported call: agentsspawn_agent");
     assert_eq!(test.thread_manager.list_thread_ids().await.len(), 2);
 
     Ok(())
@@ -254,7 +264,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -264,7 +274,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         EVICT_PROMPT,
         "replacement-call",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "agent_type": "default", "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;
@@ -662,7 +672,7 @@ async fn tree_shutdown_waits_for_children_without_affecting_other_roots() -> Res
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({"message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
+        json!({"agent_type": "default", "message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;

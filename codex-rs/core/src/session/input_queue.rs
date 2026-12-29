@@ -35,6 +35,9 @@ use tokio_util::sync::CancellationToken;
 /// Host capture metadata belonging to one input, including steers within another turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserInputMetadata {
+    /// Native selection labels travel as text, but are not literal user text.
+    #[serde(skip)]
+    pub(crate) native_selections: Vec<usize>,
     /// Never restore a trusted live attachment from a persisted queue or caller metadata.
     #[serde(skip)]
     pub native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
@@ -539,6 +542,24 @@ impl InputQueue {
             .send_replace(activity.unwrap_or(InputQueueActivity::Steer));
     }
 
+    /// Only transfer undelivered mail once completion has won the race with Stop.
+    /// The turn recorder saves this prefix for resume; a follow-up owns the rest.
+    pub(crate) fn finish_native_mail(&self, queue: &mut TurnInputQueue) {
+        if !queue.mail_deferred {
+            return;
+        }
+        let mut pending = self.lock_mailbox();
+        self.read_mailbox(&mut pending);
+        let count = pending
+            .iter()
+            .take_while(|mail| !mail.communication.trigger_turn && mail.injected_after.is_empty())
+            .count();
+        queue.extend(pending.drain(..count).map(|mut mail| {
+            mail.communication.deferred_native_mail = true;
+            TurnInput::InterAgentCommunication(mail.communication)
+        }));
+    }
+
     fn take_eligible(&self, task: &mut RunningTask) -> Vec<InputQueueEntry> {
         if task.pending_input.mail_deferred {
             return Vec::new();
@@ -616,6 +637,56 @@ impl Session {
         Ok(self.input_queue.has_pending_mailbox_items())
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn queued_input_tokens(&self, context: &TurnContext) -> i64 {
+        let mut active = self.active_turn.lock().await;
+        active
+            .as_mut()
+            .and_then(|turn| turn.task_for_mut(context))
+            .map_or(0, |task| {
+                super::turn::pending_input_tokens(
+                    task.pending_input.items.iter().map(|entry| &entry.input),
+                )
+            })
+    }
+
+    /// Keep the batch queued if the HTTP window must rotate. Check and drain
+    /// under one lock so a steer cannot slip past the size check.
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn take_fitting_input(
+        &self,
+        context: &TurnContext,
+    ) -> CodexResult<Option<Vec<InputQueueEntry>>> {
+        let (mut active, state) = self.lock_active_with(&self.state).await;
+        let task = active
+            .as_mut()
+            .and_then(|turn| turn.task_for_mut(context))
+            .ok_or(CodexErr::TurnAborted)?;
+        let queue = &task.pending_input;
+        if !queue.mail_deferred
+            && !queue.is_empty()
+            && let Some(limit) = context.capture_current_model_info().usable_context_window()
+        {
+            let tokens =
+                super::turn::pending_input_tokens(queue.items.iter().map(|entry| &entry.input));
+            if tokens > 0
+                && state
+                    .history
+                    .total_token_usage_for_compaction(
+                        context
+                            .config
+                            .features
+                            .enabled(codex_features::Feature::FileImageTokenAccounting),
+                    )
+                    .saturating_add(tokens)
+                    >= limit
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.input_queue.take_eligible(task)))
+    }
+
     /// A replaced worker can still reach the next sampling step during cancellation.
     pub(crate) async fn take_for_sampling(
         &self,
@@ -626,7 +697,53 @@ impl Session {
             .as_mut()
             .and_then(|turn| turn.task_for_mut(ctx))
             .ok_or(CodexErr::TurnAborted)?;
-        Ok(self.input_queue.take_eligible(task))
+        let mut pending = self.input_queue.take_eligible(task);
+        if ctx
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            // Fit every queue-only message against the older backlog. Native
+            // projection preserves its position relative to mandatory inputs.
+            for entry in &mut pending {
+                match &mut entry.input {
+                    TurnInput::InterAgentCommunication(mail) => {
+                        mail.deferred_native_mail = !mail.trigger_turn
+                    }
+                    TurnInput::ResponseItem(item) => super::inject::defer_injected_mail(item),
+                    TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => {}
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    fn take_native_steering_input(&self, task: &mut RunningTask) -> Vec<InputQueueEntry> {
+        if task
+            .turn_context
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            // Keep later queue-only mail behind the recorded batch. Return it to
+            // the session mailbox so Stop cannot discard it with this task.
+            let mut pending = self.input_queue.lock_mailbox();
+            let mut input = task.pending_input.take();
+            for entry in input.extract_if(.., |entry| {
+                entry.additional_context.is_none()
+                    && matches!(&entry.input, TurnInput::InterAgentCommunication(mail) if !mail.trigger_turn)
+            }).collect::<Vec<_>>().into_iter().rev() {
+                if let TurnInput::InterAgentCommunication(mail) = entry.input {
+                    pending.push_front(PendingMailboxCommunication::new(mail, TurnStartOptions::default()));
+                }
+            }
+            // Raw injections have no mailbox handle. Keep them on the task
+            // for the next prompt or the interruption recorder.
+            task.pending_input
+                .extend(input.extract_if(.., |entry| entry.input.is_queue_only_mail()));
+            return input;
+        }
+        self.input_queue.take_eligible(task)
     }
 
     /// Skill and capability selections must be loaded before delivery. Unless
@@ -651,14 +768,7 @@ impl Session {
         {
             return Err(selected);
         }
-        Ok(reserve().map(|reservation| (reservation, self.input_queue.take_eligible(task))))
-    }
-
-    /// The next queued message, if it selects skills or capabilities.
-    pub(crate) async fn front_selection(&self, context: &TurnContext) -> Option<TurnInput> {
-        let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task_for(context)?;
-        task.pending_input.front_selection().cloned()
+        Ok(reserve().map(|reservation| (reservation, self.take_native_steering_input(task))))
     }
 
     pub(crate) async fn take_current_turn_mail(
@@ -674,6 +784,13 @@ impl Session {
             .ok_or(CodexErr::TurnAborted)?;
         if disconnected.is_cancelled() {
             return Err(CodexErr::TurnAborted);
+        }
+        if context
+            .extension_data
+            .get::<crate::external_runtime::MailBarrier>()
+            .is_some()
+        {
+            return Ok((Vec::new(), true));
         }
         // Don't move mail across a user steer, follow-up or another ordered input.
         let queue = &mut task.pending_input;
@@ -833,23 +950,22 @@ impl TurnInputQueue {
             .then(|| user_input().cloned().collect())
     }
 
-    /// Exclude a message with additional context, which needs a full prompt.
-    pub(crate) fn front_selection(&self) -> Option<&TurnInput> {
-        let entry = self.items.first()?;
-        (entry.input.has_selections() && entry.additional_context.is_none()).then_some(&entry.input)
+    pub(crate) fn front(&self) -> Option<&InputQueueEntry> {
+        self.items.first()
     }
 
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
-        Self::text_steer(self.items.first()?)
+        let entry = self.items.first()?;
+        if entry.additional_context.is_some() {
+            return None;
+        }
+        Self::text_steer(entry)
     }
 
     fn text_steer(entry: &InputQueueEntry) -> Option<(u64, &str)> {
-        let InputQueueEntry {
-            input: TurnInput::UserInput {
-                content, metadata, ..
-            },
-            additional_context: None,
-        } = entry
+        let TurnInput::UserInput {
+            content, metadata, ..
+        } = &entry.input
         else {
             return None;
         };

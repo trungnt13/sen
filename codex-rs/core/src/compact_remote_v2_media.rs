@@ -37,8 +37,13 @@ pub(super) fn content_item_token_count(
             audio: AudioReference::File { file_id },
         } => audio_durations.tokens(file_id),
         ContentItem::InputAudio {
-            audio: AudioReference::Inline { .. },
-        } => 0,
+            audio: AudioReference::Inline { audio_url },
+        } => match image_budget {
+            RetainedImageBudget::PreserveTaskText | RetainedImageBudget::Steer => {
+                codex_utils_audio::estimate_inline_audio_context_tokens(audio_url)
+            }
+            RetainedImageBudget::Disabled | RetainedImageBudget::Enabled => 0,
+        },
     }
 }
 
@@ -84,6 +89,11 @@ pub(super) fn truncate_message_to_token_budget(
                 .iter()
                 .map(|part| content_item_token_count(part.content(), image_budget, audio_durations))
                 .fold(0, usize::saturating_add);
+            // On an oversized task, leave room for earlier instructions, not just media.
+            if image_budget == RetainedImageBudget::PreserveTaskText && start > 0 {
+                content.truncate(start);
+                continue;
+            }
             if tokens > remaining {
                 break;
             }

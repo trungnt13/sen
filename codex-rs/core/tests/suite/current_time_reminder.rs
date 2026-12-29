@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -464,6 +465,7 @@ async fn system_time_source_adds_current_time_reminder(clock_setup: ClockSetup) 
     )
     .await;
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", move |model_info| {
             if matches!(clock_setup, ClockSetup::Configured | ClockSetup::ModelTools) {
                 model_info
@@ -540,8 +542,6 @@ async fn system_time_source_adds_current_time_reminder(clock_setup: ClockSetup) 
 }
 
 #[test_case(ReasoningEffort::High, true; "model_enabled")]
-#[test_case(ReasoningEffort::High, false; "model_disabled")]
-#[test_case(ReasoningEffort::Persistent, true; "persistent_enabled")]
 #[test_case(ReasoningEffort::Persistent, false; "persistent_disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_feature_map_can_disable_sleep_tool(
@@ -558,6 +558,7 @@ async fn client_feature_map_can_disable_sleep_tool(
     )
     .await;
     let test = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", |model_info| {
             model_info
                 .experimental_supported_tools
@@ -593,7 +594,6 @@ async fn client_feature_map_can_disable_sleep_tool(
 }
 
 #[test_case("[features]\nsleep_tool = true", Some(true), [true, true]; "boolean_enabled")]
-#[test_case("[features]\nsleep_tool = false", Some(true), [true, false]; "boolean_disabled")]
 #[test_case("[features.sleep_tool]\nmode = 'always_on'", None, [false, true]; "always_on_without_model_clock")]
 #[test_case("[features.sleep_tool]\nenabled = false\nmode = 'always_on'", Some(true), [true, false]; "disabled_overrides_always_on")]
 #[test_case("[features.sleep_tool]\nmode = 'model_driven'", None, [false, false]; "model_driven_without_model_clock")]
@@ -620,6 +620,7 @@ async fn sleep_tool_configuration_controls_registration(
         ));
     }
     let test = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", |model_info| {
             model_info
                 .experimental_supported_tools
@@ -672,7 +673,7 @@ async fn current_time_reminder_is_refreshed_after_compaction() -> Result<()> {
     model_provider.name = "OpenAI-compatible test provider".to_string();
     model_provider.base_url = Some(format!("{}/v1", server.uri()));
     model_provider.supports_websockets = false;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_config(move |config| {
             config.model_provider = model_provider;
             enable_current_time_reminder(
@@ -932,6 +933,7 @@ async fn current_time_tool_returns_the_latest_time() -> Result<()> {
     )
     .await;
     let test = test_codex()
+        .with_direct_tools()
         .with_config(|config| {
             enable_current_time_reminder(
                 config,

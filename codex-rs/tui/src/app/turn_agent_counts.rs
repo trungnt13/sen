@@ -36,9 +36,9 @@ struct ActiveTurnAgents {
 impl TurnAgentCounts {
     pub(super) fn count(&self, thread_id: ThreadId, turn_id: &str) -> Option<usize> {
         let key = (thread_id, turn_id.to_owned());
-        let asm = self.completed.get(&key).copied();
+        let sen = self.completed.get(&key).copied();
         let native = self.native.get(&key).map(HashSet::len);
-        (asm.is_some() || native.is_some()).then(|| asm.unwrap_or(0) + native.unwrap_or(0))
+        (sen.is_some() || native.is_some()).then(|| sen.unwrap_or(0) + native.unwrap_or(0))
     }
 
     fn record_native_item(

@@ -15,7 +15,6 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
@@ -85,14 +84,6 @@ fn command_response(response_id: &str, call_id: &str) -> Result<String> {
         ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
         ev_completed(response_id),
     ]))
-}
-
-fn guardian_allow_response(response_id: &str) -> String {
-    sse(vec![
-        ev_response_created(response_id),
-        ev_assistant_message(&format!("{response_id}-message"), r#"{"outcome":"allow"}"#),
-        ev_completed(response_id),
-    ])
 }
 
 async fn submit_model_turn(test: &TestCodex, model: &str, prompt: &str) -> Result<()> {
@@ -245,11 +236,14 @@ async fn switching_models_suppresses_and_restores_saved_prefix_approvals() -> Re
         ..Default::default()
     };
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_model_info_override("gpt-5.4", move |model| {
+            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
             model.model_specialty = Some(MODEL_SPECIALTY_CYBER.to_string());
             model.model_messages = Some(messages("Cyber model saved rule"));
         })
         .with_model_info_override("gpt-5.2", move |model| {
+            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
             model.model_messages = Some(messages("General model saved rule"));
         })
         .with_config(configure_saved_prefix_and_guardian);
@@ -261,7 +255,6 @@ async fn switching_models_suppresses_and_restores_saved_prefix_approvals() -> Re
             command_response("parent-general-first-command", "general-first-command")?,
             sse_completed("parent-general-first-complete"),
             command_response("parent-cyber-command", "cyber-command")?,
-            guardian_allow_response("guardian-cyber-review"),
             sse_completed("parent-cyber-complete"),
             command_response("parent-general-last-command", "general-last-command")?,
             sse_completed("parent-general-last-complete"),
@@ -280,8 +273,13 @@ async fn switching_models_suppresses_and_restores_saved_prefix_approvals() -> Re
             request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
         })
         .collect::<Vec<_>>();
-    assert_eq!(guardian_requests.len(), 1);
-    assert!(guardian_requests[0].body_contains_text(TEST_COMMAND));
+    assert!(guardian_requests.is_empty());
+    assert!(
+        responses
+            .function_call_output_text("cyber-command")
+            .is_some_and(|output| output.contains("Guardian review is not supported in SEN")),
+        "the saved rule must not bypass the cyber model's approval requirement",
+    );
 
     let cyber_request = requests
         .iter()
@@ -310,11 +308,7 @@ async fn switching_models_suppresses_and_restores_saved_prefix_approvals() -> Re
         "switching back should restore the original saved-prefix context",
     );
 
-    for call_id in [
-        "general-first-command",
-        "cyber-command",
-        "general-last-command",
-    ] {
+    for call_id in ["general-first-command", "general-last-command"] {
         assert!(
             responses
                 .function_call_output_text(call_id)

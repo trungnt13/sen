@@ -85,6 +85,7 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
@@ -159,7 +160,7 @@ impl CoreToolPlanContext<'_> {
 pub(crate) fn build_tool_router(
     session: &Session,
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
     apps_enabled: bool,
@@ -542,7 +543,7 @@ pub(crate) fn extension_tool_executors<'a>(
 #[instrument(level = "trace", skip_all)]
 pub(crate) fn finalize_tool_router(
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     mut registry: ToolRegistry,
     mut hosted_specs: Vec<ToolSpec>,
     tool_search_handler_cache: &ToolSearchHandlerCache,
@@ -1303,7 +1304,7 @@ fn code_mode_tools<'a>(
 
 fn register_code_mode_executors(
     turn_context: &TurnContext,
-    model_info: &ModelInfo,
+    model_info: &CatalogModel,
     registry: &mut ToolRegistry,
     indirect_prefixes: &IndirectNamespacePrefixes<'_>,
     discovery_hints: &[&str],
@@ -1432,7 +1433,7 @@ fn register_code_mode_executors(
                 ", model?, reasoning_effort?"
             });
         }
-        spawn_args.push_str(if config.agent_roles.is_empty() { "}" } else { ", agent_type?}" });
+        spawn_args.push_str(", agent_type}");
         // A custom contract can carry constraints that a signature omits.
         let standard = |name: &str| {
             model_messages.multi_agent_tool_description_override(name).is_none()
@@ -1473,8 +1474,10 @@ fn register_code_mode_executors(
             ..Default::default()
         }
     });
+    let default_output_tokens = super::code_mode::default_output_tokens(turn_context, model_info);
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
+            default_output_tokens,
             &enabled_tools,
             /*_deferred_tools*/ &[],
             &namespace_descriptions,
@@ -1495,6 +1498,7 @@ fn register_code_mode_executors(
     );
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
+        default_output_tokens,
         turn_context.config.code_mode.default_exec_yield_time_ms,
         model_messages.code_mode_wait_description_override().or(native.then_some(
             "Collect new output from a yielded exec cell. Use the cell ID an earlier exec result returned; never guess it or send wait with that exec. Repeat with the same ID only while running. terminate also stops commands the script is waiting on.",
@@ -1922,10 +1926,12 @@ fn add_core_utility_tools(
 
     if features.enabled(Feature::TokenBudget) {
         let messages = model_messages.context_management();
-        if turn_context.supports_context_action(context.model_info) {
+        // A temporary native session cannot preserve the old provider conversation on reset.
+        if !turn_context.config.ephemeral
+            || !crate::external_runtime::is_native_model(&context.model_info.slug)
+        {
             registry.add_with_exposure(
                 NewContextWindowHandler::new(
-                    turn_context.context_window_action(context.model_info),
                     messages.and_then(|messages| messages.new_context.as_ref()),
                 ),
                 ToolExposure::DirectModelOnly,
@@ -2132,7 +2138,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                             model_catalog_in_context,
                             hide_model_catalog_in_context,
                             agent_type_description,
-                            expose_agent_type: !turn_context.config.agent_roles.is_empty(),
                             hide_agent_type_model_reasoning: hide_spawn_agent_metadata,
                             expose_spawn_agent_model_overrides,
                             require_spawn_agent_model: turn_context

@@ -70,6 +70,10 @@ async fn recover_turn_restores_start_options_without_making_them_sticky(
         search_capable_apps_builder(apps.chatgpt_base_url.clone()).with_config(|config| {
             config
                 .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .unwrap();
+            config
+                .features
                 .enable(Feature::CodeModeOnly)
                 .expect("enable code mode only");
             config.code_mode.direct_only_tool_namespaces =
@@ -462,7 +466,7 @@ async fn cyber_access_program_survives_mid_turn_remote_compaction_v2(
         ],
     )
     .await;
-    let test = test_codex()
+    let test = super::compact::summary_test_codex()
         .with_auth(auth)
         .with_config(move |config| {
             config.model_provider_id = provider_id.to_owned();
@@ -511,7 +515,7 @@ async fn cyber_access_program_is_inherited_by_child_turns() -> Result<()> {
         ])
     };
     for (namespace, fork_turns) in [("agents", "none"), ("agents", "all")] {
-        let spawn_arguments = json!({"message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns});
+        let spawn_arguments = json!({"agent_type": "default", "message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns});
         let server = responses::start_mock_server().await;
         Mock::given(method("POST"))
             .and(path("/v1/responses"))
@@ -691,7 +695,7 @@ async fn queued_daybreak_follows_the_worker_model_on_spawn_and_followup() -> Res
     })
     .await;
     let mut created = test.thread_manager.subscribe_thread_created();
-    let spawn = json!({"message": "inspect", "model": child_model, "task_name": "worker", "fork_turns": "none"});
+    let spawn = json!({"agent_type": "default", "message": "inspect", "model": child_model, "task_name": "worker", "fork_turns": "none"});
     let mut worker_id: Option<codex_protocol::ThreadId> = None;
     for tool in ["spawn_agent", "followup_task"] {
         let args = if worker_id.is_some() {
@@ -857,7 +861,7 @@ async fn saved_daybreak_rejection_records_child_input(
                 "spawn-worker",
                 "agents",
                 "spawn_agent",
-                &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
+                &json!({"agent_type": "default", "task_name": "worker", "message": "inspect", "fork_turns": "none"})
                     .to_string(),
             )
         } else {
@@ -1020,7 +1024,7 @@ async fn saved_daybreak_uses_existing_websocket_requests(auth: CodexAuth) -> Res
                     "spawn-worker",
                     "agents",
                     "spawn_agent",
-                    &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
+                    &json!({"agent_type": "default", "task_name": "worker", "message": "inspect", "fork_turns": "none"})
                         .to_string(),
                 ),
                 responses::ev_completed("parent-spawn"),
@@ -1186,6 +1190,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     let mut spawn = json!({"message": "inspect the repository", "model": child_model});
     spawn["task_name"] = json!("worker");
     spawn["fork_turns"] = json!("none");
+    spawn["agent_type"] = json!("default");
     let summary = json!({"type": "response.output_item.done", "item": {
         "type": "compaction", "encrypted_content": "CHILD_SUMMARY"
     }});
@@ -1234,7 +1239,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     )
     .await;
     let version = MultiAgentVersion::V2;
-    let test = test_codex()
+    let test = super::compact::summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override(parent_model, move |model| {
             model.available_access_programs = Some(ModelAccessPrograms {

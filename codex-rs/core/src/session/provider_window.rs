@@ -3,7 +3,6 @@ use super::CompactedHistoryInstallation;
 use super::session::Session;
 use super::session::SessionSettingsCommit;
 use super::step_settings::StepSettingsUpdate;
-use super::token_budget::ContextWindowAction;
 use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionWindow;
 use codex_protocol::error::CodexErr;
@@ -152,8 +151,9 @@ impl Session {
             || !self.allows_auto_compaction()
             || turn.model_info().origin == ModelOrigin::Synthetic
             || (!side
-                && turn.context_window_action(turn.model_info())
-                    != ContextWindowAction::ResetWithNotes)
+                && (!turn.local_notes_available
+                    || (turn.model_info().resolved_context_window().is_none()
+                        && !crate::external_runtime::is_native_model(&turn.model_info().slug))))
         {
             let message = if side {
                 "Switching providers requires an idle Side chat and a model from the model list"
@@ -202,7 +202,7 @@ impl Session {
         }
         self.flush_rollout().await?;
         // A Side cannot rely on its own notes to recover the parent reference or its boundary.
-        let items = if side {
+        let mut items = if side {
             crate::handoff::project_side_switch(
                 self.clone_history().await.annotated_items(),
                 config.handoff.max_history_bytes.get(),
@@ -235,7 +235,7 @@ impl Session {
             Some(codex_protocol::models::BaseInstructionsProvenance::Model { .. })
         ) {
             configuration.base_instructions =
-                codex_prompts::render_model_instructions(turn.model_info());
+                codex_prompts::render_model_instructions(turn.model_info()).into();
         }
         if let Some(prewarm) = self.take_session_startup_prewarm().await {
             prewarm.abort().await;
@@ -249,6 +249,17 @@ impl Session {
         } else {
             None
         };
+        // The Side projection contains only its conversation, not its own pending mail.
+        if let Some(native) = &native {
+            items.extend_from_slice(&native.unread);
+        } else {
+            let history = self.shared_history_items().await;
+            let sampled = crate::context_manager::sampled_through(&history);
+            items.extend(
+                crate::external_runtime::unread_mail(&history, sampled)
+                    .map(|(_, item)| item.clone()),
+            );
+        }
         let previous_config = Box::new(Self::build_effective_session_config(
             &self.state.lock().await.session_configuration,
         ));

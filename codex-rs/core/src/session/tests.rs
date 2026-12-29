@@ -159,8 +159,6 @@ use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
 use codex_history::ResumedHistory;
 use codex_history::RolloutItem;
-#[cfg(windows)]
-use codex_network_proxy::ManagedProxyRouting;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
@@ -1183,8 +1181,8 @@ fn validated_network_policy_amendment_host_rejects_mismatch() {
     assert!(message.contains("does not match approved host"));
 }
 
-#[tokio::test]
-async fn start_managed_network_proxy_applies_execpolicy_network_rules() -> anyhow::Result<()> {
+#[test]
+fn environment_policy_applies_execpolicy_network_rules() -> anyhow::Result<()> {
     let permission_profile = PermissionProfile::workspace_write();
     let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
         NetworkProxyConfig::default(),
@@ -1199,376 +1197,13 @@ async fn start_managed_network_proxy_applies_execpolicy_network_rules() -> anyho
         /*justification*/ None,
     )?;
 
-    let (started_proxy, _) = Session::start_managed_network_proxy(
-        &spec,
-        &exec_policy,
-        &permission_profile,
-        SandboxType::None,
-        /*network_policy_decider*/ None,
-        /*blocked_request_observer*/ None,
-        /*managed_network_requirements_enabled*/ false,
-        crate::config::NetworkProxyAuditMetadata::default(),
-    )
-    .await?;
-
-    let current_cfg = started_proxy.proxy().current_cfg().await?;
+    let policy = spec
+        .with_exec_policy_network_rules(&exec_policy)?
+        .environment_policy();
     assert_eq!(
-        current_cfg.allowed_domains(),
-        Some(vec!["example.com".to_string()])
+        serde_json::to_value(policy.domains)?,
+        json!({ "example.com": "allow" })
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn new_turn_refreshes_managed_network_proxy_for_sandbox_change() -> anyhow::Result<()> {
-    let (session, _turn_context) = make_session_and_context().await;
-    let initial_permission_profile = PermissionProfile::workspace_write();
-
-    let mut network_config = NetworkProxyConfig::default();
-    network_config.set_allowed_domains(vec!["evil.com".to_string()]);
-    let requirements = NetworkConstraints {
-        enabled: Some(true),
-        domains: Some(NetworkDomainPermissionsToml {
-            entries: std::collections::BTreeMap::from([(
-                "*.example.com".to_string(),
-                NetworkDomainPermissionToml::Allow,
-            )]),
-        }),
-        ..Default::default()
-    };
-    let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        network_config,
-        Some(requirements),
-        &initial_permission_profile,
-    )?;
-    let network_policy_decider: Arc<dyn codex_network_proxy::NetworkPolicyDecider> =
-        Arc::new(|_request| async { codex_network_proxy::NetworkDecision::ask("not_allowed") });
-    let (started_proxy, _) = Session::start_managed_network_proxy(
-        &spec,
-        &Policy::empty(),
-        &initial_permission_profile,
-        SandboxType::None,
-        Some(Arc::clone(&network_policy_decider)),
-        /*blocked_request_observer*/ None,
-        /*managed_network_requirements_enabled*/ false,
-        crate::config::NetworkProxyAuditMetadata::default(),
-    )
-    .await?;
-    assert_eq!(
-        started_proxy.proxy().current_cfg().await?.allowed_domains(),
-        Some(vec!["*.example.com".to_string(), "evil.com".to_string()])
-    );
-
-    {
-        let mut state = session.state.lock().await;
-        let mut config = (*state.session_configuration.original_config_do_not_use).clone();
-        config.permissions.network = Some(spec);
-        config
-            .permissions
-            .set_permission_profile(initial_permission_profile.clone())
-            .expect("test setup should allow permission profile");
-        state.session_configuration.original_config_do_not_use = Arc::new(config);
-        state
-            .session_configuration
-            .set_permission_profile_for_tests(initial_permission_profile)
-            .expect("test setup should allow permission profile");
-        #[cfg(windows)]
-        {
-            state.session_configuration.windows_sandbox_type = SandboxType::WindowsMxc;
-        }
-    }
-    session
-        .services
-        .network_proxy
-        .store(Some(Arc::new(started_proxy)));
-
-    session
-        .new_turn_with_sub_id(
-            "sandbox-policy-change".to_string(),
-            SessionSettingsUpdate {
-                sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
-                ..Default::default()
-            },
-            Default::default(),
-        )
-        .await?;
-
-    let started_proxy = session
-        .services
-        .network_proxy
-        .load_full()
-        .expect("managed network proxy should be present");
-    assert_eq!(
-        started_proxy.proxy().current_cfg().await?.allowed_domains(),
-        Some(vec!["*.example.com".to_string()])
-    );
-    #[cfg(windows)]
-    {
-        assert_eq!(
-            started_proxy.proxy().managed_proxy_routing(),
-            ManagedProxyRouting::DedicatedListeners
-        );
-        let rebuilt_policy_decider = started_proxy
-            .network_policy_decider()
-            .expect("rebuilt managed network proxy should retain its policy decider");
-        assert!(Arc::ptr_eq(
-            &network_policy_decider,
-            &rebuilt_policy_decider
-        ));
-    }
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn switching_profiles_updates_live_transparent_tcp() -> anyhow::Result<()> {
-    let home = tempfile::tempdir()?;
-    std::fs::write(
-        home.path().join(codex_config::CONFIG_TOML_FILE),
-        r#"
-default_permissions = "explicit"
-features.network_proxy = true
-[permissions.explicit]
-extends = ":workspace"
-network.enabled = true
-[permissions.capture]
-extends = "explicit"
-network.transparent_tcp = true
-"#,
-    )?;
-    let config = build_test_config(home.path()).await;
-    let permissions = config.permissions.permission_profile().clone();
-    let session = make_session_with_config(|current| *current = config).await?;
-    let proxy = session
-        .services
-        .network_proxy
-        .load_full()
-        .expect("live proxy");
-    for (profile, capture) in [("capture", true), ("explicit", false)] {
-        session
-            .update_settings(SessionSettingsUpdate {
-                permission_profile: Some(permissions.clone()),
-                active_permission_profile: Some(ActivePermissionProfile::new(profile)),
-                ..Default::default()
-            })
-            .await?;
-        let prepared = proxy
-            .proxy()
-            .prepare_for_optional_environment(HashMap::new(), /*environment_id*/ None)?;
-        assert_eq!(prepared.sandbox_context.portable.transparent_tcp, capture);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn refresh_clears_disabled_managed_network_proxy() -> anyhow::Result<()> {
-    let permission_profile = PermissionProfile::workspace_write();
-    let enabled_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(true),
-            ..Default::default()
-        }),
-        &permission_profile,
-    )?;
-    let disabled_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(false),
-            ..Default::default()
-        }),
-        &permission_profile,
-    )?;
-    let session = make_session_with_config(move |config| {
-        config
-            .permissions
-            .set_permission_profile(permission_profile)
-            .expect("test setup should allow permission profile");
-        config.permissions.network = Some(enabled_spec);
-    })
-    .await?;
-    assert!(session.services.network_proxy.load_full().is_some());
-
-    {
-        let mut state = session.state.lock().await;
-        let mut config = (*state.session_configuration.original_config_do_not_use).clone();
-        config.permissions.network = Some(disabled_spec);
-        state.session_configuration.original_config_do_not_use = Arc::new(config);
-    }
-
-    session
-        .refresh_managed_network_proxy_for_current_permission_profile()
-        .await;
-
-    assert!(session.services.network_proxy.load_full().is_none());
-    assert!(session.new_default_turn().await.network.is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn danger_full_access_turns_do_not_expose_managed_network_proxy() -> anyhow::Result<()> {
-    let network_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(true),
-            ..Default::default()
-        }),
-        &PermissionProfile::Disabled,
-    )?;
-
-    let session = make_session_with_config(move |config| {
-        config
-            .permissions
-            .set_permission_profile(PermissionProfile::Disabled)
-            .expect("test setup should allow permission profile");
-        config.permissions.network = Some(network_spec);
-    })
-    .await?;
-
-    let turn_context = session.new_default_turn().await;
-    assert!(
-        turn_context
-            .network_for(&turn_context.permission_profile())
-            .is_none()
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> anyhow::Result<()> {
-    #[derive(Default)]
-    struct ProbeToolRuntime {
-        enforce_managed_network: Vec<bool>,
-    }
-
-    impl crate::tools::sandboxing::Approvable<TurnEnvironment> for ProbeToolRuntime {
-        fn approval_action(
-            &self,
-            _req: &TurnEnvironment,
-            call_id: &str,
-        ) -> std::io::Result<crate::tools::sandboxing::ApprovalAction> {
-            Ok(crate::tools::sandboxing::ApprovalAction::ExecCommand {
-                id: call_id.to_string(),
-                environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-                command: Vec::new(),
-                cwd: PathUri::from_abs_path(&std::env::temp_dir().abs()),
-                sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
-                additional_permissions: None,
-                justification: None,
-                tty: false,
-                proposed_execpolicy_amendment: None,
-            })
-        }
-    }
-
-    impl crate::tools::sandboxing::ToolRuntime<TurnEnvironment, ()> for ProbeToolRuntime {
-        fn turn_environment<'a>(&self, req: &'a TurnEnvironment) -> &'a TurnEnvironment {
-            req
-        }
-
-        async fn run(
-            &mut self,
-            _req: &TurnEnvironment,
-            attempt: &crate::tools::sandboxing::SandboxAttempt<'_>,
-            _ctx: &crate::tools::sandboxing::ToolCtx,
-        ) -> Result<(), crate::tools::sandboxing::ToolError> {
-            self.enforce_managed_network
-                .push(attempt.enforce_managed_network);
-            Ok(())
-        }
-    }
-
-    let network_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(true),
-            ..Default::default()
-        }),
-        &PermissionProfile::Disabled,
-    )?;
-
-    let session = make_session_with_config(move |config| {
-        config
-            .permissions
-            .set_permission_profile(PermissionProfile::Disabled)
-            .expect("test setup should allow permission profile");
-        config.permissions.network = Some(network_spec);
-
-        let layers = config
-            .config_layer_stack
-            .all_layers_low_to_high()
-            .cloned()
-            .collect();
-        let mut requirements = config.config_layer_stack.requirements().clone();
-        requirements.network = Some(Sourced::new(
-            NetworkConstraints {
-                enabled: Some(true),
-                ..Default::default()
-            },
-            RequirementSource::LegacyManagedConfigTomlFromMdm,
-        ));
-        let mut requirements_toml = config.config_layer_stack.requirements_toml().clone();
-        requirements_toml.network = Some(codex_config::NetworkRequirementsToml {
-            enabled: Some(true),
-            ..Default::default()
-        });
-        config.config_layer_stack = ConfigLayerStack::new(layers, requirements, requirements_toml)
-            .expect("rebuild config layer stack with network requirements");
-    })
-    .await?;
-
-    let turn = session.new_default_turn().await;
-    assert!(turn.network_for(&turn.permission_profile()).is_none());
-
-    let mut orchestrator = crate::tools::orchestrator::ToolOrchestrator::new();
-    let mut tool = ProbeToolRuntime::default();
-    let tool_ctx = crate::tools::sandboxing::ToolCtx {
-        cancellation_token: CancellationToken::new(),
-        session: Arc::clone(&session),
-        step_context: StepContext::for_test(Arc::clone(&turn)),
-        call_id: "probe-call".to_string(),
-        tool_name: codex_tools::ToolName::plain("probe"),
-    };
-
-    orchestrator
-        .run(
-            &mut tool,
-            turn.initial_environments
-                .resolve_env(/*target*/ None)
-                .expect("turn should have a default environment"),
-            &tool_ctx,
-        )
-        .await
-        .expect("probe runtime should succeed");
-
-    assert_eq!(tool.enforce_managed_network, vec![false]);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn workspace_write_turns_continue_to_expose_managed_network_proxy() -> anyhow::Result<()> {
-    let permission_profile = PermissionProfile::workspace_write();
-    let network_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(true),
-            ..Default::default()
-        }),
-        &permission_profile,
-    )?;
-
-    let session = make_session_with_config(move |config| {
-        config
-            .permissions
-            .set_permission_profile(permission_profile)
-            .expect("test setup should allow permission profile");
-        config.permissions.network = Some(network_spec);
-    })
-    .await?;
-
-    let turn_context = session.new_default_turn().await;
-    assert!(turn_context.network.is_some());
     Ok(())
 }
 
@@ -2925,7 +2560,7 @@ async fn recompute_token_usage_uses_session_base_instructions() {
     let override_instructions = "SESSION_OVERRIDE_INSTRUCTIONS_ONLY".repeat(120);
     {
         let mut state = session.state.lock().await;
-        state.session_configuration.base_instructions = override_instructions.clone();
+        state.session_configuration.base_instructions = override_instructions.clone().into();
     }
 
     let item = user_message("hello");
@@ -3588,7 +3223,7 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
     );
     let expected_snapshot = world_state.render_full().0.into_object();
     session
-        .start_new_context_window(&step_context, world_state)
+        .start_new_context_window(&step_context, world_state, ContextTransitionActor::Agent)
         .await
         .expect("persist window");
 
@@ -4706,7 +4341,8 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -5261,6 +4897,7 @@ enabled = false
             config_file: Some(role_path.to_path_buf()),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     crate::agent::role::apply_role_to_config(&mut child_config, Some("custom"))
@@ -6233,7 +5870,8 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -6595,7 +6233,8 @@ async fn make_session_with_config_and_rx(
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -6739,7 +6378,8 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -8482,7 +8122,8 @@ where
         base_instructions: config
             .base_instructions
             .clone()
-            .unwrap_or_else(|| render_model_instructions(&model_info)),
+            .unwrap_or_else(|| render_model_instructions(&model_info))
+            .into(),
         permission_profile_state: config.permissions.permission_profile_state().clone(),
         allow_login_shell: config.permissions.allow_login_shell,
         shell_environment_policy: config.permissions.shell_environment_policy.clone(),
@@ -8803,6 +8444,26 @@ pub(crate) async fn make_session_and_context_with_rx() -> (
     make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await
 }
 
+// These fixtures exercise a pending user decision, not Full Access's automatic refusal.
+pub(crate) async fn make_prompting_session_and_context_with_rx() -> (
+    Arc<Session>,
+    Arc<TurnContext>,
+    async_channel::Receiver<Event>,
+) {
+    make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
+        },
+    )
+    .await
+}
+
 // Wrap an existing session without starting a submission loop, so tests control its queue.
 pub(super) async fn make_thread_for_session(
     session: Arc<Session>,
@@ -9022,9 +8683,7 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
 
 #[tokio::test]
 async fn refreshed_mcp_binding_captures_current_approval_authority() {
-    let (session, old_turn) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let old_turn = Arc::new(old_turn);
+    let (session, old_turn, _events) = make_prompting_session_and_context_with_rx().await;
     let previous_policy = old_turn.approval_policy();
     assert_ne!(previous_policy, AskForApproval::Never);
     assert_eq!(
@@ -9101,6 +8760,15 @@ async fn mcp_elicitation_reviewer_uses_latest_runtime_policy() {
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::workspace_write())
+                .unwrap();
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
             config
                 .mcp_servers
                 .set(
@@ -9560,9 +9228,15 @@ async fn capability_discovery_uses_environment_permission_profile() {
 
 #[tokio::test]
 async fn step_context_keeps_its_mcp_runtime_for_tools() -> anyhow::Result<()> {
-    let (session, turn_context) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
+    let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.features.disable(Feature::CodeModeOnly).unwrap();
+            config.features.disable(Feature::CodeMode).unwrap();
+        },
+    )
+    .await;
     let step_context = session
         .capture_step_context(turn_context, &CancellationToken::new())
         .await?;
@@ -10641,30 +10315,18 @@ async fn record_context_updates_and_set_reference_context_item_reinjects_full_co
 async fn record_context_updates_and_set_reference_context_item_persists_baseline_without_emitting_diffs()
  {
     let (mut session, turn_context) = make_session_and_context().await;
-    let previous_context_item = turn_context.to_turn_context_item();
     let previous_context = Arc::new(turn_context);
-    let world_state = build_world_state_from_turn_context(&session, &previous_context).await;
-    let retained_world_state = world_state
-        .render_full_fragments()
-        .1
-        .into_iter()
-        .map(ContextualUserFragment::into_boxed_response_item)
-        .collect::<Vec<_>>();
     session
-        .replace_history(
-            retained_world_state.clone(),
-            Some(previous_context_item.clone()),
+        .record_step_context(
+            &StepContext::for_test(Arc::clone(&previous_context)),
+            /*with_input*/ false,
         )
-        .await;
+        .await
+        .expect("initial context should build");
+    let retained_world_state = raw_history_items(&session.clone_history().await);
     let mut turn_context = Arc::try_unwrap(previous_context)
         .unwrap_or_else(|_| panic!("previous turn context should have no remaining references"));
     turn_context.sub_id = format!("{}-next", turn_context.sub_id);
-    {
-        let mut state = session.state.lock().await;
-        state
-            .history
-            .set_world_state_baseline(world_state.render_full().0);
-    }
     let rollout_path = attach_thread_persistence(&mut session).await;
 
     let turn_context = Arc::new(turn_context);

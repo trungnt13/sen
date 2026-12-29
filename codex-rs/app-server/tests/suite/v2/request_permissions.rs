@@ -324,7 +324,7 @@ text(await tools.apply_patch("*** Begin Patch\n*** Add File: next.txt\n+next tur
                         "wait-original",
                         "wait",
                         &json!({
-                            "cell_id": cell_id, "yield_time_ms": 60000,
+                            "cell_id": cell_id, "yield_time_ms": 60000, "reason": "collect the original cell",
                         })
                         .to_string(),
                     ),
@@ -596,18 +596,20 @@ await tools.permissions__request_permissions({{permissions: {{file_system: {{wri
         ),
         responses::ev_completed("next-turn"),
     ])];
-    events.push(responses::sse(vec![
-        responses::ev_response_created("wait-background"),
-        responses::ev_function_call(
-            "wait-background",
-            "wait",
-            &json!({"cell_id": cell_id, "yield_time_ms": 60000}).to_string(),
-        ),
-        responses::ev_completed("wait-background"),
-    ]));
-    events.push(create_final_assistant_message_sse_response(
-        "next turn done",
-    )?);
+    if !matches!(reply, BackgroundReply::InvalidPath) {
+        events.push(responses::sse(vec![
+            responses::ev_response_created("wait-background"),
+            responses::ev_function_call(
+                "wait-background",
+                "wait",
+                &json!({"cell_id": cell_id, "yield_time_ms": 60000, "reason": "collect the original cell"}).to_string(),
+            ),
+            responses::ev_completed("wait-background"),
+        ]));
+        events.push(create_final_assistant_message_sse_response(
+            "next turn done",
+        )?);
+    }
     let mock = responses::mount_sse_sequence(&server, events).await;
     let TurnStartResponse { turn } = app
         .request(|request_id| ClientRequest::TurnStart {
@@ -674,6 +676,8 @@ await tools.permissions__request_permissions({{permissions: {{file_system: {{wri
                 let completed: TurnCompletedNotification =
                     serde_json::from_value(notification.params.expect("turn/completed params"))?;
                 if matches!(reply, BackgroundReply::InvalidPath) {
+                    assert!(saw_permission_request);
+                    assert!(unexpected_approvals.is_empty());
                     let error = path_error.context("expected path error before turn/completed")?;
                     assert_eq!(
                         (&error.thread_id, &error.turn_id),

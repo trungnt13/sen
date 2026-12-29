@@ -126,6 +126,7 @@ pub(super) async fn run(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     mut continuation: ClaudeContinuation,
+    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     let mut lease = RuntimeLease::take(&session.external_runtime)?;
@@ -139,6 +140,10 @@ pub(super) async fn run(
     runtime
         .linkage
         .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+    if let Some(window) = runtime.checkpoint.auto_compact_window {
+        turn.extension_data
+            .insert(super::context::ClaudeReminderWindow(window));
+    }
     let step = session
         .capture_speculative_step_context(Arc::clone(turn), cancellation)
         .await?;
@@ -146,6 +151,15 @@ pub(super) async fn run(
         .bridge
         .set_turn(Arc::clone(session), Arc::clone(&step), cancellation.clone())
         .await?;
+    let mut capabilities = match &runtime.runtime {
+        RuntimeProcess::Claude(process) => {
+            super::context::publish_claude_compaction_instructions(process, &step);
+            process.subscribe_mid_turn_delivery()
+        }
+        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
+            anyhow::bail!("Claude continuation attached to a different runtime")
+        }
+    };
     continuation
         .admitted
         .send(())
@@ -154,12 +168,6 @@ pub(super) async fn run(
     stream.activity.server = NativeRuntime::ClaudeCode.id();
     let mut last_message = None;
     let mut cancelled = false;
-    let mut capabilities = match &runtime.runtime {
-        RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
-        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-            anyhow::bail!("Claude continuation attached to a different runtime")
-        }
-    };
     let (mut activity, mut pending_activity) = session
         .subscribe_input_activity(|ctx| ctx.same_execution(turn))
         .await;
@@ -235,19 +243,17 @@ pub(super) async fn run(
         )?;
     }
     let reset =
-        super::context::reset_if_requested(session, &step, &mut lease, cancellation).await?;
+        super::context::reset_if_requested(session, &step, &mut lease, input, cancellation).await?;
     drop(lease);
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
     }
-    // A stop after the idle checkpoint must not discard a reusable native process.
-    let pending = session
-        .take_for_sampling(turn)
+    let has_pending_input = session
+        .has_input_for_sampling(turn)
         .await
         .map_err(|_| super::ConfirmedInterrupt)?;
-    if reset || !pending.is_empty() {
-        let mut pending = super::materialize_native_inputs(session, turn, pending);
-        return super::run_conversation(session, turn, &mut pending, cancellation).await;
+    if reset || has_pending_input {
+        return super::run_conversation(session, turn, input, cancellation).await;
     }
     Ok(last_message)
 }
@@ -371,7 +377,9 @@ pub(super) async fn submit_steering(
     }
     let history = session.clone_history().await;
     let injections = selections.iter().flat_map(|loaded| &loaded.injections);
-    let messages = super::input_messages(history.raw_items().chain(injections))?;
+    let messages = super::input_messages(
+        super::messages::ordinary_history(history.annotated_items()).chain(injections),
+    )?;
     drop(history);
     // Stop can leave several unread steers for the next prompt. Validate both
     // this frame and the combined suffix before either enters durable history.
@@ -408,7 +416,7 @@ pub(super) async fn submit_steering(
         )
         .await?;
     }
-    let messages = super::input_messages(session.clone_history().await.raw_items())?;
+    let messages = session.native_input_after(/*delivered*/ 0).await?.1;
     let prompt = super::prompt_content(&messages[checkpoint.input_count..])?;
     starts.push(checkpoint.input_count);
     checkpoint.input_count = messages.len();
@@ -422,7 +430,7 @@ pub(super) async fn submit_steering(
     // Stop can close the receiver during persistence. Reconcile this reservation
     // against the owner's final submitted count before marking the checkpoint clean.
     let _ = reservation.send(prompt);
-    // A later ASM wait must not block Claude from absorbing input already queued natively.
+    // A later SEN wait must not block Claude from absorbing input already queued natively.
     session.input_queue.notify_mailbox();
     Ok(())
 }

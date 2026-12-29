@@ -966,7 +966,7 @@
       "visibility": "list",
       "supported_in_api": false,
       "priority": 112,
-      "model_messages": { "instructions_template": "Use the ASM Code Mode tools for workspace work and collaboration." },
+      "model_messages": { "instructions_template": "Use the SEN Code Mode tools for workspace work and collaboration." },
       "include_apps_usage_instructions": false,
       "supports_reasoning_summary_parameter": false,
       "support_verbosity": false,

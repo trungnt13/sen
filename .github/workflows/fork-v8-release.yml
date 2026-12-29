@@ -19,7 +19,7 @@ on:
         default: x86_64-unknown-linux-musl
   push:
     tags:
-      - 'asm-v8-v*'
+      - 'sen-v8-v*'
 
 concurrency:
   group: ${{ github.workflow }}::${{ github.ref }}
@@ -236,7 +236,7 @@ jobs:
   publish:
     if: >-
       ${{ always() && !cancelled() && needs.metadata.result == 'success' &&
-          (startsWith(github.ref, 'refs/tags/asm-v8-v') || inputs.publish == true) &&
+          (startsWith(github.ref, 'refs/tags/sen-v8-v') || inputs.publish == true) &&
           (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.metadata.outputs.artifact_id != '')) }}
     needs: [metadata, build]
     runs-on: ubuntu-24.04

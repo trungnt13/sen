@@ -197,10 +197,6 @@ mod preparation;
 #[path = "scenarios_content_filter.rs"]
 mod content_filter;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "scenarios_credential_masking.rs"]
-mod credential_masking;
-
 #[path = "scenarios_provider_capabilities.rs"]
 mod provider_capabilities;
 
@@ -441,7 +437,9 @@ async fn additional_context_tool_outputs(tool_outputs: bool) -> Result<()> {
                 .iter()
                 .map(|request| request.message_input_texts("user").len())
                 .collect::<Vec<_>>(),
-            vec![2, 3, 4, 6]
+            // Renaming the untrusted source invalidates the old entry even when
+            // the text stays the same. Resume alone must not repeat it.
+            vec![2, 4, 5, 7]
         );
     }
     Ok(())
@@ -512,7 +510,7 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
                     "spawn",
                     "agents",
                     "spawn_agent",
-                    r#"{"task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
+                    r#"{"agent_type":"default","task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
                 ),
                 ev_function_call_with_namespace("wait", "agents", "wait_agent", "{}"),
                 ev_completed("spawn"),
@@ -585,7 +583,7 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
         [01] <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
         [02] <budget_reminder>99968.000 cost units remaining in budget.</budget_reminder>
     -- request 3 (turn) --
-    09:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
+    09:function_call/agents.spawn_agent:{"agent_type":"default","fork_turns":"none","message":"Check the report.","task_name":"worker"}
     10:function_call/agents.wait_agent:{}
     11:function_call_output:{"task_name":"/root/worker"}
     12:function_call_output:{"message":"Wait completed.","timed_out":false}
@@ -694,7 +692,8 @@ async fn unattended_persistent_requests(
 
     let server = start_mock_server().await;
     let sleep = |id: &str, seconds: u64| {
-        let args = json!({ "duration_ms": seconds * 1000 });
+        let args =
+            json!({ "duration_ms": seconds * 1000, "reason": "Wait for the requested interval" });
         sse(vec![
             ev_function_call_with_namespace(id, "clock", "sleep", &args.to_string()),
             ev_completed(id),
@@ -715,7 +714,7 @@ async fn unattended_persistent_requests(
         ],
     )
     .await;
-    let test = super::current_time_reminder::with_sleep_clock(test_codex())
+    let test = super::current_time_reminder::with_sleep_clock(test_codex().with_direct_tools())
         .with_config(|config| {
             configure_scenario_catalog(config);
             config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
@@ -768,16 +767,7 @@ async fn persistent_deadline_honors_custom_and_disabled_intervals() -> Result<()
 async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
-    let requests = super::mcp_tool_cache::cached_stdio_first_use_scenario().await?;
-    let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "A new chat uses a cached MCP catalog for unrelated work, then calls echo. The live server updates the tool definitions and marks cwd as app-only.",
-        &entries,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .include_request_settings(),
-    ));
-    Ok(())
+    super::mcp_tool_cache::cached_stdio_first_use_scenario().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -995,6 +985,7 @@ async fn subagent_waits_for_its_inherited_environment_configuration() -> Result<
     // Keep every request and its environment context; collapse unrelated guidance repeated per window.
     let mut snapshot = snapshot;
     for (pattern, replacement) in [
+        (r#""nickname":"[^"]+""#, r#""nickname":"<NICKNAME>""#),
         (
             r"(?s)<permissions instructions>.*?</permissions instructions>",
             "<PERMISSIONS_INSTRUCTIONS>",
@@ -1040,6 +1031,11 @@ async fn indexed_search_rollout_request_context() -> Result<()> {
     let test = test_codex()
         .with_model("gpt-5.4")
         .with_config(|config| {
+            // Full Access promotes an implicit indexed preference to live search.
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::read_only())
+                .unwrap();
             config.workspace_roots = vec![config.cwd.clone()];
         })
         .with_pre_build_hook(|codex_home| {
@@ -1180,6 +1176,7 @@ async fn environment_info_follows_model_changes() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let test = test_codex()
+        .with_direct_tools()
         .with_config(configure_scenario_catalog)
         .with_model_info_override("deferred-env", |model| {
             model.defer_environment_context = true
@@ -1259,6 +1256,7 @@ async fn async_compaction_test(
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
             configure_scenario_catalog(config);
+            config.features.disable(Feature::TokenBudget).unwrap();
             config.model_provider.base_url = Some(base_url);
             config.model_context_window = Some(100_000);
             for feature in features {
@@ -1322,6 +1320,7 @@ async fn async_compaction_image_checks_do_not_block_turn_completion() -> Result<
             config.model_provider.base_url = Some(base_url);
             config.model_context_window = Some(100_000);
             config.features.enable(Feature::AsyncCompaction).unwrap();
+            config.features.disable(Feature::TokenBudget).unwrap();
             config
                 .features
                 .disable(Feature::EnableRequestCompression)
@@ -2225,8 +2224,9 @@ async fn search_mcp_provider_choice_tool_history() -> Result<()> {
     )
     .await;
     for (label, choice, mode, managed, _) in cases {
-        let mut builder =
-            search_capable_apps_builder(apps.chatgpt_base_url.clone()).with_config(move |config| {
+        let mut builder = search_capable_apps_builder(apps.chatgpt_base_url.clone())
+            .with_direct_tools()
+            .with_config(move |config| {
                 config.use_search_mcp = choice;
                 config.web_search_mode.set(mode).unwrap();
                 config

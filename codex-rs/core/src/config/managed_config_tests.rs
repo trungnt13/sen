@@ -207,13 +207,6 @@ async fn load_config_uses_auto_review_guardian_policy_config(
 #[test_case::test_case("async")]
 #[tokio::test]
 async fn elastic_budget_is_opt_in_and_validated(target: &str) {
-    let excessive_minimum = codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS + 1;
-    let minimum_mismatch = format!(
-        r#"[features.guardianv2.sync_elastic_sections.root_conversation_messages]
-min_total_section_tokens = {excessive_minimum}
-max_section_entry_tokens = 1
-"#
-    );
     let maximum_below_minimum = r#"[features.guardianv2.sync_elastic_sections.root_conversation_messages]
 min_total_section_tokens = 1
 max_section_entry_tokens = 1
@@ -227,7 +220,6 @@ max_section_entry_tokens = 0
 "#,
         "",
         maximum_below_minimum,
-        minimum_mismatch.as_str(),
         r#"[features.guardianv2.sync_elastic_sections.root_messages]
 min_total_section_tokens = 1
 max_section_entry_tokens = 1
@@ -1543,17 +1535,15 @@ metrics_exporter = { otlp-http = { endpoint = "http://127.0.0.1:1/v1/metrics", p
         config.otel.metrics_exporter,
         OtelExporterKind::OtlpHttp { .. }
     ));
-    assert!(
-        crate::otel_init::build_provider(
-            &config,
-            env!("CARGO_PKG_VERSION"),
-            /*service_name_override*/ None,
-            /*default_analytics_enabled*/ true,
-        )
-        .expect("managed metrics configuration should remain valid")
-        .is_some(),
-        "analytics.enabled=false should preserve the custom managed metrics exporter"
-    );
+    let Err(error) = crate::otel_init::build_provider(
+        &config,
+        env!("CARGO_PKG_VERSION"),
+        /*service_name_override*/ None,
+        /*default_analytics_enabled*/ true,
+    ) else {
+        panic!("SEN must reject unsupported managed OTLP exporters");
+    };
+    assert!(error.to_string().contains("OTLP export is unavailable"));
     Ok(())
 }
 

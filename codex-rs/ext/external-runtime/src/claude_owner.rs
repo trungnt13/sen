@@ -3,6 +3,8 @@ use crate::ExternalTurnOutcome;
 use crate::Prompt;
 use crate::claude::ClaudeDriver;
 use crate::claude::ClaudeOptions;
+use crate::claude::ClaudeShutdown;
+use crate::claude::IdleFrame;
 use crate::claude::is_session_writes_lost;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
@@ -35,6 +37,7 @@ struct TurnRequest {
     cancel: CancellationToken,
     steering: Option<crate::SteeringReceiver>,
     batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+    before_write: Box<dyn FnOnce() -> Result<()> + Send + Sync>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
 }
 
@@ -50,7 +53,13 @@ enum Request {
         ClaudeEffortUpdate,
         oneshot::Sender<Result<bool>>,
     ),
-    Shutdown(oneshot::Sender<Result<()>>),
+    RetireIfIdle {
+        cancellation: CancellationToken,
+        checkpoint_confirmed: bool,
+        projected: u64,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    Shutdown(oneshot::Sender<Result<bool>>),
 }
 
 #[derive(Default)]
@@ -97,6 +106,8 @@ pub struct ClaudeRuntime {
     continuations: Option<mpsc::Receiver<ClaudeContinuation>>,
     snapshot: watch::Receiver<Snapshot>,
     mid_turn_delivery: watch::Receiver<bool>,
+    context_rollover_enabled: bool,
+    compaction_instructions: watch::Sender<Option<String>>,
     generation: Arc<AtomicU64>,
     checkpoint: Arc<Mutex<Option<CheckpointInvalidator>>>,
     projected: AtomicU64,
@@ -114,6 +125,8 @@ impl ClaudeRuntime {
         );
         let mut driver = ClaudeDriver::spawn(options).await?;
         let mid_turn_delivery = driver.subscribe_mid_turn_delivery();
+        let context_rollover_enabled = driver.context_rollover_enabled;
+        let compaction_instructions = driver.compaction_instructions.clone();
         let (requests, mut receiver) = mpsc::channel(/*buffer*/ 1);
         let (continuation_tx, continuations) = mpsc::channel(/*buffer*/ 1);
         let (snapshot_tx, snapshot) = watch::channel(Snapshot::default());
@@ -143,7 +156,7 @@ impl ClaudeRuntime {
                             publish_snapshot(&driver, &snapshot_tx, &publication);
                             continue;
                         }
-                        if driver.step_effort_enabled && let Some((id, _)) = post_tool_batch(&frame) {
+                        if driver.tool_batch_hook_enabled() && let Some((id, _)) = post_tool_batch(&frame) {
                             if driver.observe_session_frame(&frame).is_err()
                                 || release_batch_hook(&mut driver.process, id).await.is_err()
                             {
@@ -151,23 +164,26 @@ impl ClaudeRuntime {
                             }
                             continue;
                         }
+                        match driver.compaction_hook(&frame).await {
+                            Ok(true) => continue,
+                            Ok(false) => {},
+                            Err(error) => {
+                                tracing::warn!(%error, "Claude compaction hook failed");
+                                driver.transcript_uncertain = true;
+                                break;
+                            }
+                        };
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let metadata = frame["type"] == "command_lifecycle"
-                                || (driver.step_effort_enabled && frame["type"] == "control_response")
-                                || (frame["type"] == "system" && matches!(frame["subtype"].as_str(),
-                                    Some("init" | "per_turn_effort_changed" | "background_tasks_changed")))
-                                || (frame["type"] == "system" && frame["subtype"] == "session_state_changed" && frame["state"] == "idle");
-                            let background_start = frame["type"] == "system" && frame["subtype"] == "background_tasks_changed"
-                                && frame["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["ambient"] != true));
-                            if (!metadata || background_start) && let Some(invalidate) = publication.as_ref()
+                            let kind = driver.idle_frame(&frame);
+                            if !matches!(kind, IdleFrame::Metadata) && let Some(invalidate) = publication.as_ref()
                                 && invalidate().is_err() { break; }
                             if driver.observe_session_frame(&frame).is_err() { break; }
                             snapshot_tx.send_modify(|snapshot| {
                                 snapshot.background_work = driver.background_work;
                                 snapshot.per_turn_effort = driver.per_turn_effort_active == Some(true);
                             });
-                            if metadata { continue; }
+                            if !matches!(kind, IdleFrame::Activity) { continue; }
                             activity.fetch_add(/*val*/ 1, Ordering::AcqRel) + 1
                         };
                         let (steering_tx, steering_rx) = crate::SteeringSender::channel();
@@ -196,9 +212,12 @@ impl ClaudeRuntime {
                                     Some(Request::Effort(_, _, reply)) => {
                                         let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
                                     },
+                                    Some(Request::RetireIfIdle { reply, .. }) => {
+                                        let _ = reply.send(Ok(false));
+                                    },
                                     Some(Request::Shutdown(reply)) => {
                                         superseded.cancel();
-                                        shutdown = Some(reply);
+                                        shutdown = Some((ClaudeShutdown::Normal, reply));
                                         break 'owner;
                                     },
                                     None => break 'owner,
@@ -248,6 +267,7 @@ impl ClaudeRuntime {
                                 request.cancel,
                                 request.steering,
                                 request.batches,
+                                request.before_write,
                             )
                             .await;
                         *cancellation
@@ -297,18 +317,48 @@ impl ClaudeRuntime {
                             break;
                         }
                     }
+                    Request::RetireIfIdle {
+                        cancellation,
+                        checkpoint_confirmed,
+                        projected,
+                        reply,
+                    } => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        // Only the owner can publish an activity generation, and it won't
+                        // resume frame publication after accepting retirement.
+                        // On an otherwise idle owner, strict shutdown reports known transcript
+                        // loss even when it already invalidated the checkpoint.
+                        if projected != activity.load(Ordering::Acquire)
+                            || !driver.can_retire_idle()
+                            || (!checkpoint_confirmed && !driver.transcript_uncertain)
+                            || cancellation.is_cancelled()
+                        {
+                            let _ = reply.send(Ok(false));
+                            continue;
+                        }
+                        shutdown = Some((ClaudeShutdown::Retire, reply));
+                        break;
+                    }
                     Request::Shutdown(reply) => {
-                        shutdown = Some(reply);
+                        shutdown = Some((ClaudeShutdown::Normal, reply));
                         break;
                     }
                 }
             }
+            let (mode, reply) = match shutdown {
+                Some((mode, reply)) => (mode, Some(reply)),
+                None => (ClaudeShutdown::Normal, None),
+            };
             let result = driver
-                .shutdown(|driver| publish_snapshot(driver, &snapshot_tx, &publication))
+                .shutdown(mode, |driver| {
+                    publish_snapshot(driver, &snapshot_tx, &publication)
+                })
                 .await;
             publish_snapshot(&driver, &snapshot_tx, &publication);
-            if let Some(reply) = shutdown {
-                let _ = reply.send(result);
+            if let Some(reply) = reply {
+                let _ = reply.send(result.map(|()| true));
             }
         });
         Ok(Self {
@@ -316,6 +366,8 @@ impl ClaudeRuntime {
             continuations: Some(continuations),
             snapshot,
             mid_turn_delivery,
+            context_rollover_enabled,
+            compaction_instructions,
             generation,
             checkpoint,
             projected: AtomicU64::new(/*v*/ 0),
@@ -323,6 +375,17 @@ impl ClaudeRuntime {
             active_cancel,
             owner,
         })
+    }
+
+    pub fn context_rollover_enabled(&self) -> bool {
+        self.context_rollover_enabled
+    }
+
+    /// Keep the latest admitted SEN instructions, not text from Claude's summary.
+    /// An empty snapshot means no AGENTS.md instructions are active.
+    pub fn set_compaction_instructions(&self, instructions: String) {
+        self.compaction_instructions
+            .send_replace(Some(instructions));
     }
 
     pub fn take_continuations(&mut self) -> Option<mpsc::Receiver<ClaudeContinuation>> {
@@ -416,6 +479,7 @@ impl ClaudeRuntime {
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
         batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+        before_write: impl FnOnce() -> Result<()> + Send + Sync + 'static,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests
@@ -425,6 +489,7 @@ impl ClaudeRuntime {
                 cancel,
                 steering,
                 batches,
+                before_write: Box::new(before_write),
                 reply,
             }))
             .await
@@ -432,6 +497,36 @@ impl ClaudeRuntime {
         let (outcome, generation) = result.await.context("Claude turn owner stopped")??;
         self.completed_generation = generation;
         Ok(outcome)
+    }
+
+    /// Retire only if the owner has no work newer than SEN's last recorded projection.
+    /// An unconfirmed checkpoint or a busy owner defers retirement; a retirement error
+    /// requires recovery. An idle driver with a lost transcript reports a persistence error.
+    #[tracing::instrument(skip_all)]
+    pub async fn retire_if_idle(
+        &mut self,
+        checkpoint_confirmed: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<bool> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(Request::RetireIfIdle {
+                cancellation: cancellation.clone(),
+                checkpoint_confirmed,
+                projected: self.projected.load(Ordering::Acquire),
+                reply,
+            })
+            .await
+            .context("Claude owner stopped")?;
+        match result.await {
+            Ok(Ok(false)) => Ok(false),
+            retired => {
+                (&mut self.owner)
+                    .await
+                    .context("Claude owner task failed")?;
+                retired.context("Claude retirement owner stopped")?
+            }
+        }
     }
 
     #[tracing::instrument(skip_all)]
@@ -445,18 +540,14 @@ impl ClaudeRuntime {
             cancel.cancel();
         }
         let (reply, result) = oneshot::channel();
-        if self.requests.send(Request::Shutdown(reply)).await.is_ok() {
-            let result = result.await.context("Claude shutdown owner stopped")?;
-            (&mut self.owner)
-                .await
-                .context("Claude owner task failed")?;
-            result
-        } else {
-            (&mut self.owner)
-                .await
-                .context("Claude owner task failed")?;
-            Ok(())
+        let requested = self.requests.send(Request::Shutdown(reply)).await.is_ok();
+        (&mut self.owner)
+            .await
+            .context("Claude owner task failed")?;
+        if requested {
+            result.await.context("Claude shutdown owner stopped")??;
         }
+        Ok(())
     }
 }
 

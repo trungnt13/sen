@@ -182,10 +182,11 @@ pub async fn realtime_conversation_list_voices(sess: &Session, sub_id: String) {
 pub async fn inter_agent_communication(
     sess: &Arc<Session>,
     sub_id: String,
-    communication: crate::PendingAgentMessage,
+    mut communication: crate::PendingAgentMessage,
     start_options: codex_protocol::turn_input::TurnStartOptions,
 ) {
     let trigger_turn = communication.trigger_turn;
+    communication.wake_submission_id = Some(sub_id.clone());
     sess.input_queue
         .enqueue_mailbox_communication(communication, start_options);
     crate::agent_communication::emit_agent_communication_receive(&sub_id);
@@ -380,7 +381,7 @@ async fn reject_native_operation(sess: &Session, sub_id: &str, operation: &str) 
     true
 }
 /// Marks the turn created by `Op::Compact`. Inline compaction stays on the original turn.
-pub(super) struct StandaloneCompaction;
+pub(crate) struct StandaloneCompaction;
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let model = sess.thread_settings_snapshot().await.model;
@@ -498,6 +499,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         warn!("failed to shut down realtime conversation: {err}");
     }
     crate::external_runtime::shutdown(sess).await;
+    sess.drain_decision_writes().await;
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.wait().await;
     }
@@ -531,7 +533,9 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .map(|mail| mail.communication)
             .filter(crate::PendingAgentMessage::awaits_result_write)
             .collect();
-        if !pending.is_empty() && sess.live_thread().is_some() {
+        let recorded_wake =
+            wakes_root && sess.state.lock().await.pending_recorded_mail_sequence > 0;
+        if (!pending.is_empty() || recorded_wake) && sess.live_thread().is_some() {
             let turn_id = {
                 let state = sess.state.lock().await;
                 state.last_started_turn_id.clone().or_else(|| {
@@ -553,15 +557,17 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
                     ));
                 }
             }
-            let context = sess
-                .new_turn_with_default_settings(
-                    turn_id.unwrap_or_else(super::new_submission_id),
-                    Default::default(),
-                )
-                .await;
-            for result in pending {
-                sess.record_inter_agent_communication(&context, context.model_info(), result)
+            if !pending.is_empty() {
+                let context = sess
+                    .new_turn_with_default_settings(
+                        turn_id.unwrap_or_else(super::new_submission_id),
+                        Default::default(),
+                    )
                     .await;
+                for result in pending {
+                    sess.record_inter_agent_communication(&context, context.model_info(), result)
+                        .await;
+                }
             }
         }
     }
@@ -840,7 +846,8 @@ pub(super) async fn submission_loop(
             "Submission"
         );
         let dispatch_span = submission_dispatch_span(&sub);
-        let should_exit = async {
+        // Keep the large operation future out of the idle submission loop.
+        let should_exit = Box::pin(async {
             let op = match sub.op {
                 SubmissionOp::Answer(reply) => {reply.dispatch(&sess).await;return false;}
                 SubmissionOp::TurnInput {
@@ -1207,7 +1214,7 @@ pub(super) async fn submission_loop(
                 }
                 _ => false, // Ignore unknown ops; enum is non_exhaustive to allow extensions.
             }
-        }
+        })
         .instrument(dispatch_span.clone())
         .await;
         drop(sub.residency_guard);

@@ -22,8 +22,8 @@ def main() -> None:
     parser.add_argument("--slot", default="native")
     parser.add_argument("--owner", default=os.environ.get("CODEX_THREAD_ID"))
     args = parser.parse_args()
-    if not args.owner or not args.branch.startswith("codex/"):
-        parser.error("Supply an owner ID and a codex/ task branch")
+    if not args.owner:
+        parser.error("Supply an owner ID")
     if not args.slot or any(
         char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
         for char in args.slot
@@ -93,6 +93,9 @@ def main() -> None:
                     )
                 print(worktree)
                 return
+            # Existing leases keep their recorded branch until release.
+            if not args.branch.startswith("sen/"):
+                parser.error("New task branches must start with sen/")
             with tempfile.NamedTemporaryFile(
                 mode="w", dir=state, delete=False
             ) as stream:

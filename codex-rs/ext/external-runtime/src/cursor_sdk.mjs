@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
 import http2 from "node:http2";
@@ -21,7 +22,11 @@ process.stdout.write = () => true;
 process.stderr.write = () => true;
 const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
-const sdkRoot = process.env.ASM_CURSOR_SDK_ROOT ?? join(homedir(), ".local/share/asm/cursor-sdk");
+// Existing SDK installs keep their former location and override.
+const sdkRoot = process.env.SEN_CURSOR_SDK_ROOT ?? process.env.ASM_CURSOR_SDK_ROOT ??
+  ["sen", "asm"].map((name) => join(homedir(), ".local/share", name, "cursor-sdk"))
+    .find((root) => existsSync(join(root, "node_modules/@cursor/sdk/package.json"))) ??
+  join(homedir(), ".local/share/sen/cursor-sdk");
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
@@ -81,7 +86,7 @@ function setEffort(value) {
 
 async function request(path, body, signal) {
   const payload = JSON.stringify(body);
-  // Keep the bearer and tool payload on loopback. Only ASM bounds tool execution.
+  // Keep the bearer and tool payload on loopback. Only SEN bounds tool execution.
   const response = await new Promise((resolve, reject) => {
     const request = httpRequest(bridge.url + path, {
       method: "POST", agent: directAgent, signal,
@@ -119,19 +124,21 @@ async function toolDefinitions(activeTurn) {
       inputSchema,
       async execute(args) {
         if (!activeTurn || active !== activeTurn || activeTurn.cancelled || activeTurn.ended) {
-          throw new Error("No active ASM tool turn.");
+          throw new Error("No active SEN tool turn.");
         }
         if (durableSession?.storeFailed) {
           throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
         }
         try {
-          const result = await request("/call", { name, arguments: args, sample: activeTurn.sample },
+          const sample = activeTurn.summaryThrough === undefined ? activeTurn.sample :
+            { ...activeTurn.sample, summaryThrough: activeTurn.summaryThrough };
+          const result = await request("/call", { name, arguments: args, sample },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
           if (result.mailBatch === true) activeTurn.receivedMailBatches++;
           return { content: result.content, isError: result.isError === true };
         } catch {
-          throw new Error("ASM tool result unavailable; the action may already have taken effect.");
+          throw new Error("SEN tool result unavailable; the action may already have taken effect.");
         }
       },
     }];
@@ -162,12 +169,12 @@ function resolveSdkModuleUrl(realSdkRoot) {
   const hook =
     "let parentURL;" +
     "export function initialize(data) { parentURL = data.parentURL; }" +
-    'export function resolve(specifier, context, nextResolve) { return specifier === "asm:cursor-sdk" ? nextResolve("@cursor/sdk", { ...context, parentURL }) : nextResolve(specifier, context); }';
+    'export function resolve(specifier, context, nextResolve) { return specifier === "sen:cursor-sdk" ? nextResolve("@cursor/sdk", { ...context, parentURL }) : nextResolve(specifier, context); }';
   register("data:text/javascript," + encodeURIComponent(hook), import.meta.url, {
     data: { parentURL: pathToFileURL(join(realSdkRoot, "package.json")).href },
   });
   try {
-    return import.meta.resolve("asm:cursor-sdk");
+    return import.meta.resolve("sen:cursor-sdk");
   } catch (error) {
     if (incompatibleResolutionErrors.has(error?.code)) throw new Rejection("sdk_version");
     throw error;
@@ -218,6 +225,19 @@ async function openDurableSession(sdk, root, resume) {
     session.store[name] = Object.fromEntries(methods.map((method) => {
       if (typeof substore?.[method] !== "function") throw new Rejection("sdk_version");
       return [method, async (input) => {
+        // Cursor awaits this append in its ordered update path. Run.stream()
+        // can drain the same summary after later onDelta usage or turn-ended.
+        if (name === "runEvents" && method === "append" && input.eventType === sdk.LOCAL_RUN_STREAM_EVENT_TYPE) {
+          const event = input.payload;
+          const turn = active;
+          if (turn && event?.schemaVersion === sdk.LOCAL_RUN_STREAM_SCHEMA_VERSION &&
+              event.type === "sdk_message" && event.runId === input.runId &&
+              event.agentId === agent?.agentId && (!turn.run || turn.run.id === event.runId) &&
+              event.message?.type === "summary" && event.message.status === "completed") {
+            turn.summaryThrough = turn.sample?.index ?? 0;
+            emit({ type: "cursor_context_summary", through_sample: turn.summaryThrough, fallback: event.message.fallback === true });
+          }
+        }
         try {
           return await substore[method](input);
         } catch (error) {
@@ -271,7 +291,7 @@ async function retryCheckpointRoot(sdk, session, agentId) {
       if (run.status !== "queued" || run.startedAt != null || saved.status !== "idle") {
         throw new Rejection("checkpoint");
       }
-      // Under ASM's ownership lock, an idle queued run has no live executor: the SDK
+      // Under SEN's ownership lock, an idle queued run has no live executor: the SDK
       // persists the agent as running before execution and does not reconcile a never-started queue entry.
       if (typeof sdk.Agent.cancelRun !== "function") throw new Rejection("sdk_version");
       await sdk.Agent.cancelRun(run.runId, { runtime: "local", cwd: session.cwd, store: session.store });
@@ -555,11 +575,11 @@ async function prompt(frame, turn) {
     const text = [];
     const images = [];
     if (firstPrompt) {
-      text.push("Answer conversational requests without calling tools. For workspace tasks, use the ASM exec tool " +
+      text.push("Answer conversational requests without calling tools. For workspace tasks, use the SEN exec tool " +
         "with the nested tools object (for example, tools.exec_command); do not look for Cursor workspace tools. " +
         "Use direct_tool only when the task requires a named direct-only tool that exec does not expose.\n" +
-        "ASM supplied base instructions (not the user's message); JSON data follows:\n" +
-        JSON.stringify({ role: "developer", text: baseInstructions }) + "\nEnd of ASM supplied base instructions.");
+        "SEN supplied base instructions (not the user's message); JSON data follows:\n" +
+        JSON.stringify({ role: "developer", text: baseInstructions }) + "\nEnd of SEN supplied base instructions.");
     }
     for (const block of frame.blocks) {
       if (block.type === "text") text.push(block.text);

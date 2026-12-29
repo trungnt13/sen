@@ -16,12 +16,12 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=a993801aa9275af9):
-        - namespace/functions; hash=070a450518b5fd24
+00:additional_tools/developer (2; hash=565df1707a07f3e5):
+        - namespace/functions; hash=d9169da1fa28413e
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/summarize_context
+          - function/new_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -69,11 +69,11 @@ Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
   reasoning: {"context":"all_turns","effort":"medium"}
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=0bc600fbd17a694c):
-        - namespace/functions; hash=0fe965cbd7486dd2
+00:additional_tools/developer (1; hash=0fe202c986472030):
+        - namespace/functions; hash=f89660e68c891a9c
           - custom/exec
           - function/wait
-          - function/summarize_context
+          - function/new_context
 01:message/developer:
     Keep the custom base instructions.
 02:message/developer[3]:

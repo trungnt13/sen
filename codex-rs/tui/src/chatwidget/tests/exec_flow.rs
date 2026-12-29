@@ -444,7 +444,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
     {
         *status = AppServerCommandExecutionStatus::Declined;
         *exit_code = Some(-1);
-        *aggregated_output = Some("exec command rejected by user".into());
+        *aggregated_output = Some("exec command rejected by user".to_string().into());
         *duration_ms = Some(0);
     }
     let turn = AppServerTurn {
@@ -1204,6 +1204,12 @@ async fn image_generation_call_adds_history_cell() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
     handle_turn_started(&mut chat, "turn-1");
+    assert_matches!(
+        rx.try_recv(),
+        Ok(AppEvent::InsertHistoryCell(cell))
+            if matches!(cell.as_any().downcast_ref::<history_cell::TurnActivityBoundary>(),
+                Some(history_cell::TurnActivityBoundary::Begin(id)) if id == "turn-1")
+    );
 
     handle_image_generation_end(
         &mut chat,

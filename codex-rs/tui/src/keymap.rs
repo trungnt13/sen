@@ -451,6 +451,7 @@ pub(crate) struct ListKeymap {
     pub(crate) page_down: Vec<KeyBinding>,
     pub(crate) jump_top: Vec<KeyBinding>,
     pub(crate) jump_bottom: Vec<KeyBinding>,
+    pub(crate) reveal_in_file_manager: Vec<KeyBinding>,
     pub(crate) accept: Vec<KeyBinding>,
     pub(crate) cancel: Vec<KeyBinding>,
     chord_hints: Arc<RuntimeChordKeymap>,
@@ -716,34 +717,50 @@ impl RuntimeKeymap {
         matcher: &KeyChordMatcher,
         contexts: impl FnOnce() -> KeymapContextSet,
     ) -> KeyEvent {
-        let Some(fallback) = key_hint::base_layout_shortcut(event) else {
-            return event;
+        self.resolve_layout_with_copy(event, matcher, contexts).0
+    }
+
+    pub(crate) fn resolve_layout_with_copy(
+        &self,
+        event: KeyEvent,
+        matcher: &KeyChordMatcher,
+        contexts: impl FnOnce() -> KeymapContextSet,
+    ) -> (KeyEvent, crate::text_selection::BaseCommandCopy) {
+        use crate::text_selection::BaseCommandCopy;
+
+        let (fallback, bound_copy) = if let Some(fallback) = key_hint::base_layout_shortcut(event) {
+            (fallback, BaseCommandCopy::Allowed)
+        } else if crate::text_selection::has_base_command_c(event) {
+            (event, BaseCommandCopy::Suppressed)
+        } else {
+            return (event, BaseCommandCopy::Allowed);
         };
         let contexts = contexts();
         if contexts.captures_raw_keys() {
-            return event;
+            return (event, bound_copy);
         }
         // List and approval surfaces reserve Ctrl+C for cancellation even when
         // the active layout character is configured as an approval shortcut.
         if (contexts.contains(KeymapContext::Approval) || contexts.contains(KeymapContext::List))
             && fallback.code == KeyCode::Char('c')
         {
-            return fallback;
+            return (fallback, BaseCommandCopy::Allowed);
         }
-        // Use the press identity for matching even when the terminal reports
-        // a repeat or release. The dispatched event keeps its original kind.
+        // Match against the press identity without changing the dispatched kind.
         let press = KeyEvent {
             kind: crossterm::event::KeyEventKind::Press,
             ..event
         };
         if self.has_single_binding(press, contexts) {
-            return event;
+            return (event, bound_copy);
         }
         match matcher.clone().advance(press, &self.chords, contexts) {
             KeyChordMatch::Pending(_) | KeyChordMatch::Completed(_) | KeyChordMatch::Cancelled => {
-                event
+                (event, bound_copy)
             }
-            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => fallback,
+            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => {
+                (fallback, BaseCommandCopy::Allowed)
+            }
         }
     }
 
@@ -1902,6 +1919,7 @@ impl RuntimeKeymap {
                 &configured_bindings_to_preserve,
                 "tui.keymap.list.jump_bottom",
             )?,
+            reveal_in_file_manager: resolve_local!(keymap, defaults, list, reveal_in_file_manager),
             accept: list_accept,
             cancel: list_cancel,
             chord_hints: Arc::clone(&chords),
@@ -2047,6 +2065,21 @@ impl RuntimeKeymap {
                 .extend(pane_chords);
         }
         chords::leader_defaults::register(keymap, &mut resolved, workspace);
+        // Adding a folder shortcut must not invalidate an existing list or pane remap.
+        if keymap.list.reveal_in_file_manager.is_none() {
+            let reveal = KeymapActionId::REVEAL_IN_FILE_MANAGER;
+            let defaults = &resolved.list.reveal_in_file_manager;
+            let claimed = runtime_action_bindings(&resolved).any(|other| {
+                other.id != reveal
+                    && other.id.overlaps(reveal)
+                    && other.bindings.iter().any(|key| defaults.contains(key))
+            }) || resolved.chords.bindings.iter().any(|binding| {
+                binding.action.overlaps(reveal) && defaults.contains(&binding.chord.prefix)
+            });
+            if claimed {
+                resolved.list.reveal_in_file_manager.clear();
+            }
+        }
         resolved.validate_conflicts()?;
         chords::validate_chord_conflicts(&resolved)?;
         chords::install_dispatch_bindings(&mut resolved)?;
@@ -2418,6 +2451,7 @@ impl RuntimeKeymapData {
                 page_down: default_bindings![plain(KeyCode::PageDown), ctrl(KeyCode::Char('f'))],
                 jump_top: default_bindings![plain(KeyCode::Home)],
                 jump_bottom: default_bindings![plain(KeyCode::End)],
+                reveal_in_file_manager: default_bindings![plain(KeyCode::Char('f'))],
                 accept: default_bindings![plain(KeyCode::Enter)],
                 cancel: default_bindings![plain(KeyCode::Esc)],
                 chord_hints: Arc::default(),

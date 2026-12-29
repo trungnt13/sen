@@ -1,5 +1,6 @@
 #![cfg(not(target_os = "windows"))]
 
+use super::compact::summary_test_codex;
 use super::image_rollout::RecordingFileAttachmentStore;
 use anyhow::Context;
 use base64::Engine;
@@ -429,7 +430,7 @@ async fn file_image_compaction_uses_prepared_dimensions(
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let store = Arc::new(RecordingFileAttachmentStore::default());
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_model("gpt-5.5")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_image_store(store.clone())
@@ -1025,7 +1026,7 @@ async fn view_image_unified_budget_hides_detail_but_accepts_legacy_hints() -> an
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_model("gpt-5.5");
+    let mut builder = test_codex().with_direct_tools().with_model("gpt-5.5");
     let test = builder.build_with_auto_env(&server).await?;
     let rel_path = "assets/unified-example.png";
     write_workspace_png(

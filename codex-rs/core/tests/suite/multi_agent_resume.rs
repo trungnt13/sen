@@ -140,6 +140,7 @@ fn configure_multi_agent_v2_with_role(
             config_file: Some(role_path.to_path_buf()),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 }
@@ -179,19 +180,19 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
             "start the team",
             "spawn-team",
             "spawn_agent",
-            json!({"task_name": "worker", "message": "create siblings", "fork_turns": "none"}),
+            json!({"agent_type": "default", "task_name": "worker", "message": "create siblings", "fork_turns": "none"}),
         ),
         (
             "create siblings",
             "spawn-first",
             "spawn_agent",
-            json!({"task_name": "first", "message": "first task", "fork_turns": "none", "environment_ids": []}),
+            json!({"agent_type": "default", "task_name": "first", "message": "first task", "fork_turns": "none", "environment_ids": []}),
         ),
         (
             "spawn-first",
             "spawn-second",
             "spawn_agent",
-            json!({"task_name": "second", "message": "second task", "fork_turns": "none", "environment_ids": [environment]}),
+            json!({"agent_type": "default", "task_name": "second", "message": "second task", "fork_turns": "none", "environment_ids": [environment]}),
         ),
         (
             "restart the team",

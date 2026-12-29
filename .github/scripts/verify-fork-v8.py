@@ -14,7 +14,9 @@ def release_tag(target: str, version: str) -> str:
         generation = "glibc2.35.2"
     else:
         raise ValueError(f"unsupported fork V8 target {target}")
-    return f"asm-v8-v{version}-{generation}"
+    # The immutable 152.2.0 releases predate the SEN name.
+    prefix = "asm" if version == "152.2.0" else "sen"
+    return f"{prefix}-v8-v{version}-{generation}"
 
 
 def verify(metadata: dict, directory: Path, target: str, version: str) -> None:

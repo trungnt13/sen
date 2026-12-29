@@ -22,7 +22,7 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
         .expect("create source rollout"),
     )?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
-    app.bind_test_backend(app_server.backend_id());
+    app.app_server_backend_id = Some(app_server.backend_id());
     app.configure_test_session(ThreadSessionState {
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -51,7 +51,7 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
     assert!(matches!(control, AppRunControl::Continue));
     assert_ne!(app.chat_widget.thread_id(), Some(source_thread_id));
     assert!(app.chat_widget.queued_user_message_texts().is_empty());
-    assert!(app.threads.input_states[&app.thread_view_key(source_thread_id)].has_unsent_input());
+    assert!(app.agents_overview.input_states[&source_thread_id].has_unsent_input());
     assert!(
         app.threads
             .overview

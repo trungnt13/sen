@@ -12,6 +12,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 
+/// Saved in rollouts. Renaming it would drop thoughts across upgrade or rollback.
 pub(crate) const THOUGHT_PREFIX: &str = "asm:gemini-interactions:1:";
 
 pub fn is_gemini_thought(item: &ResponseItem) -> bool {
@@ -108,7 +109,7 @@ fn project_steps(request: &ResponsesApiRequest) -> Result<(String, Vec<Value>), 
                         continue;
                     }
                     "developer" | "system" => text_user_input(format!(
-                        "ASM instructions:\n{}",
+                        "SEN instructions:\n{}",
                         parts
                             .into_iter()
                             .map(String::as_str)

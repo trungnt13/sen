@@ -9,6 +9,11 @@ use serde::Deserializer;
 use serde::Serialize;
 use std::num::NonZeroUsize;
 
+// Reads fetch text the agent chose, so a short page usually costs another call.
+// Lists and searches return previews for choosing what to read.
+pub(crate) const MAX_READ_BYTES: usize = 24_000;
+pub(crate) const MAX_BROWSE_BYTES: usize = 8_000;
+
 pub(crate) struct Namespace {
     pub(crate) name: &'static str,
     pub(crate) description: &'static str,
@@ -136,7 +141,7 @@ pub(crate) struct HistorySearchContents {
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Preview chars per hit (default 320; 4,000-byte response cap).
+    /// Preview chars per hit (default 320; 8,000-byte response cap).
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_chars_per_item: Option<usize>,

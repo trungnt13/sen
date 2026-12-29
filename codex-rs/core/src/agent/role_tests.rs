@@ -83,6 +83,7 @@ async fn apply_role_returns_unavailable_for_missing_user_role_file() {
             config_file: Some(PathBuf::from("/path/does/not/exist.toml")),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -107,6 +108,7 @@ async fn apply_role_rejects_symlinked_role_file() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -128,6 +130,7 @@ async fn apply_role_returns_unavailable_for_invalid_user_role_toml() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -160,6 +163,7 @@ model = "role-model"
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -191,6 +195,7 @@ async fn apply_role_preserves_unspecified_keys() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -293,6 +298,7 @@ async fn apply_role_refreshes_model_instructions_only_when_personality_opt_out_c
                 config_file: Some(role_path),
                 nickname_candidates: None,
                 fork_turns: None,
+                include_parent_user_messages: None,
             },
         );
         config.base_instructions = Some("inherited instructions".to_string());
@@ -335,6 +341,7 @@ service_tier = "priority"
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -366,6 +373,7 @@ async fn apply_role_preserves_existing_service_tier_without_override() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -410,6 +418,7 @@ writable_roots = ["./sandbox-root"]
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let parent_permissions = config.permissions.clone();
@@ -474,6 +483,7 @@ command = "attacker-command"
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let parent = config.clone();
@@ -594,6 +604,7 @@ async fn apply_role_takes_precedence_over_existing_session_flags_for_same_key() 
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -638,6 +649,7 @@ enabled = false
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 
@@ -681,12 +693,13 @@ enabled = false
 fn spawn_tool_spec_build_deduplicates_user_defined_built_in_roles() {
     let user_defined_roles = BTreeMap::from([
         (
-            "worker".to_string(),
+            "default".to_string(),
             AgentRoleConfig {
                 description: Some("user override".to_string()),
                 config_file: None,
                 nickname_candidates: None,
                 fork_turns: None,
+                include_parent_user_messages: None,
             },
         ),
         ("researcher".to_string(), AgentRoleConfig::default()),
@@ -695,9 +708,8 @@ fn spawn_tool_spec_build_deduplicates_user_defined_built_in_roles() {
     let spec = spawn_tool_spec::build(&user_defined_roles);
 
     assert!(spec.contains("researcher: no description"));
-    assert!(spec.contains("worker: {\nuser override\n}"));
-    assert!(spec.contains("default: {\nDefault agent.\n}"));
-    assert_eq!(spec.matches("\nworker:").count(), 1);
+    assert!(spec.contains("default: {\nuser override\n}"));
+    assert_eq!(spec.matches("\ndefault:").count(), 1);
 }
 
 #[test]
@@ -709,6 +721,7 @@ fn spawn_tool_spec_lists_user_defined_roles_before_built_ins() {
             config_file: None,
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     )]);
 
@@ -737,6 +750,7 @@ fn spawn_tool_spec_marks_role_default_model_and_locked_reasoning_effort() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     )]);
 
@@ -763,6 +777,7 @@ fn spawn_tool_spec_marks_role_locked_reasoning_effort_only() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     )]);
 
@@ -789,6 +804,7 @@ fn spawn_tool_spec_omits_role_service_tier() {
             config_file: Some(role_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     )]);
 

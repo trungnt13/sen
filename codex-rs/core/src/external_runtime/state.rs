@@ -5,21 +5,25 @@ use super::cursor_resume;
 use super::events::RequestContext;
 use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
+use crate::session::SubmittedAdditionalContext;
 use anyhow::Context;
 use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
+use codex_features::Feature;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::TokenUsage;
 use serde::Deserialize;
 use serde::Serialize;
+use sha1::Digest;
+use sha1::Sha1;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
     /// Never reopen the retired process if SEN committed a new Memento window.
@@ -37,6 +41,9 @@ pub(super) struct Checkpoint {
     pub(super) session_id: String,
     pub(super) in_flight: bool,
     pub(super) input_count: usize,
+    /// Deferred mail is dispatched independently of the ordinary prompt cursor.
+    #[serde(default)]
+    pub(super) mail_through: u64,
     /// Final native message of the last successful turn.
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +52,9 @@ pub(super) struct Checkpoint {
     pub(super) agy_usage: Option<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
+    /// Measured input without verified capacity. Only rollover may use the pinned window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) claude_rollover_input: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) adaptive_effort: Option<String>,
 }
@@ -266,6 +276,7 @@ impl ExternalSession {
         checkpoint: &Checkpoint,
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
+        owns_checkpoint: bool,
     ) -> anyhow::Result<RuntimeProcess> {
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
@@ -328,6 +339,10 @@ impl ExternalSession {
                 .update_on
                 .contains(&codex_config::System1Trigger::ToolResult)
                 && host.native_system1_eligible(turn, super::context::NATIVE_EFFORTS),
+            enable_context_rollover: saved_checkpoint_path.is_some()
+                && owns_checkpoint
+                && host.allows_auto_compaction()
+                && turn.config.features.enabled(Feature::TokenBudget),
             system_prompt: system_instructions,
             session,
             bridge_directory: bridge.directory().to_owned(),
@@ -418,8 +433,33 @@ pub(crate) struct RuntimeSlot {
 
 #[derive(Default)]
 pub(super) struct AdditionalContextBaseline {
-    pub(super) rendered: Option<std::sync::Arc<WorldStateSnapshot>>,
-    pub(super) submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
+    pub(super) rendered: Option<std::sync::Arc<RenderedAdditionalContext>>,
+    pub(super) submitted: Option<std::sync::Arc<RenderedAdditionalContext>>,
+}
+
+pub(super) struct RenderedAdditionalContext {
+    pub(super) snapshot: WorldStateSnapshot,
+    // A tool extension has no complete client map. In that case, require a prompt.
+    pub(super) source: Option<[u8; 20]>,
+}
+
+pub(super) fn context_fingerprint(context: &SubmittedAdditionalContext) -> [u8; 20] {
+    // The map is ordered. Stream directly into the digest, without copying client values.
+    let mut digest = Sha1::new();
+    serde_json::to_writer(&mut digest, &context.entries).expect("serializable client context");
+    digest.finalize().into()
+}
+
+impl AdditionalContextBaseline {
+    pub(super) fn matches(&self, context: &SubmittedAdditionalContext) -> bool {
+        match &self.rendered {
+            None => context.entries.is_empty(),
+            Some(state) => state
+                .source
+                .as_ref()
+                .is_some_and(|source| *source == context_fingerprint(context)),
+        }
+    }
 }
 
 impl Default for RuntimeSlot {
@@ -519,7 +559,7 @@ impl Session {
 }
 
 impl RuntimeSlot {
-    /// Reports a parent busy with an ASM-owned turn or live native background work.
+    /// Reports a parent busy with a SEN-owned turn or live native background work.
     pub(crate) fn is_busy(&self) -> bool {
         let state = self
             .state

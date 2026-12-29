@@ -6,12 +6,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=eb70069494810764):
-        - namespace/functions; hash=d55ecde9718d41c3
+00:additional_tools/developer (2; hash=92ded1d8bf860f59):
+        - namespace/functions; hash=af3ac3ee101d959e
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -56,12 +55,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=eb70069494810764):
-        - namespace/functions; hash=d55ecde9718d41c3
+00:additional_tools/developer (2; hash=92ded1d8bf860f59):
+        - namespace/functions; hash=af3ac3ee101d959e
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -121,12 +119,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (2; hash=5e37ec3fde173d13):
-        - namespace/functions; hash=198f8b2f818d2f14
+00:additional_tools/developer (2; hash=d5aa0147b9a1fb54):
+        - namespace/functions; hash=1e89fd881e7545f5
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -169,7 +166,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     ## Namespace: functions
     tools.exec_command(args: { cmd: string; justification?: string; login?: boolean; max_output_tokens?: num... plain pipes. yield_time_ms: <PLATFORM_WAIT_GUIDANCE> [hash=8022f903f04e561f]
 
-    tools.write_stdin(args: { chars?: string; max_output_tokens?: number; reason?: string; session_id: numbe..., not repeated short polls. It returns early on exit. [hash=00a430ccc26a1db8]
+    tools.write_stdin(args: { chars?: string; max_output_tokens?: number; reason?: string; session_id: numbe..., not repeated short polls. It returns early on exit. [hash=348eb843179641ee]
 12:message/developer:
     <model_instructions>
     The current model is gpt-6-astra.

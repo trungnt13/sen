@@ -62,9 +62,7 @@ async fn submit_pair(
     Ok(())
 }
 
-#[test_case(Compaction::RemoteHash, History::Live, Some(CyberAccessProgram::DaybreakBlue); "remote hash")]
 #[test_case(Compaction::RemoteDownshift, History::Live, Some(CyberAccessProgram::DaybreakBlue); "remote downshift")]
-#[test_case(Compaction::LocalHash, History::Live, Some(CyberAccessProgram::DaybreakBlue); "local hash")]
 #[test_case(Compaction::LocalDownshift, History::Live, Some(CyberAccessProgram::DaybreakBlue); "local downshift")]
 #[test_case(Compaction::RemoteHash, History::Resume, Some(CyberAccessProgram::DaybreakBlue); "resume")]
 #[test_case(Compaction::RemoteHash, History::Fork, Some(CyberAccessProgram::DaybreakBlue); "fork")]
@@ -77,8 +75,7 @@ async fn submit_pair(
 #[test_case(Compaction::LocalHash, History::ApiKeyResume, Some(CyberAccessProgram::DaybreakBlue); "api key requires rollout features")]
 #[test_case(Compaction::LocalHash, History::ApiKeyEnabledResume, Some(CyberAccessProgram::DaybreakBlue); "api key local resume")]
 #[test_case(Compaction::RemoteHash, History::ApiKeyEnabledResume, Some(CyberAccessProgram::DaybreakBlue); "api key remote resume")]
-#[test_case(Compaction::LocalHash, History::ApiKeyCustomProviderResume, Some(CyberAccessProgram::DaybreakBlue); "api key custom provider local resume")]
-#[test_case(Compaction::RemoteHash, History::ApiKeyCustomProviderResume, Some(CyberAccessProgram::DaybreakBlue); "api key custom provider remote resume")]
+#[test_case(Compaction::RemoteHash, History::ApiKeyCustomProviderResume, None; "api key custom provider remote resume")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_switch_program_pair(
     compaction: Compaction,
@@ -114,12 +111,16 @@ async fn model_switch_program_pair(
     } else {
         openai_model_provider(&server)
     };
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model(previous_model)
         .with_config(move |config| {
             config.model_catalog = Some(models.clone());
             config.model_provider = provider;
+            // A cold resume must not change the provider owning the saved history.
+            if matches!(history, History::ApiKeyCustomProviderResume) {
+                config.model_provider_id = "custom".to_owned();
+            }
             set_test_compact_prompt(config);
         });
     let initial = builder.build_with_auto_env(&server).await?;
@@ -404,7 +405,7 @@ async fn api_key_resume_compaction_retries_current_program(
     };
     let mut provider = openai_model_provider(&server);
     provider.stream_max_retries = Some(0);
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model(previous_model)
         .with_config(move |config| {

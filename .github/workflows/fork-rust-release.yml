@@ -7,6 +7,10 @@ on:
         description: 'Prepare, publish, verify, then update main (only on main)'
         type: boolean
         default: false
+      linux_only:
+        description: 'Publish Linux only (no Latest promotion or main sync)'
+        type: boolean
+        default: false
       pinned_candidate_sha:
         description: 'Commit pinned before dispatch (required for a new release)'
         type: string
@@ -56,9 +60,14 @@ jobs:
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           PINNED_CANDIDATE_SHA: ${{ inputs.pinned_candidate_sha }}
           BUILD_EXPERIMENT: ${{ inputs.macos_concurrency_experiment }}
+          LINUX_ONLY: ${{ inputs.linux_only }}
         run: |
           if [[ "$BUILD_EXPERIMENT" == true && ( "$PUBLISH_RELEASE" == true || -n "$RESUME_RUN_ID" ) ]]; then
             echo 'Build experiments cannot publish or resume a release' >&2
+            exit 1
+          fi
+          if [[ "$LINUX_ONLY" == true && ( "$PUBLISH_RELEASE" != true || "$GITHUB_REF" != refs/heads/main ) ]]; then
+            echo 'Linux-only publication requires publish_release on main' >&2
             exit 1
           fi
           python3 .github/scripts/prepare-fork-release.py prepare
@@ -90,7 +99,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.macos_concurrency_experiment == true && '[{"runner":"macos-15","build_timeout":180,"job_timeout":195,"target":"aarch64-apple-darwin","jobs":2},{"runner":"macos-15","build_timeout":180,"job_timeout":195,"target":"aarch64-apple-darwin","jobs":3}]' || '[{"runner":"macos-15","build_timeout":300,"job_timeout":315,"target":"aarch64-apple-darwin","jobs":0},{"runner":"ubuntu-22.04","build_timeout":330,"job_timeout":345,"target":"x86_64-unknown-linux-musl","jobs":0}]') }}
+        include: ${{ fromJSON(
+          inputs.macos_concurrency_experiment == true
+          && '[{"runner":"macos-15","build_timeout":180,"job_timeout":195,"target":"aarch64-apple-darwin","jobs":2},{"runner":"macos-15","build_timeout":180,"job_timeout":195,"target":"aarch64-apple-darwin","jobs":3}]'
+          || format('[{0}{1}]',
+          inputs.linux_only != true && '{"runner":"macos-15","build_timeout":300,"job_timeout":315,"target":"aarch64-apple-darwin","jobs":0},' || '',
+          '{"runner":"ubuntu-22.04","build_timeout":330,"job_timeout":345,"target":"x86_64-unknown-linux-musl","jobs":0}')) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -318,7 +332,7 @@ jobs:
   release:
     name: Complete and verify immutable release
     needs: [prepare, build]
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' && (needs.prepare.outputs.complete == 'true' || needs.build.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' && inputs.linux_only != true && (needs.prepare.outputs.complete == 'true' || needs.build.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read

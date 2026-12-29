@@ -151,7 +151,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDateFormatter", "NSEnumerator", "NSFormatter", "NSLocale", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31.3", features = ["socket"] }
+nix = { version = "0.31.3", features = ["inotify", "socket"] }
 zbus = { version = "4.4.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]

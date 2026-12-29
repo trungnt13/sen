@@ -53,7 +53,8 @@ for line in sys.stdin:
             &prompt,
             events,
             cancel.clone(),
-            crate::SteeringSender::channel().1
+            crate::SteeringSender::channel().1,
+            || Ok(()),
         ),
         async {
             if received.recv().await.is_some() {

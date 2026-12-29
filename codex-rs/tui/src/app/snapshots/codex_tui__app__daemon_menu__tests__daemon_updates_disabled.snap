@@ -6,6 +6,7 @@ expression: "render_bottom_popup(&app.chat_widget, 80)"
   Not connected to the local background server.
   Daemon updates are disabled by managed policy (features.daemon_updates =
   false).
+  sen update and sen-app-server update do not replace daemon copies.
 
 
 ›    Restart background server

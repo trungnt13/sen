@@ -1,3 +1,4 @@
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_api::ApiError;
 use codex_api::map_api_error;
@@ -659,7 +660,7 @@ async fn compact_v2_uses_retry_after() -> Result<()> {
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model_provider.request_max_retries = Some(1);
@@ -733,7 +734,7 @@ async fn compact_v2_stream_failure_uses_local_backoff_despite_retry_after() -> R
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model_provider.request_max_retries = Some(0);
@@ -802,7 +803,7 @@ async fn compact_v2_stream_failure_without_retry_after_exhausts_stream_retries()
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model_provider.request_max_retries = Some(0);
@@ -910,7 +911,7 @@ async fn compact_v2_rate_limit_uses_server_advice(
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model_provider.request_max_retries = Some(0);
@@ -975,7 +976,7 @@ async fn compact_v2_overload_without_retry_after_exhausts_request_retries() -> R
         ],
     )
     .await;
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             config.model_provider.request_max_retries = Some(2);

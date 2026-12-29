@@ -422,7 +422,10 @@ async fn network_proxy_feature_is_no_op_without_sandbox_network() -> std::io::Re
         cwd.path(),
         ConfigToml {
             features: Some(toml::from_str("network_proxy = true").expect("valid features")),
-            ..Default::default()
+            ..config_with_profile_network(NetworkToml {
+                enabled: Some(false),
+                ..Default::default()
+            })
         },
     )
     .await?;
@@ -771,36 +774,6 @@ respect_system_proxy = false
         .await?;
 
     assert!(config.respect_system_proxy);
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_network_requirements_enable_proxy_without_feature() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
-[experimental_network]
-enabled = true
-"#,
-            ),
-        )
-        .build()
-        .await?;
-
-    assert!(!config.features.enabled(Feature::NetworkProxy));
-    assert!(config.managed_network_requirements_enabled());
-    assert!(
-        config
-            .permissions
-            .network
-            .as_ref()
-            .expect("experimental_network should configure the managed proxy")
-            .enabled()
-    );
     Ok(())
 }
 

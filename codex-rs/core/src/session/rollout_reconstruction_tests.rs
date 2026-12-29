@@ -1301,14 +1301,8 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
         bounded.guardian_history.as_ref(),
         Some(&codex_history::GuardianHistoryCheckpoint(vec![
             user_message("original task").into(),
-            ResponseItemEnvelope {
-                item: assistant_message("continued working").into(),
-                metadata: Some(codex_history::CodexHarnessMetadata {
-                    history_sequence: Some(2),
-                    sampled_through_sequence: Some(0),
-                    ..Default::default()
-                }),
-            }
+            // The backup keeps the original legacy envelope, without model replay metadata.
+            assistant_message("continued working").into(),
         ])),
     );
     if current {
@@ -1628,19 +1622,8 @@ async fn reconstruct_history_legacy_compaction_without_replacement_history_does_
         },
         acceptance_order: None,
     };
+    // A saved answer survives, but replay does not infer Guardian evidence from raw messages.
     let mut retained = codex_history::RetainedContext::default();
-    retained.record_user_message(
-        codex_history::RetainedUserMessage {
-            phase: None,
-            origin: codex_history::UserInputOrigin::User,
-            turn_id: String::new(),
-            message_id: None,
-            text: "before compact".to_owned(),
-            complete: false,
-        },
-        codex_history::RetainedInputSource::Local(None),
-        &thread_context_ids(),
-    );
     retained.record(&answer, &thread_context_ids());
     let rollout_items = vec![
         RolloutItem::ResponseItem(user_message("before compact").into()),

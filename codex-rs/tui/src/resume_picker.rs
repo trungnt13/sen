@@ -1441,10 +1441,15 @@ impl PickerState {
         if selecting {
             contexts = contexts.with_transcript_select();
         }
-        let key = self
-            .keymap
-            .resolve_layout(key, &self.chord_matcher, || contexts);
-        if transcript.is_some_and(|view| view.owns_interaction_key(key)) {
+        let (key, base_command_copy) =
+            self.keymap
+                .resolve_layout_with_copy(key, &self.chord_matcher, || contexts);
+        let selection_key = if transcript.is_some() {
+            base_command_copy.selection_key(key)
+        } else {
+            key
+        };
+        if transcript.is_some_and(|view| view.owns_interaction_key(selection_key)) {
             let markdown_chord = selecting
                 && match self
                     .chord_matcher
@@ -1468,7 +1473,7 @@ impl PickerState {
                 if self.chord_matcher.cancel() {
                     self.requester.schedule_frame();
                 }
-                return Some(key);
+                return Some(selection_key);
             }
         }
         let was_pending = self.chord_matcher.is_pending();
@@ -1479,7 +1484,7 @@ impl PickerState {
             self.requester.schedule_frame();
         }
         match result {
-            KeyChordMatch::PassThrough => Some(key),
+            KeyChordMatch::PassThrough => Some(selection_key),
             KeyChordMatch::Completed(dispatch_event) => Some(dispatch_event),
             KeyChordMatch::Pending(_) | KeyChordMatch::Cancelled => {
                 self.requester.schedule_frame();
@@ -8108,7 +8113,7 @@ session_picker_view = "dense"
         .collect::<Vec<_>>()
         .join("\n");
 
-        assert_eq!(rendered, "• public summary\n  \n  raw reasoning content");
+        assert_eq!(rendered, "• public summary\n  raw reasoning content");
     }
 
     #[tokio::test]

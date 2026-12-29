@@ -47,7 +47,7 @@ pub(super) struct ExternalProcess {
     frame_policy: frames::FramePolicy,
 }
 
-// A dropped turn future must not leave a live agent executing outside ASM's task lifetime.
+// A dropped turn future must not leave a live agent executing outside SEN's task lifetime.
 pub(super) struct TurnGuard {
     pub(super) pid: Option<u32>,
     pub(super) armed: bool,
@@ -66,7 +66,7 @@ impl Drop for TurnGuard {
 }
 
 impl ExternalProcess {
-    /// Starts `command` as the leader of a new process group that dies with ASM.
+    /// Starts `command` as the leader of a new process group that dies with SEN.
     pub(super) fn spawn(
         mut command: Command,
         frame_policy: frames::FramePolicy,

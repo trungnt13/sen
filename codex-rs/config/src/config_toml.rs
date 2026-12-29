@@ -212,25 +212,25 @@ impl Default for SubagentToolsToml {
     fn default() -> Self {
         Self {
             disable_mcp: false,
-            apps: true,
-            plugins: true,
-            remote_plugin: true,
-            plugin_sharing: true,
-            browser_use: true,
-            browser_use_external: true,
-            computer_use: true,
-            image_generation: true,
-            in_app_browser: true,
+            apps: false,
+            plugins: false,
+            remote_plugin: false,
+            plugin_sharing: false,
+            browser_use: false,
+            browser_use_external: false,
+            computer_use: false,
+            image_generation: false,
+            in_app_browser: false,
             skill_search: true,
-            skill_mcp_dependency_install: true,
-            request_permissions_tool: true,
-            goals: true,
+            skill_mcp_dependency_install: false,
+            request_permissions_tool: false,
+            goals: false,
             shell_tool: true,
-            memory_tool: true,
+            memory_tool: false,
             view_image: true,
-            dynamic_tools: true,
+            dynamic_tools: false,
             collaboration: true,
-            web_search: true,
+            web_search: false,
         }
     }
 }
@@ -397,6 +397,21 @@ pub struct ConfigToml {
     /// Developer instructions inserted as a `developer` role message.
     #[serde(default)]
     pub developer_instructions: Option<String>,
+
+    /// Once active context reaches this many tokens, advise the agent once per window to work
+    /// more efficiently. Defaults to 256000. Use 0 to disable.
+    pub context_cost_reminder_tokens: Option<u32>,
+
+    /// When the user returns to a main chat after this many idle seconds, start a fresh window
+    /// from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.
+    pub idle_reset_secs: Option<u32>,
+
+    /// Only replace a context larger than this after an idle period. Defaults to 250000.
+    pub idle_reset_min_tokens: Option<u32>,
+
+    /// Every this many tokens of active context, remind the agent to save a checkpoint
+    /// and start a fresh window at the next task boundary. Defaults to 128000. Use 0 to disable.
+    pub task_boundary_reminder_tokens: Option<u32>,
 
     /// Exact section headings to remove from Desktop `<app-context>` instructions.
     #[serde(default)]
@@ -1077,6 +1092,9 @@ pub struct AgentRoleToml {
 
     /// Force fresh history at spawn instead of forking the parent's turns.
     pub fork_turns: Option<AgentRoleForkTurns>,
+
+    /// Attach the parent's user text to fresh tasks and follow-ups.
+    pub include_parent_user_messages: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]

@@ -40,8 +40,9 @@ For a specific version, append `--release VERSION` to the installer command. The
 ## Reference
 
 - [SEN releases](https://github.com/trungnt13/sen/releases)
-- [Fork guide](docs/porting-from-codex.md): intended differences, development, validation, and releases.
-- [Repository instructions](AGENTS.md): applicable coding and compatibility rules.
+- [Fork guide](docs/porting-from-codex.md): SEN differences and possible conflicts with upstream Codex.
+- [Model providers](docs/model-providers.md): routing, credentials, native runtimes and provider-specific limits.
+- [Repository instructions](AGENTS.md): development, validation and delivery.
 - [Upstream Codex documentation](https://developers.openai.com/codex): shared features; installation and update instructions there are for upstream Codex.
 
 This repository is licensed under the [Apache-2.0 License](LICENSE).

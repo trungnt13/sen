@@ -256,14 +256,9 @@ async fn build_and_install_compaction(
     );
     let transition = compaction_metadata.summary_transition();
     let installed = if let Some((prefix, model_info, cutoff_world_state)) = prefix {
-        // Render token-budget metadata for the destination without advancing a
+        // Render window metadata for the destination without advancing a
         // window until the prepared result passes validation under the state lock.
-        let window_ids = if replacement_step_context
-            .turn
-            .config
-            .features
-            .enabled(Feature::TokenBudget)
-        {
+        let window_ids = if replacement_step_context.includes_window_metadata() {
             Some(sess.plan_compaction_window_ids().await)
         } else {
             None

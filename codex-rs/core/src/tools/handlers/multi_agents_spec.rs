@@ -26,7 +26,6 @@ pub struct SpawnAgentToolOptions {
     pub(crate) model_catalog_details: Arc<HashMap<String, String>>,
     pub subagent_model_list: Option<Vec<String>>,
     pub agent_type_description: String,
-    pub expose_agent_type: bool,
     pub hide_agent_type_model_reasoning: bool,
     pub expose_spawn_agent_model_overrides: bool,
     pub require_spawn_agent_model: bool,
@@ -46,7 +45,6 @@ impl Default for SpawnAgentToolOptions {
             model_catalog_details: Arc::default(),
             subagent_model_list: None,
             agent_type_description: String::new(),
-            expose_agent_type: true,
             hide_agent_type_model_reasoning: false,
             expose_spawn_agent_model_overrides: false,
             require_spawn_agent_model: false,
@@ -122,9 +120,6 @@ pub fn create_spawn_agent_tool_v2(
             ),
         );
     }
-    if !options.expose_agent_type {
-        properties.remove("agent_type");
-    }
     if !options.expose_spawn_agent_model_overrides {
         properties.remove("model");
         properties.remove("reasoning_effort");
@@ -146,7 +141,11 @@ pub fn create_spawn_agent_tool_v2(
 
     let mut parameters = JsonSchema::object(
         properties,
-        Some(vec!["task_name".to_string(), "message".to_string()]),
+        Some(vec![
+            "task_name".to_string(),
+            "message".to_string(),
+            "agent_type".to_string(),
+        ]),
         Some(false.into()),
     );
     require_spawn_agent_fork_turns(&mut parameters);
@@ -442,7 +441,7 @@ fn spawn_agent_common_properties_v2(agent_type_description: &str) -> BTreeMap<St
         (
             "agent_type".to_string(),
             JsonSchema::string(Some(format!(
-                "Agent type override for the new agent. Set only if instructed. The selected role applies regardless of how much parent history is inherited.\n{agent_type_description}"
+                "Choose a role for every spawn. Use `default` for general tasks. The selected role applies regardless of how much parent history is inherited.\n{agent_type_description}"
             ))),
         ),
         (
