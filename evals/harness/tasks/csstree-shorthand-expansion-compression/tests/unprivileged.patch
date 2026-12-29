@@ -1,0 +1,53 @@
+--- a/test.sh
++++ b/test.sh
+@@ -50,25 +50,36 @@
+ # (proto-pollution guard in lib/__tests/helpers/setup.js — still --require'd).
+ # No --bail anywhere; mocha runs the whole suite single-process. ---
+ rm -f /logs/verifier/base_ctrf.json /logs/verifier/new_ctrf.json
++# SEN: submitted code runs only as nobody, away from the reward, the grader and the sources.
++chmod 700 /tests /logs/verifier /logs/artifacts && chmod 755 /app || exit 1
++nobody=(setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs)
++run_mocha() {
++  local report=$1 dir rc; shift
++  dir=$(mktemp -d) && chown nobody "$dir" || exit 1
++  HOME=$dir TMPDIR=$dir NODE_PATH=/app/node_modules "${nobody[@]}" ./node_modules/.bin/mocha "$@" \
++    --reporter-options "outputDir=$dir,outputFile=$report"
++  rc=$?
++  "${nobody[@]}" bash -c 'kill -KILL -1' 2>/dev/null  # no process may outlive its suite
++  [ -f "$dir/$report" ] && [ ! -L "$dir/$report" ] && cp "$dir/$report" /logs/verifier/
++  return "$rc"
++}
+ set +e
+ # BASE mode (p2p): full lib/__tests suite minus the scored shorthand file.
+-NODE_PATH=/app/node_modules ./node_modules/.bin/mocha lib/__tests \
++run_mocha base_ctrf.json lib/__tests \
+   --require lib/__tests/helpers/setup.js \
+   --ignore lib/__tests/shorthand.js \
+   --reporter /opt/ctrf/node_modules/mocha-ctrf-json-reporter \
+-  --reporter-options outputDir=/logs/verifier,outputFile=base_ctrf.json \
+   > /logs/verifier/base-mocha.log 2>&1
+ log "base mocha rc=$?"
+ # NEW mode (f2p): the scored shorthand suite.
+-NODE_PATH=/app/node_modules ./node_modules/.bin/mocha lib/__tests/shorthand.js \
++run_mocha new_ctrf.json lib/__tests/shorthand.js \
+   --require lib/__tests/helpers/setup.js \
+   --reporter /opt/ctrf/node_modules/mocha-ctrf-json-reporter \
+-  --reporter-options outputDir=/logs/verifier,outputFile=new_ctrf.json \
+   > /logs/verifier/new-mocha.log 2>&1
+ log "new mocha rc=$?"
+ set -e
+ for f in base_ctrf.json new_ctrf.json; do
+-  if ! python3 -c "import json,sys; json.load(open('/logs/verifier/$f'))" 2>/dev/null; then
++  if ! python3 -I -c "import json,sys; json.load(open('/logs/verifier/$f'))" 2>/dev/null; then
+     log "WARNING: /logs/verifier/$f missing or invalid JSON — that mode's whitelisted ids will count as failed"
+   fi
+ done
+@@ -77,7 +88,7 @@
+ # Mocha fullTitle ids embed fixture payloads (raw newlines, control chars, significant edge
+ # spaces); whitelist stores \u{xxxx}-escaped forms, so report names are escaped to match
+ # (was grader option id_normalize=escape_nonprintable).
+-python3 - <<'PY'
++python3 -I - <<'PY'
+ import json
+ 
+ def escape_nonprintable(s):
