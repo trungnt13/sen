@@ -11,6 +11,7 @@ use codex_core::ThreadConfigSnapshot;
 use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
 use codex_core::config::AgentRoleConfig;
+use codex_core::config::Config;
 use codex_core::config::CurrentTimeReminderConfig;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
@@ -1272,31 +1273,35 @@ async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
     Ok(())
 }
 
-async fn spawn_v2_child_and_capture_requests(
-    builder: TestCodexBuilder,
-) -> Result<(ResponsesRequest, ResponsesRequest)> {
-    spawn_v2_child_with_fork_turns(builder, "all").await
-}
-
 async fn spawn_v2_child_with_fork_turns(
     builder: TestCodexBuilder,
     fork_turns: &str,
 ) -> Result<(ResponsesRequest, ResponsesRequest)> {
     let server = start_mock_server().await;
     let test = builder
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("enable collab");
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable V2 spawn");
-            config.multi_agent_v2.require_spawn_agent_model = false;
-        })
+        .with_config(enable_v2_spawn)
         .build_with_auto_env(&server)
         .await?;
+    spawn_v2_child(&server, &test, fork_turns).await
+}
+
+fn enable_v2_spawn(config: &mut Config) {
+    config
+        .features
+        .enable(Feature::Collab)
+        .expect("enable collab");
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("enable V2 spawn");
+    config.multi_agent_v2.require_spawn_agent_model = false;
+}
+
+async fn spawn_v2_child(
+    server: &MockServer,
+    test: &TestCodex,
+    fork_turns: &str,
+) -> Result<(ResponsesRequest, ResponsesRequest)> {
     let mut spawn = ev_function_call_with_namespace(
         SPAWN_CALL_ID,
         MULTI_AGENT_V2_NAMESPACE,
@@ -1314,7 +1319,7 @@ async fn spawn_v2_child_with_fork_turns(
         ])
     };
     let responses = mount_sse_sequence(
-        &server,
+        server,
         vec![
             sse(vec![
                 ev_response_created("spawn"),
@@ -1328,7 +1333,7 @@ async fn spawn_v2_child_with_fork_turns(
     .await;
 
     let mut created_threads = test.thread_manager.subscribe_thread_created();
-    test.submit_turn(TURN_1_PROMPT).await?;
+    test.submit_text_turn(TURN_1_PROMPT).await?;
     let child_id = created_threads.try_recv().unwrap_or_else(|error| {
         panic!(
             "spawn did not create a child: {error}; spawn output: {:?}",
@@ -1452,6 +1457,7 @@ async fn forked_child_only_appends_a_changed_reasoning_effort(
     child_effort: Option<ReasoningEffort>,
 ) -> Result<()> {
     use super::reasoning_effort_override::effort_update;
+    use super::reasoning_effort_override::thread_with_changed_effort;
 
     skip_if_no_network!(Ok(()));
     // HTTP leaves the child without a prewarmed request baseline.
@@ -1461,7 +1467,14 @@ async fn forked_child_only_appends_a_changed_reasoning_effort(
         .with_config(move |config| {
             config.agent_default_subagent_reasoning_effort = child_effort;
         });
-    let (parent, child) = spawn_v2_child_and_capture_requests(builder).await?;
+    let server = start_mock_server().await;
+    let test = thread_with_changed_effort(
+        &server,
+        builder.with_config(enable_v2_spawn),
+        ReasoningEffort::Medium,
+    )
+    .await?;
+    let (parent, child) = spawn_v2_child(&server, &test, "all").await?;
     let mut expected = vec![effort_update(ReasoningEffort::Medium)];
     assert_eq!(parent.inputs_of_type("configuration_update"), expected);
     expected.extend(child_update);

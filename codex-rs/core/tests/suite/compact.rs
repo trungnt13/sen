@@ -1209,10 +1209,6 @@ async fn reasoning_effort_override_remote_v2_compaction_resets_pinned_effort(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let medium = json!({
-        "type": "configuration_update",
-        "reasoning": {"effort": "medium"},
-    });
     let high = json!({
         "type": "configuration_update",
         "reasoning": {"effort": "high"},
@@ -1222,7 +1218,7 @@ async fn reasoning_effort_override_remote_v2_compaction_resets_pinned_effort(
         "reasoning": {"effort": "low"},
     });
     let retained = if fail_compaction {
-        vec![medium.clone(), high.clone()]
+        vec![high.clone()]
     } else {
         vec![]
     };
@@ -1231,9 +1227,9 @@ async fn reasoning_effort_override_remote_v2_compaction_resets_pinned_effort(
     assert_eq!(
         updates,
         [
-            vec![medium.clone()],
-            vec![medium.clone(), high.clone()],
-            vec![medium, high],
+            vec![],
+            vec![high.clone()],
+            vec![high],
             retained.clone(),
             retained,
             changed,

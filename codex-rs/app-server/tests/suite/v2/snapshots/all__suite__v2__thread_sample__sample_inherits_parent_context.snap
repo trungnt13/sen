@@ -91,14 +91,13 @@ Settings:
     <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
     Initial turn
-08:configuration_update:reasoning={"effort":"high"}
 -- request 2 (turn) --
-09:reasoning:summary=Check the release.:encrypted=true
-10:message/assistant:
+08:reasoning:summary=Check the release.:encrypted=true
+09:message/assistant:
     Done
-11:message/user:
+10:message/user:
     Continue identically
-12:configuration_update:reasoning={"effort":"medium"}
+11:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
@@ -177,13 +176,12 @@ Settings: same as window 1
     <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
     Initial turn
-08:configuration_update:reasoning={"effort":"high"}
-09:reasoning:summary=Check the release.:encrypted=true
-10:message/assistant:
+08:reasoning:summary=Check the release.:encrypted=true
+09:message/assistant:
     Done
-11:message/user:
+10:message/user:
     Continue identically
-12:configuration_update:reasoning={"effort":"medium"}
+11:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
@@ -262,10 +260,9 @@ Settings: same as window 1
     <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
     Initial turn
-08:configuration_update:reasoning={"effort":"high"}
-09:reasoning:summary=Check the release.:encrypted=true
-10:message/assistant:
+08:reasoning:summary=Check the release.:encrypted=true
+09:message/assistant:
     Done
-11:message/user:
+10:message/user:
     Continue identically
-12:configuration_update:reasoning={"effort":"medium"}
+11:configuration_update:reasoning={"effort":"medium"}
