@@ -51,7 +51,7 @@ impl CodeModeToolResult {
         // normal Value decoder for private serde keys, including escaped keys,
         // whose meaning may differ from a literal JSON.parse.
         if matches!(
-            option_env!("ASM_BUILD_VARIANT"),
+            option_env!("SEN_BUILD_VARIANT"),
             Some("x86-64-v3-pgo" | "pgo")
         ) && bytes.len() >= 4096
             && is_plain_json(&bytes)
@@ -113,7 +113,7 @@ pub enum CodeModeOutputTruncation {
     #[default]
     Client,
     /// The host applies the exec, wait, or terminate observation's budget before
-    /// transmitting output (10,000 tokens by default). Clients must not truncate
+    /// transmitting output (see `DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL`). Clients must not truncate
     /// it again or append the script error: status and error metadata remain separate.
     ///
     /// A complete observation keeps up to [`crate::host::BOUNDED_OUTPUT_MAX_BYTES`]
@@ -340,6 +340,15 @@ pub trait CodeModeSession: Send + Sync {
         &'a self,
         request: TerminateRequest,
     ) -> CodeModeSessionResultFuture<'a, WaitOutcome>;
+
+    /// Stops execution without collecting a bounded result already buffered for wait.
+    /// Returns whether that result is still available. Older implementations may discard it.
+    fn stop_if_running(&self, cell_id: CellId) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(async move {
+            self.terminate(cell_id.into()).await?;
+            Ok(false)
+        })
+    }
 
     fn shutdown<'a>(&'a self) -> CodeModeSessionResultFuture<'a, ()>;
 }

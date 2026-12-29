@@ -91,6 +91,8 @@ pub(crate) use media::media_range;
 enum RetainedImageBudget {
     Disabled,
     Enabled,
+    PreserveTaskText,
+    Steer,
 }
 
 pub(crate) const RETAINED_MESSAGE_TOKEN_BUDGET: usize = 64_000;
@@ -584,6 +586,142 @@ fn build_v2_compacted_history(
     (retained, retained_image_count)
 }
 
+/// Reserve space for the task before steers and unread mail. Only the task and
+/// steers justify a continuation notice; unread mail is retained for delivery.
+pub(crate) fn retained_turn_inputs(
+    items: &[ResponseItemEnvelope],
+    audio_durations: &FileAudioDurations,
+    turn_id: &str,
+    resumed_turn_id: Option<&str>,
+    task_mail: Option<&std::collections::BTreeSet<u64>>,
+    model: &codex_protocol::openai_models::ModelInfo,
+) -> (BTreeMap<usize, ResponseItemEnvelope>, bool) {
+    let pending = crate::compact_pending_input::pending_mail_sequence(items);
+    let may_carry = |item: &ResponseItemEnvelope| {
+        item.metadata.as_ref().is_none_or(|meta| {
+            !meta.inherited_user_message
+                && !meta.client_authored
+                && meta.retain_across_windows != Some(false)
+        })
+    };
+    let is_task_input = |item: &ResponseItemEnvelope| {
+        if !may_carry(item) {
+            return false;
+        }
+        if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. }) {
+            return item
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.history_sequence)
+                .is_some_and(|seq| task_mail.is_some_and(|mail| mail.contains(&seq)));
+        }
+        item.item
+            .turn_id()
+            .is_some_and(|id| id == turn_id || Some(id) == resumed_turn_id)
+            && crate::context::is_user_authorization_message(&item.item)
+    };
+    let original = items
+        .iter()
+        .enumerate()
+        .find(|(_, item)| is_task_input(item));
+    let budget = model
+        .usable_context_window()
+        .and_then(|window| usize::try_from(window / 4).ok())
+        .unwrap_or(RETAINED_MESSAGE_TOKEN_BUDGET)
+        .min(RETAINED_MESSAGE_TOKEN_BUDGET);
+    let remaining = |kept: &BTreeMap<usize, ResponseItemEnvelope>| {
+        kept.values().fold(budget, |remaining, item| {
+            remaining.saturating_sub(retained_message_token_count(
+                &item.item,
+                RetainedImageBudget::Steer,
+                audio_durations,
+            ))
+        })
+    };
+    let mut kept = BTreeMap::new();
+    if let Some((position, task)) = original {
+        // An empty resume keeps the original task as its parent. Later user
+        // messages in this uninterrupted lineage include steers on prior retries.
+        let resumed = resumed_turn_id.is_some_and(|id| task.item.turn_id() == Some(id));
+        let is_followup = |item: &ResponseItemEnvelope| {
+            is_task_input(item)
+                || (resumed
+                    && may_carry(item)
+                    && crate::context::is_user_authorization_message(&item.item))
+        };
+        let steer = items
+            .iter()
+            .enumerate()
+            .skip(position + 1)
+            .find(|(_, item)| is_followup(item))
+            .map_or(items.len(), |(i, _)| i);
+        let task_budget = if steer < items.len() {
+            budget / 2
+        } else {
+            budget
+        };
+        kept = select_retained_items(
+            &items[..steer],
+            is_task_input,
+            ResponseItemEnvelope::is_always_retained,
+            task_budget,
+            RetainedImageBudget::PreserveTaskText,
+            audio_durations,
+        );
+        // The ordinary message truncator cannot split an agent envelope.
+        if let std::collections::btree_map::Entry::Vacant(slot) = kept.entry(position) {
+            let mut task = task.clone();
+            if let ResponseItem::AgentMessage {
+                author,
+                recipient,
+                content,
+                ..
+            } = Arc::make_mut(&mut task.item)
+                && let [AgentMessageInputContent::InputText { text }] = content.as_mut_slice()
+            {
+                let address_tokens = approx_token_count(author) + approx_token_count(recipient);
+                let text_budget = task_budget.saturating_sub(address_tokens);
+                *text = truncate_text(text, TruncationPolicy::Tokens(text_budget));
+                if !text.is_empty()
+                    && retained_message_token_count(
+                        &task.item,
+                        RetainedImageBudget::PreserveTaskText,
+                        audio_durations,
+                    ) <= task_budget
+                {
+                    slot.insert(task);
+                }
+            }
+        }
+        if steer < items.len() {
+            kept.extend(
+                select_retained_items(
+                    &items[steer..],
+                    is_followup,
+                    ResponseItemEnvelope::is_always_retained,
+                    remaining(&kept),
+                    RetainedImageBudget::Steer,
+                    audio_durations,
+                )
+                .into_iter()
+                .map(|(i, item)| (steer + i, item)),
+            );
+        }
+    }
+    let retained_task = !kept.is_empty();
+    if let Some(first) = pending {
+        kept.extend(select_retained_items(
+            items,
+            |item| may_carry(item) && !is_task_input(item) && is_retained_pending_mail(item, first),
+            ResponseItemEnvelope::is_always_retained,
+            remaining(&kept),
+            RetainedImageBudget::Steer,
+            audio_durations,
+        ));
+    }
+    (kept, retained_task)
+}
+
 /// Select pins for the destination, plus configured client items on a window reset.
 pub(crate) fn retained_client_items(
     items: &[ResponseItemEnvelope],
@@ -754,15 +892,14 @@ fn select_retained_items(
         } else {
             image_budget
         };
-        let has_budgeted_image = image_budget == RetainedImageBudget::Enabled
+        let has_budgeted_image = image_budget != RetainedImageBudget::Disabled
             && retained_input_image_count(&group.source.item) > 0;
-        let has_file_audio = matches!(group.source.item.as_ref(), ResponseItem::Message { content, .. }
-        if content.iter().any(|part| matches!(part, ContentItem::InputAudio {
-            audio: AudioReference::File { .. }
-        })));
+        let has_budgeted_audio = matches!(group.source.item.as_ref(), ResponseItem::Message { content, .. }
+        if content.iter().any(|part| matches!(part, ContentItem::InputAudio { audio }
+            if matches!(audio, AudioReference::File { .. }) || matches!(image_budget, RetainedImageBudget::PreserveTaskText | RetainedImageBudget::Steer))));
         // Charged media is truncated newest-first as a message boundary. Each
         // modality still defines its own grouping and token cost in `media`.
-        let requires_media_boundary_truncation = has_budgeted_image || has_file_audio;
+        let requires_media_boundary_truncation = has_budgeted_image || has_budgeted_audio;
         let notice_tokens = group.attached_notice.map_or(0, |notice| {
             retained_message_token_count(
                 &notice.item,
@@ -1287,7 +1424,13 @@ mod tests {
         );
 
         assert_eq!(truncated.len(), 1);
-        assert_eq!(truncated[0].metadata, Some(CodexHarnessMetadata::default()));
+        assert_eq!(
+            truncated[0].metadata,
+            Some(CodexHarnessMetadata {
+                source_incomplete: true,
+                ..Default::default()
+            })
+        );
     }
 
     #[test]

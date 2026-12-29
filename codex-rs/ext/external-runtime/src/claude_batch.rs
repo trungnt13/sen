@@ -13,13 +13,20 @@ pub(super) const BATCH_HOOK: &str = "sen_post_tool_batch";
 const BATCH_STATUS: &str =
     "[SEN runtime event, not human input or a new request] Tool batch complete.";
 
-/// The next foreground step is paused at an eligible native tool-batch boundary.
+/// A pause after a foreground tool batch, before the next native model request.
 pub struct ClaudeToolBatch {
     pub tool_count: usize,
-    /// Return a level only when it needs to change; dropping the reply leaves it unchanged.
-    pub reply: oneshot::Sender<Option<String>>,
-    /// Resolves only after Claude confirms the setting and accepts the wake input.
+    pub can_change_effort: bool,
+    pub can_stop_for_context_reset: bool,
+    pub reply: oneshot::Sender<ClaudeBatchDecision>,
+    /// Resolves after Claude confirms the effort and accepts the wake input.
     pub applied: oneshot::Receiver<()>,
+}
+
+pub enum ClaudeBatchDecision {
+    Continue,
+    ChangeEffort(String),
+    StopForContextReset,
 }
 
 pub(super) struct BatchHook {
@@ -30,7 +37,7 @@ pub(super) struct BatchHook {
 }
 
 pub(super) enum BatchStage {
-    Decide(oneshot::Receiver<Option<String>>),
+    Decide(oneshot::Receiver<ClaudeBatchDecision>),
     Change(EffortChange),
     Queue(String),
 }
@@ -112,13 +119,22 @@ impl BatchHook {
 
 #[tracing::instrument(skip_all)]
 pub(super) async fn release_batch_hook(process: &mut ExternalProcess, id: &str) -> Result<()> {
+    reply_to_hook(process, id, json!({})).await
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn reply_to_hook(
+    process: &mut ExternalProcess,
+    id: &str,
+    output: Value,
+) -> Result<()> {
     tokio::time::timeout(
         STOP_TIMEOUT,
         process.write_frame(json!({
             "type": "control_response",
-            "response": {"subtype": "success", "request_id": id, "response": {}},
+            "response": {"subtype": "success", "request_id": id, "response": output},
         })),
     )
     .await
-    .context("releasing the Claude tool-batch hook timed out")?
+    .context("releasing the Claude hook timed out")?
 }

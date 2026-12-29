@@ -7,13 +7,18 @@ use super::super::step_settings::ResolvedStepSettings;
 use super::super::turn_context::TurnContext;
 use super::ORDINARY_EFFORTS;
 use super::RUBRIC_END;
+use super::RUBRIC_START;
+use super::STEERING_GUIDANCE;
 use super::System1Baseline;
 use super::TOOL_RESULT_GUIDANCE;
+use super::TURN_START_GUIDANCE;
 use super::allowed_efforts;
+use super::baseline_effort;
 use super::describe_efforts;
 use super::opening_max_only;
 use super::ordinary_agent_session;
 use super::system1_rubric_override;
+use crate::context::world_state::SelfReasoningState;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;
 use codex_config::System1Config;
@@ -123,6 +128,20 @@ impl Session {
         })
     }
 
+    pub(crate) fn self_reasoning_state(
+        &self,
+        turn: &TurnContext,
+        step_store: &ExtensionData,
+    ) -> Option<SelfReasoningState> {
+        let expected = &step_store.get::<SelfReasoningStep>()?.expected;
+        Some(SelfReasoningState {
+            baseline: baseline_effort(turn, &expected.model_info),
+            last: expected
+                .effective_reasoning_effort()
+                .map_or_else(|| "unspecified".into(), |effort| effort.to_string()),
+        })
+    }
+
     pub(crate) fn self_reasoning_policy(
         &self,
         turn: &TurnContext,
@@ -133,7 +152,11 @@ impl Session {
         let config = &turn.config.system1;
         let allowed = self.self_reasoning_choices(config, model, &turn.session_source);
         let rubric = system1_rubric_override(turn, model).map_or_else(
-            || format!("{TOOL_RESULT_GUIDANCE}{RUBRIC_END}"),
+            || {
+                format!(
+                    "{RUBRIC_START}At the start of a task: {TURN_START_GUIDANCE}\n\nAfter the user steers: {STEERING_GUIDANCE}\n\nAfter a tool result: {TOOL_RESULT_GUIDANCE}{RUBRIC_END}"
+                )
+            },
             str::to_owned,
         );
         Some((rubric, describe_efforts(config, model, allowed)))

@@ -199,6 +199,7 @@ impl AgyRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
+        before_write: impl FnOnce() -> Result<()> + Send,
     ) -> Result<ExternalTurnOutcome> {
         ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
         let frame = prompt_frame(prompt)?;
@@ -211,7 +212,7 @@ impl AgyRuntime {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
-            result = read_turn(&mut self.process, &mut self.conversation_id, frame, &events) => result,
+            result = read_turn(&mut self.process, &mut self.conversation_id, frame, &events, before_write) => result,
         };
         // AGY can emit ERROR before exiting. A live PID here does not mean
         // another prompt will be read, so never reuse that transport.
@@ -222,6 +223,7 @@ impl AgyRuntime {
         Ok(ExternalTurnOutcome {
             result: Some(result?),
             interrupted: false,
+            stopped_for_context_reset: false,
             submitted_steering_count: 0,
             failure: None,
         })
@@ -328,7 +330,7 @@ view_file wait wait_5_seconds write_to_file
         .copied()
         .filter(|name| name.starts_with("mcp_"));
     (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
-        || mcp.eq(["mcp_asm_direct_tool", "mcp_asm_exec", "mcp_asm_wait"])
+        || mcp.eq(["mcp_tools_direct_tool", "mcp_tools_exec", "mcp_tools_wait"])
 }
 
 #[tracing::instrument(skip_all)]
@@ -337,8 +339,10 @@ async fn read_turn(
     id: &mut String,
     prompt: Value,
     events: &mpsc::Sender<Value>,
+    before_write: impl FnOnce() -> Result<()> + Send,
 ) -> Result<Value> {
     process.send_warnings(events).await?;
+    before_write()?;
     process.write_frame(prompt).await?;
     let send = async |frame| {
         events
@@ -361,6 +365,7 @@ async fn read_turn(
             Some("step_update") if step["step_type"] == "agent_response" => {
                 if step["state"] == "DONE" {
                     last_request_usage = step["usage"].clone();
+                    send(json!({"type": "agy_response"})).await?;
                 }
                 let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
                     continue;
@@ -376,6 +381,10 @@ async fn read_turn(
                 }
                 streamed.push_str(text);
                 send(json!({"type": "assistant_delta", "text": text})).await?;
+            }
+            Some("step_update") if step["step_type"] == "checkpoint" && step["state"] == "DONE" => {
+                last_request_usage = Value::Null;
+                send(json!({"type": "agy_context_summary"})).await?;
             }
             // Save a note before the tool call it introduces, and before any steer that follows.
             Some("step_update") if step["step_type"] == "tool" && step["state"] == "ACTIVE" => {

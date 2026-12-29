@@ -4,7 +4,6 @@ use crate::agent::api::AgentControl;
 use crate::config::ConstraintResult;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianReviewEvidence;
-use crate::cyber_access_program::ContinuationCyberAccessProgram;
 use crate::elicitation::ElicitationRegistration;
 use crate::session::SessionIo;
 use crate::session::SessionSettingsUpdate;
@@ -549,6 +548,19 @@ impl CodexThread {
         task.turn_context.extension_data.get::<T>()
     }
 
+    /// Lets a tool host stop work when the caller cancels or stops waiting.
+    pub async fn dynamic_tool_cancellation(
+        &self,
+        call_id: &str,
+        turn_id: &str,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        let state = Arc::clone(&self.session.active_turn.lock().await.as_ref()?.turn_state);
+        state
+            .lock()
+            .await
+            .dynamic_tool_cancellation(call_id, turn_id)
+    }
+
     /// Returns the model selected for the named running turn's next step, not future turns.
     /// Returns `None` if that turn is no longer running.
     pub async fn current_turn_model(&self, expected_turn_id: &str) -> Option<String> {
@@ -751,46 +763,20 @@ impl CodexThread {
         }
     }
 
-    /// Starts an automatic goal turn with its live, account-bound preference.
+    /// Resolve the thread’s current Daybreak choice for this automatic goal turn.
     pub async fn start_goal_turn_if_idle(
         &self,
         request: TurnInputRequest,
-        snapshot: Option<crate::GoalDaybreakSnapshot>,
     ) -> CodexResult<StartIfIdleSubmission> {
-        let Some(snapshot) = snapshot.filter(|_| self.daybreak_program_propagation_enrolled())
+        let Some(admission) =
+            crate::agent::helper_daybreak::turn::DaybreakTurnAdmission::for_goal(&self.session)
         else {
             return self.start_turn_if_idle(request).await;
         };
         let mut data = codex_extension_api::ExtensionDataInit::new();
-        data.insert(crate::agent::helper_daybreak::goal::GoalDaybreakAdmission(
-            snapshot,
-        ));
+        data.insert(admission);
         self.start_turn_if_idle(WithTurnExtensionData::new(request, data))
             .await
-    }
-
-    /// Captures the current saved preference for a newly accepted external goal.
-    pub async fn capture_saved_goal_daybreak(&self) -> Option<crate::GoalDaybreakSnapshot> {
-        if !self.daybreak_program_propagation_enrolled() {
-            return None;
-        }
-        crate::GoalDaybreakSnapshot::capture_saved(&self.session).await
-    }
-
-    /// Captures the exact turn's saved preference, never a later foreground turn's.
-    pub async fn capture_originating_saved_goal_daybreak(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<crate::GoalDaybreakSnapshot> {
-        if !self.daybreak_program_propagation_enrolled() {
-            return None;
-        }
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task()?;
-        if task.turn_context.sub_id != expected_turn_id || task.cancellation_token.is_cancelled() {
-            return None;
-        }
-        crate::GoalDaybreakSnapshot::from_turn(&task.turn_context)
     }
 
     /// Starts a new internal continuation turn when idle, including in Plan mode.
@@ -1079,19 +1065,6 @@ impl CodexThread {
             return None;
         }
         task.turn_context.turn_metadata_state.root_turn_id()
-    }
-
-    /// Returns the explicit program captured for continuations of the named active turn.
-    pub async fn active_turn_continuation_program(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<Arc<ContinuationCyberAccessProgram>> {
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task()?;
-        if task.turn_context.sub_id != expected_turn_id {
-            return None;
-        }
-        task.turn_context.extension_data.get()
     }
 
     pub async fn set_app_server_client_info(
@@ -1399,9 +1372,9 @@ impl CodexThread {
             .iter()
             .all(|item| item.retention == ItemRetention::Unspecified)
             && plaintext_agent_messages(items.iter().map(|item| &item.item)).is_some();
-        let recorded_through = self.record_injected_items(items).await?;
+        let recorded = self.record_injected_items(items).await?;
         self.session
-            .checkpoint_client_injection(agent_mail.then_some(recorded_through))
+            .checkpoint_client_injection(agent_mail.then_some(recorded))
             .await?;
         Ok(())
     }
@@ -1434,7 +1407,7 @@ impl CodexThread {
     async fn record_injected_items(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,
-    ) -> CodexResult<u64> {
+    ) -> CodexResult<(u64, MultiAgentVersion)> {
         if items.is_empty() {
             return Err(CodexErr::InvalidRequest(
                 "items must not be empty".to_string(),
@@ -1446,9 +1419,12 @@ impl CodexThread {
         }
         Self::validate_item_retention(&items)?;
         let (turn_context, _injection) = self.session.history_injection_context().await?;
-        self.session
+        let through = self
+            .session
             .inject_client_response_items(items, &turn_context)
-            .await
+            .await?;
+        // A pre-turn injection resolves the runtime without pinning the first turn's model.
+        Ok((through, turn_context.multi_agent_version))
     }
 
     fn validate_item_retention(items: &[InjectedResponseItem]) -> CodexResult<()> {

@@ -31,7 +31,7 @@ impl OutgoingMessageSender {
         self.request_id_to_callback
             .lock()
             .await
-            .retain(|_, entry| entry.verification_owner != Some(connection_id));
+            .retain(|_, entry| entry.owner != CallbackOwner::Verification(connection_id));
     }
 
     pub(crate) fn watch_user_verification_auth(self: &Arc<Self>, auth_manager: Arc<AuthManager>) {
@@ -50,7 +50,7 @@ impl OutgoingMessageSender {
                 let mut callbacks = outgoing.request_id_to_callback.lock().await;
                 let revision = outgoing.verification_auth_revision();
                 callbacks.retain(|_, entry| {
-                    entry.verification_owner.is_none()
+                    !matches!(entry.owner, CallbackOwner::Verification(_))
                         || entry.verification_auth_revision == revision
                 });
             }

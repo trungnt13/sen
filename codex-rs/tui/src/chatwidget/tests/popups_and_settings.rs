@@ -3996,7 +3996,13 @@ async fn model_picker_refresh_dismisses_empty_choices() {
             chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
         }
         assert_eq!(chat.bottom_pane.active_view_id(), None);
-        let cell = assert_matches!(rx.try_recv(), Ok(AppEvent::InsertHistoryCell(cell)) => cell);
+        let event = std::iter::from_fn(|| rx.try_recv().ok()).find(|event| {
+            !matches!(
+                event,
+                AppEvent::ContextAudit(crate::app::context_audit::Event::Counts(..))
+            )
+        });
+        let cell = assert_matches!(event, Some(AppEvent::InsertHistoryCell(cell)) => cell);
         insta::allow_duplicates! {
             insta::assert_snapshot!(
                 lines_to_single_string(&cell.display_lines(/*width*/ 80)),

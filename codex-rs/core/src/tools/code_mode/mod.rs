@@ -9,6 +9,7 @@ mod tool_definitions;
 mod wait_handler;
 pub(crate) mod wait_spec;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -49,18 +50,20 @@ use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
-use crate::unified_exec::resolve_max_tokens;
 use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_function_output_items_with_policy;
+use codex_utils_output_truncation::with_serialization_allowance;
 
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
 pub(crate) use delegate::CodeModeDispatchWorker;
+use delegate::ParkedCellScope;
 pub(crate) use execute_handler::CodeModeExecuteHandler;
 use execute_handler::PreparedCodeModeCatalog;
+pub(crate) use output::AgySteerReminder;
 use output::CodeModeToolOutput;
 use response_adapter::into_function_call_output_content_items;
 pub(crate) use tool_definitions::code_mode_schema_options;
@@ -80,6 +83,21 @@ pub(crate) fn is_exec_tool_name(tool_name: &ToolName) -> bool {
 pub(crate) struct ExecContext {
     pub(super) session: Arc<Session>,
     pub(super) turn: Arc<TurnContext>,
+}
+
+/// Recovery must not carry output across changes to additional tool grants.
+fn has_additional_environment_grants(step: &StepContext) -> bool {
+    step.environments.registrations().any(|environment| {
+        step.turn
+            .granted_permissions(&environment.selection().environment_id)
+            .is_some()
+    })
+}
+
+pub(crate) enum ParkedCellCleanup {
+    StoppedBridge,
+    AdditionalGrants,
+    Abort,
 }
 
 pub(crate) struct CodeModeService {
@@ -116,6 +134,13 @@ impl CodeModeService {
             unavailable_warning_emitted: AtomicBool::new(false),
             executed: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn clear_prepared_catalog(&self) {
+        self.prepared_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     /// Prewarming alone creates no state. An executed cell can leave store() values behind.
@@ -202,23 +227,147 @@ impl CodeModeService {
         }
     }
 
+    pub(crate) fn has_active_cells(&self) -> bool {
+        !self.dispatch_broker.active_cell_ids().is_empty()
+    }
+
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain_active_cells(&self) -> Result<(), String> {
+        self.close_cells(/*retain*/ None).await.map(|_| ())
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(crate) async fn discard_parked_cells(
+        &self,
+        reason: ParkedCellCleanup,
+    ) -> Result<bool, String> {
         let Some(session) = self.session.get() else {
-            return Ok(());
+            return Ok(false);
         };
-        for result in join_all(self.dispatch_broker.active_cell_ids().into_iter().map(
-            |cell_id| async move {
-                session.terminate(cell_id.clone().into()).await?;
-                self.finish_cell_dispatch(&cell_id);
-                Ok::<_, String>(())
-            },
-        ))
-        .await
-        {
-            result?;
+        let discarded = self
+            .dispatch_broker
+            .active_cell_ids()
+            .into_iter()
+            .filter(|cell_id| {
+                self.dispatch_broker
+                    .parked_cell_scope(cell_id)
+                    .is_some_and(|scope| match reason {
+                        ParkedCellCleanup::StoppedBridge => scope.bridge_stop.is_cancelled(),
+                        ParkedCellCleanup::AdditionalGrants => {
+                            has_additional_environment_grants(&scope.step)
+                        }
+                        ParkedCellCleanup::Abort => true,
+                    })
+            });
+        let closed = join_all(discarded.map(|cell_id| async move {
+            session.terminate(cell_id.clone().into()).await?;
+            self.finish_cell_dispatch(&cell_id);
+            Ok(())
+        }))
+        .await;
+        let discarded = !closed.is_empty();
+        closed.into_iter().collect::<Result<(), String>>()?;
+        Ok(discarded)
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(crate) async fn finish_native_cells(
+        &self,
+        bridge_stop: CancellationToken,
+    ) -> Result<Option<String>, String> {
+        self.close_cells(Some(bridge_stop)).await
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    async fn close_cells(
+        &self,
+        retain: Option<CancellationToken>,
+    ) -> Result<Option<String>, String> {
+        let Some(session) = self.session.get() else {
+            return Ok(None);
+        };
+        const MAX_RETAINED_CELLS: usize = 8;
+        // Inspect only a bounded candidate batch; stopping a live candidate can
+        // use a slot without retaining a result. Stop all cells concurrently.
+        let mut slots = MAX_RETAINED_CELLS;
+        let mut ids = self.dispatch_broker.active_cell_ids();
+        ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut pending = 0;
+        let mut terminals = BTreeSet::new();
+        let outcomes =
+            join_all(ids.into_iter().map(|cell_id| {
+                let yielded = retain.as_ref().and_then(|_| {
+                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some() {
+                        return None;
+                    }
+                    self.dispatch_broker.yielded_cell(&cell_id)
+                });
+                let scope =
+                    yielded.and_then(|cell| {
+                        pending += 1;
+                        let waits = cell
+                            .waits
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        terminals.extend(waits.collectors.iter().filter_map(|(done, process)| {
+                            process.filter(|_| !done.is_cancelled())
+                        }));
+                        if slots == 0 || has_additional_environment_grants(&cell.step) {
+                            return None;
+                        }
+                        slots -= 1;
+                        retain.as_ref().map(|bridge_stop| {
+                            Arc::new(ParkedCellScope {
+                                step: Arc::clone(&cell.step),
+                                bridge_stop: bridge_stop.clone(),
+                            })
+                        })
+                    });
+                async move {
+                    match scope {
+                        Some(scope) => {
+                            if session.stop_if_running(cell_id.clone()).await? {
+                                if self.dispatch_broker.park_cell(&cell_id, scope) {
+                                    return Ok::<_, String>(Some(cell_id));
+                                }
+                                session.terminate(cell_id.clone().into()).await?;
+                            }
+                        }
+                        None => {
+                            session.terminate(cell_id.clone().into()).await?;
+                        }
+                    }
+                    self.finish_cell_dispatch(&cell_id);
+                    Ok(None)
+                }
+            }));
+        let retained = outcomes
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        if pending == 0 {
+            return Ok(None);
         }
-        Ok(())
+        let mut message = format!(
+            "The native response ended with {pending} uncollected Code Mode cell(s). No script will be resumed automatically."
+        );
+        if !retained.is_empty() {
+            message.push_str(&format!(" Buffered completions available through wait while this native session and its context remain unchanged: {}.", retained.join(", ")));
+        }
+        if pending > retained.len() {
+            message.push_str(&format!(
+                " No result could be retained for {} cell(s). Any unobserved partial output from stopped scripts was discarded.",
+                pending - retained.len()
+            ));
+        }
+        if !terminals.is_empty() {
+            message.push_str(&format!(" Known terminal session IDs (current status unverified): {terminals:?}. Check them before rerunning commands."));
+        }
+        Ok(Some(message))
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), String> {
@@ -301,10 +450,25 @@ impl CodeModeService {
     }
 }
 
+pub(super) fn default_output_tokens(
+    turn: &TurnContext,
+    model: &codex_protocol::openai_models::CatalogModel,
+) -> usize {
+    if let Some(limit) = turn.config.tool_output_token_limit {
+        return limit;
+    }
+    if model.origin == codex_protocol::openai_models::ModelOrigin::Synthetic {
+        return codex_code_mode::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL;
+    }
+    TruncationPolicy::from(model.truncation_policy)
+        .token_budget()
+        .saturating_mul(2)
+}
+
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
     turn: &TurnContext,
@@ -343,8 +507,33 @@ fn handle_runtime_response(
         content_items = truncate_code_mode_result(content_items, max_output_tokens);
     }
     let mut output = FunctionToolOutput::from_content(content_items, Some(success));
-    if let Some(message) = reminder {
-        output.append_wait_reminder(message, model_info.truncation_policy.into());
+    // Keep the observation intact in both live and replayed history. An explicit
+    // tool_output_token_limit still takes precedence over the cell budget.
+    let mut policy = TruncationPolicy::from(model_info.truncation_policy);
+    let extend_history =
+        turn.config.tool_output_token_limit.is_none() && max_output_tokens > policy.token_budget();
+    if extend_history {
+        policy = TruncationPolicy::Tokens(max_output_tokens);
+    }
+    // Preserve the producer's text preview and its notices. Keep the existing
+    // history path for mixed media and overrides above the configured limit.
+    let bounded_text = max_output_tokens <= policy.token_budget()
+        && output
+            .body
+            .iter()
+            .all(|item| matches!(item, FunctionCallOutputContentItem::InputText { .. }));
+    if bounded_text || extend_history {
+        output.history_limit =
+            std::num::NonZeroUsize::new(with_serialization_allowance(policy).token_budget());
+    }
+    if let Some(text) = reminder {
+        if bounded_text {
+            output
+                .body
+                .push(FunctionCallOutputContentItem::InputText { text });
+        } else {
+            output.append_wait_reminder(text, policy);
+        }
     }
     CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
@@ -391,9 +580,8 @@ fn format_script_status(response: &RuntimeResponse) -> String {
 
 fn truncate_code_mode_result(
     items: Vec<FunctionCallOutputContentItem>,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: usize,
 ) -> Vec<FunctionCallOutputContentItem> {
-    let max_output_tokens = resolve_max_tokens(max_output_tokens);
     let policy = TruncationPolicy::Tokens(max_output_tokens);
     formatted_truncate_function_output_items_with_policy(
         items,
@@ -564,7 +752,16 @@ mod tests {
 
     #[tokio::test]
     async fn turn_worker_uses_step_router_mode_instead_of_admitted_turn() {
-        let (session, turn) = make_session_and_context().await;
+        let (session, mut turn) = make_session_and_context().await;
+        for feature in [
+            codex_features::Feature::CodeModeOnly,
+            codex_features::Feature::CodeMode,
+        ] {
+            Arc::make_mut(&mut turn.config)
+                .features
+                .disable(feature)
+                .unwrap();
+        }
         assert_eq!(
             crate::tools::effective_tool_mode(&turn, turn.model_info()),
             ToolMode::Direct
@@ -633,7 +830,7 @@ mod tests {
         }];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: concat!(
                     "Warning: truncated output (original token count: 10)\n",
@@ -653,7 +850,7 @@ mod tests {
         ))];
 
         assert_eq!(
-            truncate_code_mode_result(items, Some(5)),
+            truncate_code_mode_result(items, /*max_output_tokens*/ 5),
             vec![FunctionCallOutputContentItem::InputText {
                 text: "[omitted 1 audio items ...]".to_string(),
             }]

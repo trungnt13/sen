@@ -1393,7 +1393,7 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
     configure_system1_test_profile(&mut config);
     let germany = RequestCountry::from_iso_code("DE").unwrap();
     let united_states = RequestCountry::from_iso_code("US").unwrap();
-    config.multi_agent_v2.max_concurrent_threads_per_session = 3;
+    config.multi_agent_v2.max_concurrent_threads_per_session = 4;
     config.permissions.allow_login_shell = true;
     config
         .permissions
@@ -1603,8 +1603,8 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
                 })
                 .await
                 .expect("save parent environments");
-            // Genuine child eviction freed a residency slot. Fill it so reloading
-            // the original child must evict its idle parent rather than reuse free capacity.
+            // Fill one slot with an active child and another with a pending admission.
+            // The parent must still be loaded until the reload reserves its own slot.
             let _occupant = spawn_v2_reload_test_child(
                 &control,
                 harness.config.clone(),
@@ -2954,10 +2954,15 @@ async fn spawn_agent_fork_from_paginated_parent_uses_model_context_prefix(
         copied_idless_context.id().is_some_and(|id| !id.is_empty()),
         "copied model context should receive response item ids before persistence"
     );
-    assert!(
-        child_history
-            .raw_items()
-            .any(|item| item == copied_idless_context.item.as_ref()),
+    let child_idless_context = child_history
+        .raw_items()
+        .find(|item| history_contains_text([*item], "id-less inherited context"))
+        .expect("the child should see the copied model context");
+    let mut persisted_context = Arc::clone(&copied_idless_context.item);
+    codex_context_fragments::normalize_message_annotations(&mut persisted_context);
+    assert_eq!(
+        child_idless_context,
+        persisted_context.as_ref(),
         "the child should see the same backfilled item that was persisted"
     );
     let copied_parent_context_count = lines
@@ -3004,10 +3009,11 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
     inherits_dynamic_tools: bool,
 ) {
     let mut harness = AgentControlHarness::new().await;
+    harness.config.subagent_tools.dynamic_tools = true;
     let features = &mut harness.config.features;
     features
-        .disable(Feature::MultiAgentV2)
-        .expect("disable raw v2 feature");
+        .enable(Feature::MultiAgentV2)
+        .expect("enable runtime without overriding the recorded version");
     if dynamic_tools_enabled {
         features.enable(Feature::MultiAgentV2DynamicTools)
     } else {
@@ -3029,6 +3035,7 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
             history_mode: Some(ThreadHistoryMode::Paginated),
             environments: Some(Vec::new()),
             dynamic_tools: dynamic_tools.clone(),
+            inherited_multi_agent_version: Some(multi_agent_version),
             ..StartThreadOptions::new(harness.config.clone())
         })
         .await
@@ -3036,10 +3043,8 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
     let parent_thread_id = parent.thread_id;
     let parent_thread = parent.thread;
     assert_eq!(
-        parent_thread
-            .session
-            .set_multi_agent_version_if_unset(multi_agent_version),
-        multi_agent_version
+        parent_thread.multi_agent_version(),
+        Some(multi_agent_version)
     );
     parent_thread
         .inject_response_items(vec![user_message("parent-only context")])
@@ -3107,9 +3112,18 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
 #[tokio::test]
 async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
     let mut harness = AgentControlHarness::new().await;
-    let _ = harness.config.features.disable(Feature::MultiAgentV2);
-
-    let (parent_thread_id, parent_thread) = harness.start_paginated_thread().await;
+    let _ = harness.config.features.enable(Feature::MultiAgentV2);
+    let parent = harness
+        .manager
+        .start_thread(StartThreadOptions {
+            inherited_multi_agent_version: Some(MultiAgentVersion::V1),
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            environments: Some(Vec::new()),
+            ..StartThreadOptions::new(harness.config.clone())
+        })
+        .await
+        .expect("start paginated parent in legacy runtime mode");
+    let (parent_thread_id, parent_thread) = (parent.thread_id, parent.thread);
     let parent_resume_metadata = codex_history::CompactionResumeMetadata {
         provider_window_settings: None,
         context_transition: None,
@@ -4710,7 +4724,15 @@ async fn spawn_agent_limit_shared_across_clones() {
 #[tokio::test]
 async fn spawn_child_completion_notifies_parent_history() {
     let harness = AgentControlHarness::new().await;
-    let (parent_thread_id, parent_thread) = harness.start_thread().await;
+    let parent = harness
+        .manager
+        .start_thread(StartThreadOptions {
+            inherited_multi_agent_version: Some(MultiAgentVersion::V1),
+            ..StartThreadOptions::new(harness.config.clone())
+        })
+        .await
+        .expect("start parent with the legacy completion watcher");
+    let (parent_thread_id, parent_thread) = (parent.thread_id, parent.thread);
 
     let child_thread_id = harness
         .control
@@ -5159,6 +5181,7 @@ async fn spawn_thread_subagent_uses_role_specific_nickname_candidates() {
             config_file: None,
             nickname_candidates: Some(vec!["Atlas".to_string()]),
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let (parent_thread_id, _parent_thread) = harness.start_thread().await;
@@ -5210,6 +5233,7 @@ async fn resume_thread_subagent_restores_stored_metadata() {
             config_file: None,
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     let thread_store = Arc::new(InMemoryThreadStore::default());
@@ -5474,7 +5498,11 @@ async fn resume_thread_subagent_restores_stored_metadata() {
 
 #[tokio::test]
 async fn list_agent_subtree_thread_ids_includes_anonymous_and_closed_descendants() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
+    harness
+        .config
+        .multi_agent_v2
+        .max_concurrent_threads_per_session = 6;
     let (parent_thread_id, _parent_thread) = harness.start_thread().await;
     let worker_path = AgentPath::root().join("worker").expect("worker path");
     let reviewer_path = AgentPath::root().join("reviewer").expect("reviewer path");

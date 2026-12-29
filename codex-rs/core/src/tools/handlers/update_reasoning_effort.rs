@@ -33,7 +33,7 @@ impl UpdateReasoningEffort {
 
     pub(in crate::tools) fn new(rubric: String, choices: Vec<(String, String)>) -> Self {
         let mut description = format!(
-            "Actively manage your reasoning effort throughout the task. Reassess before substantive investigation, implementation, and verification. Raise effort when assumptions fail or difficult judgment remains. Lower it when the approach is settled. Combine adjustments with useful work in the same Code Mode cell. Changes apply to the next response. Avoid standalone calls solely to lower effort; the baseline is restored at turn end.\n\n{rubric}\n\nAvailable efforts:"
+            "Actively manage your reasoning effort throughout the task. Reassess before substantive investigation, implementation, and verification. Raise effort when assumptions fail or difficult judgment remains. Lower it when the approach is settled. Combine adjustments with useful work in the same Code Mode cell. Changes apply to the next response. Avoid standalone calls solely to lower effort; the baseline is restored at turn end. The latest <reasoning_effort> message gives task_baseline_effort and last_effort, the effort of this response.\n\n{rubric}\n\nAvailable efforts:"
         );
         let efforts: Vec<_> = choices
             .into_iter()

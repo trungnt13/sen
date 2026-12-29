@@ -43,6 +43,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+#[path = "system1_recorder.rs"]
+pub(super) mod recorder;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
@@ -305,6 +307,7 @@ impl Session {
                 &step.turn.session_source,
             )
         };
+        self.sampled(step, reasoning_effort.clone());
         self.report_system1_effort(&step.turn, reasoning_effort, eligible)
             .await;
     }
@@ -375,7 +378,9 @@ impl Session {
         self.system1_features_enabled()
             && !config.update_on.is_empty()
             && match NativeRuntime::for_model(&model.slug) {
-                Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
+                // The first switch to an AGY effort missed the prompt cache in every measured run.
+                Some((NativeRuntime::Agy, _)) => false,
+                Some((NativeRuntime::CursorAgent, _)) => {
                     config.update_on.contains(&System1Trigger::TurnStart)
                 }
                 Some((NativeRuntime::ClaudeCode, _)) | None => true,
@@ -675,7 +680,8 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .expect("system1 turn registered");
-        let cadence_due = || {
+        let mut skip = "skip_cadence";
+        let mut cadence_due = || {
             let mut cadence_state = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -690,6 +696,7 @@ impl Session {
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
             {
+                skip = "skip_quiet";
                 return false;
             }
             let interval = match config.decision_every_n_steps {
@@ -709,6 +716,8 @@ impl Session {
         if !mode.enabled {
             return None;
         }
+        let model = &turn.next_step_settings.load().model_info;
+        self.record_step(turn, Some(trigger), model, /*effort*/ None);
         let started = Instant::now();
         let deadline = started + Duration::from_millis(config.decision_timeout_ms);
         let mut _probe = None;
@@ -722,6 +731,7 @@ impl Session {
                     .effective_reasoning_effort()
                     .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
             {
+                turn.skip_decision("skip_unsupported");
                 return None;
             }
             let turn_state = {
@@ -729,11 +739,13 @@ impl Session {
                 let slot = active.as_ref()?;
                 let task = slot.task_for(turn)?;
                 if task.cancellation_token.is_cancelled() {
+                    turn.skip_decision("cancelled");
                     return None;
                 }
                 Arc::downgrade(&slot.turn_state)
             };
             let Some(evidence) = turn.extension_data.get::<StdMutex<System1Evidence>>() else {
+                turn.skip_decision("skip_no_evidence");
                 return None;
             };
             let Ok(evidence) = evidence.try_lock() else {
@@ -748,6 +760,7 @@ impl Session {
                     state.session_configuration.thread_source.as_ref(),
                 )
             {
+                turn.skip_decision("skip_ineligible");
                 return None;
             }
             // Do not pay for a decision we cannot apply without changing the
@@ -759,6 +772,7 @@ impl Session {
                     .is_some()
                 && !self.request_supports_updates(&expected)
             {
+                turn.skip_decision("skip_pinned");
                 return None;
             }
             let last_step = turn.extension_data.get::<System1ModelStepStarted>();
@@ -772,9 +786,11 @@ impl Session {
                         && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
                 });
             if allowed.clone().nth(1).is_none() {
+                turn.skip_decision("skip_bounds");
                 return None;
             }
             if !cadence_due() {
+                turn.skip_decision(skip);
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
                 return None;
             }
@@ -783,6 +799,12 @@ impl Session {
                 || self.system1_paused()
                 || Instant::now() >= deadline
             {
+                turn.skip_decision(match () {
+                    _ if cancellation.is_cancelled() => "cancelled",
+                    _ if self.system1_paused() => "skip_paused",
+                    _ if Instant::now() >= deadline => "timeout_preparation",
+                    _ => "skip_trigger",
+                });
                 return None;
             }
             if evidence.encrypted_task_unavailable
@@ -793,6 +815,7 @@ impl Session {
                     tracing::debug!(thread.id = %self.thread_id(), reason = "encrypted_task_unavailable",
                     "System1 skipped");
                 }
+                turn.skip_decision("skip_no_evidence");
                 return None;
             }
             {
@@ -806,6 +829,11 @@ impl Session {
                         .next_probe
                         .is_some_and(|deadline| Instant::now() < deadline)
                 {
+                    turn.skip_decision(match (recovery.blocked, recovery.in_flight) {
+                        (true, _) => "skip_blocked",
+                        (_, true) => "skip_in_flight",
+                        _ => "skip_cooldown",
+                    });
                     return None;
                 }
                 recovery.in_flight = true;
@@ -824,6 +852,7 @@ impl Session {
             };
             let text = evidence.render(state.history.annotated_items(), config.max_context_bytes);
             if Instant::now() >= deadline {
+                turn.skip_decision("timeout_preparation");
                 return None;
             }
             drop(state);
@@ -851,16 +880,7 @@ impl Session {
                                 .map(Arc::clone),
                             requires_image: !evidence.has_task_text(),
                             instructions: {
-                                let baseline = turn
-                                    .extension_data
-                                    .get::<System1Baseline>()
-                                    .map_or_else(
-                                        || turn.reasoning_effort().cloned(),
-                                        |value| value.0.clone(),
-                                    )
-                                    .or_else(|| expected.model_info.default_reasoning_level.clone())
-                                    .map(|effort| effort.to_string())
-                                    .unwrap_or_else(|| "unspecified".to_string());
+                                let baseline = baseline_effort(turn, &expected.model_info);
                                 let last_effort = last_step
                                     .and_then(|step| step.0.as_ref().map(ToString::to_string))
                                     .unwrap_or_else(|| "unspecified".to_string());
@@ -948,6 +968,7 @@ impl Session {
             }
             Err((error, generation, guard)) => {
                 let error = health::classify_error(error);
+                turn.skip_decision(&recorder::failure(error));
                 self.publish_system1_error(
                     health::System1HealthUpdate::Decision(Some(error)),
                     Some(generation),
@@ -987,6 +1008,14 @@ impl TurnContext {
             update(&mut cadence.lock().unwrap_or_else(PoisonError::into_inner));
         }
     }
+}
+
+fn baseline_effort(turn: &TurnContext, model: &ModelInfo) -> String {
+    turn.extension_data
+        .get::<System1Baseline>()
+        .map_or_else(|| turn.reasoning_effort().cloned(), |value| value.0.clone())
+        .or_else(|| model.default_reasoning_level.clone())
+        .map_or_else(|| "unspecified".to_string(), |effort| effort.to_string())
 }
 
 fn system1_rubric_override<'a>(turn: &'a TurnContext, model: &ModelInfo) -> Option<&'a str> {

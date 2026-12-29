@@ -123,6 +123,15 @@ async fn prompt_prefix_matches_release() -> Result<()> {
                 prefix = prefix.replace(&escaped[1..escaped.len() - 1], replacement);
             }
         }
+        if let Some((_, rest)) = prefix.split_once("First context window id: ")
+            && let Some((id, _)) = rest.split_once(r"\n")
+            && uuid::Uuid::try_parse(id).is_ok()
+        {
+            prefix = prefix.replace(
+                &format!(r"First context window id: {id}\nCurrent context window id: {id}\n"),
+                r"First context window id: <WINDOW>\nCurrent context window id: <WINDOW>\n",
+            );
+        }
         prefixes.push(prefix);
     }
 
@@ -326,6 +335,13 @@ fn accept_default_tool_description_rollouts(released: &mut Value, current: &Valu
     }
     if old.matches(OLD_LOGIN).count() == 1 {
         updated = updated.replace(OLD_LOGIN, new_login);
+    }
+    const OLD_SPAWN: &str = "tools.agents__spawn_agent(args: { fork_turns: string;";
+    const OLD_HINT: &str = "roles may force none). Use the latest model catalog";
+    if updated.matches(OLD_SPAWN).count() == 1 && updated.matches(OLD_HINT).count() == 1 {
+        updated = updated
+            .replace(OLD_SPAWN, "tools.agents__spawn_agent(args: { agent_type: string; fork_turns: string;")
+            .replace(OLD_HINT, "roles may force none). Choose agent_type from the available roles. Use the latest model catalog");
     }
     // #21289 changes only the max_output_tokens comment on both nested shell tools.
     const OLD_LIMIT: &str = "  // Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\n  max_output_tokens?: number;";

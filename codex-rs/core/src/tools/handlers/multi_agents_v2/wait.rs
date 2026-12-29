@@ -7,8 +7,13 @@ use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_spec::create_wait_agent_tool_v2;
 use codex_tools::ToolSpec;
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use std::time::Duration;
 use tokio::time::Instant;
+
+/// Bounds for holding a wait that would report the same unread input again.
+const MIN_REPEAT_DELAY: Duration = Duration::from_secs(1);
+const MAX_REPEAT_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Handler {
@@ -67,7 +72,7 @@ impl Handler {
             None => default_timeout_ms,
         };
 
-        let (activity_rx, pending_activity) =
+        let (mut activity_rx, mut pending_activity) =
             subscribe_input_activity(&session, &turn.sub_id).await;
 
         session
@@ -89,27 +94,63 @@ impl Handler {
             .await;
 
         // Keep the Code Mode call open on implicit yields, as terminal waits do.
-        let collector = match &invocation.source {
+        let cell = match &invocation.source {
             ToolCallSource::CodeMode { cell_id, .. } => session
                 .services
                 .code_mode_service
-                .cell_waits(cell_id.clone())
-                .map(|waits| {
-                    waits
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .track_collector(/*process_id*/ None)
-                }),
+                .cell_waits(cell_id.clone()),
             _ => None,
         };
+        let (collector, reported) = cell
+            .as_ref()
+            .map(|waits| {
+                let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+                (
+                    waits.track_collector(/*process_id*/ None),
+                    waits.reported_input.take(),
+                )
+            })
+            .unzip();
+        let mut repeat_delay = MIN_REPEAT_DELAY;
         let wait_started = Instant::now();
-        let outcome = tokio::time::timeout(
-            Duration::from_millis(timeout_ms as u64),
-            wait_for_activity(activity_rx, pending_activity),
+        let deadline = wait_started + Duration::from_millis(timeout_ms as u64);
+        // Waiting does not consume pending input. Without this delay, a loop in one cell
+        // would report the same input as fast as it can run.
+        if pending_activity.is_some()
+            && let Some((mut reported, delay)) = reported.flatten()
+        {
+            let until = deadline.min(Instant::now() + delay);
+            let news = match tokio::time::timeout_at(until, reported.changed()).await {
+                Ok(changed) => changed.ok().map(|()| *reported.borrow_and_update()),
+                Err(_) => {
+                    repeat_delay = (delay * 2).min(MAX_REPEAT_DELAY);
+                    None
+                }
+            };
+            // The old input may have been taken. Keep news even if it was taken too.
+            if let Ok((activity, pending)) =
+                tokio::time::timeout_at(deadline, subscribe_input_activity(&session, &turn.sub_id))
+                    .await
+            {
+                (activity_rx, pending_activity) = (activity, pending);
+            }
+            pending_activity = pending_activity.max(news);
+        }
+        let outcome = tokio::time::timeout_at(
+            deadline,
+            wait_for_activity(&mut activity_rx, pending_activity),
         )
         .await
         .unwrap_or(WaitOutcome::TimedOut);
         drop(collector);
+        if outcome != WaitOutcome::TimedOut
+            && let Some(waits) = cell
+        {
+            waits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reported_input = Some((activity_rx, repeat_delay));
+        }
         // A completed wait may wake for a message, user input, or its timeout.
         // Dropped waits do not have an observed outcome and are not included.
         turn.session_telemetry.record_duration(

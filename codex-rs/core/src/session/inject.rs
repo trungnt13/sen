@@ -8,6 +8,7 @@ use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use crate::state::ActiveTurn;
 use codex_features::Feature;
+use codex_history::NativeContextOrigin;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
@@ -60,6 +61,18 @@ pub(crate) fn plaintext_agent_messages<'a>(
         .collect()
 }
 
+/// Only unsent plaintext mail belongs to the native delivery cursor.
+/// Callback deliveries are already consumed and stay in ordinary history.
+pub(super) fn defer_injected_mail(item: &mut ResponseItemEnvelope) {
+    if let ResponseItem::AgentMessage { content, .. } = item.item.as_ref()
+        && content
+            .iter()
+            .all(|part| matches!(part, AgentMessageInputContent::InputText { .. }))
+    {
+        item.metadata.get_or_insert_default().deferred_native_mail = true;
+    }
+}
+
 impl Session {
     pub(crate) fn validate_injected_response_item(&self, item: &ResponseItem) -> CodexResult<()> {
         if self.tool_policy.dynamic_tools_only
@@ -92,12 +105,26 @@ impl Session {
     pub(crate) async fn mark_deferred_mail_for_wake(
         &self,
         turn: &TurnContext,
-        recorded_through: u64,
+        recorded: &super::turn_recording::RecordedInputs,
     ) -> bool {
-        if !turn.session_source.is_non_root_agent() && self.hosted_mail_can_wake_root() {
+        let native = recorded.native_mail_sequence.filter(|_| {
+            crate::external_runtime::is_native_model(&turn.model_info().slug)
+                && (self.enabled(Feature::WakeOnAgentMessages)
+                    || self.has_outstanding_durable_sleep())
+        });
+        let hosted = recorded.deferred_mail_sequence.filter(|_| {
+            !turn.session_source.is_non_root_agent() && self.hosted_mail_can_wake_root()
+        });
+        if let Some(recorded_through) = native.max(hosted) {
             let mut state = self.state.lock().await;
             state.pending_recorded_mail_sequence =
                 state.pending_recorded_mail_sequence.max(recorded_through);
+            if native.is_some()
+                && let Some(terminal) = recorded.terminal_result_sequence
+            {
+                state.pending_terminal_result_sequence =
+                    state.pending_terminal_result_sequence.max(terminal);
+            }
             // Check before this turn publishes its own completion. An interrupt
             // also releases the slot, but must not restart the parent.
             matches!(*self.agent_status.borrow(), AgentStatus::Completed(_))
@@ -113,16 +140,17 @@ impl Session {
     /// Seal idle input before exposing its wake to the ordinary mailbox scheduler.
     pub(crate) async fn checkpoint_client_injection(
         self: &Arc<Self>,
-        recorded_mail: Option<u64>,
+        recorded_mail: Option<(u64, MultiAgentVersion)>,
     ) -> std::io::Result<()> {
         self.try_ensure_rollout_materialized(PersistContext::ThreadPreparation)
             .await?;
-        if let Some(recorded_through) = recorded_mail.filter(|sequence| *sequence > 0) {
+        if let Some((recorded_through, version)) =
+            recorded_mail.filter(|(sequence, _)| *sequence > 0)
+        {
             let eligible = if self.get_config().await.multi_agent_v2.disable_native_tools {
                 self.hosted_mail_can_wake_root()
             } else {
-                self.multi_agent_version()
-                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                version.uses_v2_runtime()
             };
             if !eligible {
                 return Ok(());
@@ -212,10 +240,21 @@ impl Session {
         turn_context: &TurnContext,
     ) -> CodexResult<u64> {
         let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
+        let native = crate::external_runtime::is_native_model(&turn_context.model_info().slug);
         let mut items = items
             .into_iter()
             .map(Into::into)
-            .map(|item| self.annotate_client_response_item(item))
+            .map(|item| {
+                let mut envelope = self.annotate_client_response_item(item);
+                if native
+                    && let ResponseItem::Message { role, .. } = envelope.item.as_ref()
+                    && role == "developer"
+                {
+                    let metadata = envelope.metadata.get_or_insert_default();
+                    metadata.native_context_origin = Some(NativeContextOrigin::Injected);
+                }
+                envelope
+            })
             .collect::<Vec<_>>();
         let finishing = {
             let (mut active, state) = if hosted {
@@ -328,8 +367,11 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        items: Vec<ResponseItemEnvelope>,
+        mut items: Vec<ResponseItemEnvelope>,
     ) -> u64 {
+        if crate::external_runtime::is_native_model(&model_info.slug) {
+            items.iter_mut().for_each(defer_injected_mail);
+        }
         let (annotated_items, image_preparations) = self
             .prepare_conversation_items_for_history(turn_context, model_info, items)
             .await;

@@ -6,9 +6,11 @@ use crate::Prompt;
 use crate::claude_batch::BATCH_HOOK;
 use crate::claude_batch::BatchHook;
 use crate::claude_batch::BatchStage;
+use crate::claude_batch::ClaudeBatchDecision;
 use crate::claude_batch::EffortChange;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
+use crate::claude_batch::reply_to_hook;
 use crate::frames;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
@@ -59,6 +61,17 @@ pub enum ClaudeSessionKind {
     Child,
 }
 
+pub(super) enum IdleFrame {
+    Metadata,
+    BackgroundStart,
+    Activity,
+}
+
+pub(super) enum ClaudeShutdown {
+    Normal,
+    Retire,
+}
+
 pub const CLAUDE_AUTO_COMPACT_RANGE: std::ops::RangeInclusive<i64> = 100_000..=1_000_000;
 /// Larger windows require extended context mode.
 pub const CLAUDE_STANDARD_CONTEXT_WINDOW: i64 = 200_000;
@@ -72,6 +85,8 @@ pub struct ClaudeOptions {
     pub model: String,
     pub effort: Option<String>,
     pub enable_step_effort: bool,
+    /// Let SEN manage rollover for a recoverable native conversation.
+    pub enable_context_rollover: bool,
     /// Native compaction window, not the model's maximum context capacity.
     pub auto_compact_window: Option<i64>,
     pub system_prompt: String,
@@ -82,6 +97,7 @@ pub struct ClaudeOptions {
 
 pub(crate) struct ClaudeDriver {
     pub(super) process: ExternalProcess,
+    pub(super) compaction_instructions: watch::Sender<Option<String>>,
     _system_prompt_file: tempfile::NamedTempFile,
     session_id: String,
     usable: bool,
@@ -99,6 +115,7 @@ pub(crate) struct ClaudeDriver {
     pub(super) per_turn_effort_active: Option<bool>,
     initialized: bool,
     pub(super) step_effort_enabled: bool,
+    pub(super) context_rollover_enabled: bool,
 }
 
 fn execution_abort_reason(result: &Value) -> Option<&str> {
@@ -252,8 +269,8 @@ impl ClaudeDriver {
                 "--setting-sources",
                 "",
             ])
-            .env("ASM_NATIVE_DESCRIPTOR", directory.join("descriptor.json"))
-            .env("ASM_NATIVE_EXE", std::env::current_exe()?);
+            .env("SEN_NATIVE_DESCRIPTOR", directory.join("descriptor.json"))
+            .env("SEN_NATIVE_EXE", std::env::current_exe()?);
         let mut flag_env = serde_json::Map::new();
         for name in [
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
@@ -309,6 +326,12 @@ impl ClaudeDriver {
             flag_env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), json!(window));
             command.arg("--autocompact").arg(window);
         }
+        let context_rollover_enabled = options.enable_context_rollover && !temporary;
+        if context_rollover_enabled {
+            // Also forbid reactive summaries after an API context-limit error.
+            command.env("DISABLE_COMPACT", "1");
+            flag_env.insert("DISABLE_COMPACT".to_owned(), json!("1"));
+        }
         flag_settings["env"] = json!(flag_env);
         let plugin_path = directory
             .to_str()
@@ -327,6 +350,7 @@ impl ClaudeDriver {
             )
             .context("starting official Claude CLI")?,
             _system_prompt_file: system_prompt_file,
+            compaction_instructions: watch::channel(/*init*/ None).0,
             session_id,
             usable: true,
             failure_result: None,
@@ -341,6 +365,7 @@ impl ClaudeDriver {
             per_turn_effort_active: None,
             initialized: false,
             step_effort_enabled: options.enable_step_effort,
+            context_rollover_enabled,
         };
         // Initialization runs bridge registration without submitting user input for inference.
         let initialized = timeout(Duration::from_secs(/*secs*/ 60), async {
@@ -350,11 +375,11 @@ impl ClaudeDriver {
                 "settings": flag_settings,
                 "disallowedTools": ["ToolSearch"],
                 "plugins": [{"type": "local", "path": plugin_path}],
+                "hooks": {"SessionStart": [{"matcher": "compact",
+                    "hookCallbackIds": [crate::claude_compaction::COMPACTION_HOOK], "timeout": 10}]},
             });
-            if driver.step_effort_enabled {
-                request["hooks"] = json!({
-                    "PostToolBatch": [{"hookCallbackIds": [BATCH_HOOK], "timeout": 10}],
-                });
+            if driver.tool_batch_hook_enabled() {
+                request["hooks"]["PostToolBatch"] = json!([{"hookCallbackIds": [BATCH_HOOK], "timeout": 10}]);
             }
             driver
                 .process
@@ -511,6 +536,7 @@ impl ClaudeDriver {
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
         batches: Option<mpsc::Sender<ClaudeToolBatch>>,
+        before_write: impl FnOnce() -> Result<()> + Send,
     ) -> Result<ExternalTurnOutcome> {
         if !self.usable {
             bail!("Claude session requires explicit recovery after an unfinished turn");
@@ -535,7 +561,10 @@ impl ClaudeDriver {
                 _ = cancel.cancelled() => {
                     bail!("Claude turn cancelled during submission; explicit recovery is required");
                 }
-                result = self.process.write_frame(user_frame(prompt, &user_message_uuid)) => result?,
+                result = async {
+                    before_write()?;
+                    self.process.write_frame(user_frame(prompt, &user_message_uuid)).await
+                } => result?,
             }
             self.read_result(&events, cancel, &user_message_uuid, steering, batches)
                 .await
@@ -583,6 +612,8 @@ impl ClaudeDriver {
         let mut tool_work_observed = false;
         let mut pending_failure = None;
         let mut failure_deadline = None;
+        let mut context_stop_deadline = None;
+        let mut stopped_for_context_reset = false;
         let mut idle = false;
         let mut batch_hook: Option<BatchHook> = None;
         // Keep UUIDs for echo suppression after a notice leaves the native queue.
@@ -617,6 +648,7 @@ impl ClaudeDriver {
                 return Ok(ExternalTurnOutcome {
                     result: pending_result.take(),
                     interrupted: false,
+                    stopped_for_context_reset,
                     submitted_steering_count: steering_order.len(),
                     failure: pending_failure,
                 });
@@ -624,6 +656,7 @@ impl ClaudeDriver {
 
             let deadline = interrupt_deadline
                 .or(failure_deadline)
+                .or(context_stop_deadline)
                 .or(batch_hook.as_ref().map(|hook| hook.deadline));
             let frame = tokio::select! {
                 biased;
@@ -669,7 +702,10 @@ impl ClaudeDriver {
                         bail!("Claude provider failure did not reach a confirmed idle boundary");
                     }
                     if batch_hook.is_some() {
-                        bail!("Claude did not finish its step effort update before the hook deadline");
+                        bail!("Claude did not finish its tool-batch decision before the hook deadline");
+                    }
+                    if context_stop_deadline.is_some() && interrupt_id.is_none() {
+                        bail!("Claude did not confirm an idle context reset boundary");
                     }
                     bail!("Claude interrupt acknowledgement and idle timed out");
                 },
@@ -678,7 +714,7 @@ impl ClaudeDriver {
                         Some(receiver) => receiver.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if interrupt_id.is_none() && pending_failure.is_none() && !self.transcript_uncertain => {
+                }, if interrupt_id.is_none() && pending_failure.is_none() && context_stop_deadline.is_none() && !self.transcript_uncertain => {
                     let prompt = match prompt {
                         crate::steering::SteeringInput::Prompt(prompt) => prompt,
                         crate::steering::SteeringInput::Cancelled => continue,
@@ -727,32 +763,51 @@ impl ClaudeDriver {
                     }
                     Err(error) => return Err(error),
                 },
-                effort = async {
+                decision = async {
                     match batch_hook.as_mut().map(|hook| &mut hook.stage) {
-                        Some(BatchStage::Decide(reply)) => reply.await.ok().flatten(),
+                        Some(BatchStage::Decide(reply)) => reply.await.unwrap_or(ClaudeBatchDecision::Continue),
                         _ => std::future::pending().await,
                     }
                 } => {
                     let hook = batch_hook.as_mut().context("missing Claude tool-batch hook")?;
-                    if let Some(effort) = effort && self.can_change_step_effort() {
-                        hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
-                        hook.send(&mut self.process).await?;
-                    } else {
-                        release_batch_hook(&mut self.process, &hook.id).await?;
-                        batch_hook = None;
+                    match decision {
+                        ClaudeBatchDecision::ChangeEffort(effort) if self.can_change_step_effort() => {
+                            hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
+                            hook.send(&mut self.process).await?;
+                        }
+                        ClaudeBatchDecision::StopForContextReset if self.can_stop_for_context_reset()
+                            && queued_steering.is_empty() && !status_queued.values().any(|queued| *queued)
+                            && steering.as_mut().is_none_or(crate::SteeringReceiver::close_at_idle) => {
+                            context_stop_deadline = Some(Instant::now() + STOP_TIMEOUT);
+                            reply_to_hook(&mut self.process, &hook.id, json!({
+                                "continue": false, "stopReason": "SEN is starting a fresh context window."
+                            })).await?;
+                            batch_hook = None;
+                        }
+                        ClaudeBatchDecision::Continue | ClaudeBatchDecision::ChangeEffort(_) | ClaudeBatchDecision::StopForContextReset => {
+                            release_batch_hook(&mut self.process, &hook.id).await?;
+                            if let Some(hook) = batch_hook.take() && matches!(decision, ClaudeBatchDecision::Continue) {
+                                let _ = hook.applied.send(());
+                            }
+                        }
                     }
                     continue;
                 }
             };
             self.observe_session_frame(&frame)?;
+            let handled = self.compaction_hook(&frame).await?;
             self.process.send_warnings(events).await?;
-            if is_session_writes_lost(&frame) {
+            if handled || is_session_writes_lost(&frame) {
                 continue;
             }
-            if self.step_effort_enabled
+            if self.tool_batch_hook_enabled()
                 && let Some((id, input)) = post_tool_batch(&frame)
             {
                 let tool_count = input["tool_calls"].as_array().map_or(0, Vec::len);
+                let can_change_effort = self.can_change_step_effort();
+                let can_stop_for_context_reset = self.can_stop_for_context_reset()
+                    && queued_steering.is_empty()
+                    && !status_queued.values().any(|queued| *queued);
                 if tool_count != 0
                     && !idle
                     && !user_message_uuid.is_empty()
@@ -760,16 +815,19 @@ impl ClaudeDriver {
                     && pending_result.is_none()
                     && pending_failure.is_none()
                     && interrupt_id.is_none()
+                    && context_stop_deadline.is_none()
                     && batch_hook.is_none()
                     && input["agent_id"].is_null()
                     && frame["parent_tool_use_id"].is_null()
-                    && self.can_change_step_effort()
+                    && (can_change_effort || can_stop_for_context_reset)
                     && let Some(slot) = batches.as_ref().and_then(|tx| tx.try_reserve().ok())
                 {
                     let (reply, decision) = oneshot::channel();
                     let (applied, acknowledgement) = oneshot::channel();
                     slot.send(ClaudeToolBatch {
                         tool_count,
+                        can_change_effort,
+                        can_stop_for_context_reset,
                         reply,
                         applied: acknowledgement,
                     });
@@ -821,8 +879,8 @@ impl ClaudeDriver {
                     let hook = batch_hook
                         .take()
                         .context("missing queued Claude tool-batch hook")?;
-                    let _ = hook.applied.send(());
                     release_batch_hook(&mut self.process, &hook.id).await?;
+                    let _ = hook.applied.send(());
                     continue;
                 }
                 anyhow::ensure!(
@@ -915,7 +973,7 @@ impl ClaudeDriver {
                         "response": {
                             "subtype": "error",
                             "request_id": request_id,
-                            "error": "ASM does not provide a Claude permission or control callback",
+                            "error": "SEN does not provide a Claude permission or control callback",
                         }
                     }))
                     .await
@@ -1065,6 +1123,13 @@ impl ClaudeDriver {
                 let matched_input = result_commands
                     .iter()
                     .any(|id| submitted_commands.contains(*id));
+                if context_stop_deadline.is_some() && interrupt_id.is_none() && matched_input {
+                    anyhow::ensure!(
+                        frame["terminal_reason"] == "hook_stopped",
+                        "Claude did not confirm stopping at the tool-batch hook"
+                    );
+                    stopped_for_context_reset = true;
+                }
                 let interrupted_execution = interrupt_id.is_some()
                     && matches!(abort_reason, Some("aborted_streaming" | "aborted_tools"))
                     && (result_commands
@@ -1105,6 +1170,15 @@ impl ClaudeDriver {
                     && (frame.get("is_error").and_then(Value::as_bool) != Some(false)
                         || frame.get("subtype").and_then(Value::as_str) != Some("success"))
                 {
+                    if self.context_rollover_enabled
+                        && matched_input
+                        && frame["api_error"] == "prompt_too_long"
+                    {
+                        self.failure_result = Some(frame);
+                        bail!(
+                            "Claude's context limit was exceeded. SEN did not summarize or retry the prompt. Start a fresh chat and send a smaller input."
+                        );
+                    }
                     // Only known categories enter the user error. Arbitrary provider prose can
                     // contain prompts or credentials and remains in opt-in private diagnostics.
                     let category = match frame.get("subtype").and_then(Value::as_str) {
@@ -1124,7 +1198,7 @@ impl ClaudeDriver {
                     failure_deadline = Some(Instant::now() + STOP_TIMEOUT);
                     idle = false;
                 }
-                // A notification turn can run while ASM is between turns, for example after
+                // A notification turn can run while SEN is between turns, for example after
                 // an interrupt leaves a background shell live. Accept one only after this turn's
                 // own input succeeded, so a stale notification never answers new input.
                 let notification = frame.pointer("/origin/kind").and_then(Value::as_str)
@@ -1132,6 +1206,7 @@ impl ClaudeDriver {
                 let legacy_foreground_result = !user_message_uuid.is_empty()
                     && steering_order.is_empty()
                     && !notification
+                    && context_stop_deadline.is_none()
                     && result_commands.is_empty();
                 if !interrupted_execution {
                     latest_command_succeeded |= result_commands.contains(&latest_command.as_str());
@@ -1155,7 +1230,7 @@ impl ClaudeDriver {
                 }
             }
             // A result ends one generation, not necessarily the native agent's run.
-            // Require explicit idle before the next ASM turn can consume this stream.
+            // Require explicit idle before the next SEN turn can consume this stream.
             if interrupt_id.is_some() {
                 if is_idle && !self.active_agents.is_empty() {
                     bail!("Claude became idle before interrupted local agents stopped");
@@ -1181,6 +1256,7 @@ impl ClaudeDriver {
                     return Ok(ExternalTurnOutcome {
                         result: pending_result,
                         interrupted: true,
+                        stopped_for_context_reset: false,
                         submitted_steering_count: delivered,
                         failure: None,
                     });
@@ -1190,7 +1266,8 @@ impl ClaudeDriver {
     }
 
     fn can_change_step_effort(&self) -> bool {
-        !self.transcript_uncertain
+        self.step_effort_enabled
+            && !self.transcript_uncertain
             && !self.background_work
             && self.active_agents.is_empty()
             && self.per_turn_effort_active == Some(true)
@@ -1249,7 +1326,7 @@ impl ClaudeDriver {
                     !tools.is_empty()
                         && tools.iter().all(|tool| {
                             tool.as_str()
-                                .is_some_and(|name| name.starts_with("mcp__asm__"))
+                                .is_some_and(|name| name.starts_with("mcp__tools__"))
                         })
                 })
             {
@@ -1285,18 +1362,52 @@ impl ClaudeDriver {
         Ok(())
     }
 
+    pub(super) fn idle_frame(&self, frame: &Value) -> IdleFrame {
+        if frame["type"] == "system"
+            && frame["subtype"] == "background_tasks_changed"
+            && frame["tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|task| task["ambient"] != true))
+        {
+            IdleFrame::BackgroundStart
+        } else if frame["type"] == "command_lifecycle"
+            || (self.step_effort_enabled && frame["type"] == "control_response")
+            || (frame["type"] == "system"
+                && (matches!(
+                    frame["subtype"].as_str(),
+                    Some("init" | "per_turn_effort_changed" | "background_tasks_changed")
+                ) || (frame["subtype"] == "session_state_changed" && frame["state"] == "idle")))
+        {
+            IdleFrame::Metadata
+        } else {
+            IdleFrame::Activity
+        }
+    }
+
     #[tracing::instrument(skip_all)]
-    pub async fn shutdown(&mut self, publish: impl Fn(&Self)) -> Result<()> {
+    pub(super) async fn shutdown(
+        &mut self,
+        mode: ClaudeShutdown,
+        publish: impl Fn(&Self),
+    ) -> Result<()> {
         self.usable = false;
         self.process.close_stdin();
+        let retiring = matches!(mode, ClaudeShutdown::Retire);
         // The CLI reports lost writes on stdout after the final result, immediately before exit.
         // Read concurrently with shutdown so a full frame channel cannot prevent its exit.
         let drain = timeout(STOP_TIMEOUT, async {
+            let mut late_activity = false;
             while let Some(frame) = self.process.frames.recv().await {
                 match frame {
                     Ok(frame) if is_session_writes_lost(&frame) => {
                         self.observe_session_frame(&frame)?;
                         publish(self);
+                    }
+                    Ok(frame) if retiring => {
+                        late_activity |= !matches!(self.idle_frame(&frame), IdleFrame::Metadata)
+                            || (frame["type"] == "command_lifecycle"
+                                && matches!(frame["state"].as_str(), Some("queued" | "started")));
+                        self.observe_session_frame(&frame)?;
                     }
                     Ok(_) => {}
                     Err(error) if error.is::<frames::StdoutClosed>() => break,
@@ -1315,6 +1426,12 @@ impl ClaudeDriver {
                     "Claude exited without confirming transcript persistence: {status}"
                 );
             }
+            if retiring {
+                // stdin is closed, so keep the old linkage recovery-required rather than
+                // claiming an unprojected frame was included in the replacement window.
+                anyhow::ensure!(!late_activity, "Claude produced late activity during retirement; keeping the current window for recovery");
+                anyhow::ensure!(!self.transcript_uncertain, "Claude could not confirm the saved transcript during retirement; keeping the current window for recovery");
+            }
             Ok::<(), anyhow::Error>(())
         })
         .await
@@ -1327,6 +1444,27 @@ impl ClaudeDriver {
         let cleanup = self.process.terminate().await;
         self.process.wait_for_stderr().await;
         drain.and(cleanup)
+    }
+
+    fn can_stop_for_context_reset(&self) -> bool {
+        self.context_rollover_enabled && !self.transcript_uncertain && self.no_pending_work()
+    }
+
+    pub(super) fn can_retire_idle(&self) -> bool {
+        self.usable && self.first_frame.is_none() && self.no_pending_work()
+    }
+
+    fn no_pending_work(&self) -> bool {
+        !self.background_work
+            && self.active_agents.is_empty()
+            && self
+                .queued_input_count
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+    }
+
+    pub(super) fn tool_batch_hook_enabled(&self) -> bool {
+        self.step_effort_enabled || self.context_rollover_enabled
     }
 }
 

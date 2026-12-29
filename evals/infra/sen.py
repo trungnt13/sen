@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shlex
 import tempfile
 import time
@@ -16,7 +17,7 @@ from uuid import UUID
 
 import certifi
 import lizard
-from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
+from audit import MAX_SOURCE_BYTES, collect_audit, collect_stderr, stream_events
 from harbor.agents.base import BaseAgent
 from steps import EFFORTS, events, records
 
@@ -28,6 +29,9 @@ print(json.dumps({str(p): p.read_text(errors='replace')
 """
 COLLECT = shlex.join(
     ["python3", "-I", "-c", Path(__file__).with_name("steps.py").read_text()]
+)
+TASK_DEADLINE = re.compile(
+    r"^You have [0-9]+ seconds to complete this task\.", re.MULTILINE
 )
 
 
@@ -89,6 +93,14 @@ def complexity(name, source):
     return sum(f.cyclomatic_complexity for f in analysis.function_list)
 
 
+def credential_values(values, login):
+    secrets = set(values)
+    if login:
+        tokens = login["tokens"]
+        secrets.update((tokens["access_token"], tokens["account_id"]))
+    return secrets
+
+
 class Sen(BaseAgent):
     @staticmethod
     def name():
@@ -134,11 +146,7 @@ class Sen(BaseAgent):
 
     @property
     def secrets(self):
-        values = set(self.env.values())
-        if self.login:
-            tokens = self.login["tokens"]
-            values.update((tokens["access_token"], tokens["account_id"]))
-        return values
+        return credential_values(self.env.values(), self.login)
 
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.
@@ -223,6 +231,10 @@ class Sen(BaseAgent):
         self.before = await snapshot(environment)
 
     async def run(self, instruction, environment, context):
+        allowance = f"You have {self.timeout} seconds to complete this task."
+        instruction, replaced = TASK_DEADLINE.subn(allowance, instruction)
+        if not replaced:
+            instruction = f"{instruction.rstrip()}\n\n{allowance}\n"
         cmd = shlex.join(
             [
                 # Cancelling docker compose exec alone may leave SEN running.
@@ -242,7 +254,14 @@ class Sen(BaseAgent):
             ]
         )
         # Mark expected evidence before the command can time out.
-        context.metadata = {"system1": {"missing": 1}} if self.decision_dir else {}
+        context.metadata = {
+            "deadline_seconds": self.timeout,
+            "instruction_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+            "permissions": [],
+            "diagnostics": [],
+        }
+        if self.decision_dir:
+            context.metadata["system1"] = {"missing": 1}
         if self.audit:
             context.metadata["audit"] = {}
         start = time.monotonic()
@@ -256,6 +275,7 @@ class Sen(BaseAgent):
                 + " > /tmp/sen/events.jsonl"
             )
         elapsed = time.monotonic() - start
+        context.metadata["exit_code"] = result.return_code
         if result.return_code == 124 or (
             result.return_code == 137 and elapsed >= self.timeout + 2
         ):
@@ -297,6 +317,8 @@ class Sen(BaseAgent):
                             )
                             summary = events(records(path))
                     meta.update(summary)
+                if stopped or meta.get("exit_code"):
+                    await collect_stderr(self.environment, meta)
                 usage = meta.get("usage")
                 if usage:
                     context.n_input_tokens = usage["input_tokens"]

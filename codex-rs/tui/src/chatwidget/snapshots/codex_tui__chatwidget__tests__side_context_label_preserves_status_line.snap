@@ -6,4 +6,5 @@ expression: terminal.backend()
 "                                                                           Side "
 "› Ask a follow-up question                                                      "
 "                                                                                "
-"  sol56             Side from main thread · ctrl+/ to switch · ctrl+c to close  "
+"  sol56                                                                         "
+"  ? for shortcuts · Side from main thread · ctrl+/ to switch · ctrl+c to close  "

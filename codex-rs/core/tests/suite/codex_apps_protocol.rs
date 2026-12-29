@@ -98,6 +98,7 @@ async fn apps_call_survives_catalog_restoration_while_awaiting_approval() -> any
         AppsTestServer::mount_with_tools_available_when(&server, Arc::clone(&tools_available))
             .await?;
     let fixture = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_direct_tools()
         .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
         .with_config(|config| {
             config.approvals_reviewer = ApprovalsReviewer::User;
@@ -210,6 +211,7 @@ async fn next_model_step_uses_the_in_flight_apps_refresh() -> anyhow::Result<()>
     let apps_server = responses::start_mock_server().await;
     let apps = AppsTestServer::mount(&apps_server).await?;
     let fixture = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_direct_tools()
         .with_config(|config| config.update_plan_enabled = true)
         .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
         .build_with_auto_env(&model)

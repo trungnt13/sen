@@ -1,4 +1,4 @@
-//! Projects Cursor SDK text and reasoning into the ASM transcript.
+//! Projects Cursor SDK text and reasoning into the SEN transcript.
 
 use super::ExternalSession;
 use super::Linkage;
@@ -8,6 +8,7 @@ use super::SessionStart;
 use super::completion::record_spending_usage;
 use super::cursor_mail::Delivery;
 use super::events::MessageStream;
+use super::events::clear_native_context_usage;
 use super::events::complete_message;
 use super::events::emit_message_started;
 use crate::session::TokenUsageContext;
@@ -97,6 +98,7 @@ pub(super) async fn prepare_prompt(
             id: runtime.checkpoint.session_id.clone(),
         },
         matches!(runtime.linkage, Linkage::Saved).then_some(runtime.checkpoint_path.as_path()),
+        runtime._lock.is_some(),
     )
     .or_cancel(cancellation)
     .await
@@ -109,6 +111,10 @@ pub(super) struct CursorThinking {
     text: String,
 }
 
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "Serializing the summary clear with bridge samples prevents clearing a newer usage report"
+)]
 #[tracing::instrument(skip_all)]
 pub(super) async fn record_cursor_frame(
     session: &Arc<Session>,
@@ -155,6 +161,43 @@ pub(super) async fn record_cursor_frame(
         }
         Some("request_usage") => {
             publish_sample(session, turn, &frame["sample"]).await;
+            return Ok(None);
+        }
+        Some("agy_response") => {
+            session.record_model_response().await;
+            return Ok(None);
+        }
+        Some("agy_context_summary" | "cursor_context_summary") => {
+            let message = if kind == Some("agy_context_summary") {
+                clear_native_context_usage(session, turn).await;
+                "Antigravity compacted its native context. SEN did not open a Memento window."
+            } else {
+                let through_sample = frame["through_sample"]
+                    .as_u64()
+                    .context("Cursor context summary omitted its usage boundary")?;
+                let run = turn
+                    .extension_data
+                    .get::<NativeMailbox>()
+                    .context("Cursor context summary has no active run")?;
+                let mut requests = run.requests.lock().await;
+                if requests.note_summary(through_sample) {
+                    clear_native_context_usage(session, turn).await;
+                }
+                if frame["fallback"] == true {
+                    "Cursor trimmed its native transcript after summarization failed. SEN did not open a Memento window."
+                } else {
+                    "Cursor compacted its native context. SEN did not open a Memento window."
+                }
+            };
+            session.rearm_native_token_budget_reminders(turn).await;
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: message.to_owned(),
+                    }),
+                )
+                .await;
             return Ok(None);
         }
         Some("connection") => {
@@ -307,22 +350,45 @@ async fn complete_cursor_thinking(
 #[derive(Default)]
 pub(super) struct RequestUsage {
     seen: BTreeSet<u64>,
+    // Pre-summary samples still count toward spending, not the current context.
+    summary_through: Option<u64>,
     pub(super) counted: TokenUsage,
     pub(super) budget_error: Option<codex_protocol::error::CodexErr>,
 }
 
+impl RequestUsage {
+    fn note_summary(&mut self, through_sample: u64) -> bool {
+        if self
+            .summary_through
+            .is_some_and(|previous| previous >= through_sample)
+        {
+            return false;
+        }
+        self.summary_through = Some(through_sample);
+        self.seen
+            .last()
+            .is_none_or(|&index| index <= through_sample)
+    }
+}
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample: &Value) {
-    let Some(index) = sample["index"].as_u64() else {
-        return;
-    };
     let Some(run) = turn.extension_data.get::<NativeMailbox>() else {
         return;
     };
     let mut requests = run.requests.lock().await;
+    if let Some(through_sample) = sample["summaryThrough"].as_u64()
+        && requests.note_summary(through_sample)
+    {
+        clear_native_context_usage(session, turn).await;
+    }
+    let Some(index) = sample["index"].as_u64() else {
+        return;
+    };
     if !requests.seen.insert(index) {
         return;
     }
+    session.record_model_response().await;
     let usage = reported_usage(&sample["usage"]);
     if let Some(usage) = usage.as_ref() {
         requests.counted.add_assign(usage);
@@ -345,7 +411,11 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
             requests.budget_error.get_or_insert(error);
         }
     }
-    if requests.seen.last() == Some(&index) {
+    if requests
+        .summary_through
+        .is_none_or(|through| index > through)
+        && requests.seen.last() == Some(&index)
+    {
         let latest = usage.filter(|usage| {
             usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens
         });

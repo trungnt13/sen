@@ -44,7 +44,7 @@ pub(crate) async fn on_call_response(
     }
 }
 
-fn decode_response(value: serde_json::Value) -> CoreDynamicToolCallResult {
+pub(crate) fn decode_response(value: serde_json::Value) -> CoreDynamicToolCallResult {
     let structured =
         value.get("structuredContent").is_some() || value.get("errorMessage").is_some();
     match serde_json::from_value::<DynamicToolCallResult>(value) {

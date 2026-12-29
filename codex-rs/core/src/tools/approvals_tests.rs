@@ -179,7 +179,7 @@ async fn non_utf8_cwd_preserves_approval_routing(
         }
     } else {
         ApprovalResolution {
-            decision: ReviewDecision::Approved,
+            decision: ReviewDecision::denied("Guardian review is not supported in SEN"),
             source: ApprovalResolutionSource::Guardian,
             cancellation_reason: None,
         }

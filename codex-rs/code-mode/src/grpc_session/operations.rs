@@ -468,9 +468,41 @@ impl SessionInner {
     }
 
     pub(super) async fn terminate(&self, request: TerminateRequest) -> Result<WaitOutcome, String> {
+        let response = self
+            .terminate_request(&request, /*preserve_completed*/ false)
+            .await?;
+        let outcome = conversion::wait_outcome(response)?;
+        self.validate_wait_cell(&request.cell_id, outcome).await
+    }
+
+    pub(super) async fn stop_if_running(&self, cell_id: CellId) -> Result<bool, String> {
+        let response = self
+            .terminate_request(&cell_id.clone().into(), /*preserve_completed*/ true)
+            .await?;
+        if let Some(grpc::wait_response::State::Cleanup(cleanup)) = &response.get_ref().state {
+            self.check_cell_id(&cell_id, &cleanup.cell_id)?;
+            if !cleanup.completion_retained {
+                self.state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cancel_notifications(&cell_id);
+            }
+            return Ok(cleanup.completion_retained);
+        }
+        // Older hosts ignore preserve_completed and discard the result as before.
+        self.validate_wait_cell(&cell_id, conversion::wait_outcome(response)?)
+            .await?;
+        Ok(false)
+    }
+
+    async fn terminate_request(
+        &self,
+        request: &TerminateRequest,
+        preserve_completed: bool,
+    ) -> Result<tonic::Response<grpc::WaitResponse>, String> {
         self.require_open()?;
         let mut client = self.client()?;
-        let response = deadline::session_request(
+        deadline::session_request(
             self,
             "termination",
             Duration::ZERO,
@@ -481,11 +513,10 @@ impl SessionInner {
                     self.output_truncation,
                     request.max_output_tokens,
                 )?,
+                preserve_completed,
             })),
         )
-        .await?;
-        let outcome = conversion::wait_outcome(response)?;
-        self.validate_wait_cell(&request.cell_id, outcome).await
+        .await
     }
 
     async fn validate_wait_cell(
@@ -496,16 +527,23 @@ impl SessionInner {
         let response = match &outcome {
             WaitOutcome::LiveCell(response) | WaitOutcome::MissingCell(response) => response,
         };
-        let actual_cell_id = runtime_response_cell_id(response);
-        if actual_cell_id != expected_cell_id {
+        self.check_cell_id(
+            expected_cell_id,
+            runtime_response_cell_id(response).as_str(),
+        )?;
+        self.settle_notifications(response).await;
+        Ok(outcome)
+    }
+
+    fn check_cell_id(&self, expected_cell_id: &CellId, actual_cell_id: &str) -> Result<(), String> {
+        if actual_cell_id != expected_cell_id.as_str() {
             let error = format!(
                 "gRPC code-mode host returned cell {actual_cell_id} instead of {expected_cell_id}"
             );
             self.fail(error.clone());
             return Err(error);
         }
-        self.settle_notifications(response).await;
-        Ok(outcome)
+        Ok(())
     }
 
     async fn settle_notifications(&self, response: &RuntimeResponse) {

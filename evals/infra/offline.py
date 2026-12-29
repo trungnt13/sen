@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import shlex
 import socket
 import subprocess
@@ -86,14 +87,11 @@ def prepared(names, build):
     elif not STAMP.exists():
         raise SystemExit(REPAIR)
     images = {}
-    build_args = {}
     for name in names:
         root = Path("tasks") / name
         config = tomllib.loads((root / "task.toml").read_text())
         if build:
-            build_args[root / "environment"] = prepare_sources(
-                root, config.get("metadata", {})
-            )
+            prepare_sources(root, config.get("metadata", {}))
         if config["verifier"]["environment_mode"] != "separate":
             raise SystemExit("Local tasks require separate verification")
         for phase, env in (
@@ -115,8 +113,7 @@ def prepared(names, build):
     stamp = identity()
     if build:
         for tag, context in images.items():
-            args = build_args.get(context, [])
-            subprocess.run(["docker", "build", "-t", tag, *args, context], check=True)
+            subprocess.run(["docker", "build", "-t", tag, context], check=True)
     inspected = subprocess.run(
         ["docker", "image", "inspect", *images], capture_output=True, check=False
     )
@@ -191,6 +188,19 @@ class OfflineDocker(DockerEnvironment):
             command = ["up", "--no-build", "--pull", "never", *command[1:]]
         return await super()._run_docker_compose_command(command, *args, **kwargs)
 
+    async def upload_dir(self, source_dir, target_dir):
+        if self.role == "tests":
+            # Verifiers may test as nobody. Harbor's staged copy has private directories under the
+            # runner's umask, and keeps files that the agent left private.
+            for root, _, files in os.walk(source_dir):
+                os.chmod(root, 0o755)
+                for path in (Path(root) / name for name in files):
+                    if not path.is_symlink():
+                        # Give everyone the owner's read and execute bits.
+                        mode = path.stat().st_mode
+                        path.chmod(mode | (mode & 0o500) >> 3 | (mode & 0o500) >> 6)
+        await super().upload_dir(source_dir, target_dir)
+
     async def start(self, force_build):
         if force_build or not self.task_env_config.docker_image:
             raise ValueError(REPAIR)
@@ -226,8 +236,9 @@ class OfflineDocker(DockerEnvironment):
             hosts.add("chatgpt.com")
             lines.append(json.dumps(agent.login))
             script += (
-                "umask 077; trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
-                "IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json; unset login; "
+                "trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
+                # Keep the private umask off the agent: the verifier's unprivileged user must read its new files.
+                "( umask 077; IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json ); "
             )
         if (
             policy.network_mode != NetworkMode.ALLOWLIST

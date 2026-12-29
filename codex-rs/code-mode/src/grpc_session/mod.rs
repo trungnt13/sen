@@ -433,6 +433,10 @@ impl CodeModeSession for GrpcCodeModeSession {
         Box::pin(self.inner.terminate(request))
     }
 
+    fn stop_if_running(&self, cell_id: CellId) -> CodeModeSessionResultFuture<'_, bool> {
+        Box::pin(self.inner.stop_if_running(cell_id))
+    }
+
     fn shutdown<'a>(&'a self) -> CodeModeSessionResultFuture<'a, ()> {
         Box::pin(wait_for_watch(self.inner.request_shutdown()))
     }

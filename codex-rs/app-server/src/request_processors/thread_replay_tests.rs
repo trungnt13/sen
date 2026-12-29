@@ -52,7 +52,9 @@ async fn stalled_replay_can_be_replaced_or_unsubscribed() -> Result<()> {
         .connection_initialized(connection_id, ConnectionCapabilities::default())
         .await;
     let outgoing = &processor.outgoing;
-    outgoing.connection_initialized(connection_id).await;
+    outgoing
+        .connection_initialized(connection_id, /*desktop_tools*/ false)
+        .await;
     let mut expected = Vec::new();
     for index in 0..CHANNEL_CAPACITY + 32 {
         let (id, _callback) = outgoing

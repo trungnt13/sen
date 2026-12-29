@@ -951,6 +951,7 @@ async fn tightening_environment_read_permissions_invalidates_cached_project_inst
         warning_active: AtomicBool::new(/*v*/ false),
     });
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_home(home)
         .with_user_instructions_provider(provider.clone())
         .with_workspace_setup(|cwd, fs| async move {
@@ -1117,6 +1118,7 @@ impl ThreadInstructionsFixture {
             )?),
         )));
         let mut builder = test_codex()
+            .with_direct_tools()
             .with_home(home)
             .with_user_instructions_provider(global_provider.clone())
             .with_config(|config| {
@@ -1327,74 +1329,6 @@ async fn thread_provider_refreshes_at_the_next_step_of_an_active_turn() -> Resul
             .collect::<Vec<_>>(),
         vec![vec![initial.clone()], vec![initial, updated]],
     );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn isolated_guardian_keeps_applied_thread_instructions() -> Result<()> {
-    let server = start_mock_server().await;
-    let test = test_codex()
-        .with_config(|config| {
-            config.permissions.approval_policy = codex_core::config::Constrained::allow_any(
-                codex_protocol::protocol::AskForApproval::OnRequest,
-            );
-            config.approvals_reviewer = codex_protocol::config_types::ApprovalsReviewer::AutoReview;
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let provider =
-        Arc::new(RecordingThreadInstructionsProvider::with_text(TASK_USER_INSTRUCTIONS).shared());
-    let parent = test
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            thread_instructions_provider: Some(provider.clone()),
-            ..test.start_thread_options().await
-        })
-        .await?;
-    // Publish an update after the parent captured its instructions, before it starts Guardian.
-    let parent_request = responses::mount_sse_once_match(
-        &server,
-        move |_: &wiremock::Request| {
-            provider.set_instructions(Some(Instructions {
-                text: UPDATED_TASK_USER_INSTRUCTIONS.to_owned(),
-                source: None,
-            }));
-            true
-        },
-        sse(vec![
-            responses::ev_exec_command_call_with_args(
-                "action",
-                &serde_json::json!({
-                    "cmd": "echo reviewed",
-                    "sandbox_permissions": "require_escalated",
-                    "justification": "Check the requested action.",
-                }),
-            ),
-            ev_completed("parent-action"),
-        ]),
-    )
-    .await;
-    let remaining = responses::mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                responses::ev_assistant_message("decision", r#"{"outcome":"deny"}"#),
-                ev_completed("guardian-review"),
-            ]),
-            responses::sse_completed("parent-done"),
-        ],
-    )
-    .await;
-    submit_thread_turn(&parent.thread, "Check the action before executing it.").await?;
-    let requests = remaining.requests();
-    let initial = expected_provider_only_instruction_fragment(TASK_USER_INSTRUCTIONS);
-    assert_single_instruction_fragment(&parent_request.single_request(), &initial);
-    assert_eq!(
-        requests[0].body_json()["client_metadata"]["x-openai-subagent"],
-        "guardian"
-    );
-    assert_single_instruction_fragment(&requests[0], &initial);
-    assert!(requests[1].body_contains_text(UPDATED_TASK_USER_INSTRUCTIONS));
     Ok(())
 }
 
@@ -2102,7 +2036,9 @@ async fn global_instruction_warnings_reappear_only_after_recovery() -> Result<()
         "Failed to read global AGENTS.md instructions from `{}`: {read_error}",
         override_path.display()
     );
-    let mut builder = test_codex().with_home(Arc::clone(&home));
+    let mut builder = test_codex()
+        .with_direct_tools()
+        .with_home(Arc::clone(&home));
     let test = builder.build_with_auto_env(&server).await?;
     wait_for_event(
         &test.codex,
@@ -2435,6 +2371,7 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
     )
     .await;
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": SPAWN_CHILD_PROMPT,
         "task_name": "worker",
         "fork_turns": if fork_context { "all" } else { "none" },

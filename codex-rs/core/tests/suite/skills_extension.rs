@@ -38,6 +38,9 @@ use codex_otel::OtelSettings;
 use codex_otel::THREAD_SKILLS_KEPT_TOTAL_METRIC;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
+use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
+use codex_protocol::dynamic_tools::DynamicToolResponse;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelsResponse;
@@ -56,7 +59,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnSettingsUpdate;
-use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
@@ -104,6 +106,7 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_event_match;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
@@ -116,6 +119,8 @@ use toml::toml;
 use tracing::Level;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_test::internal::MockWriter;
+
+use super::step_settings::apply_turn_settings;
 
 #[path = "skills_extension/cloud_skill_tests.rs"]
 mod cloud_skill_tests;
@@ -130,45 +135,6 @@ struct StaticSkillProvider {
 
 pub(super) struct CatalogSkillProvider {
     pub(super) catalog: SkillCatalog,
-}
-
-struct PausedCatalogSkillProvider {
-    inner: CatalogSkillProvider,
-    first_discovery: AtomicBool,
-    started: tokio::sync::mpsc::UnboundedSender<String>,
-    resume: tokio::sync::Semaphore,
-}
-
-impl SkillProvider for PausedCatalogSkillProvider {
-    fn list<'a>(&'a self, query: SkillListQuery<'a>) -> SkillProviderFuture<'a, SkillCatalog> {
-        Box::pin(async move {
-            if query.host_snapshot.is_none() {
-                return Ok(SkillCatalog::default());
-            }
-            if self.first_discovery.swap(/*val*/ false, Ordering::SeqCst) {
-                self.started
-                    .send(query.turn_id.clone().expect("turn discovery"))
-                    .expect("discovery receiver");
-                self.resume
-                    .acquire()
-                    .await
-                    .expect("resume discovery")
-                    .forget();
-            }
-            self.inner.list(query).await
-        })
-    }
-
-    fn read<'a>(
-        &'a self,
-        request: SkillReadRequest<'a>,
-    ) -> SkillProviderFuture<'a, SkillReadResult> {
-        self.inner.read(request)
-    }
-
-    fn search(&self, request: SkillSearchRequest) -> SkillProviderFuture<'_, SkillSearchResult> {
-        self.inner.search(request)
-    }
 }
 
 #[derive(Debug)]
@@ -512,6 +478,7 @@ async fn rendered_catalogs_for_turns(
     let (extensions, event_rx) =
         catalog_extensions(executor_catalog(executor_skills), !host_skills.is_empty());
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_home(Arc::clone(&codex_home))
         .with_extensions(extensions)
         .with_model_info_override("gpt-5.5", move |model_info| {
@@ -2594,14 +2561,7 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
         vec![
             sse(vec![
                 ev_response_created("resp-a"),
-                responses::ev_function_call(
-                    "plan",
-                    "update_plan",
-                    &json!({
-                        "plan": [{"step": "Inspect skills", "status": "completed"}]
-                    })
-                    .to_string(),
-                ),
+                responses::ev_function_call("call-a", "pause", "{}"),
                 ev_completed("resp-a"),
             ]),
             sse(vec![ev_response_created("resp-b"), ev_completed("resp-b")]),
@@ -2643,19 +2603,12 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
             .collect(),
         warnings: Vec::new(),
     };
-    let (started, mut discovery) = tokio::sync::mpsc::unbounded_channel();
-    let provider = Arc::new(PausedCatalogSkillProvider {
-        inner: CatalogSkillProvider { catalog },
-        first_discovery: AtomicBool::new(/*v*/ true),
-        started,
-        resume: tokio::sync::Semaphore::new(/*permits*/ 0),
-    });
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let mut extensions =
         ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::new(ChannelEventSink(event_tx)));
     install_with_providers(
         &mut extensions,
-        SkillProviders::new().with_host_provider(provider.clone()),
+        SkillProviders::new().with_host_provider(Arc::new(CatalogSkillProvider { catalog })),
         |config: &Config| SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
             catalog_layout: config.skill_catalog_layout,
@@ -2703,32 +2656,45 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
                 .collect(),
             });
         });
-    let test = builder.build_with_auto_env(&server).await?;
+    let mut test = builder.build_with_auto_env(&server).await?;
+    let mut options = test.start_thread_options().await;
+    options.dynamic_tools = vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+        name: "pause".to_string(),
+        description: "Hold the turn between model requests.".to_string(),
+        input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
+        defer_loading: false,
+    })];
+    test.codex = test.thread_manager.start_thread(options).await?.thread;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "Inspect the available skills.".to_string(),
             text_elements: Vec::new(),
         }]))
         .await?;
-    let turn_id = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), discovery.recv())
-        .await?
-        .expect("A catalog discovery started");
-    let (reply, outcome) = tokio::sync::oneshot::channel();
+    let call = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::DynamicToolCallRequest(call) => Some(call.clone()),
+        _ => None,
+    })
+    .await;
+    apply_turn_settings(
+        &test.codex,
+        &call.turn_id,
+        TurnSettingsUpdate {
+            model: Some(MODEL_B.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
     test.codex
-        .submit(Op::TurnSettings {
-            turn_id,
-            update: TurnSettingsUpdate {
-                model: Some(MODEL_B.to_string()),
-                ..Default::default()
+        .submit(Op::DynamicToolResponse {
+            id: call.call_id,
+            response: DynamicToolResponse {
+                content_items: Vec::new(),
+                success: true,
             },
-            reply,
         })
         .await?;
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(/*secs*/ 10), outcome).await??,
-        TurnSettingsUpdateOutcome::Applied
-    );
-    provider.resume.add_permits(/*n*/ 1);
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
@@ -3537,6 +3503,7 @@ async fn production_turn_warns_and_omits_unreadable_host_skill() -> Result<()> {
     let (extensions, _) =
         catalog_extensions(SkillCatalog::default(), /*include_host_provider*/ true);
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_home(Arc::clone(&codex_home))
         .with_extensions(extensions)
         .with_config(configure_catalog_test);

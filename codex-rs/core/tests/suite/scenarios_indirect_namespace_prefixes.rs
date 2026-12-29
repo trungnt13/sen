@@ -196,10 +196,14 @@ text({descriptions, echo: report.structuredContent.echo, agent: agents.agents[0]
         );
         let description = exec["description"].as_str().expect("description");
         assert_eq!(description.starts_with("Exec guidance.\n\n"), index == 0);
-        for &prefix in &prefixes {
+        for (prefix, inline) in [
+            (prefixes[0], true),
+            (prefixes[1], true),
+            (prefixes[2], false),
+        ] {
             assert_eq!(
                 description.matches(prefix).count(),
-                usize::from(!include_search && index == 0),
+                usize::from(inline && !include_search && index == 0),
                 "{description}"
             );
         }

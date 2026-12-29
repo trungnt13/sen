@@ -829,6 +829,8 @@ pub(crate) fn create_filesystem_args(
 
         synthetic_roots.retain(|path| !path.starts_with(mount_root));
         let pinned = &sources.grants[aliases[0].root.as_path()];
+        // Only the pinned object determines whether this bind can have child metadata.
+        let is_regular_file = pinned.file.metadata()?.is_file();
         let bind = Op::Write(Source::Fd(Arc::clone(&pinned.file))).at(mount_root);
         sources.bind(&mut bwrap_args.mounts, bind)?;
         let mut missing_parents = HashSet::new();
@@ -880,10 +882,12 @@ pub(crate) fn create_filesystem_args(
                 });
                 *deferred_by_path.entry(target).or_insert(false) |= deferred;
             }
-            for name in &writable_root.protected_metadata_names {
-                deferred_by_path
-                    .entry(mount_root.join(name))
-                    .or_insert(false);
+            if !is_regular_file {
+                for name in &writable_root.protected_metadata_names {
+                    deferred_by_path
+                        .entry(mount_root.join(name))
+                        .or_insert(false);
+                }
             }
             deferred_by_path.sort_by_key(|path, _| path_depth(path));
             for (subpath, deferred) in deferred_by_path {

@@ -1,7 +1,6 @@
 //! An unloaded worker retains its own permissions when a sibling wakes it.
 
 use super::*;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::ThreadEvictionOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -43,32 +42,27 @@ async fn sibling_wake_preserves_worker_permissions(selection: WorkerPermissions)
     let files = tempfile::tempdir()?;
     let instructions = files.path().join("instructions.md");
     std::fs::write(&instructions, "Keep responses brief.")?;
-    let cloud_config = CloudConfigBundleFixture::loader_with_enterprise_config(format!(
-        r#"
+    let home = Arc::new(tempfile::tempdir()?);
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
 default_permissions = "startup"
 model_instructions_file = {}
 [features]
 memories = {supports_read_restrictions}
-network_proxy = true
 [memories]
 generate_memories = false
 use_memories = {supports_read_restrictions}
 [permissions.startup.filesystem]
 ":workspace_roots" = "read"
 {root_read}
-[permissions.startup.network]
-enabled = true
-enable_socks5 = false
-[permissions.startup.network.domains]
-"allowed.example" = "allow"
-"blocked.example" = "allow"
 [permissions.worker]
 extends = "startup"
-[permissions.worker.network.domains]
-"blocked.example" = "deny"
 "#,
-        serde_json::to_string(&instructions)?,
-    ));
+            serde_json::to_string(&instructions)?,
+        ),
+    )?;
     // A child's completion can require another sampling request before its sender becomes idle.
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/v1/responses"))
@@ -111,7 +105,7 @@ extends = "startup"
     };
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_cloud_config_bundle(cloud_config)
+        .with_home(home)
         .with_config(configure);
     let initial = builder.build_with_auto_env(&server).await?;
     // Start with the loader's profile, including a memory read grant where supported.
@@ -146,7 +140,7 @@ extends = "startup"
         },
     )
     .await?;
-    // Selecting another profile retains its restrictions and switches to a stricter proxy policy.
+    // Selecting a named profile replaces the temporary network grant.
     submit_thread_settings(
         &initial.codex,
         ThreadSettingsOverrides {
@@ -172,18 +166,25 @@ extends = "startup"
             "spawn-sender",
         ),
     ] {
-        mount_root_collaboration_call(
+        let spawn = mount_root_collaboration_call(
             &server,
             prompt,
             call_id,
             "spawn_agent",
-            json!({"task_name": name, "message": task, "fork_turns": "none"}),
+            json!({"agent_type": "default", "task_name": name, "message": task, "fork_turns": "none", "model": "gpt-5.6-sol"}),
         )
         .await;
         mount_completed_worker(&server, task, call_id).await;
         initial.submit_text_turn(prompt).await?;
         ThreadIdle::wait(&initial.codex).await;
-        let child_id = created.recv().await?;
+        let child_id = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), created.recv())
+            .await
+            .with_context(|| {
+                format!(
+                    "spawn {name}: {:?}",
+                    spawn.function_call_output_text(call_id)
+                )
+            })??;
         let child = initial.thread_manager.get_thread(child_id).await?;
         wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
         ThreadIdle::wait(&child).await;
@@ -215,7 +216,6 @@ extends = "startup"
     submit_thread_settings(worker, overrides).await?;
     let worker_snapshot = worker.config_snapshot().await;
     let worker_permissions = worker_snapshot.permission_profile;
-    let worker_network = worker.config().await.permissions.network.clone();
     assert_eq!(
         worker_permissions
             .file_system_sandbox_policy()
@@ -291,14 +291,12 @@ extends = "startup"
                 sender.config_snapshot().await.permission_profile,
                 current.permission_profile,
                 current.active_permission_profile,
-                worker.config().await.permissions.network.clone(),
             ),
             (
                 parent_permissions.clone(),
                 writable_permissions.clone(),
                 worker_permissions.clone(),
                 worker_snapshot.active_permission_profile.clone(),
-                worker_network.clone(),
             ),
             "{call_id} must preserve the worker's effective permissions and network policy",
         );

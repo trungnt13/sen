@@ -246,7 +246,13 @@ message WaitResponse {
   oneof state {
     ExecutionOutcome live_cell = 1;
     ExecutionOutcome missing_cell = 2;
+    CellCleanup cleanup = 3;
   }
+}
+
+message CellCleanup {
+  string cell_id = 1;
+  bool completion_retained = 2;
 }
 
 message CancelWaitRequest {
@@ -271,6 +277,8 @@ message TerminateRequest {
   string cell_id = 2;
   // The terminating observation has its own output budget.
   optional uint64 max_output_tokens = 3;
+  // Revoke execution without observing an already-buffered completion.
+  bool preserve_completed = 4;
 }
 
 message ExecutionOutcome {

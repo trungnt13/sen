@@ -15,7 +15,8 @@ use codex_tools::ToolSpec;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
-use super::output::CellWaits;
+use super::output::AgySteerReminder;
+use super::output::observation_reminder;
 use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -64,12 +65,14 @@ impl ToolExecutor<ToolInvocation> for CodeModeWaitHandler {
 
 impl CodeModeWaitHandler {
     pub(crate) fn new(
+        default_output_tokens: usize,
         default_yield_time_ms: u64,
         description_override: Option<&str>,
         parameters_override: Option<&str>,
     ) -> Self {
         Self {
             spec: create_wait_tool(
+                default_output_tokens,
                 default_yield_time_ms,
                 description_override,
                 parameters_override,
@@ -121,6 +124,12 @@ impl CodeModeWaitHandler {
                 let args: ExecWaitArgs = parse_arguments(&arguments).inspect_err(|_error| {
                     telemetry.finish(/*success*/ false);
                 })?;
+                let max_output_tokens = args.max_tokens.unwrap_or_else(|| {
+                    super::default_output_tokens(
+                        &step_context.turn,
+                        &step_context.settings.model_info,
+                    )
+                });
                 let reason = codex_tools::WaitReason::new(&args.reason)
                     .map_err(FunctionCallError::RespondToModel)?;
                 let exec = ExecContext { session, turn };
@@ -128,6 +137,38 @@ impl CodeModeWaitHandler {
                 telemetry.cell_id = Some(args.cell_id.clone());
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
+                if let Some(parked) = code_mode.dispatch_broker.parked_cell_scope(&cell_id) {
+                    let window = exec.session.current_window_id().await;
+                    let original = &parked.step;
+                    if parked.bridge_stop.is_cancelled()
+                        || super::has_additional_environment_grants(original)
+                        || super::has_additional_environment_grants(&step_context)
+                        || !code_mode
+                            .cell_originating_call(&cell_id)
+                            .is_some_and(|origin| origin.window_id == window)
+                        || original.settings.model_info.slug
+                            != step_context.settings.model_info.slug
+                        || original.environments.all_selections()
+                            != step_context.environments.all_selections()
+                        || original
+                            .turn
+                            .permission_profile_for_environments(&original.environments)
+                            != exec
+                                .turn
+                                .permission_profile_for_environments(&step_context.environments)
+                    {
+                        match code_mode.terminate(cell_id.clone().into()).await {
+                            Ok(_) => code_mode.finish_cell_dispatch(&cell_id),
+                            Err(error) => {
+                                tracing::warn!(%error, "could not discard unavailable code-mode cell")
+                            }
+                        }
+                        telemetry.finish(/*success*/ false);
+                        return Err(FunctionCallError::RespondToModel(format!(
+                            "Code Mode cell {cell_id} is no longer available"
+                        )));
+                    }
+                }
                 let yielded = code_mode.dispatch_broker.yielded_cell(&cell_id);
                 // The script may not have received these session IDs, so a native model
                 // could not stop the commands itself. Leave its other commands running.
@@ -152,7 +193,7 @@ impl CodeModeWaitHandler {
                     code_mode
                         .terminate(codex_code_mode::TerminateRequest {
                             cell_id: cell_id.clone(),
-                            max_output_tokens: args.max_tokens,
+                            max_output_tokens: Some(max_output_tokens),
                         })
                         .await
                 } else {
@@ -165,7 +206,7 @@ impl CodeModeWaitHandler {
                                     args.yield_time_ms
                                         .unwrap_or(code_mode.default_exec_yield_time_ms),
                                 ),
-                                max_output_tokens: args.max_tokens,
+                                max_output_tokens: Some(max_output_tokens),
                             },
                             step_context.preempt.clone(),
                         )
@@ -190,7 +231,7 @@ impl CodeModeWaitHandler {
                             wait_response,
                             &cell.waits,
                             args.yield_time_ms,
-                            args.max_tokens,
+                            Some(max_output_tokens),
                             &step_context,
                             started_at,
                         )
@@ -260,22 +301,27 @@ impl CodeModeWaitHandler {
                     )
                 );
                 let reminder = match &wait_response {
-                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
-                        .and_then(|cell| {
-                            CellWaits::reminder(
-                                &cell.waits,
-                                response,
-                                super::thread_wait_preempt(&step_context),
-                                Some(&reason),
-                            )
-                        }),
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => {
+                        observation_reminder(
+                            yielded.as_ref().map(|cell| cell.waits.as_ref()),
+                            response,
+                            &step_context,
+                            Some(&reason),
+                        )
+                    }
                     _ => None,
                 };
-                let ordinary_wait = reminder.is_none() && !args.terminate && completed_or_yielded;
+                let ordinary_wait = reminder.is_none()
+                    && step_context
+                        .extension_data
+                        .get::<AgySteerReminder>()
+                        .is_none()
+                    && !args.terminate
+                    && completed_or_yielded;
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
-                    args.max_tokens,
+                    max_output_tokens,
                     code_mode.output_truncation(),
                     wall_time,
                     &exec.turn,

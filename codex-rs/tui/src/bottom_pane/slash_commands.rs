@@ -404,6 +404,7 @@ mod tests {
         assert_eq!(
             commands,
             vec![
+                SlashCommand::Model,
                 SlashCommand::Ide,
                 SlashCommand::Rename,
                 SlashCommand::Archive,
@@ -415,11 +416,13 @@ mod tests {
                 SlashCommand::Diff,
                 SlashCommand::Mention,
                 SlashCommand::Status,
+                SlashCommand::ContextAudit,
                 SlashCommand::Daemon,
                 SlashCommand::Rc,
                 SlashCommand::Warnings,
                 SlashCommand::Pwd,
                 SlashCommand::Usage,
+                SlashCommand::Refresh,
             ]
         );
     }

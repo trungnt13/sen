@@ -1,5 +1,6 @@
 //! Exercises extension prefixes through live updates, compaction, and persisted history.
 
+use super::super::compact::summary_test_codex;
 use super::*;
 use codex_extension_api::ContextContributor;
 use codex_extension_api::ExtensionFuture;
@@ -99,7 +100,7 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.prompt_contributor(instructions.clone());
     let local_compaction = compaction == "local";
-    let test = test_codex()
+    let test = summary_test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-6-astra")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())

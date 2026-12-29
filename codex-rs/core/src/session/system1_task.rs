@@ -84,6 +84,11 @@ pub(super) async fn run_decision(
     }
     let started = Instant::now();
     let timeout = guard.deadline.saturating_duration_since(started);
+    let recording = || match &target {
+        DecisionTarget::System1 { turn, .. } => turn.upgrade().filter(|t| t.recorder.is_some()),
+        DecisionTarget::Warmup { .. } => None,
+    };
+    let mut http = false;
     let (api, disposition, selected, error) = tokio::select! {
         biased;
         _ = cancellation.cancelled() => (DecisionApiOutcome::Cancelled, DecisionDisposition::Cancelled, None, None),
@@ -111,6 +116,10 @@ pub(super) async fn run_decision(
                     instructions_bytes = request.instructions.len(),
                     "System1 request started"
                 );
+                http = true;
+                if let Some(t) = recording() {
+                    t.outcome("interrupted", /*selected*/ None, /*http*/ true);
+                }
                 if let Some(attempt) = &mut attempt {
                     attempt.mark_http_attempted(client.backend_name());
                 }
@@ -167,6 +176,21 @@ pub(super) async fn run_decision(
         }
     };
     let error = error.filter(|_| !cancellation.is_cancelled() && !guard.freshness.is_cancelled());
+    if let Some(t) = recording() {
+        use DecisionDisposition as D;
+        use System1Error::*;
+        http &= !matches!(error, Some(Credentials | InvalidRequest));
+        let success = matches!(api, DecisionApiOutcome::Success);
+        let label: String = match (error, disposition) {
+            (Some(Timeout), _) if success => "timeout_publication".into(),
+            (Some(Timeout), _) if http => "timeout_api".into(),
+            (Some(e), _) => super::system1::recorder::failure(e),
+            (_, D::Applied) => "changed".into(),
+            (_, D::TargetUnavailable) if !http => "error_image".into(),
+            _ => serde_json::from_value(serde_json::json!(disposition)).unwrap_or_default(),
+        };
+        t.outcome(label, selected.clone(), http);
+    }
     if let DecisionTarget::System1 { started, .. } = target
         && !matches!(
             api,

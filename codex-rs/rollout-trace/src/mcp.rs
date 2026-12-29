@@ -1,6 +1,6 @@
 use serde_json::Value as JsonValue;
 
-/// MCP trace handle that preserves outgoing metadata in ASM.
+/// MCP trace handle that preserves outgoing metadata in SEN.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct McpCallTraceContext;

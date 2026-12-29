@@ -157,6 +157,7 @@ model_reasoning_effort = "minimal"
             config_file: Some(role_config_path),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
     turn.config = Arc::new(config);
@@ -240,7 +241,9 @@ async fn spawn_agent_rejects_empty_message() {
         Arc::new(session),
         Arc::new(turn),
         "spawn_agent",
-        function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "   "})),
+        function_payload(
+            json!({"agent_type": "default", "task_name": "worker", "fork_turns": "none", "message": "   "}),
+        ),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
         panic!("empty message should be rejected");
@@ -286,7 +289,7 @@ async fn spawn_agent_limit_failure_emits_bounded_metric() {
             Arc::new(session),
             Arc::new(turn),
             "spawn_agent",
-            function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "inspect this repo"})),
+            function_payload(json!({"agent_type": "default", "task_name": "worker", "fork_turns": "none", "message": "inspect this repo"})),
         ))
         .await
     else {
@@ -331,7 +334,7 @@ async fn spawn_agent_limit_failure_emits_bounded_metric() {
 }
 
 #[tokio::test]
-async fn spawn_agent_uses_worker_role_and_preserves_approval_policy() {
+async fn spawn_agent_preserves_approval_policy() {
     #[derive(Debug, Deserialize)]
     struct SpawnAgentResult {
         task_name: String,
@@ -370,7 +373,7 @@ async fn spawn_agent_uses_worker_role_and_preserves_approval_policy() {
         "spawn_agent",
         function_payload(json!({"task_name": "worker", "fork_turns": "none",
             "message": "inspect this repo",
-            "agent_type": "worker"
+            "agent_type": "default"
         })),
     );
     let settings = Arc::make_mut(
@@ -502,6 +505,7 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "fork_with_tier",
                 "fork_turns": "all"
@@ -557,6 +561,7 @@ async fn spawn_agent_keeps_the_registered_id_for_an_assigned_name() -> anyhow::R
         Arc::new(turn),
         "spawn_agent",
         function_payload(json!({
+            "agent_type": "default",
             "message": "inspect this repo",
             "task_name": "worker",
             "fork_turns": "none",
@@ -659,7 +664,8 @@ async fn multi_agent_v2_spawn_requires_task_name() {
         Arc::new(turn),
         "spawn_agent",
         function_payload(json!({
-            "message": "inspect this repo"
+            "message": "inspect this repo",
+            "agent_type": "default"
         })),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
@@ -695,7 +701,8 @@ async fn multi_agent_v2_spawn_rejects_legacy_items_field() {
         function_payload(json!({
             "message": "inspect this repo",
             "items": [{"type": "text", "text": "inspect this repo"}],
-            "task_name": "worker"
+            "task_name": "worker",
+            "agent_type": "default"
         })),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
@@ -714,7 +721,9 @@ async fn spawn_agent_errors_when_manager_dropped() {
         Arc::new(session),
         Arc::new(turn),
         "spawn_agent",
-        function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "hello"})),
+        function_payload(
+            json!({"agent_type": "default", "task_name": "worker", "fork_turns": "none", "message": "hello"}),
+        ),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
         panic!("spawn should fail without a manager");
@@ -750,6 +759,7 @@ async fn multi_agent_v2_spawn_rejects_legacy_fork_context() {
             function_payload(json!({
                 "message": "inspect this repo",
                 "task_name": "worker",
+                "agent_type": "default",
                 "fork_context": true
             })),
         ))
@@ -790,6 +800,7 @@ async fn multi_agent_v2_spawn_rejects_invalid_fork_turns_string(fork_turns: &str
             Arc::new(turn),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": fork_turns
@@ -981,6 +992,7 @@ async fn multi_agent_v2_list_agents_returns_completed_status() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1156,6 +1168,7 @@ async fn multi_agent_v2_list_agents_omits_removed_agents() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1216,6 +1229,7 @@ async fn multi_agent_v2_list_agents_keeps_interrupted_resident_agents() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1289,6 +1303,7 @@ async fn multi_agent_v2_send_message_rejects_legacy_items_field() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1346,6 +1361,7 @@ async fn multi_agent_v2_send_message_rejects_interrupt_parameter() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1424,6 +1440,7 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1583,6 +1600,7 @@ async fn multi_agent_v2_followup_task_rejects_legacy_items_field() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1637,6 +1655,7 @@ async fn multi_agent_v2_interrupted_turn_does_not_notify_parent() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -1718,6 +1737,7 @@ async fn multi_agent_v2_spawn_surfaces_task_name_validation_errors() {
         Arc::new(turn),
         "spawn_agent",
         function_payload(json!({
+            "agent_type": "default",
             "message": "inspect this repo",
             "task_name": "BadName",
             "fork_turns": "all"
@@ -1916,7 +1936,9 @@ async fn spawn_agent_rejects_when_depth_limit_exceeded() {
         Arc::new(session),
         Arc::new(turn),
         "spawn_agent",
-        function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "hello"})),
+        function_payload(
+            json!({"agent_type": "default", "task_name": "worker", "fork_turns": "none", "message": "hello"}),
+        ),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
         panic!("spawn should fail when depth limit exceeded");
@@ -1960,6 +1982,7 @@ async fn multi_agent_v2_spawn_agent_respects_configured_max_depth() {
         Arc::new(turn),
         "spawn_agent",
         function_payload(json!({
+            "agent_type": "default",
             "message": "hello",
             "task_name": "child",
             "fork_turns": "none"
@@ -2012,6 +2035,7 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_with_reason() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -2235,6 +2259,7 @@ async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "test_process",
                 "fork_turns": "all"
@@ -2327,6 +2352,7 @@ async fn multi_agent_v2_wait_agent_returns_for_already_queued_mail() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -2411,6 +2437,7 @@ async fn multi_agent_v2_wait_agent_wakes_on_any_mailbox_notification() {
                 turn.clone(),
                 "spawn_agent",
                 function_payload(json!({
+                    "agent_type": "default",
                     "message": format!("boot {task_name}"),
                     "task_name": task_name,
                     "fork_turns": "all"
@@ -2503,6 +2530,7 @@ async fn multi_agent_v2_wait_agent_does_not_return_completed_content() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "boot worker",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -2602,6 +2630,7 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -2628,6 +2657,7 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
             worker_turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect a child task",
                 "task_name": "child",
                 "fork_turns": "all"
@@ -2801,6 +2831,7 @@ async fn multi_agent_v2_interrupt_agent_accepts_unloaded_task_name_target() {
             turn.clone(),
             "spawn_agent",
             function_payload(json!({
+                "agent_type": "default",
                 "message": "inspect this repo",
                 "task_name": "worker",
                 "fork_turns": "all"
@@ -3131,18 +3162,11 @@ async fn build_agent_spawn_config_uses_captured_step_settings_and_turn_context_v
         .get_or_insert_default()
         .use_history_notes_extension = parent_enabled;
     let mut expected = parent_config.clone();
-    turn.configured_token_budget = expected.token_budget.clone();
-    Arc::make_mut(&mut turn.config)
-        .token_budget
-        .get_or_insert_default()
-        .guidance_message = Some("Parent model's resolved guidance.".to_string());
-
     let mut step_context = StepContext::for_test(Arc::new(turn));
-    let settings = Arc::make_mut(
-        &mut Arc::get_mut(&mut step_context)
-            .expect("step context should not be shared")
-            .settings,
-    );
+    let step = Arc::get_mut(&mut step_context).expect("step context should not be shared");
+    step.token_budget.get_or_insert_default().guidance_message =
+        Some("Parent model's resolved guidance.".to_string());
+    let settings = Arc::make_mut(&mut step.settings);
     update_selected_settings_for_test(settings, |selected| {
         selected.collaboration_mode.settings.model = "captured-step-model".to_string();
         selected.collaboration_mode.settings.reasoning_effort = None;

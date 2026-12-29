@@ -9,18 +9,13 @@ use codex_core::config::Constrained;
 use codex_core::config::ThreadStoreConfig;
 use codex_core::sandboxing::SandboxPermissions;
 use codex_features::Feature;
-use codex_protocol::approvals::NetworkApprovalProtocol;
-use codex_protocol::approvals::NetworkPolicyAmendment;
-use codex_protocol::approvals::NetworkPolicyRuleAction;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
-use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxEntry;
-use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::AskForApproval;
@@ -33,7 +28,6 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::managed_network_requirements_loader;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -49,7 +43,6 @@ use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
-use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_with_timeout;
 use pretty_assertions::assert_eq;
@@ -2424,7 +2417,7 @@ async fn approving_execpolicy_amendment_emits_one_saved_prefix_notice(
             assert_eq!(item["role"], "developer");
             assert_eq!(
                 annotations["content_item_metadata"][index],
-                json!({"provenance": {"type": "harness", "hook": false}}),
+                serde_json::Value::Null,
             );
             notices.push(item["content"][index]["text"].clone());
         }
@@ -2665,7 +2658,9 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
     let _ = fs::remove_file(&child_file);
 
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
+        "model": test.config.model,
         "task_name": "worker",
         "fork_turns": "none",
     }))?;
@@ -2928,8 +2923,7 @@ touch {outside_path:?}
 #[test_case(ApprovalsReviewer::User, Some(ReviewDecision::Approved); "approved")]
 #[test_case(ApprovalsReviewer::User, Some(ReviewDecision::denied("rejected by user")); "denied")]
 #[test_case(ApprovalsReviewer::User, None; "allow_rule_skips_approval_without_widening")]
-#[test_case(ApprovalsReviewer::AutoReview, Some(ReviewDecision::Approved); "allow_rule_approved_by_auto_review")]
-#[test_case(ApprovalsReviewer::AutoReview, Some(ReviewDecision::denied("rejected by guardian")); "allow_rule_denied_by_auto_review")]
+#[test_case(ApprovalsReviewer::AutoReview, Some(ReviewDecision::denied("Guardian review is not supported in SEN")); "allow_rule_denied_by_auto_review")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explicit_escalation_with_denied_reads(
     reviewer: ApprovalsReviewer,
@@ -2998,22 +2992,14 @@ async fn explicit_escalation_with_denied_reads(
         SandboxPermissions::RequireEscalated,
         /*justification*/ None,
     )?;
-    let mut bodies = vec![sse(vec![event, ev_completed("run")])];
-    if auto_review {
-        let assessment = match &decision {
-            Some(ReviewDecision::Approved) => json!({"outcome": "allow"}),
-            Some(ReviewDecision::Denied { rejection }) => {
-                json!({"outcome": "deny", "rationale": rejection})
-            }
-            other => panic!("unexpected Guardian decision: {other:?}"),
-        };
-        bodies.push(sse(vec![
-            ev_assistant_message("guardian", &assessment.to_string()),
-            ev_completed("guardian"),
-        ]));
-    }
-    bodies.push(sse(vec![ev_completed("done")]));
-    let responses = mount_sse_sequence(&server, bodies).await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![event, ev_completed("run")]),
+            sse(vec![ev_completed("done")]),
+        ],
+    )
+    .await;
     submit_turn_preserving_active_permission_profile(&test, "run the command", approval_policy)
         .await?;
     let approved = decision == Some(ReviewDecision::Approved);
@@ -3033,7 +3019,7 @@ async fn explicit_escalation_with_denied_reads(
     let reviews = requests.iter().filter(|request| {
         request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
     });
-    assert_eq!(reviews.count(), usize::from(auto_review));
+    assert_eq!(reviews.count(), 0);
     let result = parse_result(&requests.last().unwrap().function_call_output(call_id));
     if let Some(ReviewDecision::Denied { rejection }) = decision {
         assert!(result.stdout.contains(&rejection), "{result:?}");
@@ -3242,653 +3228,6 @@ async fn approving_fallback_rule_for_compound_command_works() -> Result<()> {
         "unexpected stdout: {}",
         second_output.stdout
     );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn denying_network_policy_amendment_persists_policy_and_skips_future_network_prompt()
--> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    fs::write(
-        home.path().join("config.toml"),
-        r#"default_permissions = "workspace"
-
-[permissions.workspace.filesystem]
-":minimal" = "read"
-
-[permissions.workspace.network]
-enabled = true
-mode = "limited"
-allow_local_binding = true
-"#,
-    )?;
-    let approval_policy = AskForApproval::OnRequest;
-    let sandbox_policy = SandboxPolicy::WorkspaceWrite {
-        writable_roots: vec![],
-        network_access: true,
-        exclude_tmpdir_env_var: true,
-        exclude_slash_tmp: true,
-    };
-    let sandbox_policy_for_config = sandbox_policy.clone();
-    let mut builder = test_codex()
-        .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(approval_policy);
-            config.workspace_roots_explicit = false;
-            let permission_profile = PermissionProfile::from_legacy_sandbox_policy_for_cwd(
-                &sandbox_policy_for_config,
-                config.cwd.as_path(),
-            );
-            config
-                .permissions
-                .can_set_permission_profile(&permission_profile)
-                .expect("set permission profile");
-            config
-                .permissions
-                .set_workspace_roots(vec![config.cwd.clone()]);
-            config
-                .permissions
-                .set_permission_profile(permission_profile)
-                .expect("set permission profile");
-            config.workspace_roots = config.permissions.workspace_roots().to_vec();
-        });
-    let test = builder.build(&server).await?;
-    assert!(
-        test.config.managed_network_requirements_enabled(),
-        "expected managed network requirements to be enabled"
-    );
-    assert!(
-        test.config.permissions.network.is_some(),
-        "expected managed network proxy config to be present"
-    );
-    test.session_configured
-        .network_proxy
-        .as_ref()
-        .expect("expected runtime managed network proxy addresses");
-
-    let call_id_first = "allow-network-first";
-    // Use urllib without overriding proxy settings so managed-network sessions
-    // continue to exercise the env-based proxy routing path under bubblewrap.
-    let fetch_command = r#"python3 -c "import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler()); print('OK:' + opener.open('http://codex-network-test.invalid', timeout=30).read().decode(errors='replace'))""#
-        .to_string();
-    let first_event = shell_event(
-        call_id_first,
-        &fetch_command,
-        /*timeout_ms*/ 30_000,
-        SandboxPermissions::UseDefault,
-    )?;
-
-    let _ = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-allow-network-1"),
-            first_event,
-            ev_completed("resp-allow-network-1"),
-        ]),
-    )
-    .await;
-    let first_results = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-allow-network-1", "done"),
-            ev_completed("resp-allow-network-2"),
-        ]),
-    )
-    .await;
-
-    submit_turn(
-        &test,
-        "allow-network-first",
-        approval_policy,
-        sandbox_policy.clone(),
-    )
-    .await?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let approval = loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("timed out waiting for network approval request");
-        let event = wait_for_event_with_timeout(
-            &test.codex,
-            |event| {
-                matches!(
-                    event,
-                    EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-                )
-            },
-            remaining,
-        )
-        .await;
-        match event {
-            EventMsg::ExecApprovalRequest(approval) => {
-                if approval.command.first().map(std::string::String::as_str)
-                    == Some("network-access")
-                {
-                    break approval;
-                }
-                test.codex
-                    .submit(Op::ExecApproval {
-                        id: approval.effective_approval_id(),
-                        turn_id: None,
-                        decision: ReviewDecision::Approved,
-                    })
-                    .await?;
-            }
-            EventMsg::TurnComplete(_) => {
-                panic!("expected network approval request before completion");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    };
-    let network_context = approval
-        .network_approval_context
-        .clone()
-        .expect("expected network approval context");
-    assert_eq!(network_context.protocol, NetworkApprovalProtocol::Http);
-    let expected_network_amendments = vec![
-        NetworkPolicyAmendment {
-            host: network_context.host.clone(),
-            action: NetworkPolicyRuleAction::Allow,
-        },
-        NetworkPolicyAmendment {
-            host: network_context.host.clone(),
-            action: NetworkPolicyRuleAction::Deny,
-        },
-    ];
-    assert_eq!(
-        approval.proposed_network_policy_amendments,
-        Some(expected_network_amendments.clone())
-    );
-    let deny_network_amendment = expected_network_amendments
-        .into_iter()
-        .find(|amendment| amendment.action == NetworkPolicyRuleAction::Deny)
-        .expect("expected deny network policy amendment");
-
-    test.codex
-        .submit(Op::ExecApproval {
-            id: approval.effective_approval_id(),
-            turn_id: None,
-            decision: ReviewDecision::NetworkPolicyAmendment {
-                network_policy_amendment: deny_network_amendment.clone(),
-            },
-        })
-        .await?;
-    wait_for_completion(&test).await;
-
-    let policy_path = test.home.path().join("rules").join("default.rules");
-    let policy_contents = fs::read_to_string(&policy_path)?;
-    let expected_rule = format!(
-        r#"network_rule(host="{}", protocol="{}", decision="deny", justification="Deny {} access to {}")"#,
-        deny_network_amendment.host,
-        match network_context.protocol {
-            NetworkApprovalProtocol::Http => "http",
-            NetworkApprovalProtocol::Https => "https_connect",
-            NetworkApprovalProtocol::Socks5Tcp => "socks5_tcp",
-            NetworkApprovalProtocol::Socks5Udp => "socks5_udp",
-        },
-        match network_context.protocol {
-            NetworkApprovalProtocol::Http => "http",
-            NetworkApprovalProtocol::Https => "https_connect",
-            NetworkApprovalProtocol::Socks5Tcp => "socks5_tcp",
-            NetworkApprovalProtocol::Socks5Udp => "socks5_udp",
-        },
-        deny_network_amendment.host
-    );
-    assert!(
-        policy_contents.contains(&expected_rule),
-        "unexpected policy contents: {policy_contents}"
-    );
-    assert!(first_results.requests().iter().any(|request| {
-        request.body_contains_text(&format!(
-            "Denied network rule saved in execpolicy (denylist): {}",
-            deny_network_amendment.host
-        ))
-    }));
-
-    let first_output = parse_result(
-        &first_results
-            .single_request()
-            .function_call_output(call_id_first),
-    );
-    Expectation::CommandFailure {
-        output_contains: "",
-    }
-    .verify(&test, &first_output)?;
-
-    let call_id_second = "allow-network-second";
-    let second_event = shell_event(
-        call_id_second,
-        &fetch_command,
-        /*timeout_ms*/ 30_000,
-        SandboxPermissions::UseDefault,
-    )?;
-
-    let _ = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-allow-network-3"),
-            second_event,
-            ev_completed("resp-allow-network-3"),
-        ]),
-    )
-    .await;
-    let second_results = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-allow-network-2", "done"),
-            ev_completed("resp-allow-network-4"),
-        ]),
-    )
-    .await;
-
-    submit_turn(
-        &test,
-        "allow-network-second",
-        approval_policy,
-        sandbox_policy.clone(),
-    )
-    .await?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("timed out waiting for second turn completion");
-        let event = wait_for_event_with_timeout(
-            &test.codex,
-            |event| {
-                matches!(
-                    event,
-                    EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-                )
-            },
-            remaining,
-        )
-        .await;
-        match event {
-            EventMsg::ExecApprovalRequest(approval) => {
-                if approval.command.first().map(std::string::String::as_str)
-                    == Some("network-access")
-                {
-                    panic!(
-                        "unexpected network approval request: {:?}",
-                        approval.command
-                    );
-                }
-                test.codex
-                    .submit(Op::ExecApproval {
-                        id: approval.effective_approval_id(),
-                        turn_id: None,
-                        decision: ReviewDecision::Approved,
-                    })
-                    .await?;
-            }
-            EventMsg::TurnComplete(_) => break,
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    let second_output = parse_result(
-        &second_results
-            .single_request()
-            .function_call_output(call_id_second),
-    );
-    Expectation::CommandFailure {
-        output_contains: "",
-    }
-    .verify(&test, &second_output)?;
-
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-#[tokio::test(flavor = "current_thread")]
-async fn network_approval_retry_keeps_deny_read_sandbox_for_escalated_command() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    fs::write(
-        home.path().join("config.toml"),
-        r#"default_permissions = "workspace"
-
-[permissions.workspace.filesystem]
-":minimal" = "read"
-
-[permissions.workspace.network]
-enabled = true
-mode = "limited"
-allow_local_binding = true
-"#,
-    )?;
-    let approval_policy = AskForApproval::OnRequest;
-    let sandbox_policy = SandboxPolicy::WorkspaceWrite {
-        writable_roots: vec![],
-        network_access: true,
-        exclude_tmpdir_env_var: true,
-        exclude_slash_tmp: true,
-    };
-    let mut builder = test_codex()
-        .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(approval_policy);
-        });
-    let test = builder.build(&server).await?;
-    assert!(
-        test.config.managed_network_requirements_enabled(),
-        "expected managed network requirements to be enabled"
-    );
-    assert!(
-        test.config.permissions.network.is_some(),
-        "expected managed network proxy config to be present"
-    );
-    test.session_configured
-        .network_proxy
-        .as_ref()
-        .expect("expected runtime managed network proxy addresses");
-
-    let mut file_system_sandbox_policy =
-        FileSystemSandboxPolicy::from_legacy_sandbox_policy_for_cwd(
-            &sandbox_policy,
-            test.config.cwd.as_path(),
-        );
-    file_system_sandbox_policy
-        .entries
-        .push(FileSystemSandboxEntry {
-            path: FileSystemPath::GlobPattern {
-                pattern: format!("{}/**/*.env", test.config.cwd.as_path().display()),
-            },
-            access: FileSystemAccessMode::Deny,
-            missing_path_behavior: None,
-        });
-    assert!(
-        file_system_sandbox_policy.has_denied_read_restrictions(),
-        "test must exercise a permission profile with denied reads"
-    );
-    let permission_profile = PermissionProfile::from_runtime_permissions(
-        &file_system_sandbox_policy,
-        NetworkSandboxPolicy::Restricted,
-    );
-
-    let call_id = "deny-read-network-retry";
-    let fetch_command = r#"python3 -c "import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler()); print('OK:' + opener.open('http://codex-network-test.invalid', timeout=30).read().decode(errors='replace'))""#
-        .to_string();
-    let event = shell_event(
-        call_id,
-        &fetch_command,
-        /*timeout_ms*/ 30_000,
-        SandboxPermissions::RequireEscalated,
-    )?;
-
-    let _ = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-deny-read-network-1"),
-            event,
-            ev_completed("resp-deny-read-network-1"),
-        ]),
-    )
-    .await;
-    let results = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-deny-read-network-1", "done"),
-            ev_completed("resp-deny-read-network-2"),
-        ]),
-    )
-    .await;
-
-    let (turn_sandbox_policy, turn_permission_profile) =
-        turn_permission_fields(permission_profile, test.config.cwd.as_path());
-    let session_model = test.session_configured.model.clone();
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "deny-read network retry".into(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                environments: Some(local_requests(test.config.cwd.clone())),
-                approval_policy: Some(approval_policy),
-                approvals_reviewer: Some(ApprovalsReviewer::User),
-                sandbox_policy: Some(turn_sandbox_policy),
-                permission_profile: turn_permission_profile,
-                collaboration_mode: Some(CollaborationMode {
-                    mode: ModeKind::Default,
-                    settings: Settings {
-                        model: session_model,
-                        reasoning_effort: None,
-                        developer_instructions: None,
-                    },
-                }),
-                ..Default::default()
-            }),
-        )
-        .await?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut command_approval_count = 0;
-    let approval = loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("timed out waiting for network approval request");
-        let event = wait_for_event_with_timeout(
-            &test.codex,
-            |event| {
-                matches!(
-                    event,
-                    EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-                )
-            },
-            remaining,
-        )
-        .await;
-        match event {
-            EventMsg::ExecApprovalRequest(approval) => {
-                if approval.command.first().map(std::string::String::as_str)
-                    == Some("network-access")
-                {
-                    break approval;
-                }
-                command_approval_count += 1;
-                assert_eq!(
-                    command_approval_count, 1,
-                    "expected only the outer explicit escalation approval"
-                );
-                test.codex
-                    .submit(Op::ExecApproval {
-                        id: approval.effective_approval_id(),
-                        turn_id: None,
-                        decision: ReviewDecision::Approved,
-                    })
-                    .await?;
-            }
-            EventMsg::TurnComplete(_) => {
-                panic!("expected network approval request before completion");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    };
-    assert_eq!(command_approval_count, 1);
-    let network_context = approval
-        .network_approval_context
-        .clone()
-        .expect("expected network approval context");
-    assert_eq!(network_context.protocol, NetworkApprovalProtocol::Http);
-    let allow_network_amendment = approval
-        .proposed_network_policy_amendments
-        .clone()
-        .expect("expected proposed network policy amendments")
-        .into_iter()
-        .find(|amendment| amendment.action == NetworkPolicyRuleAction::Allow)
-        .expect("expected allow network policy amendment");
-
-    test.codex
-        .submit(Op::ExecApproval {
-            id: approval.effective_approval_id(),
-            turn_id: None,
-            decision: ReviewDecision::NetworkPolicyAmendment {
-                network_policy_amendment: allow_network_amendment,
-            },
-        })
-        .await?;
-    wait_for_completion(&test).await;
-
-    let output = parse_result(&results.single_request().function_call_output(call_id));
-    assert!(
-        output.exit_code.is_some(),
-        "expected the approved retry to report command output"
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn network_approval_flow_survives_danger_full_access_session_start() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    fs::write(
-        home.path().join("config.toml"),
-        r#"default_permissions = "workspace"
-
-[permissions.workspace.filesystem]
-":minimal" = "read"
-
-[permissions.workspace.network]
-enabled = true
-mode = "limited"
-allow_local_binding = true
-"#,
-    )?;
-    let approval_policy = AskForApproval::OnRequest;
-    let turn_sandbox_policy = SandboxPolicy::WorkspaceWrite {
-        writable_roots: vec![],
-        network_access: true,
-        exclude_tmpdir_env_var: true,
-        exclude_slash_tmp: true,
-    };
-    let mut builder = test_codex()
-        .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
-        .with_config(move |config| {
-            config.permissions.approval_policy = Constrained::allow_any(approval_policy);
-            let cwd = config.cwd.clone();
-            config
-                .permissions
-                .set_legacy_sandbox_policy(SandboxPolicy::DangerFullAccess, cwd.as_path())
-                .expect("test setup should allow sandbox policy");
-        });
-    let test = builder.build(&server).await?;
-    assert!(
-        !test.config.managed_network_requirements_enabled(),
-        "expected managed network requirements to stay inactive in danger-full-access"
-    );
-    assert!(
-        test.config.permissions.network.is_some(),
-        "expected managed network proxy config to be present"
-    );
-    assert!(
-        test.session_configured.network_proxy.is_none(),
-        "expected session configured event to hide managed network proxy in danger-full-access"
-    );
-
-    let call_id = "allow-network-after-yolo";
-    let fetch_command = r#"python3 -c "import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler()); print('OK:' + opener.open('http://codex-network-test.invalid', timeout=30).read().decode(errors='replace'))""#
-        .to_string();
-    let event = shell_event(
-        call_id,
-        &fetch_command,
-        /*timeout_ms*/ 30_000,
-        SandboxPermissions::UseDefault,
-    )?;
-
-    let _ = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-network-after-yolo-1"),
-            event,
-            ev_completed("resp-network-after-yolo-1"),
-        ]),
-    )
-    .await;
-    let _ = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-network-after-yolo-1", "done"),
-            ev_completed("resp-network-after-yolo-2"),
-        ]),
-    )
-    .await;
-
-    submit_turn(
-        &test,
-        "allow-network-after-yolo",
-        approval_policy,
-        turn_sandbox_policy,
-    )
-    .await?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let approval = loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("timed out waiting for network approval request");
-        let event = wait_for_event_with_timeout(
-            &test.codex,
-            |event| {
-                matches!(
-                    event,
-                    EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-                )
-            },
-            remaining,
-        )
-        .await;
-        match event {
-            EventMsg::ExecApprovalRequest(approval) => {
-                if approval.command.first().map(std::string::String::as_str)
-                    == Some("network-access")
-                {
-                    break approval;
-                }
-                test.codex
-                    .submit(Op::ExecApproval {
-                        id: approval.effective_approval_id(),
-                        turn_id: None,
-                        decision: ReviewDecision::Approved,
-                    })
-                    .await?;
-            }
-            EventMsg::TurnComplete(_) => {
-                panic!("expected network approval request before completion");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    };
-
-    let network_context = approval
-        .network_approval_context
-        .clone()
-        .expect("expected network approval context");
-    assert_eq!(network_context.protocol, NetworkApprovalProtocol::Http);
-
-    test.codex
-        .submit(Op::ExecApproval {
-            id: approval.effective_approval_id(),
-            turn_id: None,
-            decision: ReviewDecision::denied("rejected by user"),
-        })
-        .await?;
-    wait_for_completion(&test).await;
 
     Ok(())
 }

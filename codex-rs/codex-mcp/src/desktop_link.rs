@@ -130,6 +130,21 @@ impl DesktopMcpLink {
         Ok(codex_uds::prepare_shared_daemon_socket_directory()?.join(format!("desktop-{id}.sock")))
     }
 
+    /// Whether this thread can name an explicitly registered Desktop peer.
+    pub fn has_registration(&self) -> bool {
+        self.current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .is_some()
+            || self
+                .registry
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+    }
+
     /// A missing path is a definite connection failure. Check the current generation
     /// on every retry, and prefer a newer registration if one is available.
     pub(crate) fn socket_exists(&self) -> std::io::Result<bool> {

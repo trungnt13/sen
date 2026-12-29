@@ -13,7 +13,7 @@ expression: "render_bottom_popup(&chat, 100)"
 • Queued follow-up inputs
   ↳ /model gpt-5.5 --reasoning=high --speed=fast
     ⇧← edit last queued message
-
+                                                                                               Main
 › Review the current changes
   for safety
 

@@ -1,5 +1,6 @@
 //! Direct-call metadata coverage, including malformed calls and metadata budgets.
 
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::ForkSnapshot;
 use codex_core::StartThreadOptions;
@@ -534,7 +535,7 @@ async fn direct_call_metadata_during_compaction_respects_provider_support(
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_config(move |config| {
+    let mut builder = summary_test_codex().with_config(move |config| {
         config
             .features
             .enable(Feature::ExecutedToolCallMetadata)

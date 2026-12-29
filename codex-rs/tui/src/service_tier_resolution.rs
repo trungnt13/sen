@@ -68,6 +68,10 @@ pub(crate) fn effective_service_tier(
     model: &str,
     models: &[ModelPreset],
 ) -> Option<String> {
+    // Native model IDs are authoritative even before the catalog arrives.
+    if codex_protocol::openai_models::is_native_runtime_model(model) {
+        return None;
+    }
     let configured = configured_service_tier(tier, fast_default_opt_out);
     if configured.as_deref() == Some(ServiceTier::Flex.request_value()) {
         return configured;

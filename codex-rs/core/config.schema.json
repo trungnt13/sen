@@ -41,6 +41,10 @@
           ],
           "description": "Force fresh history at spawn instead of forking the parent's turns."
         },
+        "include_parent_user_messages": {
+          "description": "Attach the parent's user text to fresh tasks and follow-ups.",
+          "type": "boolean"
+        },
         "nickname_candidates": {
           "description": "Candidate nicknames for agents spawned with this role.",
           "items": {
@@ -5611,16 +5615,16 @@
       "description": "Tool settings for spawned SEN agents. Feature switches set to true inherit the parent. Set false to disable them.",
       "properties": {
         "apps": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "browser_use": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
         "browser_use_external": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
@@ -5630,7 +5634,7 @@
           "type": "boolean"
         },
         "computer_use": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
@@ -5640,41 +5644,41 @@
           "type": "boolean"
         },
         "dynamic_tools": {
-          "default": true,
+          "default": false,
           "description": "Set false to hide client-supplied tools in spawned threads.",
           "type": "boolean"
         },
         "goals": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "image_generation": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "in_app_browser": {
-          "default": true,
+          "default": false,
           "description": "Flag override only. Does not remove tools supplied by the client.",
           "type": "boolean"
         },
         "memory_tool": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "plugin_sharing": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "plugins": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "remote_plugin": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "request_permissions_tool": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "shell_tool": {
@@ -5682,7 +5686,7 @@
           "type": "boolean"
         },
         "skill_mcp_dependency_install": {
-          "default": true,
+          "default": false,
           "type": "boolean"
         },
         "skill_search": {
@@ -5694,7 +5698,7 @@
           "type": "boolean"
         },
         "web_search": {
-          "default": true,
+          "default": false,
           "description": "Set false to disable SEN search, not search tools supplied by third parties.",
           "type": "boolean"
         }
@@ -5728,7 +5732,7 @@
           "type": "integer"
         },
         "decision_timeout_ms": {
-          "default": 200,
+          "default": 1000,
           "format": "uint64",
           "maximum": 5000.0,
           "minimum": 1.0,
@@ -5796,6 +5800,10 @@
           },
           "default": {},
           "type": "object"
+        },
+        "record_decisions": {
+          "default": true,
+          "type": "boolean"
         },
         "rubric_instructions": {
           "default": null,
@@ -6352,7 +6360,8 @@
               "move_right": null,
               "move_up": null,
               "page_down": null,
-              "page_up": null
+              "page_up": null,
+              "reveal_in_file_manager": null
             },
             "pager": {
               "close": null,
@@ -7651,7 +7660,8 @@
             "move_right": null,
             "move_up": null,
             "page_down": null,
-            "page_up": null
+            "page_up": null,
+            "reveal_in_file_manager": null
           }
         },
         "pager": {
@@ -7870,6 +7880,14 @@
             }
           ],
           "description": "Move list selection up by one page."
+        },
+        "reveal_in_file_manager": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Show the current sidebar folder in the system file manager (default `f`)."
         }
       },
       "type": "object"
@@ -8906,6 +8924,12 @@
     "computer_use": {
       "$ref": "#/definitions/ComputerUseConfigToml"
     },
+    "context_cost_reminder_tokens": {
+      "description": "Once active context reaches this many tokens, advise the agent once per window to work more efficiently. Defaults to 256000. Use 0 to disable.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
     "continue_when_model_at_capacity": {
       "description": "Retry model overloads until recovery or cancellation. Defaults to false.",
       "type": "boolean"
@@ -9891,6 +9915,18 @@
       ],
       "description": "Lifecycle hooks configured inline in TOML plus user-level overrides."
     },
+    "idle_reset_min_tokens": {
+      "description": "Only replace a context larger than this after an idle period. Defaults to 250000.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "idle_reset_secs": {
+      "description": "When the user returns to a main chat after this many idle seconds, start a fresh window from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
     "include_apps_instructions": {
       "description": "Whether to inject the `<apps_instructions>` developer block.",
       "type": "boolean"
@@ -10345,26 +10381,26 @@
         }
       ],
       "default": {
-        "apps": true,
-        "browser_use": true,
-        "browser_use_external": true,
+        "apps": false,
+        "browser_use": false,
+        "browser_use_external": false,
         "collaboration": true,
-        "computer_use": true,
+        "computer_use": false,
         "disable_mcp": false,
-        "dynamic_tools": true,
-        "goals": true,
-        "image_generation": true,
-        "in_app_browser": true,
-        "memory_tool": true,
-        "plugin_sharing": true,
-        "plugins": true,
-        "remote_plugin": true,
-        "request_permissions_tool": true,
+        "dynamic_tools": false,
+        "goals": false,
+        "image_generation": false,
+        "in_app_browser": false,
+        "memory_tool": false,
+        "plugin_sharing": false,
+        "plugins": false,
+        "remote_plugin": false,
+        "request_permissions_tool": false,
         "shell_tool": true,
-        "skill_mcp_dependency_install": true,
+        "skill_mcp_dependency_install": false,
         "skill_search": true,
         "view_image": true,
-        "web_search": true
+        "web_search": false
       },
       "description": "Disable selected tool capabilities in native spawned agents."
     },
@@ -10374,6 +10410,12 @@
     },
     "system1": {
       "$ref": "#/definitions/System1Config"
+    },
+    "task_boundary_reminder_tokens": {
+      "description": "Every this many tokens of active context, remind the agent to save a checkpoint and start a fresh window at the next task boundary. Defaults to 128000. Use 0 to disable.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
     },
     "thread_unload_delay_secs": {
       "description": "Seconds app-server waits to unload an idle thread after its last subscriber leaves. Automatic progress subscriptions alone do not keep a reloadable child loaded once its owner leaves. The delay restarts when the last observer leaves. Unloading releases the thread's MCP connections. State held only by an MCP server can be lost when its last connection closes. Defaults to 60 seconds. Zero unloads immediately. Resolved per thread at load time.",

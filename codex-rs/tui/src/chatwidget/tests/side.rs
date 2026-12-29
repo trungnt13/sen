@@ -224,6 +224,7 @@ async fn side_aliases_without_args_start_empty_side_conversations() {
         let parent_thread_id = ThreadId::new();
         chat.thread_id = Some(parent_thread_id);
         chat.on_task_started();
+        while rx.try_recv().is_ok() {}
         chat.bottom_pane
             .set_composer_text(input.to_string(), Vec::new(), Vec::new());
 
@@ -255,6 +256,7 @@ async fn side_aliases_request_forked_questions_while_task_running() {
         chat.local_settings.tui.status_line = Some(vec!["model-with-reasoning".to_string()]);
         chat.refresh_status_line();
         chat.on_task_started();
+        while rx.try_recv().is_ok() {}
         chat.show_welcome_banner = false;
         chat.bottom_pane
             .set_composer_text(input.to_string(), Vec::new(), Vec::new());

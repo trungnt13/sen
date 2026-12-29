@@ -588,7 +588,7 @@ pub(super) async fn read_required_session_meta_line(
         })
 }
 
-fn stored_thread_from_meta_line(
+pub(super) fn stored_thread_from_meta_line(
     store: &LocalThreadStore,
     meta_line: SessionMetaLine,
     path: &std::path::Path,

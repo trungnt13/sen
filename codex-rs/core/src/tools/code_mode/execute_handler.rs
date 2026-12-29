@@ -25,8 +25,8 @@ use super::PUBLIC_TOOL_NAME;
 use super::code_mode_schema_options;
 use super::handle_runtime_response;
 use super::is_exec_tool_name;
-use super::output::CellWaits;
 use super::output::CodeModeToolOutput;
+use super::output::observation_reminder;
 use super::prepare_code_mode_tool_definitions;
 use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
@@ -93,6 +93,9 @@ impl CodeModeExecuteHandler {
     ) -> Result<CodeModeToolOutput, FunctionCallError> {
         let args =
             codex_code_mode::parse_exec_source(&code).map_err(FunctionCallError::RespondToModel)?;
+        let max_output_tokens = args.max_output_tokens.unwrap_or_else(|| {
+            super::default_output_tokens(&step_context.turn, &step_context.settings.model_info)
+        });
         let exec = ExecContext {
             session,
             turn: Arc::clone(&step_context.turn),
@@ -118,7 +121,7 @@ impl CodeModeExecuteHandler {
                     namespace_instructions: self.namespace_instructions.clone(),
                     source: args.code.clone(),
                     yield_time_ms: args.yield_time_ms,
-                    max_output_tokens: args.max_output_tokens,
+                    max_output_tokens: Some(max_output_tokens),
                 },
                 Arc::clone(&step_context),
             )
@@ -154,7 +157,7 @@ impl CodeModeExecuteHandler {
                 codex_code_mode::WaitOutcome::LiveCell(response),
                 &starting.waits,
                 args.yield_time_ms,
-                args.max_output_tokens,
+                Some(max_output_tokens),
                 &step_context,
                 started_at,
             )
@@ -169,14 +172,14 @@ impl CodeModeExecuteHandler {
         code_cell_trace.record_initial_response(&response);
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
-        let reminder = CellWaits::reminder(
-            &starting.waits,
+        let reminder = observation_reminder(
+            Some(&starting.waits),
             &response,
-            super::thread_wait_preempt(&step_context),
-            /*outer*/ None,
+            &step_context,
+            /*reason*/ None,
         );
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
-            starting.record_yield(&exec.session, &call_id);
+            starting.record_yield(&exec.session, &call_id, step_context.clone());
         } else {
             code_cell_trace.record_ended(&response);
             drop(starting);
@@ -188,7 +191,7 @@ impl CodeModeExecuteHandler {
         Ok(handle_runtime_response(
             &step_context.settings.model_info,
             response,
-            args.max_output_tokens,
+            max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
             &exec.turn,

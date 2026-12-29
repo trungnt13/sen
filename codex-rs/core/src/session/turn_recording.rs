@@ -27,9 +27,11 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::instrument;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct RecordedInputs {
-    pub(crate) deferred_mail_sequence: Option<u64>,
+    pub(super) deferred_mail_sequence: Option<u64>,
+    pub(super) native_mail_sequence: Option<u64>,
+    pub(super) terminal_result_sequence: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,7 +173,7 @@ pub(crate) async fn record_input_entries(
             TurnInput::ResponseItem(item) if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. })
         ));
     let mut checkpoint_agent_mail = false;
-    let mut deferred_mail_sequence = None;
+    let mut recorded = RecordedInputs::default();
     let mut input_error = None;
     for input_item in recordable_inputs(
         model_info,
@@ -219,7 +221,8 @@ pub(crate) async fn record_input_entries(
             _ => None,
         };
         let is_deferred_mail = persist_context == PersistContext::Standard
-            && turn_context.config.multi_agent_v2.disable_native_tools
+            && (turn_context.config.multi_agent_v2.disable_native_tools
+                || crate::external_runtime::is_native_model(&model_info.slug))
             && matches!(
                 input_item.as_ref(),
                 TurnInput::ResponseItem(item) if item.metadata.is_none()
@@ -236,7 +239,18 @@ pub(crate) async fn record_input_entries(
         {
             Ok(sequence) => {
                 if is_deferred_mail {
-                    deferred_mail_sequence = sequence;
+                    recorded.deferred_mail_sequence = sequence;
+                    if crate::external_runtime::is_native_model(&model_info.slug) {
+                        recorded.native_mail_sequence = sequence;
+                    }
+                } else if let Some(TurnInput::InterAgentCommunication(mail)) = decision_input
+                    && mail.deferred_native_mail
+                    && let Some(sequence) = sequence
+                {
+                    recorded.native_mail_sequence = Some(sequence);
+                    if mail.is_terminal_result() {
+                        recorded.terminal_result_sequence = Some(sequence);
+                    }
                 }
                 if let Some(item) = decision_input {
                     sess.record_system1_input(turn_context, item);
@@ -260,9 +274,7 @@ pub(crate) async fn record_input_entries(
         sess.conversation.stop_for_history_recovery().await;
         return Err(CodexErr::Io(error));
     }
-    Ok(RecordedInputs {
-        deferred_mail_sequence,
-    })
+    Ok(recorded)
 }
 
 pub(crate) async fn record_pending_input(
@@ -289,7 +301,12 @@ pub(crate) async fn record_pending_input(
             .await?;
         }
         // Raw steers can imitate any context wrapper and have no verified source.
-        TurnInput::ResponseItem(item) => {
+        TurnInput::ResponseItem(mut item) => {
+            if persist_context == PersistContext::Standard
+                && crate::external_runtime::is_native_model(&model_info.slug)
+            {
+                super::inject::defer_injected_mail(&mut item);
+            }
             return sess
                 .record_input_item(turn_context, model_info, item, super::InputOrigin::UNKNOWN)
                 .await
@@ -330,9 +347,26 @@ pub(crate) async fn record_pending_input(
             sess.ensure_rollout_materialized(persist_context).await;
         }
         TurnInput::InterAgentCommunication(communication) => {
-            sess.record_inter_agent_communication(turn_context, model_info, communication)
+            let must_save =
+                communication.deferred_native_mail && communication.encrypted_content.is_none();
+            let pending_terminal = must_save
+                && persist_context == PersistContext::TurnStart
+                && communication.is_terminal_result();
+            let sequence = sess
+                .record_inter_agent_communication(turn_context, model_info, communication)
                 .await;
             sess.ensure_rollout_materialized(persist_context).await;
+            if must_save && sequence.is_none() {
+                return Err(std::io::Error::other(
+                    "Failed to persist deferred native mail",
+                ));
+            }
+            if pending_terminal && let Some(sequence) = sequence {
+                let mut state = sess.state.lock().await;
+                state.pending_terminal_result_sequence =
+                    state.pending_terminal_result_sequence.max(sequence);
+            }
+            return Ok(sequence);
         }
     }
     Ok(None)

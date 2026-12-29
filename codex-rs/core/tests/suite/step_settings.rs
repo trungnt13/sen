@@ -988,7 +988,7 @@ async fn new_context_after_model_switch_uses_captured_extension_window() -> Resu
             paused_response("resp-a", "pause-before-new-context"),
             sse(vec![
                 ev_response_created("resp-b"),
-                ev_function_call("new-window", "summarize_context", "{}"),
+                ev_function_call("new-window", "new_context", "{}"),
                 ev_completed("resp-b"),
             ]),
             sse_completed("resp-new-window"),
@@ -1103,6 +1103,8 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
             } else {
                 "[features.token_budget]\nenabled = true\n".to_string()
             };
+            // The first step captures user guidance, not the catalog's remote notes instructions.
+            let config = format!("{config}guidance_message = \"Use local checkpoints.\"\n");
             std::fs::write(home.join("config.toml"), config)
                 .expect("write token-budget preferences");
         })
@@ -1266,45 +1268,19 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
             );
         }
     }
-    let initial_guidance = format!("Use {MODEL_A} token-budget guidance.");
-    let initial_guidance_expected =
-        !explicit_default_template && context_window_model != Some(MODEL_B);
-    assert_eq!(
-        requests[0].body_contains_text(&initial_guidance),
-        initial_guidance_expected
+    let local_guidance = format!(
+        "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\nUse local checkpoints.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
     );
-    let mut expected_guidance = Vec::new();
-    if initial_guidance_expected {
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{initial_guidance}\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    }
-    if !explicit_default_template
-        && destination_has_guidance
-        && context_window_model != Some(MODEL_A)
-    {
-        let replacement_notice = if initial_guidance_expected {
-            "This context-window guidance replaces all previously provided context-window guidance.\n\n"
-        } else {
-            ""
-        };
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{replacement_notice}Use {MODEL_B} token-budget guidance.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    } else if initial_guidance_expected {
-        expected_guidance.push(format!(
-            "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\nThe previously provided context-window guidance no longer applies.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-        ));
-    }
-    for request in &requests[1..] {
+    for request in &requests {
         let guidance = request
             .message_input_texts("developer")
             .into_iter()
             .filter(|text| text.starts_with(CONTEXT_WINDOW_GUIDANCE_OPEN_TAG))
             .collect::<Vec<_>>();
         assert_eq!(
-            guidance, expected_guidance,
-            "preserve history and append the guidance transition only once"
+            guidance,
+            vec![local_guidance.as_str()],
+            "preserve captured local guidance exactly once across model switches"
         );
     }
 
@@ -1387,9 +1363,12 @@ async fn active_model_switch_updates_multi_agent_policy_from_captured_effort(
     assert_eq!(requests[0].body_json()["model"], MODEL_A);
     assert_eq!(requests[1].body_json()["model"], MODEL_B);
     assert_eq!(requests[1].body_json()["reasoning"]["effort"], "xhigh");
-    let proactive_text = "Proactive multi-agent delegation is active.";
-    assert!(!requests[0].body_contains_text(proactive_text));
-    assert!(requests[1].body_contains_text(proactive_text));
+    // SEN maps Ultra to the highest supported wire effort without a separate delegation mode.
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "low");
+    assert_eq!(
+        test.codex.multi_agent_version(),
+        Some(codex_protocol::protocol::MultiAgentVersion::V2)
+    );
 
     Ok(())
 }
@@ -2354,6 +2333,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
             config.ephemeral = false;
             config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
             config.multi_agent_v2.non_code_mode_only = true;
+            config.multi_agent_v2.disable_direct_message = false;
             config.code_mode.disable_in_process_fallback = true;
             for model in &mut config
                 .model_catalog
@@ -2461,7 +2441,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     "multi_agent_messages": multi_agent_messages,
                     "channel_post_description": channel_post["description"].as_str().expect("post description").lines().next(),
                     "channel_post_required": channel_post["parameters"]["required"],
-                    "exec_description": tool("exec")["description"],
+                    "exec_description": tool("exec")["description"].as_str().expect("exec description").lines().next(),
                     "wait_description": tool("wait")["description"],
                     "wait_parameters": tool("wait")["parameters"],
                 })
@@ -2474,10 +2454,21 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                 "async_parameters": async_parameters(model),
                 "multi_agent_messages": MULTI_AGENT_TOOLS
                     .map(|name| (name.to_string(), json!({
-                        "description": format!("{name} description for {model}."),
+                        "description": if name == "spawn_agent" {
+                            format!("{name} description for {model}.\n\nUse `fork_turns=\"none\"` when the parent or child uses a \
+                                native runtime or when their providers differ. Native runtime models use their native instructions, \
+                                tools and permissions. Cursor agents cannot call agent messaging tools; their final answer is still \
+                                returned.")
+                        } else {
+                            format!("{name} description for {model}.")
+                        },
                         "parameters": ({
                             let mut schema = parameters(model);
-                            if name == "wait_agent" {
+                            if name == "spawn_agent" {
+                                schema["properties"]["agent_type"] = json!({"type":"string","description":"Choose a role for every spawn. Use `default` for general tasks. The selected role applies regardless of how much parent history is inherited.\nAvailable roles:\ndefault: {\nDefault agent.\n}"});
+                                schema["properties"]["fork_turns"] = json!({"type":"string","description":"Use `none` to skip the parent transcript or `all` to fork it. The selected role may force `none`."});
+                                schema["required"] = json!(["target", "fork_turns", "agent_type"]);
+                            } else if name == "wait_agent" {
                                 schema["properties"]["reason"] = json!({"type":"string", "description":codex_tools::WAIT_REASON_DESCRIPTION});
                                 schema["required"] = json!(["target", "reason"]);
                             }
@@ -2488,7 +2479,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     .collect::<serde_json::Map<String, Value>>(),
                 "channel_post_description": format!("post description for {model}."),
                 "channel_post_required": ["text"],
-                "exec_description": format!("Exec description for {model}.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls."),
+                "exec_description": format!("Exec description for {model}."),
                 "wait_description": format!("Wait description for {model}."),
                 "wait_parameters": ({
                     let mut schema = wait_parameters(model);
@@ -2599,7 +2590,7 @@ async fn persistent_deadline_returns_to_the_turn_start_for_a_fixed_budget_model(
                     "wait",
                     "clock",
                     "sleep",
-                    r#"{"duration_ms":3600000}"#,
+                    r#"{"duration_ms":3600000,"reason":"Wait for budget renewal"}"#,
                 ),
                 ev_completed("resp-1"),
             ]),
@@ -2850,7 +2841,7 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
                     "exec-b",
                     "exec_command",
                     &json!({
-                        "cmd": command, "tty": true, "yield_time_ms": 10,
+                        "cmd": command, "tty": true, "yield_time_ms": 1_000,
                     })
                     .to_string(),
                 ),
@@ -2863,7 +2854,7 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
                     "stdin-c",
                     "write_stdin",
                     &json!({
-                        "session_id": 1000, "chars": "done\n", "yield_time_ms": 1000,
+                        "session_id": 1000, "chars": "done\n", "yield_time_ms": 1000, "reason": "Collect the remaining output",
                     })
                     .to_string(),
                 ),

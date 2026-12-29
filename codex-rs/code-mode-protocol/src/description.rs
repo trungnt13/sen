@@ -39,7 +39,7 @@ const EXEC_DESCRIPTION_BODY_TEMPLATE: &str = r#"- Runs raw JavaScript -- no Node
 - Accepts raw JavaScript source text, not JSON, quoted strings, or markdown code fences.
 - You may optionally start the tool input with a first-line pragma like `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`.
 - `yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to {{ default_exec_yield_time_ms }} ms.
-- `max_output_tokens` sets the token budget for direct `exec` results. Defaults to 10000 tokens.
+- `max_output_tokens` limits combined cell output (default {{ default_output_tokens }} tokens).
 - When the cell finishes, its globals and unawaited promises are discarded."#;
 const EXEC_HELPERS_TEMPLATE: &str = r#"- Global helpers:
 - `exit()`: Immediately ends the current script successfully (like an early return from the top level).
@@ -55,12 +55,12 @@ const EXEC_HELPERS_TEMPLATE: &str = r#"- Global helpers:
 const LEGACY_ALL_TOOLS: &str =
     "- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.";
 const SIGNATURE_ALL_TOOLS: &str = "- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description, signature }` entries.";
-const EXEC_ORCHESTRATION_GUIDANCE: &str = "Start independent calls concurrently in functions.exec. Use await Promise.allSettled([...]) when all results are needed together. Otherwise, process results as they arrive. Execute known dependent actions immediately; use text() and yield_control() when a result requires model judgment. Never wrap patch text containing backticks or ${...} in a JS template literal.";
+const EXEC_ORCHESTRATION_GUIDANCE: &str = "Omit nested output limits unless intentionally clipping before JavaScript filters the result. Start independent calls concurrently in functions.exec. Use await Promise.allSettled([...]) when all results are needed together. Otherwise, process results as they arrive. Execute known dependent actions immediately; use text() and yield_control() when a result requires model judgment. Never wrap patch text containing backticks or ${...} in a JS template literal.";
 const EXEC_YIELD_CONTROL_GUIDANCE: &str = "- `yield_control()`: yields the accumulated output to the model immediately while the script keeps running.";
 const WAIT_DESCRIPTION_TEMPLATE: &str = r#"- Use `wait` only after `exec` returns `Script running with cell ID ...`.
 - `cell_id` identifies the running `exec` cell to resume.
 - `yield_time_ms` controls how long to wait for more output before yielding again. Defaults to {{ default_exec_yield_time_ms }} ms.
-- `max_tokens` limits how much new output this wait call returns. Defaults to 10000 tokens.
+- `max_tokens` limits how much new output this wait call returns. Defaults to {{ default_output_tokens }} tokens.
 - `terminate: true` stops the running cell; false or omitted waits for output.
 - `wait` returns only the new output since the last yield, or the final completion or termination result for that cell.
 - If the cell is still running, `wait` may yield again with the same `cell_id`.
@@ -195,7 +195,7 @@ pub struct ExecDefinition {
 #[derive(Debug, Default)]
 pub struct ExecDefinitions {
     pub entries: Vec<ExecDefinition>,
-    /// Newline-separated helper signatures and catalog format markers used to refresh exec.
+    /// Newline-separated helper signatures and declaration refresh markers used to refresh exec.
     pub helper_signatures: String,
 }
 
@@ -318,6 +318,7 @@ pub enum DeferredToolDiscovery {
 /// Builds the full description and optionally collects stable entries in one rendering pass.
 #[allow(clippy::too_many_arguments)]
 pub fn build_exec_tool_description_and_definitions(
+    default_output_tokens: usize,
     enabled_tools: &[ToolDefinition],
     _deferred_tools: &[ToolDefinition],
     namespace_descriptions: &BTreeMap<String, ToolNamespaceDescription>,
@@ -340,10 +341,15 @@ pub fn build_exec_tool_description_and_definitions(
         crate::ToolCatalogFormat::Structured => (SIGNATURE_NESTED_TOOL_TYPES, SIGNATURE_ALL_TOOLS),
     };
     const IMAGE_HELPER_PLACEHOLDER: &str = "{{ image_helper }}";
+    const OUTPUT_TOKENS_PLACEHOLDER: &str = "{{ default_output_tokens }}";
     let yield_time = default_exec_yield_time_ms.to_string();
     let render = |template: &str| {
         template
             .replace("{{ default_exec_yield_time_ms }}", &yield_time)
+            .replace(
+                OUTPUT_TOKENS_PLACEHOLDER,
+                &default_output_tokens.to_string(),
+            )
             .replace(IMAGE_HELPER_PLACEHOLDER, image_helper)
     };
     let description_override = messages
@@ -380,6 +386,14 @@ pub fn build_exec_tool_description_and_definitions(
         sections.push(helpers);
     }
     sections.push(EXEC_ORCHESTRATION_GUIDANCE.to_string());
+    // A resumed incremental catalog otherwise keeps the old exec declaration.
+    if incremental_exec_enabled
+        && description_override.is_none_or(|template| template.contains(OUTPUT_TOKENS_PLACEHOLDER))
+    {
+        definitions
+            .helper_signatures
+            .push_str(&format!("\nmax_output_tokens:{default_output_tokens}"));
+    }
     // The helper name is ALL_TOOLS in both formats. Only tag the new shape so
     // existing legacy snapshots keep their original refresh key on resume.
     if incremental_exec_enabled && catalog_format == crate::ToolCatalogFormat::Structured {
@@ -515,11 +529,19 @@ fn helper_signature(helper: &str) -> Option<&str> {
         .map(|(signature, _)| signature)
 }
 
-pub fn build_wait_tool_description(default_yield_time_ms: u64) -> String {
-    WAIT_DESCRIPTION_TEMPLATE.replace(
-        "{{ default_exec_yield_time_ms }}",
-        &default_yield_time_ms.to_string(),
-    )
+pub fn build_wait_tool_description(
+    default_yield_time_ms: u64,
+    default_output_tokens: usize,
+) -> String {
+    WAIT_DESCRIPTION_TEMPLATE
+        .replace(
+            "{{ default_exec_yield_time_ms }}",
+            &default_yield_time_ms.to_string(),
+        )
+        .replace(
+            "{{ default_output_tokens }}",
+            &default_output_tokens.to_string(),
+        )
 }
 
 pub fn normalize_code_mode_identifier(tool_key: &str) -> String {
@@ -974,6 +996,7 @@ mod tests {
     #[test]
     fn code_mode_only_description_includes_nested_tools() {
         let (description, definitions) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[ToolDefinition {
                 name: "foo".to_string(),
                 tool_name: ToolName::plain("foo"),
@@ -1006,6 +1029,7 @@ bar"
     #[test]
     fn exec_description_mentions_timeout_helpers() {
         let (description, _) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[],
             &BTreeMap::new(),
@@ -1073,6 +1097,7 @@ bar"
             },
         ];
         let (description, definitions) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &enabled_tools,
             &[],
             &namespace_descriptions,
@@ -1122,6 +1147,7 @@ bar"
         plain_tool.name = "plain".to_string();
         plain_tool.tool_name = ToolName::plain("plain");
         let (description, interleaved_definitions) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[
                 enabled_tools[0].clone(),
                 plain_tool,
@@ -1159,6 +1185,7 @@ bar"
             },
         )]);
         let (description, _) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[ToolDefinition {
                 name: "mcp__sample__alpha".to_string(),
                 tool_name: ToolName::namespaced("mcp__sample__", "alpha"),
@@ -1271,6 +1298,7 @@ bar"
         let second_tool = augment_tool_definition(second_tool, SchemaComposition::Legacy);
 
         let (description, _) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[
                 ToolDefinition {
                     name: first_tool.name,
@@ -1336,6 +1364,7 @@ bar"
         };
 
         let (description, _) = build_exec_tool_description_and_definitions(
+            crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
             &[],
             &[deferred_tool],
             &BTreeMap::new(),
@@ -1388,6 +1417,7 @@ bar"
                         &[]
                     };
                 let (description, _) = build_exec_tool_description_and_definitions(
+                    crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                     enabled_tools,
                     &deferred_tools,
                     &BTreeMap::new(),
@@ -1408,6 +1438,7 @@ bar"
                 );
 
                 let (empty_catalog_description, _) = build_exec_tool_description_and_definitions(
+                    crate::DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL,
                     enabled_tools,
                     &[],
                     &BTreeMap::new(),

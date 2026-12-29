@@ -463,11 +463,14 @@ async fn initialization_preserves_a_concurrent_refresh() -> Result<()> {
     )
     .await
     .expect("refresh must not wait for an initialization cache write");
-    assert_eq!(manager.get_remote_models().await, vec![model.clone()]);
+    let expected = std::iter::once(model.clone())
+        .chain(codex_models_manager::bundled_models().cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(manager.get_remote_models().await, expected);
 
     release_store.send(()).expect("release initial cache write");
     timeout(Duration::from_secs(/*secs*/ 10), initialization).await??;
-    assert_eq!(manager.get_remote_models().await, vec![model.clone()]);
+    assert_eq!(manager.get_remote_models().await, expected);
     assert_eq!(
         manager.refreshed_model_catalog().as_deref(),
         Some(std::slice::from_ref(&model))
@@ -577,10 +580,13 @@ async fn account_switch_during_cache_store_preserves_new_catalog_for_next_turn()
     )
     .await
     .expect("new account catalog must load while the old account's cache write is paused");
-    assert_eq!(manager.get_remote_models().await, vec![new_model.clone()]);
+    let expected = std::iter::once(new_model.clone())
+        .chain(codex_models_manager::bundled_models().cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(manager.get_remote_models().await, expected);
     release_store.send(()).unwrap();
     timeout(Duration::from_secs(10), old_refresh).await??;
-    assert_eq!(manager.get_remote_models().await, vec![new_model]);
+    assert_eq!(manager.get_remote_models().await, expected);
     for (mock, account) in [(old_request, "account_id"), (new_request, "second-account")] {
         let requests = mock.requests();
         assert_eq!(requests.len(), 1);

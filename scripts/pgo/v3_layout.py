@@ -72,7 +72,91 @@ def coverage(trace, entry, starts, ends):
     return found, translated, missed
 
 
-def write_order(binary, output, traces):
+def write_blocks(binary, output, traces, entry, readobj):
+    """Emit LLVM basic-block clusters for a matching unsplit build."""
+    # A translated run can cross a machine block boundary without another PC
+    # line. Include all instruction bytes, not just the first one.
+    starts, ends, _ = symbols(binary)
+    headers = subprocess.check_output(
+        [readobj, "--elf-output-style=JSON", "--program-headers", binary]
+    )
+    # The static v3 executable has one executable load segment. PC coverage
+    # alone can accept a different build with similarly dense code.
+    [text] = [
+        segment
+        for item in json.loads(headers)[0]["ProgramHeaders"]
+        if (segment := item["ProgramHeader"])["Type"]["Name"] == "PT_LOAD"
+        and segment["Flags"]["Value"] & 1
+    ]
+    with binary.open("rb") as source:
+        source.seek(text["Offset"])
+        code = source.read(text["FileSize"])
+    seen = set()
+    for paths in traces.values():
+        for path in paths:
+            coverage(path, entry, starts, ends)
+            base = None
+            translated = pending = False
+            with path.open("rb") as source:
+                for line in source:
+                    if line.startswith(b"0x"):
+                        if pending:
+                            raise ValueError(
+                                f"{path}: missing OBJD-T instruction bytes"
+                            )
+                        pc = int(line.partition(b":")[0], 16)
+                        if base is None:
+                            base = pc - entry
+                        pc -= base
+                        pending = 0 <= pc - text["VirtualAddress"] < len(code)
+                    elif line.startswith(b"OBJD-T: "):
+                        raw = bytes.fromhex(line[8:].decode())
+                        if base is None or not raw:
+                            raise ValueError(f"{path}: invalid instruction bytes")
+                        offset = pc - text["VirtualAddress"]
+                        # QEMU also logs code outside this ELF, such as the vDSO.
+                        if 0 <= offset < len(code):
+                            if code[offset : offset + len(raw)] != raw:
+                                raise ValueError(
+                                    f"{path}: code mismatch at {pc:#x} in {binary}"
+                                )
+                            pending = False
+                            translated = True
+                            seen.update(range(pc, pc + len(raw)))
+                        pc += len(raw)
+            if pending or not translated:
+                raise ValueError(f"{path}: missing OBJD-T instruction bytes")
+    data = subprocess.check_output(
+        [readobj, "--elf-output-style=JSON", "--bb-addr-map", binary]
+    )
+    clusters = []
+    for item in json.loads(data)[0].get("BBAddrMap", []):
+        function = item["Function"]
+        name, start = function["Name"], function["At"]
+        ranges = function["BB Ranges"]
+        if not name.startswith("_R") or start not in seen or len(ranges) != 1:
+            continue
+        blocks = ranges[0]["BB Entries"]
+        if not blocks or blocks[-1]["Offset"] + blocks[-1]["Size"] < 128:
+            continue
+        hot = []
+        cold_bytes = 0
+        for block in blocks:
+            pc = start + block["Offset"]
+            if not seen.isdisjoint(range(pc, pc + block["Size"])):
+                hot.append(block["ID"])
+            else:
+                cold_bytes += block["Size"]
+        # Avoid extra jumps for tiny fragments. Keep the original block order.
+        if cold_bytes >= 64 and hot and hot[0] == 0:
+            clusters.append(f"!{name}\n!!{' '.join(map(str, hot))}\n")
+    if not clusters:
+        raise ValueError("No matching blocks; check the training build and traces")
+    with output.open("x") as file:
+        file.writelines(clusters)
+
+
+def write_order(binary, output, traces, readobj=None):
     with binary.open("rb") as source:
         header = source.read(64)
     if (
@@ -82,6 +166,8 @@ def write_order(binary, output, traces):
     ):
         raise ValueError(f"Expected a little-endian x86-64 ELF: {binary}")
     (entry,) = struct.unpack_from("<Q", header, 24)
+    if readobj is not None:
+        return write_blocks(binary, output, traces, entry, readobj)
     starts, ends, aliases = symbols(binary)
     membership, stats = defaultdict(set), {}
     scenarios = range(len(traces))
@@ -131,6 +217,11 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("order", type=Path)
     parser.add_argument("traces", nargs="+", metavar="SCENARIO=TRACE")
+    parser.add_argument(
+        "--blocks",
+        metavar="LLVM_READOBJ",
+        help="Write block clusters instead of a function order",
+    )
     args = parser.parse_args()
     traces = defaultdict(list)
     for item in args.traces:
@@ -138,7 +229,7 @@ def main():
         if not case or not sep or not Path(path).is_file():
             parser.error(f"Expected SCENARIO=existing-trace: {item}")
         traces[case].append(Path(path))
-    write_order(args.binary, args.order, traces)
+    write_order(args.binary, args.order, traces, args.blocks)
 
 
 if __name__ == "__main__":

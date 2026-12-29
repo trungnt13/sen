@@ -24,8 +24,11 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::MultiAgentMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -81,6 +84,7 @@ use wiremock::MockServer;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
+use super::compact::summary_test_codex;
 use super::direct_tool_metadata::tool_call_metadata;
 
 #[path = "code_mode_agent_message_tests.rs"]
@@ -346,6 +350,7 @@ async fn spawned_child_receives_forked_parent_context(
     .await;
 
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": CHILD_PROMPT,
         "task_name": "child",
         "fork_turns": "all",
@@ -593,6 +598,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         GrandchildParentContext::Compacted => ("all", true),
     };
     let root_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "task_name": "child",
         "message": CHILD_TASK,
         "fork_turns": parent_fork_turns,
@@ -618,6 +624,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
     )
     .await;
     let child_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "task_name": "grandchild",
         "message": GRANDCHILD_TASK,
         "fork_turns": "all",
@@ -704,7 +711,12 @@ async fn grandchild_full_fork_preserves_context_baseline(
         .with_priority(/*p*/ 6)
         .mount(&server)
         .await;
-    let test = test_codex()
+    let builder = if compact_parent {
+        summary_test_codex()
+    } else {
+        test_codex()
+    };
+    let test = builder
         .with_config(enable_optional_agent_tools)
         .with_history_mode(history_mode)
         .with_config(move |config| {
@@ -861,6 +873,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         | FullHistoryV2ModelSelection::SharedUsageHint
         | FullHistoryV2ModelSelection::ReasoningEffortUpdates => (
             json!({
+                "agent_type": "default",
                 "message": CHILD_PROMPT,
                 "task_name": "worker",
                 "fork_turns": "all",
@@ -870,6 +883,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         ),
         FullHistoryV2ModelSelection::ExplicitOverride(fork_turns) => (
             json!({
+                "agent_type": "default",
                 "message": CHILD_PROMPT,
                 "task_name": "worker",
                 "fork_turns": fork_turns,
@@ -1029,6 +1043,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     if reasoning_effort_updates {
         // Real saved parent steps become adjacent updates only when spawning filters tools/reasoning.
         let mut options = test.start_thread_options().await;
+        options.inherited_multi_agent_version = Some(MultiAgentVersion::V2);
         options.initial_history = InitialHistory::Forked(
             [
                 json!({"type": "configuration_update", "reasoning": {"effort": "high"}}),
@@ -1235,14 +1250,17 @@ async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let child_snapshot =
-        spawn_child_and_capture_snapshot(&server, json!({ "message": CHILD_PROMPT }), |builder| {
+    let child_snapshot = spawn_child_and_capture_snapshot(
+        &server,
+        json!({ "message": CHILD_PROMPT, "agent_type": "default" }),
+        |builder| {
             builder.with_config(|config| {
                 config.agent_default_subagent_model = Some(REQUESTED_MODEL.to_string());
                 config.agent_default_subagent_reasoning_effort = Some(REQUESTED_REASONING_EFFORT);
             })
-        })
-        .await?;
+        },
+    )
+    .await?;
 
     assert_eq!(
         (child_snapshot.model, child_snapshot.reasoning_effort),
@@ -1275,6 +1293,7 @@ async fn spawn_v2_child_with_fork_turns(
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable V2 spawn");
+            config.multi_agent_v2.require_spawn_agent_model = false;
         })
         .build_with_auto_env(&server)
         .await?;
@@ -1282,7 +1301,7 @@ async fn spawn_v2_child_with_fork_turns(
         SPAWN_CALL_ID,
         MULTI_AGENT_V2_NAMESPACE,
         "spawn_agent",
-        &json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": fork_turns })
+        &json!({ "agent_type": "default", "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": fork_turns })
             .to_string(),
     );
     spawn["item"]["encrypted_function_args"] = json!([]);
@@ -1310,7 +1329,12 @@ async fn spawn_v2_child_with_fork_turns(
 
     let mut created_threads = test.thread_manager.subscribe_thread_created();
     test.submit_turn(TURN_1_PROMPT).await?;
-    let child_id = created_threads.try_recv().expect("spawn created a child");
+    let child_id = created_threads.try_recv().unwrap_or_else(|error| {
+        panic!(
+            "spawn did not create a child: {error}; spawn output: {:?}",
+            responses.function_call_output_text(SPAWN_CALL_ID)
+        )
+    });
     let child = test.thread_manager.get_thread(child_id).await?;
     wait_for_event(child.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1325,60 +1349,51 @@ async fn spawn_v2_child_with_fork_turns(
     Ok((parent_request, child_request))
 }
 
-#[test_case("all", false, true, None; "full fork enables budgeting")]
-#[test_case("all", true, false, None; "full fork disables budgeting")]
-#[test_case("none", false, true, None; "fresh child enables budgeting")]
+#[test_case("all", true; "forked history")]
+#[test_case("none", false; "fresh history")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_token_budget_uses_own_model(
+async fn child_uses_configured_model_and_own_budget_window(
     fork_turns: &str,
-    parent_enabled: bool,
-    child_enabled: bool,
-    configured: Option<bool>,
+    inherits_history: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let mut builder = test_codex();
-    for (model, enabled) in [
-        (INHERITED_MODEL, parent_enabled),
-        (V2_DEFAULT_MODEL, child_enabled),
-    ] {
-        builder = builder.with_model_info_override(model, move |model| {
-            // Keep the copied history intact across the model change.
-            model.comp_hash = None;
-            model.model_messages.get_or_insert_default().token_budget = enabled.then(|| {
-                let mut budget = super::token_budget::model_token_budget_config();
-                budget.enabled = true;
-                budget
-            });
+    let builder = test_codex()
+        // Each override selects its model, so configure the parent last.
+        .with_model_info_override(V2_DEFAULT_MODEL, |model| model.comp_hash = None)
+        .with_model_info_override(INHERITED_MODEL, |model| model.comp_hash = None)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::TokenBudget)
+                .expect("enable token budgeting");
+            config.model_context_window = Some(128_000);
+            config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
         });
-    }
-    if let Some(enabled) = configured {
-        builder = builder.with_pre_build_hook(move |home| {
-            std::fs::write(
-                home.join("config.toml"),
-                format!("[features.token_budget]\nenabled = {enabled}\n"),
-            )
-            .expect("write token-budget setting");
-        });
-    }
-
-    let builder = builder.with_model(INHERITED_MODEL).with_config(|config| {
-        config.model_context_window = Some(128_000);
-        config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
-    });
     let (parent, child) = spawn_v2_child_with_fork_turns(builder, fork_turns).await?;
     assert_eq!(parent.body_json()["model"], INHERITED_MODEL);
     assert_eq!(child.body_json()["model"], V2_DEFAULT_MODEL);
+
+    let parent_windows = super::token_budget::token_budget_contexts(&parent);
+    assert_eq!(parent_windows.len(), 1);
+    assert!(parent_windows[0].contains("Agent name: /root\n"));
+    let child_windows = super::token_budget::token_budget_contexts(&child);
+    let (own_window, inherited_windows) = child_windows.split_last().expect("child budget window");
+    assert!(own_window.contains("Agent name: /root/worker\n"));
+    let [parent_window_id, child_window_id] = [parent_windows[0].as_str(), own_window.as_str()]
+        .map(|window| {
+            window
+                .lines()
+                .find_map(|line| line.strip_prefix("Current context window id: "))
+                .expect("current context window id")
+        });
+    assert_ne!(child_window_id, parent_window_id);
     assert_eq!(
-        !super::token_budget::token_budget_contexts(&parent).is_empty(),
-        configured.unwrap_or(parent_enabled)
-    );
-    // A fork may still contain the parent's window. Only count the child's own window.
-    assert_eq!(
-        super::token_budget::token_budget_contexts(&child)
-            .iter()
-            .filter(|text| text.contains("Agent name: /root/worker\n"))
-            .count(),
-        usize::from(configured.unwrap_or(child_enabled))
+        inherited_windows,
+        if inherits_history {
+            parent_windows.as_slice()
+        } else {
+            &[]
+        }
     );
     Ok(())
 }
@@ -1394,18 +1409,24 @@ async fn persistent_child_receives_budget_only_through_history(
 
     skip_if_no_network!(Ok(()));
 
-    let builder = test_codex()
-        .with_model(V2_DEFAULT_MODEL)
-        .with_model_info_override(V2_DEFAULT_MODEL, |model| {
-            model.default_reasoning_level = Some(ReasoningEffort::Persistent);
-            let messages = model.model_messages.get_or_insert_default();
-            messages.persistent_turn_budget = Some(PersistentTurnBudget {
-                instructions: "Cross-check the figures.".into(),
-                deadline_template: "Finish by {{ deadline }}.".into(),
-                budget_seconds: 3600,
-                refresh_interval_seconds: None,
+    let builder = test_codex().with_model_info_override(V2_DEFAULT_MODEL, |model| {
+        // This fixture calls spawn_agent directly, not through Code Mode.
+        model.tool_mode = Some(ToolMode::Direct);
+        model.default_reasoning_level = Some(ReasoningEffort::Persistent);
+        model
+            .supported_reasoning_levels
+            .push(ReasoningEffortPreset {
+                effort: ReasoningEffort::Persistent,
+                description: ReasoningEffort::Persistent.to_string(),
             });
+        let messages = model.model_messages.get_or_insert_default();
+        messages.persistent_turn_budget = Some(PersistentTurnBudget {
+            instructions: "Cross-check the figures.".into(),
+            deadline_template: "Finish by {{ deadline }}.".into(),
+            budget_seconds: 3600,
+            refresh_interval_seconds: None,
         });
+    });
     let (parent, child) = spawn_v2_child_with_fork_turns(builder, fork_turns).await?;
     let budgets = |request: &ResponsesRequest| {
         request
@@ -1479,6 +1500,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
         "opaque-encrypted-message"
     };
     let mut spawn_args = json!({
+        "agent_type": "default",
         "message": message,
         "task_name": "worker",
         "fork_turns": if model == Some("gpt-5.5") { "none" } else { "all" },
@@ -1613,7 +1635,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
         ),
         expected_settings,
     );
-    // ASM delivers plaintext even when the server omits plaintext argument metadata.
+    // SEN delivers plaintext even when the server omits plaintext argument metadata.
     let content = vec![json!({
         "type": "input_text",
         "text": format!(
@@ -1749,6 +1771,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
 ) -> Result<()> {
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": "opaque-encrypted-message",
         "task_name": "worker",
         "fork_turns": "all",
@@ -2093,6 +2116,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     let mut created_threads = test.thread_manager.subscribe_thread_created();
 
     let worker_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": WORKER_INITIAL_TASK,
         "task_name": "worker",
         "fork_turns": "none",
@@ -2152,6 +2176,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     .await;
 
     let requester_spawn_args = serde_json::to_string(&json!({
+        "agent_type": "default",
         "message": REQUESTER_TASK,
         "task_name": "requester",
         "fork_turns": "none",
@@ -2441,6 +2466,7 @@ async fn spawn_agent_requested_model_preserves_role_reasoning_settings() -> Resu
                         config_file: Some(role_path.to_path_buf()),
                         nickname_candidates: None,
                         fork_turns: None,
+                        include_parent_user_messages: None,
                     },
                 );
             })
@@ -2505,7 +2531,7 @@ async fn failed_spawn_edge_leaves_no_child_history(fork_context: bool) -> Result
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let spawn_args = json!({ "message": CHILD_PROMPT, "task_name": "child", "fork_turns": if fork_context { "all" } else { "none" } }).to_string();
+    let spawn_args = json!({ "agent_type": "default", "message": CHILD_PROMPT, "task_name": "child", "fork_turns": if fork_context { "all" } else { "none" } }).to_string();
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| body_contains(request, TURN_1_PROMPT),
@@ -2695,6 +2721,7 @@ async fn spawn_agent_rejects_reasoning_effort_unsupported_by_role_model() -> Res
                     config_file: Some(role_path.to_path_buf()),
                     nickname_candidates: None,
                     fork_turns: None,
+                    include_parent_user_messages: None,
                 },
             );
             config.agent_default_subagent_model = Some("gpt-5.6-sol".to_string());
@@ -2729,31 +2756,40 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
     )
     .await;
 
-    let mut builder = test_codex().with_config(|config| {
-        config
-            .features
-            .enable(Feature::Collab)
-            .expect("test config should allow feature update");
-            config.features.enable(Feature::MultiAgentV2).expect("enable V2 spawn");
-        config.multi_agent_v2.hide_spawn_agent_metadata = false;
-        let role_path = config.codex_home.join("custom-role.toml");
-        std::fs::write(
-            &role_path,
-            format!(
-                "developer_instructions = \"Stay focused\"\nmodel = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",
-            ),
-        )
-        .expect("write role config");
-        config.agent_roles.insert(
-            "custom".to_string(),
-            AgentRoleConfig {
-                description: Some("Custom role".to_string()),
-                config_file: Some(role_path.to_path_buf()),
-                nickname_candidates: None,
-                fork_turns: None,
-            },
-        );
-    });
+    let mut builder = test_codex()
+        .with_model_info_override(V2_DEFAULT_MODEL, |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            model.use_responses_lite = false;
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::Collab)
+                .expect("test config should allow feature update");
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable V2 spawn");
+            config.multi_agent_v2.hide_spawn_agent_metadata = false;
+            let role_path = config.codex_home.join("custom-role.toml");
+            std::fs::write(
+                &role_path,
+                format!(
+                    "developer_instructions = \"Stay focused\"\nmodel = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",
+                ),
+            )
+            .expect("write role config");
+            config.agent_roles.insert(
+                "custom".to_string(),
+                AgentRoleConfig {
+                    description: Some("Custom role".to_string()),
+                    config_file: Some(role_path.to_path_buf()),
+                    nickname_candidates: None,
+                    fork_turns: None,
+                    include_parent_user_messages: None,
+                },
+            );
+        });
     let test = builder.build(&server).await?;
 
     test.submit_turn(TURN_1_PROMPT).await?;

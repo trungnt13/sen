@@ -16,6 +16,7 @@ use std::time::Duration;
 use codex_protocol::RequestCountry;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -159,7 +160,7 @@ async fn start_active_tree(
                 name,
                 "agents",
                 "spawn_agent",
-                &json!({"message": message, "task_name": name, "fork_turns": "none"}).to_string(),
+                &json!({"agent_type": "default", "message": message, "task_name": name, "fork_turns": "none"}).to_string(),
             ),
             ev_completed(name),
         ])
@@ -171,6 +172,8 @@ async fn start_active_tree(
         .with_history_mode(history_mode)
         .with_model("gpt-5.6-sol")
         .with_config(move |config| {
+            // Exercise suspension of legacy nested trees without changing the configured depth cap.
+            config.agent_max_depth = 2;
             config.multi_agent_v2.max_concurrent_threads_per_session = 3;
             config
                 .features
@@ -734,6 +737,7 @@ async fn interrupt_persists_turn_aborted_marker_in_next_request() {
 
     let fixture = test_codex()
         .with_model("gpt-5.4")
+        .with_inherited_multi_agent_version(MultiAgentVersion::V2)
         .build(&server)
         .await
         .unwrap();
@@ -768,12 +772,12 @@ async fn interrupt_persists_turn_aborted_marker_in_next_request() {
     assert_eq!(requests.len(), 2, "expected two calls to the responses API");
 
     let follow_up_request = &requests[1];
-    let user_texts = follow_up_request.message_input_texts("user");
+    let developer_texts = follow_up_request.message_input_texts("developer");
     assert!(
-        user_texts
+        developer_texts
             .iter()
             .any(|text| text.contains("<turn_aborted>")),
-        "expected <turn_aborted> marker in follow-up request"
+        "expected neutral <turn_aborted> guidance in the follow-up developer context"
     );
     codex.submit(Op::CleanBackgroundTerminals).await.unwrap();
 }

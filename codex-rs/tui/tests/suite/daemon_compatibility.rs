@@ -97,7 +97,7 @@ impl FeatureOverride {
                                 .params
                                 .as_ref()
                                 .is_some_and(|params| params["version"] == 1),
-                            "expected ASM transcript capability version 1",
+                            "expected SEN transcript capability version 1",
                         );
                         json!({"id": request.id, "result": {"version": 1}})
                     }

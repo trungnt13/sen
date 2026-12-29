@@ -152,6 +152,14 @@ pub(super) async fn complete_response(
                 model_context_window,
             )
             .await;
+        runtime.checkpoint.claude_rollover_input =
+            if has_result && !interrupted && failure.is_none() && model_context_window.is_none() {
+                context
+                    .map(|sample| sample.usage.input_tokens)
+                    .filter(|input| *input > 0)
+            } else {
+                None
+            };
     }
     let budget_result = budget_error.map_or(Ok(()), Err);
     session

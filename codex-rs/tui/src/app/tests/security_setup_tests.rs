@@ -1,4 +1,4 @@
-//! Verifies ASM suppresses optional reminders without changing account behavior.
+//! Verifies SEN suppresses optional reminders without changing account behavior.
 use super::disconnect::serve_reconnect_requests;
 use super::*;
 use crate::app_server_session::ThreadParamsMode;

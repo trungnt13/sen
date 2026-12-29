@@ -65,7 +65,7 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
         )?;
         std::fs::write(
             home.path().join("config.toml"),
-            "[features]\nplugins = true\n[plugins.\"message-board@test\"]\nenabled = true\n",
+            "[features]\nplugins = true\n[subagent_tools]\nplugins = true\n[plugins.\"message-board@test\"]\nenabled = true\n",
         )?;
     }
     let configured_endpoint = endpoint.clone();
@@ -97,7 +97,7 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
             tool(
                 "spawn-worker",
                 "spawn_agent",
-                json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
+                json!({"agent_type": "default", "task_name":"worker","message":"Say ready.","fork_turns":"none"}),
             ),
             done(),
             done(),

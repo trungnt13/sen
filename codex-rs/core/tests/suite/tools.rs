@@ -51,6 +51,7 @@ use serde_json::json;
 use test_case::test_case;
 use wiremock::ResponseTemplate;
 
+use super::compact::summary_test_codex;
 use super::direct_tool_metadata::tool_call_metadata;
 
 fn tool_names(body: &Value) -> Vec<String> {
@@ -212,7 +213,7 @@ async fn strict_tool_collisions_do_not_duplicate_unrelated_compaction_errors() -
     });
     let compact_mock =
         mount_response_once(&server, ResponseTemplate::new(400).set_body_json(&error)).await;
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = summary_test_codex().with_config(|config| {
         config.tool_registry.error_on_tool_collisions = true;
         config.model_auto_compact_token_limit = Some(0);
     });
@@ -260,7 +261,7 @@ async fn empty_turn_environments_keeps_environment_backed_tools() -> Result<()> 
     )
     .await;
 
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = test_codex().with_direct_tools().with_config(|config| {
         config.update_plan_enabled = true;
         config
             .features
@@ -302,7 +303,7 @@ async fn turn_environment_selection_keeps_environment_backed_tools() -> Result<(
     )
     .await;
 
-    let mut builder = test_codex().with_config(|config| {
+    let mut builder = test_codex().with_direct_tools().with_config(|config| {
         config
             .features
             .enable(Feature::UnifiedExec)
@@ -383,7 +384,7 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_direct_tools();
     builder = builder.with_config(|config| {
         let _ = config.features.enable(Feature::ExecutedToolCallMetadata);
     });
@@ -882,7 +883,7 @@ async fn collect_tools(availability: CommandToolAvailability) -> Result<Vec<Stri
     ])];
     let mock = mount_sse_sequence(&server, responses).await;
 
-    let mut builder = match availability {
+    let builder = match availability {
         CommandToolAvailability::Default => test_codex(),
         CommandToolAvailability::ManagedUnifiedExecDisabled => test_codex()
             .with_cloud_config_bundle(
@@ -906,7 +907,7 @@ shell_tool = true
             })
         }
     };
-    let test = builder.build(&server).await?;
+    let test = builder.with_direct_tools().build(&server).await?;
 
     test.submit_turn_with_approval_and_permission_profile(
         "list tools",

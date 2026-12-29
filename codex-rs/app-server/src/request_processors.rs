@@ -536,8 +536,16 @@ mod config_reload_tests;
 mod context_activity;
 mod desktop_side;
 #[cfg(unix)]
+mod desktop_thread_catalog;
+#[cfg(unix)]
 mod desktop_thread_lifecycle;
 pub(crate) mod desktop_thread_message;
+#[cfg(unix)]
+pub(crate) mod desktop_thread_reads;
+#[cfg(unix)]
+pub(crate) mod desktop_thread_updates;
+#[cfg(unix)]
+mod desktop_thread_wait;
 mod diagnostics;
 mod environment_processor;
 mod feedback_doctor_report;
@@ -764,4 +772,14 @@ pub(crate) fn build_legacy_api_turns_from_rollout_items(items: &[RolloutItem]) -
         }
     }
     builder.finish()
+}
+
+// Desktop can carry its HTTP speed selection across model changes. Native
+// sessions have no speed picker; leave explicit settings and per-turn overrides
+// to the normal validation paths.
+fn desktop_speed_selection(client: Option<&str>, tier: Option<&str>) -> bool {
+    matches!(
+        client,
+        Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
+    ) && matches!(tier, Some("fast" | "priority" | "flex" | "ultrafast"))
 }

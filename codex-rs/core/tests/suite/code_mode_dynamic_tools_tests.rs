@@ -61,33 +61,36 @@ await new Promise(resolve => setTimeout(resolve, 10));
 text(JSON.stringify(results));
 "#
     .replace("YIELD_FIRST", if yield_first { "yield_control();" } else { "" });
-    responses::mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-1"),
-            ev_custom_tool_call("call-1", "exec", &code),
-            ev_completed("resp-1"),
-        ]),
-    )
-    .await;
-    if yield_first {
-        responses::mount_sse_once(
-            &server,
-            sse(vec![
-                ev_response_created("resp-wait"),
-                responses::ev_function_call("call-wait", "wait", r#"{"cell_id":"1"}"#),
-                ev_completed("resp-wait"),
-            ]),
-        )
-        .await;
-    }
-    let reply = responses::mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-1", "done"),
-            ev_completed("resp-2"),
-        ]),
-    )
+    let index = std::sync::atomic::AtomicUsize::new(0);
+    let reply = responses::mount_response_handler(&server, move |request| {
+        let events = match index.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => vec![
+                ev_response_created("resp-1"),
+                ev_custom_tool_call("call-1", "exec", &code),
+                ev_completed("resp-1"),
+            ],
+            1 if yield_first => {
+                let items = custom_tool_output_items(&request, "call-1");
+                let cell_id = extract_running_cell_id(text_item(&items, /*index*/ 0));
+                vec![
+                    ev_response_created("resp-wait"),
+                    responses::ev_function_call(
+                        "call-wait",
+                        "wait",
+                        &serde_json::json!({"cell_id": cell_id, "reason": "collect pending lookups"})
+                            .to_string(),
+                    ),
+                    ev_completed("resp-wait"),
+                ]
+            }
+            1 | 2 => vec![
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ],
+            request => panic!("unexpected model request {request}"),
+        };
+        responses::sse_response(sse(events))
+    })
     .await;
 
     let start = Instant::now();
@@ -182,12 +185,14 @@ text(JSON.stringify(results));
     assert!(tools >= held + Duration::from_millis(10));
     assert_eq!((review, unknown), (Duration::ZERO, Duration::ZERO));
 
-    let request = reply.single_request();
+    let requests = reply.requests();
+    assert_eq!(requests.len(), 2 + usize::from(yield_first));
+    let request = requests.last().expect("final model request");
     let output = if yield_first {
-        let items = function_tool_output_items(&request, "call-wait");
+        let items = function_tool_output_items(request, "call-wait");
         text_item(&items, /*index*/ 1).to_owned()
     } else {
-        custom_tool_output_last_non_empty_text(&request, "call-1")
+        custom_tool_output_last_non_empty_text(request, "call-1")
             .expect("the completed program should emit its results")
     };
     assert_eq!(

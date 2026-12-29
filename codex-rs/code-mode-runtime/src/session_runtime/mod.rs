@@ -123,32 +123,36 @@ impl SessionRuntime {
         cell_id: &CellId,
         observation: impl Into<Observation> + Send,
     ) -> Result<PendingEvent, Error> {
-        let handle = self
-            .inner
-            .cells
-            .lock()
-            .await
-            .get(cell_id)
-            .cloned()
-            .ok_or_else(|| Error::MissingCell(cell_id.clone()))?;
+        let handle = self.cell_handle(cell_id).await?;
         Ok(PendingEvent {
             event: map_actor_event(cell_id.clone(), handle.observe(observation)),
         })
     }
 
     pub(crate) async fn terminate(&self, cell_id: &CellId) -> Result<CellEvent, Error> {
-        let handle = self
-            .inner
+        map_actor_event(
+            cell_id.clone(),
+            self.cell_handle(cell_id).await?.terminate(),
+        )
+        .await
+    }
+
+    pub(crate) async fn stop_if_running(&self, cell_id: &CellId) -> Result<bool, Error> {
+        let Some(termination) = self.cell_handle(cell_id).await?.stop_if_running() else {
+            return Ok(true);
+        };
+        map_actor_event(cell_id.clone(), termination).await?;
+        Ok(false)
+    }
+
+    async fn cell_handle(&self, cell_id: &CellId) -> Result<CellHandle, Error> {
+        self.inner
             .cells
             .lock()
             .await
             .get(cell_id)
             .cloned()
-            .ok_or_else(|| Error::MissingCell(cell_id.clone()))?;
-        handle
-            .terminate()
-            .await
-            .map_err(|error| actor_error(cell_id, error))
+            .ok_or_else(|| Error::MissingCell(cell_id.clone()))
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), Error> {

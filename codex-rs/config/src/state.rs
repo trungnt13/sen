@@ -283,12 +283,13 @@ pub struct ConfigLayerStack {
 
     /// Constraints that must be enforced when deriving a [Config] from the
     /// layers.
-    requirements: ConfigRequirements,
+    /// Snapshots share both representations until a policy refresh changes them.
+    requirements: Arc<ConfigRequirements>,
 
     /// Raw requirements data as loaded from requirements.toml/MDM/legacy
     /// sources. This preserves the original allow-lists so they can be
     /// surfaced via APIs. Keep it off the stack of futures that carry a config.
-    requirements_toml: Box<ConfigRequirementsToml>,
+    requirements_toml: Arc<ConfigRequirementsToml>,
 
     /// Whether execpolicy should skip `.rules` files from user and project config-layer folders.
     ignore_user_and_project_exec_policy_rules: bool,
@@ -368,8 +369,8 @@ impl ConfigLayerStack {
             guardian_config: None,
             guardian_binding: None,
             layers: layers.into_iter().map(Arc::new).collect(),
-            requirements,
-            requirements_toml: Box::new(requirements_toml),
+            requirements: Arc::new(requirements),
+            requirements_toml: Arc::new(requirements_toml),
             ignore_user_and_project_exec_policy_rules: false,
             startup_warnings: None,
             is_projectless: false,
@@ -437,8 +438,8 @@ impl ConfigLayerStack {
     /// Replaces only Guardian requirements, managed fallbacks, and source validity.
     pub fn apply_guardian_policy(&mut self, snapshot: &crate::GuardianPolicySnapshot) {
         copy_guardian_requirements(
-            &mut self.requirements,
-            &mut self.requirements_toml,
+            Arc::make_mut(&mut self.requirements),
+            Arc::make_mut(&mut self.requirements_toml),
             &snapshot.policy.requirements,
             &snapshot.policy.requirements_toml,
         );
@@ -474,8 +475,8 @@ impl ConfigLayerStack {
     /// Retains Guardian policy when a separate runtime refresh rebuilds the stack.
     pub fn retain_guardian_policy_from(&mut self, current: &Self) {
         copy_guardian_requirements(
-            &mut self.requirements,
-            &mut self.requirements_toml,
+            Arc::make_mut(&mut self.requirements),
+            Arc::make_mut(&mut self.requirements_toml),
             &current.requirements,
             &current.requirements_toml,
         );
@@ -517,20 +518,18 @@ impl ConfigLayerStack {
     pub fn refresh_mcp_requirements(&mut self, incoming: &Self) {
         let requirements = incoming.requirements();
         let requirements_toml = incoming.requirements_toml();
-        self.requirements
-            .mcp_servers
-            .clone_from(&requirements.mcp_servers);
-        self.requirements.plugins.clone_from(&requirements.plugins);
-        self.requirements
+        let current = Arc::make_mut(&mut self.requirements);
+        let current_toml = Arc::make_mut(&mut self.requirements_toml);
+        current.mcp_servers.clone_from(&requirements.mcp_servers);
+        current.plugins.clone_from(&requirements.plugins);
+        current
             .feature_requirements
             .clone_from(&requirements.feature_requirements);
-        self.requirements_toml
+        current_toml
             .mcp_servers
             .clone_from(&requirements_toml.mcp_servers);
-        self.requirements_toml
-            .plugins
-            .clone_from(&requirements_toml.plugins);
-        self.requirements_toml
+        current_toml.plugins.clone_from(&requirements_toml.plugins);
+        current_toml
             .feature_requirements
             .clone_from(&requirements_toml.feature_requirements);
     }

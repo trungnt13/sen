@@ -7,6 +7,7 @@
 
 use super::compact::FIRST_REPLY;
 use super::compact::SUMMARY_TEXT;
+use super::compact::summary_test_codex;
 use anyhow::Context;
 use anyhow::Result;
 use codex_core::CodexThread;
@@ -32,7 +33,6 @@ use core_test_support::responses::ev_completed;
 use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
-use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -620,7 +620,7 @@ async fn start_test_conversation(
     let model = model.map(str::to_string);
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             config.update_plan_enabled = true;

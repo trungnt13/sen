@@ -3,6 +3,7 @@
 
 use crate::app_server_session::AppServerSession;
 use crate::sidebar_file::Action;
+use crate::sidebar_file::ChooserAck;
 use crate::sidebar_file::LocalFile;
 use crate::tui::FrameRequester;
 use crate::tui::Tui;
@@ -14,7 +15,13 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-type Outcome = Result<(), &'static str>;
+type Outcome<T = ()> = Result<T, &'static str>;
+
+pub(super) struct DesktopPreview {
+    pub(super) file: LocalFile,
+    #[cfg(target_os = "macos")]
+    pub(super) selected_entry: Option<String>,
+}
 
 #[derive(Default)]
 pub(in crate::app) enum DesktopRequest {
@@ -22,7 +29,7 @@ pub(in crate::app) enum DesktopRequest {
     Idle,
     Pending {
         deadline: Instant,
-        result: oneshot::Receiver<Outcome>,
+        result: oneshot::Receiver<Outcome<Option<ChooserAck>>>,
     },
     Finished {
         outcome: Outcome,
@@ -37,22 +44,46 @@ impl DesktopRequest {
         thread: ThreadId,
         original: AppServerPath,
         path: PathUri,
-        file: LocalFile,
+        preview: DesktopPreview,
         action: Action,
     ) -> Self {
+        let file = preview.file;
+        #[cfg(target_os = "macos")]
+        let selected_entry = preview.selected_entry;
+        let folder = file.is_folder();
         let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(target_os = "linux")]
+        let deadline = if folder {
+            deadline + crate::sidebar_file::CHOOSER_TIMEOUT
+        } else {
+            deadline
+        };
         let (mut tx, result) = oneshot::channel();
         let worker = tui.desktop_worker.clone();
         let frames = tui.frame_requester();
         let fs = server.file_system();
         tokio::spawn(async move {
+            let verify = async {
+                if folder {
+                    return action == Action::Reveal
+                        && fs
+                            .checked_preview_workspace(thread, &original, &path)
+                            .await
+                            .is_ok();
+                }
+                fs.verified_file(thread, &original, &path, Some(file)).await == Some(file)
+            };
             let resolved = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = fs.verified_file(thread, &original, &path, Some(file)) => result,
+                result = verify => result,
             };
-            if resolved != Some(file) {
-                let _ = tx.send(Err("File changed. Reopen preview."));
+            if !resolved {
+                let _ = tx.send(Err(if folder {
+                    "Folder changed. Reopen the link."
+                } else {
+                    "File changed. Reopen preview."
+                }));
                 frames.schedule_frame();
                 return;
             }
@@ -77,10 +108,14 @@ impl DesktopRequest {
             // A stalled desktop service must not block runtime shutdown.
             let _ = std::thread::Builder::new().spawn(move || {
                 let _permit = permit;
-                let result = file.perform(action, &path, || {
-                    tx.is_closed() || Instant::now() >= deadline
-                });
-                if tx.send(result).is_ok() {
+                let result = file.perform(
+                    action,
+                    &path,
+                    #[cfg(target_os = "macos")]
+                    selected_entry.as_deref(),
+                    || tx.is_closed() || Instant::now() >= deadline,
+                );
+                if tx.send(result.map(|()| None)).is_ok() {
                     frames.schedule_frame();
                 }
             });
@@ -119,15 +154,20 @@ impl DesktopRequest {
                 }
                 Err(TryRecvError::Empty) => Err("Open timed out"),
                 Err(TryRecvError::Closed) => Err("Could not open file"),
-                // The Linux portal acknowledges submission, not the user's selection.
-                #[cfg(target_os = "linux")]
-                Ok(Ok(())) => {
-                    *self = Self::Idle;
-                    return;
+                Ok(Ok(Some(ack))) => {
+                    let outcome = *ack.status.get_or_init(|| Ok(()));
+                    if outcome.is_ok() {
+                        let _ = ack.accepted.send(());
+                    }
+                    outcome
                 }
-                Ok(result) => result,
+                Ok(result) => result.map(|_| ()),
             },
         };
+        if cfg!(target_os = "linux") && outcome.is_ok() {
+            *self = Self::Idle;
+            return;
+        }
         let duration = Duration::from_secs(4);
         *self = Self::Finished {
             outcome,

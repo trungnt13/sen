@@ -1,5 +1,6 @@
 //! Skill deduplication and incremental catalogs across turns and context resets.
 
+use super::super::compact::summary_test_codex;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,7 +18,6 @@ use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install_with_providers;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
-use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -62,7 +62,7 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
     );
     let extensions = Arc::new(extensions.build());
     let builder = || {
-        test_codex()
+        summary_test_codex()
             .with_home(Arc::clone(&home))
             .with_extensions(Arc::clone(&extensions))
             .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -254,7 +254,7 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
                         metadata["content_item_kinds"][index],
                         json!("host_skills.instructions"),
                     );
-                    // ASM keeps provenance locally, not on the ordinary Responses wire.
+                    // SEN keeps provenance locally, not on the ordinary Responses wire.
                     assert!(metadata.get("content_item_metadata").is_none());
                     let id = item["id"].as_str().expect("catalog message ID");
                     if seen_catalog_parts.insert((id.to_owned(), index)) {

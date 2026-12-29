@@ -12,6 +12,7 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
+use codex_protocol::openai_models::ToolMode;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -25,21 +26,23 @@ async fn resume_preserves_prefix_and_appends_changed_tool_declaration() -> Resul
     let home = TempDir::new()?;
     let catalog_path = home.path().join("models.json");
     let mut catalog = codex_models_manager::bundled_models_response()?;
-    let model_index = catalog
-        .models
-        .iter()
-        .position(|model| model.slug == "gpt-6-astra")
-        .context("bundled catalog must contain the test model")?;
-    // Force a real declaration change even when the released catalog catches up.
-    // The separate fresh-start test still compares each binary's bundled defaults.
-    catalog.models[model_index].description = Some("Before the app-server upgrade".into());
+    // Keep the fixture model within SEN's bounded list of advertised overrides.
+    catalog.models.retain(|model| model.slug == "gpt-6-astra");
+    let [model] = catalog.models.as_mut_slice() else {
+        anyhow::bail!("bundled catalog must contain exactly one test model");
+    };
+    model.description = Some("Before the app-server upgrade".into());
+    model.tool_mode = Some(ToolMode::Direct);
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-6-astra")
         .enable_feature(Feature::IncrementalTools)
         .disable_feature(Feature::ModelCatalogInContext)
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
+        .with_extra_config("[features.multi_agent_v2]\nenabled = true\ntool_namespace = \"collaboration\"\nexpose_spawn_agent_model_overrides = true")
         .with_root_config(&format!(
-            "skills.bundled.enabled = false\nmodel_catalog_json = {}\nmulti_agent_v2.expose_spawn_agent_model_overrides = true",
+            "skills.bundled.enabled = false\nmodel_catalog_json = {}",
             serde_json::to_string(&catalog_path)?
         ))
         .write(home.path())?;
@@ -99,7 +102,7 @@ async fn resume_preserves_prefix_and_appends_changed_tool_declaration() -> Resul
     // Finish persistence and retire the old process before the new binary resumes.
     assert!(old_app.shutdown_gracefully().await?.success());
 
-    catalog.models[model_index].description = Some("After the app-server upgrade".into());
+    catalog.models[0].description = Some("After the app-server upgrade".into());
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
     server.reset().await;
     let resumed_response = responses::mount_sse_once(

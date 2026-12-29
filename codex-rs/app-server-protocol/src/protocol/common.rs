@@ -627,10 +627,10 @@ client_request_definitions! {
     },
 
     #[experimental("asmTranscript/enable")]
-    AsmTranscriptEnable => "asmTranscript/enable" {
-        params: v2::AsmTranscriptEnableParams,
+    SenTranscriptEnable => "asmTranscript/enable" {
+        params: v2::SenTranscriptEnableParams,
         serialization: None,
-        response: v2::AsmTranscriptEnableResponse,
+        response: v2::SenTranscriptEnableResponse,
     },
     /// NEW APIs
     // Thread lifecycle

@@ -479,9 +479,14 @@ impl RetainedContext {
         order
     }
 
+    /// Advances the local counter past an already accepted item without capturing evidence.
+    pub fn observe_order(&mut self, order: u64) {
+        self.next_order = self.next_order.max(order.saturating_add(1));
+    }
+
     fn record_order(&mut self, acceptance_order: Option<u64>) -> u64 {
         let order = acceptance_order.unwrap_or(self.next_order);
-        self.next_order = self.next_order.max(order.saturating_add(1));
+        self.observe_order(order);
         order
     }
 
@@ -786,7 +791,7 @@ impl RetainedContext {
             .filter(|metadata| !metadata.inherited_user_message)
             .filter_map(|metadata| metadata.user_input_order)
         {
-            self.next_order = self.next_order.max(order.saturating_add(1));
+            self.observe_order(order);
         }
         bound_family(
             &mut self.verified_answers,

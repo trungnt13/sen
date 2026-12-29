@@ -418,6 +418,12 @@ fn extract_apply_patch_from_shell(
         .parse(src, None)
         .ok_or(ExtractHeredocError::FailedToParsePatchIntoAst)?;
 
+    // The query requires a literal command name. Avoid loading the grammar's
+    // full parse tables to compile it for unrelated shell commands.
+    if !APPLY_PATCH_COMMANDS.iter().any(|name| src.contains(*name)) {
+        return Err(ExtractHeredocError::CommandDidNotStartWithApplyPatch);
+    }
+
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&APPLY_PATCH_QUERY, tree.root_node(), src.as_bytes());
     let Some(m) = matches.next() else {

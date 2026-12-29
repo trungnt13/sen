@@ -27,7 +27,7 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             (&item.id, label)
         }
         EventMsg::RawResponseItem(raw) => {
-            return ThreadItemPayload::from_memo(&raw.item, raw.memo_activity?);
+            return ThreadItemPayload::from_memo(&raw.item, raw.memo?);
         }
         _ => return None,
     };

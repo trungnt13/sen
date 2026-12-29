@@ -1,7 +1,9 @@
 //! Locally authorized create and fork calls on the Desktop MCP surface.
 
+use super::desktop_thread_message::DelegationSource;
+use super::desktop_thread_message::ThreadToolIntent;
+use super::desktop_thread_message::ToolHistory;
 use super::desktop_thread_message::delegation_input;
-use super::desktop_thread_message::delegation_owner_mismatch;
 use super::desktop_thread_message::desktop_required;
 use super::desktop_thread_message::mcp_result;
 use super::desktop_thread_message::read_local_thread;
@@ -400,15 +402,23 @@ pub(super) async fn fork(
             "`threadId` does not identify an independently forkable local thread",
         );
     }
-    let Some(target) = read_local_thread(processor, target_id, loaded_target.as_deref()).await?
-    else {
-        return desktop_required(phase, "`threadId` does not identify a saved local thread");
+    let target = match read_local_thread(
+        processor,
+        &DelegationSource::new(&source),
+        target_id,
+        loaded_target.as_deref(),
+        ThreadToolIntent::Prepare,
+    )
+    .await?
+    {
+        ToolHistory::Saved(target) => target,
+        ToolHistory::Denied(reason) => return desktop_required(phase, reason),
+        ToolHistory::Untouched | ToolHistory::Missing => {
+            return desktop_required(phase, "`threadId` does not identify a saved local thread");
+        }
     };
     if target.archived_at.is_some() || target.rollout_path.is_none() {
         return desktop_required(phase, "`threadId` is archived or unsaved");
-    }
-    if let Some(reason) = delegation_owner_mismatch(processor, &source, &target).await? {
-        return desktop_required(phase, reason);
     }
     let owner = processor.clone();
     let request = local_creation_request(

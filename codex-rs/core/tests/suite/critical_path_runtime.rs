@@ -412,7 +412,7 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
                 "spawn-worker",
                 "agents",
                 "spawn_agent",
-                r#"{"task_name":"worker","fork_turns":"none","message":"Run the timing gate."}"#,
+                r#"{"agent_type":"default","task_name":"worker","fork_turns":"none","message":"Run the timing gate.","model":"test-gpt-5.1-codex"}"#,
             ),
             responses::ev_completed("root-spawn"),
         ]),
@@ -422,7 +422,12 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         &server,
         is_root,
         responses::sse(vec![
-            responses::ev_function_call_with_namespace("wait-worker", "agents", "wait_agent", "{}"),
+            responses::ev_function_call_with_namespace(
+                "wait-worker",
+                "agents",
+                "wait_agent",
+                r#"{"reason":"wait for the timing gate"}"#,
+            ),
             responses::ev_completed("root-wait"),
         ]),
     )

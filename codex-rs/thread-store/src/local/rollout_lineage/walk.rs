@@ -206,6 +206,7 @@ impl<'a> LineageWalk<'a> {
                     requested_thread_id,
                     end,
                     self.mode,
+                    self.project_history,
                     self.prefetched_paths.remove(&end.thread_id),
                     self.excluded
                         .and_then(|excluded| excluded.get(&end.thread_id)),
@@ -236,7 +237,7 @@ impl<'a> LineageWalk<'a> {
             end,
             hides_parent: bounds.hides_parent,
         };
-        if self.project_history {
+        if self.project_history && segment.end.is_none() {
             store.ensure_history_projection(&segment).await?;
         }
         self.segments.push(segment);

@@ -127,16 +127,36 @@ impl App {
     /// If browsing is active, Left/Right steps selection, Esc cancels, and Enter
     /// confirms. Otherwise, Esc begins preview mode and all other events are forwarded to the
     /// overlay.
+    #[cfg(test)]
     pub(crate) async fn handle_backtrack_overlay_event(
         &mut self,
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
         event: TuiEvent,
     ) -> Result<bool> {
+        self.handle_backtrack_overlay_event_with_copy(
+            tui,
+            app_server,
+            event,
+            crate::text_selection::BaseCommandCopy::Allowed,
+        )
+    }
+
+    pub(crate) fn handle_backtrack_overlay_event_with_copy(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        event: TuiEvent,
+        base_command_copy: crate::text_selection::BaseCommandCopy,
+    ) -> Result<bool> {
         if !matches!(self.overlay, Some(Overlay::Transcript(_))) {
             self.overlay_forward_event(tui, event)?;
             return Ok(true);
         }
+        let event = match event {
+            TuiEvent::Key(key) => TuiEvent::Key(base_command_copy.selection_key(key)),
+            event => event,
+        };
         self.handle_legacy_transcript_event(tui, app_server, event)
     }
 

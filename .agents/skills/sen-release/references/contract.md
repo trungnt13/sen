@@ -4,10 +4,31 @@
 
 - Select the highest upstream `rust-v` prerelease tag by Semantic Versioning, regardless of creation/publication time or publication. Increment only its numeric patch by one; retain suffix: `rust-v0.162.0-alpha.18` → `v0.162.1-alpha.18`.
 - For repeats, append one positive numeric counter: highest used plus one, without gaps. Preserve upstream identifiers; put the counter before build metadata. `alpha.18.1` precedes `alpha.18.2`; new upstream `alpha.19` starts `v0.162.1-alpha.19`. Installer accepts repeated numeric alpha/beta parts.
-- Resume unfinished musl candidates/releases first. Prove all three target sets are complete for each new release. For the highest musl release, also prove successful release verification for the exact commit. Require main sync for registered candidates; successful resumes count. For version selection only, the three frozen musl releases through `v0.174.1-alpha.10` retain their historical tag/commit and checksum/asset contract. Older release tags still determine version ordering. If current release completion is unproved, no upstream prerelease exists, or the proposed version is not above every fork version, stop and ask.
-- For version selection only, the owner approved leaving [`v0.181.1-alpha.22`](https://github.com/trungnt13/sen/releases/tag/v0.181.1-alpha.22) Linux-only after cancelling macOS in [run 51806035985](https://github.com/trungnt13/sen/actions/runs/51806035985). Verify its frozen tag, release, both Linux target sets and installer. Preserve the published assets and keep the version occupied. Do not mark the release complete or promote it to Latest. This exception does not apply to later releases.
+- Resume unfinished musl candidates first. Verify all required target sets, successful release verification for the highest musl release’s exact commit and main sync for registered candidates. Successful resumes count. Apply only recorded [Linux-only version exceptions](#linux-only-publication) and [v3 skips](#reuse-and-publish) for the exact tag and commit. Stop and ask if any required proof is missing, no upstream prerelease exists or the proposed version is not above every fork version.
+- For version selection only, the three frozen musl releases through `v0.174.1-alpha.10` retain their historical tag/commit and checksum/asset contract. Older release tags still determine version ordering.
+- For version selection only, the owner approved leaving [`v0.181.1-alpha.22`](https://github.com/trungnt13/sen/releases/tag/v0.181.1-alpha.22) and [`v0.181.1-alpha.32`](https://github.com/trungnt13/sen/releases/tag/v0.181.1-alpha.32) Linux-only after cancelling macOS in runs [51806035985](https://github.com/trungnt13/sen/actions/runs/51806035985) and [52179929572](https://github.com/trungnt13/sen/actions/runs/52179929572). Verify their frozen tags, releases, both Linux target sets and installers. Preserve the published assets and keep the versions occupied. Do not mark the releases complete or promote them to Latest. The same version-selection exception applies to [`v0.181.1-alpha.33`](https://github.com/trungnt13/sen/releases/tag/v0.181.1-alpha.33), published with `linux_only=true` in [run 52235738908](https://github.com/trungnt13/sen/actions/runs/52235738908). These exceptions do not apply to later releases.
 - Create immutable `agent/release-<run-id>`, not a `main` version commit. Set `[workspace.package].version` in [`Cargo.toml`](../../../../codex-rs/Cargo.toml) and matching [`Cargo.lock`](../../../../codex-rs/Cargo.lock) workspace versions. Do not change dependencies.
 - Tag, Cargo, and CLI `--version` must agree except prefixes. Tag renames do not change binary bytes. Never overwrite tags/assets or move candidates/tags on retries. Keep candidate branches for recovery and pre-policy bumps until the next successful release.
+
+## Before local release work
+
+After release approval, check the host before pinning or starting builds. Record
+available RAM, free swap, memory pressure and swap traffic, free bytes and inodes
+on build and temporary storage, and container limits. Check worktrees, leases,
+processes, open files and locks. Compare with recent peak use and leave room
+for active development. On the personal Linux builder, expect 48 GiB total
+swap; verify it is active. Swap is not free RAM.
+
+- Reclaim memory only by gracefully stopping confirmed orphaned release helpers
+  or containers from finished work. Never stop active builds, editors, servers
+  or other tasks. Do not drop system caches, cycle swap or change host settings.
+- Follow the [cleanup rules](../../../../AGENTS.md#post-merge-cleanup).
+  Remove only verified disposable, inactive release files and volumes. Preserve
+  evidence, recovery assets, warm caches and anything with uncertain ownership.
+  Never prune Docker or Cargo globally. Record removals and recheck headroom.
+- Run at low CPU and I/O priority with explicit container limits. If headroom is
+  marginal, reduce v3 to one job. If a single Fat LTO cannot fit safely, defer
+  that build and report the blocker. Keep independent work moving.
 
 ## Build and package
 
@@ -50,7 +71,7 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
 
 ## V8 dependency release
 
-Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `asm-v8-v<exact resolved v8 crate version>-musl.2` for Linux musl. Keep the matching macOS pair in `asm-v8-v<version>-glibc2.35.2`.
+Build V8 separately only when version/target/baseline lacks a verified fork release. Use [`fork-v8-release.yml`](../../../../.github/workflows/fork-v8-release.yml) and `sen-v8-v<exact resolved v8 crate version>-musl.2` for Linux musl. Keep the matching macOS pair in `sen-v8-v<version>-glibc2.35.2`. The published 152.2.0 pairs keep their immutable `asm-v8-v` tags.
 
 - Manual branch dispatch defaults to build-only. Explicit `publish=true` builds/smokes, then tags/publishes at that commit. Tag pushes also publish. Tag moves or published-asset replacement need approval.
 
@@ -68,12 +89,18 @@ Serialize releases. Finish without later chat actions or token-push-triggered wo
 Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) for an unexpired `sen-dist-<target>` bundle from the current dispatch or original candidate run. Tag builds may reuse a successful same-repo postmerge job dispatched on `main` at the exact tagged SHA. Require all six exact archive names and recheck the full bundle before reuse. Wait for matching active runs, not other platforms. Do not duplicate builds or rebuild uploaded archives. Timeouts, API errors, and malformed bundles fail; they are not cache misses.
 
 1. Create the pinned tag, draft, and common installer once. Resume uploads only when names, sizes, and digests match.
-2. Independently build/reuse/check/upload each of the three target sets. Verify GitHub archive/installer digests; smoke the downloaded set. Upload `SHA256SUMS-<target>` last as the readiness marker. Do not wait for the other targets.
+2. Independently build/reuse/check/upload each required target set (see [Linux-only publication](#linux-only-publication)). Verify the GitHub digests of all six archives and the pinned installer; smoke the downloaded set. Upload `SHA256SUMS-<target>` last as the readiness marker. Do not wait for the other targets.
 3. At first readiness, publish a non-draft normal release, including `alpha`, **not Latest**. Append other checked assets. Keep payloads immutable by policy. GitHub's immutable-release setting must stay disabled for append-only publication; never change it automatically.
-4. On Ubuntu, download both standard sets and verify their digests, manifests and pinned installer before marking Latest. Merge the candidate into `origin/main` only after this finalization succeeds. Preserve concurrent changes; stop on version conflicts. Prefer fast-forwards; necessary rewrites follow push permissions. Linux v3 does not gate Latest or main sync. It is still required for release completion and next-version selection unless the owner approves and records a skip.
+4. For full releases, on Ubuntu download both standard sets and verify their digests, manifests and pinned installer before marking Latest. Merge the candidate into `origin/main` only after this finalization succeeds. Preserve concurrent changes; stop on version conflicts. Prefer fast-forwards; necessary rewrites follow push permissions. Linux v3 does not gate Latest or main sync. It is still required for release completion and next-version selection unless the owner approves and records a skip for the exact tag and commit.
 5. Verify ready targets; resume only missing work. For a standard target with all six archives but no marker, recover and verify the exact public bytes, even after Actions expiry. If only some archives were uploaded, require the exact target artifact to finish the set; stop if it is unavailable. Keep the v3 build output for v3 recovery. Leave previously published assets unchanged.
 
 For downstream updates, require a Latest release with both standard target sets. Select the highest published version with a compatible ready target; macOS must not select Linux-only. The SEN installer defaults to Latest; explicit `--release` may install a compatible ready target from a non-Latest release. Read historical ASM assets under their original names. Do not republish older releases or add ASM aliases to new releases.
+
+## Linux-only publication
+
+If Apple Silicon would delay a release or cannot be built, obtain approval for that candidate. Set `linux_only=true` on dispatch and resume. Follow the normal [per-target checks and publication order](#reuse-and-publish) for both Linux targets. Skip macOS, Latest promotion and main sync.
+
+Publication does not complete the release. Before selecting the next version, finish the outstanding release or obtain and record a separate owner exception for the exact tag and commit. That exception permits version selection only.
 
 ## Installer
 

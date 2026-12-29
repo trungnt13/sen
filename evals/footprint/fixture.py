@@ -86,6 +86,7 @@ class Responses(http.server.ThreadingHTTPServer):
                     args = {
                         "message": f"BENCH_CHILD_{i}",
                         "task_name": name,
+                        "agent_type": "default",
                         "fork_turns": "none",
                     }
                     calls.append(

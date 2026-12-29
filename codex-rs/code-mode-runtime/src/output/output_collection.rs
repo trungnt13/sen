@@ -435,6 +435,22 @@ impl HeadTailOutput {
 }
 
 impl BoundedOutput {
+    pub(super) fn fits_retention_budget(&self, remaining: usize) -> bool {
+        // Head/tail retention has already reached its normal (larger) collector budget.
+        let Retention::Open(open) = &self.state else {
+            return false;
+        };
+        open.content_bytes
+            .saturating_add(
+                open.items
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<RetainedItem>()),
+            )
+            .saturating_add(self.media.images)
+            .saturating_add(self.media.audio)
+            <= remaining
+    }
+
     /// A completed error is one logical text item, including its label. Do not
     /// allocate an arbitrarily large formatted copy before selecting its output.
     pub(crate) fn push_error(&mut self, error: &str) {

@@ -134,6 +134,8 @@ pub(crate) enum BlockBreak {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CopyLine {
+    /// Original byte position for sidebar navigation, shared by all wrapped fragments.
+    pub(crate) document_start: Option<usize>,
     pub(crate) images: Vec<MarkdownImage>,
     pub(crate) block: Option<Arc<block::Block>>,
     pub(crate) prefix: String,

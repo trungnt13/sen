@@ -67,6 +67,7 @@ fn done() -> String {
 
 fn configure(config: &mut codex_core::config::Config) {
     super::configure_scenario_catalog(config);
+    config.multi_agent_v2.require_spawn_agent_model = false;
     config
         .features
         .enable(Feature::AgentMessageBoard)
@@ -100,6 +101,7 @@ async fn unavailable_board_calls_return_model_errors(
     )
     .await;
     let test = test_codex()
+        .with_direct_tools()
         .with_config(move |config| {
             configure(config);
             config.multi_agent_v2.disable_direct_message = true;
@@ -165,6 +167,7 @@ async fn board_post_and_reads_reach_model_context_without_self_notices(
         done(),
     ]).await;
     let test = test_codex()
+        .with_direct_tools()
         .with_config(move |config| {
             configure(config);
             config.multi_agent_v2.message_board_in_memory = in_memory;
@@ -251,7 +254,7 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
             tool(
                 "spawn-worker",
                 "spawn_agent",
-                json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
+                json!({"agent_type": "default", "task_name":"worker","message":"Say ready.","fork_turns":"none"}),
             ),
             done(),
             done(),
@@ -377,6 +380,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
 ) -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
     let root = test_codex()
+        .with_direct_tools()
         .with_config(move |config| {
             configure(config);
             config.multi_agent_v2.disable_direct_message = disable_direct_message;
@@ -453,7 +457,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
                     "spawn-worker",
                     "agents",
                     "spawn_agent",
-                    &json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"})
+                    &json!({"agent_type": "default", "task_name":"worker","message":"Say ready.","fork_turns":"none"})
                         .to_string(),
                 )]),
             },
@@ -514,6 +518,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
     let (streaming, _) = start_streaming_sse_server(streams).await;
     let base_url = format!("{}/v1", streaming.uri());
     let resumed = test_codex()
+        .with_direct_tools()
         .with_config(move |config| {
             configure(config);
             config.multi_agent_v2.disable_direct_message = disable_direct_message;
@@ -671,8 +676,12 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
             responses::namespace_child_tool(&request, "agents", "send_message").is_some(),
             !disable_direct_message,
         );
+        let is_root = request["client_metadata"]["x-codex-parent-thread-id"].is_null();
+        assert_eq!(
+            responses::namespace_child_tool(&request, "agents", "spawn_agent").is_some(),
+            is_root
+        );
         for name in [
-            "spawn_agent",
             "followup_task",
             "wait_agent",
             "interrupt_agent",

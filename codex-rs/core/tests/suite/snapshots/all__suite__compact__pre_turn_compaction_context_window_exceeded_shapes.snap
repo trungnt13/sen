@@ -1,6 +1,6 @@
 ---
 source: core/tests/suite/compact.rs
-expression: "format_labeled_requests_snapshot(\"Pre-turn auto-compaction context-window failure: compaction request excludes the incoming user message and the turn errors.\",\n&[(\"Local Compaction Request (Incoming User Excluded)\", &requests[1]),])"
+expression: "format_labeled_requests_snapshot(\"Pre-turn auto-compaction context-window failure: compaction request excludes the incoming user message and the turn errors.\",\n&[(\"Local Compaction Request (Incoming User Excluded)\", first_compaction)])"
 ---
 Scenario: Pre-turn auto-compaction context-window failure: compaction request excludes the incoming user message and the turn errors.
 
@@ -12,15 +12,20 @@ Scenario: Pre-turn auto-compaction context-window failure: compaction request ex
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/developer:
     <current_agent role="root" model="gpt-5.5"/>
-04:message/user:
-    USER_ONE
-05:message/assistant:
-    FIRST_REPLY
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 06:message/user:
+    USER_ONE
+07:message/assistant:
+    FIRST_REPLY
+08:message/user:
     <SUMMARIZATION_PROMPT>

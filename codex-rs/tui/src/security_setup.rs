@@ -14,7 +14,7 @@ use serde::Deserialize;
 use std::time::Duration;
 use uuid::Uuid;
 
-// ASM hides optional setup reminders, not authentication or server-enforced security.
+// SEN hides optional setup reminders, not authentication or server-enforced security.
 pub(crate) const REMINDERS_ENABLED: bool = false;
 
 #[derive(Clone, Debug, Deserialize)]

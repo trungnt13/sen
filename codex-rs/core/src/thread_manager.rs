@@ -2184,16 +2184,21 @@ impl ThreadManager {
             InitialHistory::Forked(_) => history.forked_from_id(),
             InitialHistory::New | InitialHistory::Cleared => None,
         };
-        let multi_agent_version = self
-            .state
-            .effective_multi_agent_version_for_spawn(
-                &history,
-                /*session_source*/ None,
-                /*parent_thread_id*/ None,
-                source_thread_id,
-                &options.config,
-            )
-            .await;
+        // Hold the live source from the first lookup so an unload during setup
+        // cannot drop its instructions or in-memory model ID aliases.
+        let live_source = match source_thread_id {
+            Some(id) => self.get_thread(id).await.ok(),
+            None => None,
+        };
+        let multi_agent_version =
+            options
+                .config
+                .multi_agent_version_for_model(resolve_multi_agent_version(
+                    &history,
+                    live_source
+                        .as_ref()
+                        .and_then(|thread| thread.multi_agent_version()),
+                ));
         let source_history_mode = history.get_history_mode(match fork_persistence {
             ForkPersistence::Referenced { .. } => ThreadHistoryMode::Paginated,
             ForkPersistence::Copied | ForkPersistence::CopiedDeferred => ThreadHistoryMode::Legacy,
@@ -2259,16 +2264,19 @@ impl ThreadManager {
                 "A prediction fork cannot change its inherited runtime context".to_owned(),
             ));
         }
-        // Capture the live source before later startup work can unload it. Keep
-        // the fork's own providers, not the source's task-bound callback.
+        // Keep the fork's own providers, not the source's task-bound callback.
         let session_source = options
             .session_source
             .as_ref()
             .unwrap_or(&self.state.session_source);
-        let source = self
-            .state
-            .source_for_spawn(session_source, source_thread_id.filter(|_| !portable))
-            .await;
+        let inheritance_source_id = session_source
+            .parent_thread_id()
+            .or(source_thread_id.filter(|_| !portable));
+        let source = match inheritance_source_id {
+            Some(id) if Some(id) == source_thread_id => live_source,
+            Some(id) => self.get_thread(id).await.ok(),
+            None => None,
+        };
         // Keep the parent's request prefix while the side chat selects its own
         // effort through a configuration update, including on its first turn.
         if options.thread_source.as_ref().map(ThreadSource::as_str)
@@ -3753,18 +3761,6 @@ impl ThreadManagerState {
             }
         };
 
-        // A turn can finish after registration but before the listener drains its first event.
-        // Capture print mode's restored total now, not from mutable state at listener startup.
-        let aggregate_usage_baseline = if matches!(
-            NativeRuntime::for_model(&session_configured.model),
-            Some((NativeRuntime::Agy, _))
-        ) {
-            Some(Box::new(
-                session.total_token_usage().await.unwrap_or_default(),
-            ))
-        } else {
-            None
-        };
         let mut startup_config = session.get_config().await;
         let mcp_ema_cancellation = startup_config
             .config_layer_stack
@@ -3838,8 +3834,7 @@ impl ThreadManagerState {
                     break "Session policy changed during startup; retry starting the thread"
                         .to_owned();
                 }
-                let mut metadata = ThreadStartupMetadata::from(&session_configured);
-                metadata.aggregate_usage_baseline = aggregate_usage_baseline;
+                let metadata = ThreadStartupMetadata::from(&session_configured);
                 let thread = Arc::new(CodexThread::new(
                     Arc::clone(&session),
                     io,

@@ -15,11 +15,19 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
-03:message/developer:
+02:message/developer:
     <current_agent role="root" model="gpt-5.5"/>
-04:message/user:
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
     inspect deferred tools before resume
 
 ## Window 2 (after request 1: settings unavailable)
@@ -33,15 +41,23 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
-03:message/developer:
+02:message/developer:
     <current_agent role="root" model="gpt-5.5"/>
-04:message/user:
-    inspect deferred tools before resume
-05:message/assistant:
-    done
-06:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+05:message/user:
+    inspect deferred tools before resume
+06:message/assistant:
+    done
 07:message/user:
+    <ENVIRONMENT_CONTEXT>
+08:message/user:
     inspect unchanged deferred tools after resume

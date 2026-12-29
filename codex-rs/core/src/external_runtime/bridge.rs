@@ -1,6 +1,7 @@
-//! Session-local JSON transport for canonical ASM tools and native child communication.
+//! Session-local JSON transport for canonical SEN tools and native child communication.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -39,6 +42,8 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetReminder;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::tools::code_mode::AgySteerReminder;
+use crate::tools::code_mode::ParkedCellCleanup;
 use crate::tools::context::ToolPayload;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
@@ -59,10 +64,11 @@ const ADMITTED_REQUESTS: u32 = 8;
 const TOOL_TIMEOUT_MARGIN: Duration = Duration::from_secs(/*secs*/ 30);
 // Limit contention separately from the native tool deadline.
 const AGY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
-const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bridge is busy. Retry this call once the previous ASM tool has returned.";
+const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No SEN tool was dispatched: the bridge is busy. Retry this call once the previous SEN tool has returned.";
 
 pub(super) struct ExternalMessageBridge {
     state: Arc<BridgeState>,
+    session: OnceLock<Weak<Session>>,
     stop: CancellationToken,
     server: Option<JoinHandle<std::io::Result<()>>>,
     directory: tempfile::TempDir,
@@ -84,6 +90,7 @@ struct BridgeTurn {
     stop: CancellationToken,
     step: Arc<StepContext>,
     cancel: CancellationToken,
+    parent_cancel: CancellationToken,
     execution: Arc<Semaphore>,
     tracker: crate::tools::context::SharedTurnDiffTracker,
     worker: Option<Mutex<crate::tools::code_mode::CodeModeDispatchWorker>>,
@@ -113,7 +120,7 @@ impl ExternalMessageBridge {
         let authority = listener.local_addr()?.to_string();
         let stop = CancellationToken::new();
         let mut directory_builder = tempfile::Builder::new();
-        directory_builder.prefix("asm-native-tools-");
+        directory_builder.prefix("sen-native-tools-");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -159,7 +166,7 @@ impl ExternalMessageBridge {
             std::fs::create_dir(directory.path().join("hooks"))?;
             std::fs::write(
                 directory.path().join(".claude-plugin/plugin.json"),
-                r#"{"name":"asm","version":"1.0.0"}"#,
+                r#"{"name":"tools","version":"1.0.0"}"#,
             )?;
             std::fs::write(
                 directory.path().join("hooks/hooks.json"),
@@ -178,6 +185,7 @@ impl ExternalMessageBridge {
         });
         Ok(Self {
             state,
+            session: OnceLock::new(),
             stop,
             server: Some(server),
             directory,
@@ -202,7 +210,7 @@ impl ExternalMessageBridge {
     }
 
     pub(super) fn agy_mcp_config(&self) -> Value {
-        json!({"mcpServers": {"asm": {
+        json!({"mcpServers": {"tools": {
             "serverUrl": format!("http://{}/mcp", self.state.authority),
             "headers": {"Authorization": format!("Bearer {}", self.state.token)},
             "timeoutSeconds": super::AGY_MCP_TIMEOUT_SECONDS,
@@ -263,11 +271,13 @@ impl ExternalMessageBridge {
             Arc::clone(&step),
             Arc::clone(&tracker),
         );
+        self.session.get_or_init(|| Arc::downgrade(&session));
         *turn = Some(Arc::new(BridgeTurn {
             session: Arc::downgrade(&session),
             stop: self.stop.clone(),
             step,
             cancel: cancel.child_token(),
+            parent_cancel: cancel,
             execution: Arc::new(Semaphore::new(/*permits*/ 1)),
             tracker,
             worker: worker.map(Mutex::new),
@@ -301,7 +311,10 @@ impl ExternalMessageBridge {
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
-    pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
+    pub(super) async fn clear_turn(
+        &self,
+        outcome: Option<&codex_external_runtime::ExternalTurnOutcome>,
+    ) -> anyhow::Result<()> {
         let retry_requires_drain = matches!(
             self.state.runtime,
             NativeRuntime::CursorAgent | NativeRuntime::Agy
@@ -316,23 +329,54 @@ impl ExternalMessageBridge {
             }
         };
         if let Some(turn) = turn {
+            let retain = outcome
+                .is_some_and(|outcome| !outcome.interrupted && outcome.failure.is_none())
+                && !turn.cancel.is_cancelled()
+                && !turn.step.turn.reset_pending();
             turn.cancel.cancel();
-            // Yielded cells outlive exec: revoke them and drain callbacks before a clean checkpoint.
+            // Cancel live JavaScript and drain callbacks before a clean checkpoint.
+            // A finished cell's buffered result has no callback authority.
             let cleanup = async {
                 let _permit = turn.execution.acquire().await?;
-                if let Some(worker) = &turn.worker {
-                    let cells = turn
-                        .session
-                        .upgrade()
-                        .context("ASM thread stopped during cleanup")?
-                        .services
-                        .code_mode_service
+                let Some(worker) = &turn.worker else {
+                    return Ok(None);
+                };
+                let session = turn
+                    .session
+                    .upgrade()
+                    .context("SEN thread stopped during cleanup")?;
+                let code_mode = &session.services.code_mode_service;
+                let cells = if retain
+                    && !turn.parent_cancel.is_cancelled()
+                    && !turn.step.turn.reset_pending()
+                {
+                    code_mode.finish_native_cells(self.stop.clone()).await
+                } else {
+                    code_mode.drain_active_cells().await.map(|()| None)
+                };
+                worker
+                    .lock()
+                    .await
+                    .drain()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                let warning = cells.map_err(anyhow::Error::msg)?;
+                if retain && (turn.parent_cancel.is_cancelled() || turn.step.turn.reset_pending()) {
+                    code_mode
                         .drain_active_cells()
-                        .await;
-                    let worker = worker.lock().await.drain().await;
-                    cells.and(worker).map_err(anyhow::Error::msg)?;
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                    return Ok(None);
                 }
-                Ok::<_, anyhow::Error>(())
+                if warning.is_some()
+                    && code_mode
+                        .discard_parked_cells(ParkedCellCleanup::AdditionalGrants)
+                        .await
+                        .map_err(anyhow::Error::msg)?
+                {
+                    return Ok(Some("The native response ended with uncollected Code Mode cells. Completions with newly granted permissions and unobserved partial output from stopped scripts were discarded.".to_string()));
+                }
+                Ok(warning)
             };
             // A retry must not start while the previous callbacks still own the turn.
             let result = if retry_requires_drain {
@@ -346,15 +390,17 @@ impl ExternalMessageBridge {
             if let Some(mut slot) = retained_slot {
                 *slot = None;
             }
-            if let Err(error) = result {
-                self.stop.cancel();
-                return Err(error);
-            }
+            let warning = result.inspect_err(|_| self.stop.cancel())?;
             if let Some(session) = turn.session.upgrade() {
                 session
                     .external_runtime
                     .queued_input_count
                     .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
+                if let Some(message) = warning {
+                    session
+                        .send_event(&turn.step.turn, EventMsg::Warning(WarningEvent { message }))
+                        .await;
+                }
             }
         }
         Ok(())
@@ -362,8 +408,22 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn shutdown(&mut self) -> anyhow::Result<()> {
-        let drained = self.clear_turn().await;
+        let drained = self.clear_turn(/*outcome*/ None).await;
         self.stop.cancel();
+        let discarded = if let Some(session) = self.session.get().and_then(Weak::upgrade) {
+            tokio::time::timeout(
+                Duration::from_secs(/*secs*/ 5),
+                session
+                    .services
+                    .code_mode_service
+                    .discard_parked_cells(ParkedCellCleanup::StoppedBridge),
+            )
+            .await
+            .context("Discarding closed bridge Code Mode cells exceeded 5 seconds")
+            .and_then(|result| result.map(|_| ()).map_err(anyhow::Error::msg))
+        } else {
+            Ok(())
+        };
         if let Some(mut server) = self.server.take() {
             match tokio::time::timeout(Duration::from_secs(/*secs*/ 5), &mut server).await {
                 Ok(result) => result.context("Native messaging HTTP task failed")??,
@@ -373,7 +433,7 @@ impl ExternalMessageBridge {
                 }
             }
         }
-        drained
+        drained.and(discarded)
     }
 }
 
@@ -459,12 +519,12 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
         state.turn.lock().await.clone()
     };
     let Some(turn) = turn else {
-        return (StatusCode::CONFLICT, "No active ASM turn").into_response();
+        return (StatusCode::CONFLICT, "No active SEN turn").into_response();
     };
     if turn.cancel.is_cancelled() {
-        return (StatusCode::CONFLICT, "ASM turn cancelled").into_response();
+        return (StatusCode::CONFLICT, "SEN turn cancelled").into_response();
     }
-    // Calls survive client disconnect until ASM cancels or drains the active turn.
+    // Calls survive client disconnect until SEN cancels or drains the active turn.
     // A detached call must not take new input for an abandoned HTTP response.
     let disconnected = turn.cancel.child_token();
     let _request = disconnected.clone().drop_guard();
@@ -569,7 +629,7 @@ fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
         tools
             .iter()
             .any(|tool| tool.is_code_mode() && tool.name.name == codex_code_mode::PUBLIC_TOOL_NAME),
-        "Native runtimes require ASM Code Mode tools"
+        "Native runtimes require SEN Code Mode tools"
     );
     Ok(tools)
 }
@@ -586,16 +646,16 @@ async fn invoke_message_tool(
             bail!(AGY_ADMISSION_TIMEOUT_MESSAGE);
         }
         permit = turn.execution.acquire() => permit?,
-        _ = turn.cancel.cancelled() => bail!("ASM turn cancelled"),
-        _ = turn.stop.cancelled() => bail!("ASM bridge stopped"),
+        _ = turn.cancel.cancelled() => bail!("SEN turn cancelled"),
+        _ = turn.stop.cancelled() => bail!("SEN bridge stopped"),
     };
     if turn.cancel.is_cancelled() || turn.stop.is_cancelled() {
-        bail!("ASM turn cancelled");
+        bail!("SEN turn cancelled");
     }
     if turn.step.turn.reset_pending() {
         bail!("Context reset queued; end this response now. No tool was dispatched.");
     }
-    let session = turn.session.upgrade().context("ASM thread stopped")?;
+    let session = turn.session.upgrade().context("SEN thread stopped")?;
     if native_runtime == NativeRuntime::CursorAgent
         && let Some(sample) = params.get("sample")
     {
@@ -618,7 +678,7 @@ async fn invoke_message_tool(
     if name == "direct_tool" {
         let direct = tools.iter().filter(|tool| !tool.is_code_mode());
         let arguments = &params["arguments"];
-        let local_result = match arguments["name"].as_str() {
+        let local_result = match arguments["name"].as_str().filter(|name| !name.is_empty()) {
             None => {
                 let catalog = json!({
                     "tools": direct.map(|tool| {
@@ -687,6 +747,7 @@ async fn invoke_message_tool(
                 disconnected,
                 body,
                 response,
+                /*agy_steer_reminder*/ None,
             )
             .await;
         }
@@ -694,7 +755,7 @@ async fn invoke_message_tool(
     let tool = tools
         .iter()
         .find(|tool| tool.spec["name"] == name)
-        .context("Only exposed ASM tools are allowed")?;
+        .context("Only exposed SEN tools are allowed")?;
     let arguments = params
         .get("arguments")
         .cloned()
@@ -813,12 +874,13 @@ async fn invoke_message_tool(
             result = &mut dispatch => break result?,
         }
     };
+    let agy_steer_reminder = step.extension_data.remove::<AgySteerReminder>();
     let result = convert_output(&output.item);
-    let (body, response) = match result.and_then(|body| {
+    let (body, response, agy_steer_reminder) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
-        Ok(pair) => pair,
+        Ok((body, response)) => (body, response, agy_steer_reminder),
         Err(error) => {
             let payload = match Arc::make_mut(&mut output.item) {
                 ResponseItem::FunctionCallOutput { output, .. }
@@ -826,9 +888,9 @@ async fn invoke_message_tool(
                 _ => return Err(error),
             };
             let execution = match payload.success {
-                Some(true) => "ASM tool succeeded",
-                Some(false) => "ASM tool failed",
-                None => "ASM tool returned",
+                Some(true) => "SEN tool succeeded",
+                Some(false) => "SEN tool failed",
+                None => "SEN tool returned",
             };
             let text = format!(
                 "{execution}, but its output was not delivered: {error}. Do not rerun the tool just to recover the output."
@@ -839,7 +901,7 @@ async fn invoke_message_tool(
                 "content": [{"type":"text","text":text}]
             });
             let response = bounded_tool_response(&body)?;
-            (body, response)
+            (body, response, None)
         }
     };
     session
@@ -852,6 +914,9 @@ async fn invoke_message_tool(
         disconnected,
         body,
         response,
+        agy_steer_reminder
+            .as_ref()
+            .map(|reminder| reminder.0.as_str()),
     )
     .await
 }
@@ -865,6 +930,7 @@ async fn deliver_response(
     disconnected: CancellationToken,
     mut body: Value,
     (mut response, mut remaining): (Response, u64),
+    agy_steer_reminder: Option<&str>,
 ) -> anyhow::Result<Response> {
     let step = &turn.step;
     if step.turn.reset_pending() {
@@ -901,6 +967,7 @@ async fn deliver_response(
                 remaining,
                 disconnected: &disconnected,
                 woke,
+                agy_steer_reminder,
             };
             match mailbox.append(session, &step.turn, delivery).await {
                 Ok(())

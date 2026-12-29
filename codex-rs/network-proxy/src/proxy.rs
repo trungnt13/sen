@@ -795,7 +795,7 @@ impl NetworkProxy {
     }
 }
 
-/// The lifetime of a running network proxy. No handle is issued in ASM.
+/// The lifetime of a running network proxy. No handle is issued in SEN.
 pub struct NetworkProxyHandle(std::convert::Infallible);
 
 impl NetworkProxyHandle {

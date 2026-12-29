@@ -5,10 +5,7 @@ from stat import S_ISREG
 
 
 def verifier_checks(task, directory, rewards):
-    if task in (
-        "participle-grammar-conflict-analysis",
-        "csstree-shorthand-expansion-compression",
-    ):
+    if task == "csstree-shorthand-expansion-compression":
         # DeepSWE scores fixed fail-to-pass and pass-to-pass lists separately.
         # Use the grader's counts, not the raw suites, which may omit checks.
         checks = {}

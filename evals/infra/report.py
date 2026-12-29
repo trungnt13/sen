@@ -15,9 +15,11 @@ def fmt(x, digits=0):
 
 def validity(row):
     issues = []
-    if row["status"] == "error":
-        issues.append("error")
     meta = row["metadata"]
+    if row["status"] == "error":
+        issues.append(meta.get("exception", "error"))
+    if row["status"] == "timeout" and meta.get("artifact") == "ungraded":
+        issues.append("missing verifier grade")
     if "audit" in meta:
         audit = meta["audit"]
         events = audit.get("events", {})
@@ -152,23 +154,35 @@ def behavior_stats(records):
     ]
 
 
-def report(directory, rows):
+def report(directory, rows, previous=()):
     groups = defaultdict(dict)
-    matched = set()
-    invalid = set()
-    for r in rows:
-        key = r["task"], r["repeat"]
-        groups[r["variant"]][key] = r
+    for r in (*rows, *previous):
+        meta = r["metadata"]
+        r["artifact"] = meta.get("artifact", "ungraded")
         r["issue"] = validity(r)
+        r["diagnostics"] = sorted(
+            {d["classification"] for d in meta.get("diagnostics", [])}
+        )
+        degraded = any(
+            c == "transport" or c.startswith("provider_") for c in r["diagnostics"]
+        )
+        r["infra"] = "degraded" if r["issue"] or degraded else "no issue observed"
+        if r["status"] == "error":
+            r["infra"] = "invalid"
         r["success"] = 100 * (r["status"] == "pass")
         # Exec also emits zero when the provider omitted the counter.
         r["reasoning"] = (
             r["metadata"].get("usage", {}).get("reasoning_output_tokens") or None
         )
-        matched.add(key)
-        if r["issue"] or not r["success"]:
-            invalid.add(key)
-    matched -= invalid
+    for r in rows:
+        key = r["task"], r["repeat"]
+        groups[r["variant"]][key] = r
+    matched = set.intersection(
+        *(
+            {key for key, row in group.items() if row["success"] and not row["issue"]}
+            for group in groups.values()
+        )
+    )
     parts = [
         """<!doctype html><meta charset=utf-8><title>SEN evals</title>
 <style>body{font:16px system-ui;margin:3em auto;max-width:1400px;color:#183346}
@@ -197,12 +211,22 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         parts.append("</table>")
 
     summary = []
+    reliability = []
     comparisons = []
     selectors = []
     models = {}
     for i, group in sorted(groups.items()):
-        config = json.loads(next(iter(group.values()))["settings"])
+        settings = {r["task"]: json.loads(r["settings"]) for r in group.values()}
+        config = next(iter(settings.values()))
         opts = config["kwargs"]
+        deadlines = {
+            task: s["kwargs"].get("timeout", s["override_timeout_sec"])
+            for task, s in settings.items()
+        }
+        if len(set(deadlines.values())) > 1:
+            del config["override_timeout_sec"]
+            opts.pop("timeout", None)
+            config["deadlines"] = deadlines
         if config["model_name"]:
             models[i] = config["model_name"]
         label = [str(i), config["name"] or config["model_name"]]
@@ -215,15 +239,28 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             f"<details><summary>{title}</summary><pre>{escape(json.dumps(config, indent=2))}</pre></details>"
         )
         wins = sum(r["status"] == "pass" for r in group.values())
+        grades = Counter(r["artifact"] for r in group.values())
+        infra = Counter(r["infra"] for r in group.values())
         issues = sum(bool(r["issue"]) for r in group.values())
         costs = [r["cost"] for r in group.values()]
         total = None if issues or None in costs else sum(costs)
         times = [group[k]["seconds"] for k in matched]
         tokens = [group[k]["reasoning"] for k in matched]
+        reliability.append(
+            [
+                i,
+                grades["ungraded"],
+                sum(r["status"] == "timeout" for r in group.values()),
+                infra["degraded"],
+                infra["invalid"],
+                sum(bool(r["metadata"].get("permissions")) for r in group.values()),
+            ]
+        )
         summary.append(
             [
                 i,
-                f"{wins}/{len(group)}",
+                fraction(wins, len(group) - infra["invalid"]),
+                fraction(grades["pass"], grades["pass"] + grades["fail"]),
                 issues,
                 fmt(total, 4),
                 fmt(total / wins if total is not None and wins else None, 4),
@@ -245,29 +282,35 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     incomplete = sum(bool(r["issue"]) for r in rows)
     if incomplete:
         parts.append(
-            f'<p class="error">Incomplete comparison: {incomplete} flagged attempts. Raw passes include flagged results; paired estimates exclude affected pairs.</p>'
+            f'<p class="error">Incomplete comparison: {incomplete} flagged attempts. On-time rates exclude execution errors but include other flagged results; paired estimates exclude affected pairs.</p>'
         )
     table(
-        "Variant|Raw passes|Flagged|Est. $|$/pass|Shared median s|Shared median reasoning tokens",
+        "Variant|On-time passes|Artifact passes / graded|Flagged|Est. $|$/pass|Shared median s|Shared median reasoning tokens",
         summary,
     )
+    table("Variant|Ungraded|Timeouts|Degraded|Invalid|Permission issues", reliability)
     parts.append(
+        "<p>Artifact grades include submissions recovered after timeout. Only on-time passes count toward success; execution errors are excluded from that rate. "
+        "Permission issues are observed denials, not necessarily the cause of failure. "
+        "Degraded indicates diagnostic or measurement issues; only flagged attempts are excluded from paired estimates.</p>"
         "<p>Estimates cover reported main usage only. Unknown costs and flagged attempts suppress totals. Seconds exclude setup, measurement and grading. Zero reasoning counts may mean missing data; shown as — and not used for comparisons.</p>"
     )
-    if len(set(models.values())) > 1:
+    if models:
         outcomes = defaultdict(Counter)
         for r in rows:
-            result = "invalid" if r["issue"] else r["status"]
-            outcomes[r["task"], r["variant"]][result] += 1
+            counts = outcomes[r["task"], r["variant"]]
+            counts["timeout"] += r["status"] == "timeout"
+            counts["flagged"] += bool(r["issue"])
+            counts["valid"] += not r["issue"]
+            counts["pass"] += not r["issue"] and r["status"] == "pass"
 
         task_results = []
         for task in sorted({r["task"] for r in rows}):
             cells = [task]
             for i in models:
                 counts = outcomes[task, i]
-                valid = counts.total() - counts["invalid"]
                 cells.append(
-                    f"{counts['pass']}/{valid} · {counts['timeout']} timeout · {counts['invalid']} invalid"
+                    f"{counts['pass']}/{counts['valid']} · {counts['timeout']} timeout · {counts['flagged']} flagged"
                 )
             task_results.append(cells)
         coverage = ["Cost coverage (clean estimates / attempts)"]
@@ -278,7 +321,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             )
             coverage.append(f"{known}/{len(group)}")
         parts.append(
-            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts count only as invalid.</p>"
+            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts are excluded.</p>"
         )
         table(
             ["Task", *(f"{i} · {model}" for i, model in models.items())],
@@ -303,25 +346,40 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         )
         table("Variant|Logs / trials|" + selector_columns, selectors)
 
+    def attempt_table(attempts):
+        table(
+            "Task|Repeat|Variant|Trial|Execution|Artifact|Infrastructure|Permission issues|Diagnostics|Flags|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
+            (
+                [
+                    r["task"],
+                    r["repeat"],
+                    r["variant"],
+                    r["trial"],
+                    "completed" if r["status"] in ("pass", "fail") else r["status"],
+                    r["artifact"],
+                    r["infra"],
+                    ", ".join(r["metadata"].get("permissions", [])) or "—",
+                    ", ".join(r["diagnostics"]) or "—",
+                    r["issue"] or "—",
+                    fmt(r["seconds"], 1),
+                    fmt(r["reasoning"]),
+                    fmt(r["cost"], 4),
+                    fmt(r["added"]),
+                    fmt(r["complexity"]),
+                ]
+                for r in attempts
+            ),
+        )
+
     parts.append("<h2>Attempts</h2>")
-    table(
-        "Task|Repeat|Variant|Result|Issues|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
-        (
-            [
-                r["task"],
-                r["repeat"],
-                r["variant"],
-                r["status"],
-                r["issue"] or "—",
-                fmt(r["seconds"], 1),
-                fmt(r["reasoning"]),
-                fmt(r["cost"], 4),
-                fmt(r["added"]),
-                fmt(r["complexity"]),
-            ]
-            for r in rows
-        ),
-    )
+    attempt_table(rows)
+    if previous:
+        parts.append(
+            "<details><summary>Earlier attempts in retried slots</summary>"
+            "<p>Excluded from comparison and totals. Costs may be partial.</p>"
+        )
+        attempt_table(previous)
+        parts.append("</details>")
     if selectors:
         table(
             "Task|Repeat|Variant|" + selector_columns,

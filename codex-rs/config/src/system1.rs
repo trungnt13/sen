@@ -125,6 +125,7 @@ pub struct System1ModelPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct System1Config {
+    pub record_decisions: bool,
     pub enabled: bool,
     /// Adapt turns 1, 1 + N, 1 + 2N, ... independently in each agent.
     #[schemars(range(min = 1))]
@@ -159,6 +160,7 @@ pub struct System1Config {
 impl Default for System1Config {
     fn default() -> Self {
         Self {
+            record_decisions: true,
             enabled: false,
             decision_every_n_turns: 1,
             decision_every_n_steps: System1StepCadence::Adaptive(AdaptiveCadence::Adaptive),
@@ -168,7 +170,7 @@ impl Default for System1Config {
             role_base_bounds: (None, None),
             min_effort: ReasoningEffort::Low,
             max_effort: ReasoningEffort::Max,
-            decision_timeout_ms: 200,
+            decision_timeout_ms: 1000,
             max_context_bytes: 8192,
             update_on: vec![System1Trigger::TurnStart, System1Trigger::ToolResult],
             low_effort_description: "Direct execution or reporting a verified result when no judgment remains.".to_string(),

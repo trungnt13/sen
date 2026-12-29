@@ -1,5 +1,6 @@
 //! Verify error hooks retain backend details without changing compaction outcomes.
 
+use super::compact::summary_test_codex;
 use codex_core::TurnInputRequest;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -13,7 +14,6 @@ use codex_protocol::protocol::RateLimitReachedType;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
-use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -103,7 +103,7 @@ async fn turn_error_details_preserve_usage_reset_and_compaction_outcomes() -> an
         let observed = Arc::new(Mutex::new(Vec::new()));
         let mut extensions = ExtensionRegistryBuilder::new();
         extensions.turn_lifecycle_contributor(Arc::new(ErrorRecorder(observed.clone())));
-        let mut builder = test_codex()
+        let mut builder = summary_test_codex()
             .with_extensions(Arc::new(extensions.build()))
             .with_model_info_override("gpt-5.5", |info| {
                 info.context_window = Some(12_000);

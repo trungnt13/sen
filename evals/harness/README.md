@@ -3,7 +3,7 @@
 From the repository root on Linux x86-64, use uv, Git, curl, Docker Engine with
 Compose v2, and a Linux SEN or upstream Codex CLI with its matching
 `codex-code-mode-host`. Upstream runs were checked with Codex CLI 0.180.0.
-Use a dedicated local Docker daemon. Do not mount a personal SEN home.
+Use a dedicated local Docker daemon.
 Use the results for local comparisons only.
 
 ```sh
@@ -20,13 +20,11 @@ evals/harness/run --tasks deepswe --models gpt-6.2-sol \
 
 The default is [SEN Optimized](sen-optimized.toml): standard tier, adaptive
 System1 effort (Medium fallback), and one direct child at a time, inheriting the
-model. [Seven tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 28
-attempts. System1 uses JEV `jev-latest` via `JEV_API_KEY`.
+model. [Five tasks](tasks.toml) × two models (Terra, Sol) × two rounds = 20
+attempts.
 [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1 and
 delegation off. [OpenAI Decisions](openai-decisions.toml) is an optional selector
-comparator using `gpt-6-luna` instead of JEV. `jev-latest` can change. To pin
-it, copy SEN Optimized and set `system1.profiles.jev.model` to a versioned JEV
-model. Record the model, config hash and binary hashes with the results.
+comparator.
 
 `--configs FILE [FILE ...]` takes absolute paths or paths relative to `evals/harness/`.
 The first file is the reference. To compare files, select one model and one binary.
@@ -50,7 +48,13 @@ Tasks target a 40–50% pass rate with upstream Codex. The screens so far have t
 or three graded attempts per model, too few to establish that rate.
 
 The default 900-second agent deadline excludes provisioning and grading.
-`--timeout 2700` raises it for every selected task in that invocation. To select a
+`[timeouts]` in `tasks.toml` gives a longer deadline to biped (2700), microarch
+(2700) and AMR (7200). The microarch and AMR values are not calibrated.
+`--timeout 2700` replaces all of them for every selected task in that invocation.
+Run AMR with `--jobs 1`: its verifier compares wall time, and co-load changes the result.
+The runner gives the agent this deadline instead of the original task allowance.
+It does not change the pinned task or the verifier budget. Start a new run
+rather than mixing older prompts with deadline-aware attempts. To select a
 subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
 Pin a release with `--candidate /path/to/codex`. For upstream Codex, use Fixed
 Medium and stage the release's `codex-code-mode-host` next to `codex`. For a paired
@@ -58,28 +62,21 @@ binary comparison add `--baseline /other/codex --models gpt-6-luna`.
 
 ## Authentication
 
-Inference defaults to the Codex ChatGPT login at `$CODEX_HOME/auth.json`
-(default `~/.codex/auth.json`); `--oauth` requests it explicitly. The access token
-must outlast the attempt; the runner does not refresh it or modify your login.
+See [shared authentication and selector settings](../infra/README.md#authentication-and-selectors).
 Use `--env NAME` with a scoped OpenAI API key to opt out of OAuth. Do not combine
 `--oauth` and `--env` or set `SEN_EVAL_AUTH` for this suite.
-
-The JEV selector needs `JEV_API_KEY` in either mode. The OpenAI Decisions
-comparator uses `OPENAI_API_KEY` with OAuth inference, or reuses the inference
-key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 ## Preparation and isolation
 
 - **Online preparation only.** Git tracks [task definitions, graders and
   solutions](tasks/PROVENANCE.md), not large external inputs. `--prepare`
-  fetches missing SGLang and Participle snapshots from GitHub (~21 MB) and
-  four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
+  fetches four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
   It also fetches most CSSTree and Biped task files from GitHub (~1.5 MB).
   Each task pins its inputs in `task.toml`. Preparation verifies new and
   cached inputs before building. You can copy these ignored files from another
   prepared checkout to the same paths. Remove a bad cache file before retrying.
   Do not upload Docker images or private results.
-- Preparation syncs the hash-locked Harbor environment and builds fourteen task
+- Preparation syncs the hash-locked Harbor environment and builds ten task
   images and Harbor's egress sidecar. Python dependencies are version locked;
   apt inventories are checked for drift, not mirrored. A clean rebuild needs
   access to the pinned base images and packages. If a package disappears or
@@ -105,17 +102,9 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
    and register its directory in `local` and a group in [tasks.toml](tasks.toml).
    Follow an existing task for separate offline environment and verifier images.
 2. Declare any external inputs in the task’s `task.toml`. The [shared loader](../infra/sources.py)
-   needs no task-specific code:
-   - **Git:** follow [SGLang](tasks/sglang-qwen-burst/task.toml). Set `repository_url`,
-     the full `base_commit_hash` and `starter_sha256` under `[metadata]`. Hash
-     `git cat-file --batch-all-objects --batch | sha256sum` in a fresh repository
-     containing only the reviewed commit and tree (fetch with `--depth=1 --no-tags`).
-     This pins the objects, not Git’s choice of compression. Use the same
-     [Dockerfile block](tasks/sglang-qwen-burst/environment/Dockerfile) to restore
-     `starter.pack` at `BASE_COMMIT` without a remote or history.
-   - **Files:** follow [microarch](tasks/microarch-modeling/task.toml). For each
-     `[[metadata.downloads]]` entry set a task-relative `path`, `url` and
-     `sha256`. Ignore the downloaded paths in `.gitignore`.
+   needs no task-specific code. Follow [microarch](tasks/microarch-modeling/task.toml): for each
+   `[[metadata.downloads]]` entry set a task-relative `path`, `url` and
+   `sha256`. Ignore the downloaded paths in `.gitignore`.
 3. Stage the task files, then from `evals/harness` refresh the tracked inventory
    with `git ls-files -z tasks | xargs -0 sha256sum > sources.sha256`. Review the
    diff, run `./run --prepare`, then `./run --check --tasks NAME`. Confirm a
@@ -125,9 +114,17 @@ key named by `--env NAME` in API-key mode. Fixed Medium needs no selector key.
 
 Keep `results/` private. Each run has a plan (settings, binary/helper and
 config hashes, prepared inputs and image IDs), HTML report and one directory
-per attempt. SQLite stores summaries in `results/evals.db`. Review:
+per attempt. The runner records each slot under `attempts/` before launch and
+saves its outcome before indexing it in `results/evals.db`. The receipts, not
+SQLite, determine which slots to resume. A locked index gets a bounded retry
+after all workers stop. If it stays locked, resume with the same options to
+rebuild the index without repeating completed trials. Keep the entire run
+directory, including earlier receipts and any partial costs. Review:
 
-- `agent/sen-events.jsonl`: sanitized CLI events streamed to the host.
+- `agent/sen-events.jsonl`: sanitized CLI events with host receipt times.
+  Diagnostics retain recognized categories, retry counts and HTTP status when
+  available, not arbitrary provider text. Check `result.json` for the effective
+  instruction hash, deadline, and observed file, shell or guardrail denials.
   `agent/sen-tools.jsonl`: supplemental root rollout calls captured at agent
   end, including normal deadline expiry. No raw command outputs. Text fields
   are limited to 8 KiB and rollout capture to 16 MiB. Check capture status in
@@ -139,21 +136,18 @@ per attempt. SQLite stores summaries in `results/evals.db`. Review:
   when a task stops early. Never treat a timed-out solution as an on-time pass.
 
 The runner sends credentials over stdin and excludes keys from tool environments.
-OAuth's temporary auth file omits the original ID and refresh tokens. Use only
-trusted tasks and binaries: code in the task container can access the temporary
-credentials. System1 sends bounded task and conversation evidence to its selected
-provider; use only data you are authorized to send there. Redaction, credential
+Redaction, credential
 scans and isolation reduce risk but are not a security boundary against
 malicious code in the CLI's own container. Supplemental rollouts can be tampered with; abrupt host or container
 loss can interrupt collection. Review the submitted changes against the
 [starter](tasks/) and verifier evidence, not just the recorded score.
 
-See [shared metrics](../system1/README.md#shared-behavior-metrics) and
+See [shared metrics](../infra/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). The report shows root usage and System1 decisions;
 cost estimates omit child agents and Decisions. OAuth runs do not report
 estimated USD and do not accept `--rates`. Missing usage is not zero cost.
 To resume a stopped run, repeat its options with `--resume RUN_ID`. Missing
-and error slots can incur charges. Never resume a running job.
+and error slots can incur charges. The runner rejects a concurrent resume of the same run.
 
 The earlier public-network calibration is **not an offline baseline**. Two
 rounds screen for difficulty, not the underlying pass probability.

@@ -5,6 +5,8 @@ use crate::backend::LocalBackend;
 use crate::history::HistoryCache;
 use crate::requests::FileOrder;
 use crate::requests::FileOrderBy;
+use crate::requests::MAX_BROWSE_BYTES;
+use crate::requests::MAX_READ_BYTES;
 use crate::requests::NotesAppendToFile;
 use crate::requests::NotesListFilesByPrefix;
 use crate::requests::NotesReadFile;
@@ -14,6 +16,7 @@ use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoDetail;
 use codex_protocol::items::MemoRecord;
 use codex_state::SqliteConfig;
 use codex_state::SqlitePoolWriteExt;
@@ -24,12 +27,12 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use std::time::UNIX_EPOCH;
 
+// Renaming this would split notes between releases after a rollback. They have no other copy.
 const FILENAME: &str = "asm_notes/asm_notes_1.sqlite";
 const MAX_FILE_BYTES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 512;
 /// Matches upstream's limit for a window hint that includes note text.
 const MAX_CONTENT_HINT_BYTES: usize = 20_000;
-const MAX_RESPONSE_BYTES: usize = 4_000;
 const OUTPUT_TOO_SMALL: &str = "The output budget is too small for this notes result.";
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS notes (
@@ -287,7 +290,10 @@ impl LocalBackend {
         if text.len() > MAX_FILE_BYTES {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
-        let output = fit(json!({"path": path.display(path.relative)}), budget)?;
+        let output = fit(
+            json!({"path": path.display(path.relative)}),
+            budget.byte_budget().min(MAX_BROWSE_BYTES),
+        )?;
         let session = self.session.to_string();
         let thread = path.thread.to_string();
         let mut tx = self
@@ -335,11 +341,17 @@ impl LocalBackend {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
         tx.commit().await.map_err(storage_error)?;
+        let (lines, bytes) = (text.lines().count(), text.len());
         Ok((
             output,
             Some(MemoRecord {
                 thread_id: self.thread,
                 activity: MemoActivity::NoteUpdated,
+                detail: Some(if append {
+                    MemoDetail::Append { lines, bytes }
+                } else {
+                    MemoDetail::Write { lines, bytes }
+                }),
             }),
         ))
     }
@@ -415,6 +427,7 @@ impl Handle<NotesReadFile> for LocalBackend {
             "start_line": start, "stop_line": stop, "truncated": false,
             "next_start_line": null, "next_offset_chars": null,
         });
+        let budget = budget.byte_budget().min(MAX_READ_BYTES);
         let mut remaining = capacity(budget, result.to_string().len() + 16)?;
         let mut text = String::new();
         let skip = usize::try_from(start - 1).unwrap_or(usize::MAX);
@@ -449,6 +462,9 @@ impl Handle<NotesReadFile> for LocalBackend {
         let memo = (!text.is_empty()).then(|| MemoRecord {
             thread_id: self.thread,
             activity: MemoActivity::NoteRead,
+            detail: Some(MemoDetail::Read {
+                offset_chars: input.offset_chars.unwrap_or_default(),
+            }),
         });
         result["text"] = json!(text);
         Ok((fit(result, budget)?, memo))
@@ -491,6 +507,7 @@ impl Handle<NotesListFilesByPrefix> for LocalBackend {
             .fetch_all(&self.notes.pool)
             .await
             .map_err(storage_error)?;
+        let budget = budget.byte_budget().min(MAX_BROWSE_BYTES);
         let mut remaining = capacity(budget, /*overhead*/ 64)?;
         let mut files = Vec::new();
         let count = rows.len();
@@ -515,6 +532,7 @@ impl Handle<NotesSearchContents> for LocalBackend {
         let path = self.note_path(input.path_prefix.as_deref()).await?;
         let limit = input.max_files.unwrap_or(10).min(20);
         let matches_per_file = input.max_matches_per_file.unwrap_or(5).min(20);
+        let budget = budget.byte_budget().min(MAX_BROWSE_BYTES);
         let mut remaining = capacity(budget, /*overhead*/ 64)?;
         let session = self.session.to_string();
         let thread = path.thread.to_string();
@@ -655,12 +673,7 @@ fn page_offset(cursor: Option<&str>) -> Result<i64, String> {
     })
 }
 
-fn file_page(
-    files: Vec<Value>,
-    count: usize,
-    offset: i64,
-    budget: TruncationPolicy,
-) -> Result<Value, String> {
+fn file_page(files: Vec<Value>, count: usize, offset: i64, budget: usize) -> Result<Value, String> {
     if files.is_empty() && count != 0 {
         return Err(OUTPUT_TOO_SMALL.into());
     }
@@ -677,15 +690,13 @@ fn push_item(items: &mut Vec<Value>, remaining: &mut usize, item: Value) -> bool
     true
 }
 
-fn capacity(budget: TruncationPolicy, overhead: usize) -> Result<usize, String> {
+fn capacity(budget: usize, overhead: usize) -> Result<usize, String> {
     budget
-        .byte_budget()
-        .min(MAX_RESPONSE_BYTES)
         .checked_sub(overhead)
         .ok_or_else(|| OUTPUT_TOO_SMALL.into())
 }
 
-fn fit(value: Value, budget: TruncationPolicy) -> Result<Value, String> {
+fn fit(value: Value, budget: usize) -> Result<Value, String> {
     capacity(budget, value.to_string().len())?;
     Ok(value)
 }

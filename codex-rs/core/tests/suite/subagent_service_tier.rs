@@ -1,6 +1,7 @@
 //! Verifies that root service-tier changes reach existing child turns and future work.
 
 use super::agent_control::HostRuntime;
+use super::compact::summary_test_codex;
 use anyhow::Result;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::ThreadEvictionOutcome;
@@ -90,6 +91,7 @@ fn configure_priority_role(config: &mut Config) {
             config_file: Some(role_path.to_path_buf()),
             nickname_candidates: None,
             fork_turns: None,
+            include_parent_user_messages: None,
         },
     );
 }
@@ -172,6 +174,7 @@ async fn configured_model_effort_pair_overrides_only_matching_subagent(
         ROOT_PROMPT,
         SPAWN_CALL_ID,
         json!({
+            "agent_type": "default",
             "message": CHILD_PROMPT,
             "task_name": "worker",
             "model": child_model,
@@ -227,7 +230,7 @@ async fn root_service_tier_change_updates_existing_subagent(
         updated_service_tier
             .filter(|service_tier| *service_tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
     });
-    let mut builder = test_codex()
+    let mut builder = summary_test_codex()
         .with_config(enable_optional_agent_tools)
         .with_model(if configured_override {
             "gpt-6-sol"
@@ -481,6 +484,7 @@ async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
             FRESH_ROOT_PROMPT,
             FRESH_SPAWN_CALL_ID,
             json!({
+                "agent_type": "default",
                 "message": FRESH_CHILD_PROMPT,
                 "task_name": "replacement",
                 "fork_turns": "none",
@@ -535,6 +539,7 @@ async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
             FOLLOWUP_PROMPT,
             "spawn-service-tier-grandchild",
             json!({
+                "agent_type": "default",
                 "message": grandchild_prompt,
                 "task_name": "grandchild",
                 "fork_turns": "none",

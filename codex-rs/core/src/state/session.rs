@@ -93,6 +93,8 @@ pub(crate) struct SessionState {
     pub(crate) history: ContextManager,
     /// Durable injected mail awaiting an ordinary mailbox wake; never re-enqueued as input.
     pub(crate) pending_recorded_mail_sequence: u64,
+    /// Unsampled terminal results finish admitted work even after being persisted.
+    pub(crate) pending_terminal_result_sequence: u64,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
@@ -103,6 +105,10 @@ pub(crate) struct SessionState {
     /// model/realtime handling on subsequent regular turns (including full-context
     /// reinjection after resume or `/compact`).
     previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Unix seconds when the latest turn ended. Taken by the next turn's idle check.
+    pub(crate) last_turn_ended_at: Option<i64>,
+    /// Main-model responses in this runtime. One response can make several tool calls.
+    pub(crate) model_responses: u64,
     /// Latest task admitted in this runtime, retained across completion and history edits.
     /// Cleared by standalone settings changes to invalidate pending continuation.
     pub(crate) last_started_turn_id: Option<String>,
@@ -156,12 +162,15 @@ impl SessionState {
             history,
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
+            pending_terminal_result_sequence: 0,
             latest_rate_limits: None,
             context_counts: Default::default(),
             latest_token_usage_record: None,
             last_sampling_cot_removed: None,
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
+            last_turn_ended_at: None,
+            model_responses: 0,
             last_started_turn_id: None,
             turn_attribution: None,
             restored_turn_routing: None,
@@ -235,6 +244,7 @@ impl SessionState {
                 self.turn_attribution = None;
                 self.restored_turn_routing = None;
                 self.pending_recorded_mail_sequence = 0;
+                self.pending_terminal_result_sequence = 0;
                 self.history.replace_annotated(items);
             }
         }
@@ -355,12 +365,25 @@ impl SessionState {
         self.auto_compact_window.snapshot()
     }
 
+    pub(crate) fn rearm_token_budget_reminders(&mut self) {
+        self.auto_compact_window.rearm_reminders();
+    }
+
     pub(crate) fn claim_token_budget_reminder(&mut self) -> bool {
         self.auto_compact_window.claim_token_budget_reminder()
     }
 
     pub(crate) fn claim_context_cost_reminder(&mut self) -> bool {
         self.auto_compact_window.claim_context_cost_reminder()
+    }
+
+    pub(crate) fn claim_task_boundary_reminder(
+        &mut self,
+        active_context_tokens: i64,
+        interval_tokens: u32,
+    ) -> bool {
+        self.auto_compact_window
+            .claim_task_boundary_reminder(active_context_tokens, interval_tokens)
     }
 
     pub(crate) fn claim_auto_compact_fallback(&mut self) -> bool {
