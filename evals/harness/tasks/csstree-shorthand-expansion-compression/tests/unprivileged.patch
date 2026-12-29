@@ -14,7 +14,7 @@
 +    --reporter-options "outputDir=$dir,outputFile=$report"
 +  rc=$?
 +  # No live thread may outlive its suite. Zombies stay when the container has no init.
-+  while ps -L -u nobody -o stat= | grep -qv '^Z'; do pkill -KILL -u nobody; sleep 0.1; done
++  while ps -L -u nobody -o stat= | grep -v '^Z' >/dev/null; do pkill -KILL -u nobody; sleep 0.1; done
 +  [ -f "$dir/$report" ] && [ ! -L "$dir/$report" ] && cp "$dir/$report" /logs/verifier/
 +  return "$rc"
 +}
