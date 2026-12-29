@@ -410,6 +410,8 @@ In SEN-managed Code Mode Only, show inline signatures for the effective standard
 
 Expose all nine local Memento operations only inside Code Mode, regardless of the model's opt-in flag or direct namespace preferences. With ranked nested search, defer their full declarations. Keep typed results in JavaScript and emit only what the model needs. Use `await tools.memo__write_file({path, text})`, then a separate `new_context`; recover with `tools.memo__read_file` and `tools.recall__search_contents`. Keep confirmed note activity on the outer observation for recovery and counts, without putting note text in receipts. Limit `memo.read_file` and `recall.read_item` results to 24,000 serialized bytes, and lists and searches to 8,000, within the caller's output budget. Keep shared path, peer, and pagination rules at namespace scope. Use short defaults on operations for flattened providers. Keep types, field names, limits, offset semantics, and model overrides. Do not publish direct schemas or fall back to direct calls.
 
+When porting Memento, check tool routing separately from storage. Inspect the serialized request for direct tools, then verify typed results through a live save → reset → read → recall sequence on HTTP and native bridges.
+
 Honor excluded namespaces and direct-only preferences for tools that support direct calls. Do not remove a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, other waits, and other built-ins unchanged.
 
 Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
