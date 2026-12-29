@@ -1767,6 +1767,7 @@ mod tests {
                 idle_timeout(),
                 /*telemetry*/ None,
                 /*turn_state*/ None,
+                /*request_started_at*/ None,
             );
             let mut events = stream
                 .try_collect::<Vec<_>>()

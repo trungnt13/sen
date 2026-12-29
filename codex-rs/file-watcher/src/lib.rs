@@ -679,7 +679,15 @@ impl FileWatcher {
             return;
         }
 
-        if let Err(err) = guard.watcher.watch(path, next_mode) {
+        // On macOS, notify reports every alias of a directory under the last registered spelling.
+        // Register the canonical path instead because every subscriber matches it.
+        let canonical = if cfg!(target_os = "macos") {
+            path.canonicalize().ok()
+        } else {
+            None
+        };
+        let watch_path = canonical.as_deref().unwrap_or(path);
+        if let Err(err) = guard.watcher.watch(watch_path, next_mode) {
             warn!("failed to watch {}: {err}", path.display());
             return;
         }

@@ -468,7 +468,7 @@ fn spawn_agent_common_properties_v2(agent_type_description: &str) -> BTreeMap<St
 }
 
 pub(crate) fn require_spawn_agent_fork_turns(parameters: &mut JsonSchema) {
-    parameters.properties.get_or_insert_default().insert(
+    Arc::make_mut(parameters.properties.get_or_insert_default()).insert(
         "fork_turns".to_string(),
         JsonSchema::string(Some(
             "Use `none` to skip the parent transcript or `all` to fork it. The selected role may force `none`."
@@ -483,7 +483,7 @@ pub(crate) fn require_spawn_agent_fork_turns(parameters: &mut JsonSchema) {
 }
 
 pub(crate) fn require_spawn_agent_model(parameters: &mut JsonSchema) {
-    parameters.properties.get_or_insert_default().insert(
+    Arc::make_mut(parameters.properties.get_or_insert_default()).insert(
         "model".to_string(),
         JsonSchema::string(Some(
             "Required model for the new agent. Takes precedence over the role model.".to_string(),
