@@ -11,7 +11,7 @@ import json
 import re
 import struct
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 EXCLUDED = (".", "_ZL", "OUTLINED_FUNCTION_")
@@ -49,7 +49,7 @@ def symbols(binary):
 
 def coverage(trace, entry, starts, ends):
     base = None
-    found = set()
+    found = Counter()
     translated = missed = 0
     with trace.open("rb") as source:
         for line in source:
@@ -64,7 +64,7 @@ def coverage(trace, entry, starts, ends):
             if index < 0 or pc >= ends[index]:
                 missed += 1
             else:
-                found.add(index)
+                found[index] += 1
     if len(found) < 1000 or missed * 10 > translated:
         raise ValueError(
             f"{trace}: only {len(found)} symbols, {missed}/{translated} unmatched PCs"
@@ -156,7 +156,7 @@ def write_blocks(binary, output, traces, entry, readobj):
         file.writelines(clusters)
 
 
-def write_order(binary, output, traces, readobj=None):
+def write_order(binary, output, traces, readobj=None, bound_order=None):
     with binary.open("rb") as source:
         header = source.read(64)
     if (
@@ -169,22 +169,41 @@ def write_order(binary, output, traces, readobj=None):
     if readobj is not None:
         return write_blocks(binary, output, traces, entry, readobj)
     starts, ends, aliases = symbols(binary)
+    bound = set(bound_order.read_text().split()) if bound_order else None
+
+    def placement(counts):
+        if bound is None:
+            return {}
+        # LLD can fold aliases. Any placed name covers that address, once.
+        orderable = [i for i in counts if aliases[i]]
+        missing = [i for i in orderable if bound.isdisjoint(aliases[i])]
+        return {
+            "orderable_addresses": len(orderable),
+            "unlisted_addresses": len(missing),
+            "orderable_pcs": sum(counts[i] for i in orderable),
+            "unlisted_pcs": sum(counts[i] for i in missing),
+            "unlisted_function_bytes": sum(ends[i] - starts[i] for i in missing),
+        }
+
     membership, stats = defaultdict(set), {}
+    total = Counter()
     scenarios = range(len(traces))
     for scenario, (case, paths) in enumerate(traces.items()):
-        union = set()
+        union = Counter()
         translated = missed = 0
         for path in paths:
             found, count, unmatched = coverage(path, entry, starts, ends)
             union.update(found)
             translated += count
             missed += unmatched
+        total.update(union)
         for index in union:
             membership[index].add(scenario)
         stats[case] = {
             "symbols": len(union),
             "translated_pcs": translated,
             "unmatched_pcs": missed,
+            **placement(union),
         }
 
     def priority(index):
@@ -207,7 +226,13 @@ def write_order(binary, output, traces, readobj=None):
         file.write("\n".join(order) + "\n")
     print(
         json.dumps(
-            {"output": str(output), "ordered": len(order), "scenarios": stats}, indent=2
+            {
+                "output": str(output),
+                "ordered": len(order),
+                **placement(total),
+                "scenarios": stats,
+            },
+            indent=2,
         )
     )
 
@@ -217,7 +242,11 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("order", type=Path)
     parser.add_argument("traces", nargs="+", metavar="SCENARIO=TRACE")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--bound-order", type=Path, help="Resolved symbol order for this exact binary"
+    )
+    mode.add_argument(
         "--blocks",
         metavar="LLVM_READOBJ",
         help="Write block clusters instead of a function order",
@@ -229,7 +258,7 @@ def main():
         if not case or not sep or not Path(path).is_file():
             parser.error(f"Expected SCENARIO=existing-trace: {item}")
         traces[case].append(Path(path))
-    write_order(args.binary, args.order, traces, args.blocks)
+    write_order(args.binary, args.order, traces, args.blocks, args.bound_order)
 
 
 if __name__ == "__main__":
