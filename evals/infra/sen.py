@@ -352,14 +352,13 @@ class Sen(BaseAgent):
                 # The runtime opens its log lazily. No file is not proof of zero calls.
                 command = f"if test -e {shlex.quote(str(source))}; then {command}; fi"
             result = await environment.exec(command)
-            if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
+            log = result.stdout or ""
+            if result.return_code or len(log.encode()) > MAX_SOURCE_BYTES:
                 raise ValueError("Missing or oversized System1 log")
-            if self.self_directed and not result.stdout:
+            if self.self_directed and not log:
                 meta["system1"] = {"self_log_absent": True, "missing": 0}
             else:
-                meta["system1"] = decision_summary(
-                    result.stdout, thread, self.self_directed
-                )
+                meta["system1"] = decision_summary(log, thread, self.self_directed)
         if "seconds" not in meta:
             return
         after = await snapshot(environment)
