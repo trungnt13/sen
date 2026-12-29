@@ -241,9 +241,15 @@ impl PathWatchCounts {
     }
 }
 
+/// The path registered with the OS watcher. Aliases of one path share it on macOS.
+struct BackendWatch {
+    path: PathBuf,
+    mode: RecursiveMode,
+}
+
 struct FileWatcherInner {
     watcher: RecommendedWatcher,
-    watched_paths: HashMap<PathBuf, RecursiveMode>,
+    watched_paths: HashMap<PathBuf, BackendWatch>,
 }
 
 /// Coalesces bursts of watch notifications and emits at most once per interval.
@@ -409,6 +415,43 @@ pub struct FileWatcher {
     state: Arc<RwLock<WatchState>>,
 }
 
+impl FileWatcherInner {
+    /// The broadest mode that any registration of this OS path needs.
+    fn backend_mode(&self, backend_path: &Path) -> Option<RecursiveMode> {
+        let mut modes = self
+            .watched_paths
+            .values()
+            .filter(|watch| watch.path == backend_path)
+            .map(|watch| watch.mode);
+        let first = modes.next()?;
+        Some(if modes.any(|mode| mode == RecursiveMode::Recursive) {
+            RecursiveMode::Recursive
+        } else {
+            first
+        })
+    }
+
+    /// Applies a changed mode to the OS watcher after `watched_paths` was updated.
+    fn sync_backend(&mut self, backend_path: &Path, previous_mode: Option<RecursiveMode>) {
+        let mode = self.backend_mode(backend_path);
+        if mode == previous_mode {
+            return;
+        }
+        if previous_mode.is_some()
+            && let Err(err) = self.watcher.unwatch(backend_path)
+        {
+            warn!("failed to unwatch {}: {err}", backend_path.display());
+        }
+        if let Some(mode) = mode
+            && let Err(err) = self.watcher.watch(backend_path, mode)
+        {
+            warn!("failed to watch {}: {err}", backend_path.display());
+            self.watched_paths
+                .retain(|_, watch| watch.path != backend_path);
+        }
+    }
+}
+
 impl FileWatcher {
     /// Creates a live filesystem watcher and starts its background event loop
     /// on the current Tokio runtime.
@@ -543,7 +586,11 @@ impl FileWatcher {
             let Some(watch) = subscriber.watched_paths.get(&registration.key) else {
                 return false;
             };
-            match guard.watched_paths.get(&watch.actual.path) {
+            match guard
+                .watched_paths
+                .get(&watch.actual.path)
+                .map(|watch| watch.mode)
+            {
                 Some(RecursiveMode::Recursive) => true,
                 Some(RecursiveMode::NonRecursive) => !watch.actual.recursive,
                 None => false,
@@ -660,19 +707,19 @@ impl FileWatcher {
             return;
         };
 
-        let existing_mode = guard.watched_paths.get(path).copied();
+        let existing_mode = guard.watched_paths.get(path).map(|watch| watch.mode);
         if existing_mode == next_mode {
             return;
         }
 
-        if existing_mode.is_some() {
-            if let Err(err) = guard.watcher.unwatch(path) {
-                warn!("failed to unwatch {}: {err}", path.display());
-            }
+        if let Some(watch) = guard.watched_paths.get(path) {
+            let backend_path = watch.path.clone();
+            let previous_mode = guard.backend_mode(&backend_path);
             guard.watched_paths.remove(path);
+            guard.sync_backend(&backend_path, previous_mode);
         }
 
-        let Some(next_mode) = next_mode else {
+        let Some(mode) = next_mode else {
             return;
         };
         if !path.exists() {
@@ -681,17 +728,20 @@ impl FileWatcher {
 
         // On macOS, notify reports every alias of a directory under the last registered spelling.
         // Register the canonical path instead because every subscriber matches it.
-        let canonical = if cfg!(target_os = "macos") {
-            path.canonicalize().ok()
+        let backend_path = if cfg!(target_os = "macos") {
+            path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
         } else {
-            None
+            path.to_path_buf()
         };
-        let watch_path = canonical.as_deref().unwrap_or(path);
-        if let Err(err) = guard.watcher.watch(watch_path, next_mode) {
-            warn!("failed to watch {}: {err}", path.display());
-            return;
-        }
-        guard.watched_paths.insert(path.to_path_buf(), next_mode);
+        let previous_mode = guard.backend_mode(&backend_path);
+        guard.watched_paths.insert(
+            path.to_path_buf(),
+            BackendWatch {
+                path: backend_path.clone(),
+                mode,
+            },
+        );
+        guard.sync_backend(&backend_path, previous_mode);
     }
 
     fn apply_actual_watch_move<'a>(
