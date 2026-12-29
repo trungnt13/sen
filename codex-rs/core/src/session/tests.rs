@@ -8444,6 +8444,26 @@ pub(crate) async fn make_session_and_context_with_rx() -> (
     make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await
 }
 
+// These fixtures exercise a pending user decision, not Full Access's automatic refusal.
+pub(crate) async fn make_prompting_session_and_context_with_rx() -> (
+    Arc<Session>,
+    Arc<TurnContext>,
+    async_channel::Receiver<Event>,
+) {
+    make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
+        },
+    )
+    .await
+}
+
 // Wrap an existing session without starting a submission loop, so tests control its queue.
 pub(super) async fn make_thread_for_session(
     session: Arc<Session>,
@@ -8663,9 +8683,7 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
 
 #[tokio::test]
 async fn refreshed_mcp_binding_captures_current_approval_authority() {
-    let (session, old_turn) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let old_turn = Arc::new(old_turn);
+    let (session, old_turn, _events) = make_prompting_session_and_context_with_rx().await;
     let previous_policy = old_turn.approval_policy();
     assert_ne!(previous_policy, AskForApproval::Never);
     assert_eq!(
@@ -8742,6 +8760,15 @@ async fn mcp_elicitation_reviewer_uses_latest_runtime_policy() {
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::workspace_write())
+                .unwrap();
+            config
+                .permissions
+                .approval_policy
+                .set(AskForApproval::OnRequest)
+                .unwrap();
             config
                 .mcp_servers
                 .set(
@@ -9201,9 +9228,15 @@ async fn capability_discovery_uses_environment_permission_profile() {
 
 #[tokio::test]
 async fn step_context_keeps_its_mcp_runtime_for_tools() -> anyhow::Result<()> {
-    let (session, turn_context) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
+    let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.features.disable(Feature::CodeModeOnly).unwrap();
+            config.features.disable(Feature::CodeMode).unwrap();
+        },
+    )
+    .await;
     let step_context = session
         .capture_step_context(turn_context, &CancellationToken::new())
         .await?;
@@ -10282,30 +10315,18 @@ async fn record_context_updates_and_set_reference_context_item_reinjects_full_co
 async fn record_context_updates_and_set_reference_context_item_persists_baseline_without_emitting_diffs()
  {
     let (mut session, turn_context) = make_session_and_context().await;
-    let previous_context_item = turn_context.to_turn_context_item();
     let previous_context = Arc::new(turn_context);
-    let world_state = build_world_state_from_turn_context(&session, &previous_context).await;
-    let retained_world_state = world_state
-        .render_full_fragments()
-        .1
-        .into_iter()
-        .map(ContextualUserFragment::into_boxed_response_item)
-        .collect::<Vec<_>>();
     session
-        .replace_history(
-            retained_world_state.clone(),
-            Some(previous_context_item.clone()),
+        .record_step_context(
+            &StepContext::for_test(Arc::clone(&previous_context)),
+            /*with_input*/ false,
         )
-        .await;
+        .await
+        .expect("initial context should build");
+    let retained_world_state = raw_history_items(&session.clone_history().await);
     let mut turn_context = Arc::try_unwrap(previous_context)
         .unwrap_or_else(|_| panic!("previous turn context should have no remaining references"));
     turn_context.sub_id = format!("{}-next", turn_context.sub_id);
-    {
-        let mut state = session.state.lock().await;
-        state
-            .history
-            .set_world_state_baseline(world_state.render_full().0);
-    }
     let rollout_path = attach_thread_persistence(&mut session).await;
 
     let turn_context = Arc::new(turn_context);

@@ -260,6 +260,11 @@ async fn status_snapshot_includes_reasoning_details() {
     set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
     config
         .permissions
+        .approval_policy
+        .set(AskForApproval::OnRequest.to_core())
+        .expect("set approval policy");
+    config
+        .permissions
         .set_permission_profile(PermissionProfile::workspace_write())
         .expect("set permission profile");
 

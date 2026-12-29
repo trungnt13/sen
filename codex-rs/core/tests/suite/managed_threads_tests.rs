@@ -285,6 +285,7 @@ fn host_policy_fixture(restricted: Arc<AtomicBool>) -> TestCodexBuilder {
             .then(|| ToolRestriction::Remove(Arc::clone(&policy)))
     });
     test_codex()
+        .with_direct_tools()
         .with_extensions(Arc::new(extensions.build_with_tool_policy(Some(provider))))
         .with_config(|config| {
             config.update_plan_enabled = true;

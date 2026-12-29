@@ -221,6 +221,12 @@ async fn root_fork_shares_cache_routing_but_keeps_session_identity(
     .await;
     let mut test = test_codex()
         .with_history_mode(history_mode)
+        .with_config(move |config| {
+            if ephemeral {
+                // Both requests must expose the same tools; transient forks have no Board.
+                config.features.disable(Feature::AgentMessageBoard).unwrap();
+            }
+        })
         .build_with_auto_env(&server)
         .await?;
     test.submit_text_turn("parent").await?;

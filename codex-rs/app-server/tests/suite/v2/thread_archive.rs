@@ -1,7 +1,6 @@
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
-use app_test_support::create_fake_paginated_rollout;
 use app_test_support::create_fake_rollout;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use codex_app_server_protocol::ClientRequest;
@@ -21,7 +20,6 @@ use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadUnarchiveParams;
 use codex_app_server_protocol::ThreadUnarchiveResponse;
 use codex_app_server_protocol::ThreadUnarchivedNotification;
-use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
@@ -34,18 +32,11 @@ use codex_state::StateRuntime;
 use codex_utils_absolute_path::test_support::PathExt;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn body_contains(request: &wiremock::Request, text: &str) -> bool {
-    String::from_utf8(request.body.clone())
-        .ok()
-        .is_some_and(|body| body.contains(text))
-}
 
 #[tokio::test]
 async fn thread_archive_rejects_owned_unmaterialized_paginated_descendant() -> Result<()> {
@@ -118,128 +109,96 @@ async fn thread_archive_rejects_owned_unmaterialized_paginated_descendant() -> R
 
 #[tokio::test]
 async fn thread_archive_shuts_down_resumed_archived_descendant() -> Result<()> {
-    const RESUME_PROMPT: &str = "resume the child";
-    const RESUME_CALL_ID: &str = "resume-call-1";
-
     let server = responses::start_mock_server().await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
-        .enable_feature(Feature::Collab)
+        .with_model("gpt-5.5")
+        .enable_feature(Feature::MultiAgentV2)
+        .disable_feature(Feature::CodeMode)
         .write(codex_home.path())?;
-    let parent_id = create_fake_paginated_rollout(
-        codex_home.path(),
-        "2025-01-01T00-00-00",
-        "2025-01-01T00:00:00Z",
-        "parent",
-        Some("mock_provider"),
-        /*git_info*/ None,
-    )?;
-    let child_id = create_fake_paginated_rollout(
-        codex_home.path(),
-        "2025-01-01T00-01-00",
-        "2025-01-01T00:01:00Z",
-        "child",
-        Some("mock_provider"),
-        /*git_info*/ None,
-    )?;
-    let parent_thread_id = ThreadId::from_string(&parent_id)?;
-    let child_thread_id = ThreadId::from_string(&child_id)?;
-    let child_rollout =
-        app_test_support::rollout_path(codex_home.path(), "2025-01-01T00-01-00", &child_id);
-    let contents = std::fs::read_to_string(&child_rollout)?;
-    let (header, history) = contents.split_once('\n').expect("session header");
-    let mut meta: Value = serde_json::from_str(header)?;
-    meta["payload"]["session_id"] = json!(parent_id);
-    std::fs::write(child_rollout, format!("{meta}\n{history}"))?;
-    let state_db = StateRuntime::init(
-        codex_state::SqliteConfig::new_for_testing(codex_home.path().abs()),
-        "mock_provider".into(),
-    )
-    .await?;
-    state_db
-        .upsert_thread_spawn_edge(
-            parent_thread_id,
-            child_thread_id,
-            DirectionalThreadSpawnEdgeStatus::Closed,
-        )
-        .await?;
-
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build_initialized()
         .await?;
-
-    let _: ThreadArchiveResponse = mcp
-        .request(|request_id| ClientRequest::ThreadArchive {
-            request_id,
-            params: ThreadArchiveParams {
-                thread_id: child_id.clone(),
-            },
+    let parent_id = mcp
+        .start_thread(ThreadStartParams::default())
+        .await?
+        .thread
+        .id;
+    let mut child_id = None;
+    for (tool, args) in [
+        (
+            "spawn_agent",
+            json!({"task_name":"worker","agent_type":"default","model":"gpt-5.5","fork_turns":"none","message":"Start work."}),
+        ),
+        (
+            "followup_task",
+            json!({"target":"worker","message":"Continue work."}),
+        ),
+    ] {
+        responses::mount_sse_once_match(
+            &server,
+            wiremock::matchers::header("thread-id", parent_id.clone()),
+            responses::sse(vec![
+                responses::ev_function_call_with_namespace(tool, "agents", tool, &args.to_string()),
+                responses::ev_completed(tool),
+            ]),
+        )
+        .await;
+        responses::mount_sse_sequence(
+            &server,
+            vec![
+                responses::sse_completed("parent"),
+                responses::sse_completed("child"),
+            ],
+        )
+        .await;
+        mcp.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id: parent_id.clone(),
+            input: vec![UserInput::Text {
+                text: format!("Run {tool}"),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
         })
         .await?;
-    let _: ThreadResumeResponse = mcp
-        .request(|request_id| ClientRequest::ThreadResume {
-            request_id,
-            params: ThreadResumeParams {
-                thread_id: parent_id.clone(),
-                model: Some("gpt-5.4".to_string()),
-                ..Default::default()
-            },
-        })
-        .await?;
-
-    let resume_args = serde_json::to_string(&json!({ "id": child_thread_id }))?;
-    let _parent_resume = responses::mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| {
-            body_contains(request, RESUME_PROMPT) && !body_contains(request, RESUME_CALL_ID)
-        },
-        responses::sse(vec![
-            responses::ev_response_created("resp-parent-resume"),
-            responses::ev_function_call_with_namespace(
-                RESUME_CALL_ID,
-                "multi_agent_v1",
-                "resume_agent",
-                &resume_args,
-            ),
-            responses::ev_completed("resp-parent-resume"),
-        ]),
-    )
-    .await;
-    let _parent_resume_follow_up = responses::mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| body_contains(request, RESUME_CALL_ID),
-        responses::sse(vec![
-            responses::ev_response_created("resp-parent-resume-follow-up"),
-            responses::ev_assistant_message("msg-parent-resume", "parent done"),
-            responses::ev_completed("resp-parent-resume-follow-up"),
-        ]),
-    )
-    .await;
-
-    let _: TurnStartResponse = mcp
-        .request(|request_id| ClientRequest::TurnStart {
-            request_id,
-            params: TurnStartParams {
-                thread_id: parent_id.clone(),
-                input: vec![UserInput::Text {
-                    text: RESUME_PROMPT.to_string(),
-                    text_elements: Vec::new(),
-                }],
-                ..Default::default()
-            },
-        })
-        .await?;
-    timeout(DEFAULT_READ_TIMEOUT, async {
-        loop {
-            let completed: TurnCompletedNotification =
-                mcp.read_notification("turn/completed").await?;
-            if completed.thread_id == parent_id {
-                return Ok::<(), anyhow::Error>(());
-            }
+        let completed = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_matching_notification("child turn completed", |notification| {
+                notification.method == "turn/completed"
+                    && notification
+                        .params
+                        .as_ref()
+                        .is_some_and(|params| params["threadId"] != parent_id)
+            }),
+        )
+        .await??;
+        let params = completed.params.expect("child completion");
+        let id = params["threadId"].as_str().expect("child ID").to_owned();
+        if let Some(child_id) = &child_id {
+            assert_eq!(&id, child_id);
+        } else {
+            let _: ThreadArchiveResponse = mcp
+                .request(|request_id| ClientRequest::ThreadArchive {
+                    request_id,
+                    params: ThreadArchiveParams {
+                        thread_id: id.clone(),
+                    },
+                })
+                .await?;
+            child_id = Some(id);
         }
-    })
-    .await??;
+    }
+    let child_id = child_id.expect("spawned child");
+    assert!(
+        find_archived_thread_path_by_id_str(
+            codex_home.path(),
+            &child_id,
+            /*state_db_ctx*/ None
+        )
+        .await?
+        .is_some()
+    );
 
     let ThreadLoadedListResponse { data, .. } = mcp
         .request(|request_id| ClientRequest::ThreadLoadedList {
@@ -270,7 +229,7 @@ async fn thread_archive_shuts_down_resumed_archived_descendant() -> Result<()> {
         find_thread_path_by_id_str(codex_home.path(), &child_id, /*state_db_ctx*/ None)
             .await?
             .is_some(),
-        "restoring the parent should also restore the independently archived child"
+        "restoring the parent should also restore the previously archived child"
     );
 
     Ok(())

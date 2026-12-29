@@ -788,7 +788,7 @@ async fn input_interrupts_wait_agent_and_is_sent_in_follow_up_request(input: Wai
                     WAIT_CALL_ID,
                     MULTI_AGENT_V2_NAMESPACE,
                     "wait_agent",
-                    r#"{"reason":"","timeout_ms":10000}"#,
+                    r#"{"reason":"","timeout_ms":30000}"#,
                 ),
                 ev_completed("resp-1"),
             ],

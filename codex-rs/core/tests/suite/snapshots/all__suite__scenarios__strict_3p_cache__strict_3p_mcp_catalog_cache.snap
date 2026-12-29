@@ -21,6 +21,7 @@ Settings:
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/new_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -31,81 +32,87 @@ Settings:
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-6-astra"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-6-astra"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     List and call the tools provided by the environment MCP server.
-08:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn; turn 1: exec discovery and call results) --
-09:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
+08:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
       const result = await tools[t.name]({});
       results.push({name: t.name, result: result.content[0].text});
     }
     text(JSON.stringify(results));
-10:custom_tool_call_output:Script completed
+09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | []
 -- request 3 (turn; turn 2: register MCP with lookup; omit-all, direct-only and excluded) --
-11:message/developer:
+10:message/developer:
     <tools>
     Added deferred tool namespaces:
     - mcp__environment
     </tools>
-12:message/user:
+11:message/user:
     List and call the tools provided by the environment MCP server.
 -- request 4 (turn; turn 2: exec discovery and call results) --
-13:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
+12:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
       const result = await tools[t.name]({});
       results.push({name: t.name, result: result.content[0].text});
     }
     text(JSON.stringify(results));
-14:custom_tool_call_output:Script completed
+13:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | [{"name":"mcp__environment__lookup","result":"called lookup for  at  with "}]
 -- request 5 (turn; turn 3: same MCP name, new endpoint; replace lookup with resolve and search) --
-15:message/user:
+14:message/user:
     List and call the tools provided by the environment MCP server.
 -- request 6 (turn; turn 3: exec discovery and call results) --
-16:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
+15:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
       const result = await tools[t.name]({});
       results.push({name: t.name, result: result.content[0].text});
     }
     text(JSON.stringify(results));
-17:custom_tool_call_output:Script completed
+16:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | [{"name":"mcp__environment__resolve","result":"called resolve for  at  with "},{"name":"mcp__environment__search","result":"called search for  at  with "}]
 -- request 7 (turn; turn 4: remove MCP server from config) --
-18:message/developer:
+17:message/developer:
     <tools>
     Removed deferred tool namespaces:
     - mcp__environment
     </tools>
-19:message/user:
+18:message/user:
     List and call the tools provided by the environment MCP server.
 -- request 8 (turn; turn 4: exec discovery and call results) --
-20:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
+19:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
       const result = await tools[t.name]({});
       results.push({name: t.name, result: result.content[0].text});
     }
     text(JSON.stringify(results));
-21:custom_tool_call_output:Script completed
+20:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | []

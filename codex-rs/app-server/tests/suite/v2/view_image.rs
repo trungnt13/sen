@@ -17,6 +17,7 @@ use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
+use codex_features::Feature;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -44,7 +45,9 @@ async fn fresh_context_subagent_inherits_disabled_view_image_and_mcp_tools() -> 
     let (mcp_server_url, mcp_server_handle) = start_mcp_server(/*sensitive_action*/ None).await?;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&responses_server.uri())
-        .with_model("gpt-5.4")
+        .with_model("gpt-5.5")
+        .disable_feature(Feature::CodeModeOnly)
+        .disable_feature(Feature::CodeMode)
         .with_provider_config("supports_websockets = false")
         .with_extra_config(&format!(
             "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_server_url}/mcp\"\n\n[features.multi_agent_v2]\nenabled = true"
@@ -58,7 +61,7 @@ async fn fresh_context_subagent_inherits_disabled_view_image_and_mcp_tools() -> 
         .await?;
     let ThreadStartResponse { thread, .. } = mcp
         .start_thread(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
+            model: Some("gpt-5.5".to_string()),
             config: Some(
                 [("features.view_image".to_string(), json!(false))]
                     .into_iter()
@@ -76,11 +79,12 @@ async fn fresh_context_subagent_inherits_disabled_view_image_and_mcp_tools() -> 
             responses::ev_response_created("parent-spawn"),
             responses::ev_function_call_with_namespace(
                 SPAWN_CALL_ID,
-                "collaboration",
+                "agents",
                 "spawn_agent",
                 &serde_json::to_string(&json!({
                     "agent_type": "default",
                     "message": CHILD_PROMPT,
+                    "model": "gpt-5.5",
                     "task_name": "mcp_worker",
                     "fork_turns": "none",
                 }))?,

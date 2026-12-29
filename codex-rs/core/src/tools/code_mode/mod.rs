@@ -795,7 +795,16 @@ mod tests {
 
     #[tokio::test]
     async fn turn_worker_uses_step_router_mode_instead_of_admitted_turn() {
-        let (session, turn) = make_session_and_context().await;
+        let (session, mut turn) = make_session_and_context().await;
+        for feature in [
+            codex_features::Feature::CodeModeOnly,
+            codex_features::Feature::CodeMode,
+        ] {
+            Arc::make_mut(&mut turn.config)
+                .features
+                .disable(feature)
+                .unwrap();
+        }
         assert_eq!(
             crate::tools::effective_tool_mode(&turn, turn.model_info()),
             ToolMode::Direct

@@ -1400,7 +1400,11 @@ impl OpenAiModelsManager {
         if current.denied_identity.as_ref() == Some(&identity) {
             return None;
         }
-        if mode == CatalogLoadMode::Initialize && self.catalog_is_initialized(&current) {
+        // A failed cache write can leave disk behind the live provider snapshot.
+        if self.catalog_is_initialized(&current)
+            && (mode == CatalogLoadMode::Initialize
+                || cache_entry.fetched_at < current.entry.fetched_at)
+        {
             return Some(Resolution::Snapshot);
         }
         self.apply_remote_models(&mut current, cache_entry, mode)

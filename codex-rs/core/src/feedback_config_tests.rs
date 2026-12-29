@@ -64,7 +64,20 @@ async fn reported_features_have_boolean_tags_that_change_with_their_state() {
         .collect();
     let mut expected: BTreeMap<_, _> = FEATURES
         .iter()
-        .map(|spec| (format!("feature.{}", spec.key), ("false", "true")))
+        .map(|spec| {
+            let enabled = if matches!(
+                spec.id,
+                Feature::BedrockSetupWizard
+                    | Feature::GcpSetupWizard
+                    | Feature::IncrementalToolsLegacy
+                    | Feature::IncrementalToolsLegacyGcp
+            ) {
+                "false"
+            } else {
+                "true"
+            };
+            (format!("feature.{}", spec.key), ("false", enabled))
+        })
         .collect();
     expected.remove("feature.multi_agent");
     expected.remove("feature.enable_fanout");

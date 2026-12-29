@@ -11,10 +11,11 @@ use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_features::Feature;
+use codex_otel::HOOK_RUN_METRIC;
+use codex_otel::MetricsClient;
+use codex_otel::MetricsConfig;
 use codex_protocol::mcp::McpServerConnectionStatus;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::HookEventName;
-use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::user_input::UserInput;
@@ -30,6 +31,10 @@ use core_test_support::stdio_server_bin;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::AggregatedMetrics;
+use opentelemetry_sdk::metrics::data::MetricData;
+use opentelemetry_sdk::metrics::data::ScopeMetrics;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -117,7 +122,9 @@ async fn bundled_cleanup_leaves_unused_cached_repl_dormant(
                 .expect("write bundled cleanup hook");
             fs::write(
                 home.join("config.toml"),
-                format!("[plugins.\"{plugin}@openai-bundled\"]\nenabled = true\n"),
+                format!(
+                    "[subagent_tools]\nplugins = true\n[plugins.\"{plugin}@openai-bundled\"]\nenabled = true\n"
+                ),
             )
             .expect("enable bundled plugin fixture");
         })
@@ -148,19 +155,27 @@ async fn bundled_cleanup_leaves_unused_cached_repl_dormant(
         "expected {repl} to be ready: {startup:?}",
     );
 
-    let subagent = test
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            session_source: Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                parent_thread_id: test.session_configured.thread_id,
-                depth: 1,
-                agent_path: None,
-                agent_nickname: None,
-                agent_role: None,
-            })),
-            ..test.start_thread_options().await
-        })
-        .await?;
+    let metrics = MetricsClient::new(
+        MetricsConfig::in_memory(
+            "test",
+            "bundled-cleanup",
+            env!("CARGO_PKG_VERSION"),
+            InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
+    )?;
+    let mut options = StartThreadOptions {
+        session_source: Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id: test.session_configured.thread_id,
+            depth: 1,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+        })),
+        ..test.start_thread_options().await
+    };
+    options.thread_extension_init.insert(metrics.clone());
+    let subagent = test.thread_manager.start_thread(options).await?;
     wait_for_event(&subagent.thread, |event| {
         matches!(event, EventMsg::McpStartupComplete(_))
     })
@@ -182,18 +197,26 @@ async fn bundled_cleanup_leaves_unused_cached_repl_dormant(
             text_elements: Vec::new(),
         }]))
         .await?;
-    let hook = wait_for_event_match(&subagent.thread, |event| match event {
-        EventMsg::HookCompleted(hook) if hook.run.event_name == HookEventName::SubagentStop => {
-            Some(hook.clone())
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(hook.run.status, HookRunStatus::Completed);
-    wait_for_event(&subagent.thread, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    core_test_support::wait_for_successful_turn(&subagent.thread).await;
+    // Built-in cleanup records its completion without emitting a hook event.
+    let snapshot = metrics.snapshot()?;
+    let counter = snapshot
+        .scope_metrics()
+        .flat_map(ScopeMetrics::metrics)
+        .find(|metric| metric.name() == HOOK_RUN_METRIC)
+        .expect("bundled cleanup counter");
+    let AggregatedMetrics::U64(MetricData::Sum(sum)) = counter.data() else {
+        panic!("expected hook run counter");
+    };
+    let points = sum.data_points().collect::<Vec<_>>();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].value(), 1);
+    let attributes = points[0]
+        .attributes()
+        .map(|attribute| (attribute.key.as_str(), attribute.value.as_str().to_string()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(attributes["hook_name"], "SubagentStop");
+    assert_eq!(attributes["status"], "completed");
 
     assert_eq!(
         subagent
@@ -206,6 +229,7 @@ async fn bundled_cleanup_leaves_unused_cached_repl_dormant(
     );
     response.single_request();
     subagent.thread.shutdown_and_wait().await?;
+    metrics.shutdown()?;
 
     Ok(())
 }

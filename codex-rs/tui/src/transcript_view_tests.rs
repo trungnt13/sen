@@ -1793,6 +1793,16 @@ fn hidden_reasoning_keeps_the_next_command_in_the_same_tool_group() {
     view.unseen_activity = false;
     next.append_output("test", "more output\n");
     parked_screen(&mut view, cells, Some(&next));
+    assert!(!view.unseen_activity);
+    next.append_output("test", "live output\n");
+    let summary = view.sync_live_tool_summary(cells, /*enabled*/ true, Some(&next));
+    view.sync_tool_tail(
+        /*width*/ 40,
+        /*key*/ None,
+        summary,
+        Some(&next),
+        |_| Vec::new(),
+    );
     assert!(view.unseen_activity);
     view.handle_key(KeyCode::Down.into(), cells);
     view.handle_key(KeyCode::Left.into(), cells);

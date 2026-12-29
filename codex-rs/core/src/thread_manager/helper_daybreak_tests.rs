@@ -448,7 +448,7 @@ async fn queued_choices_without_a_user_id_follow_the_live_owner(
 }
 
 #[tokio::test]
-async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
+async fn goal_daybreak_uses_current_choice_without_leaking_to_foreground() {
     let home = tempdir().expect("create test home");
     let blue = CyberAccessProgram::DaybreakBlue;
     let red = CyberAccessProgram::DaybreakRed;
@@ -467,9 +467,6 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
         .expect("start root");
     let thread = &root.thread;
     save_choice(thread, /*enabled*/ true).await;
-    let saved = thread.capture_saved_goal_daybreak().await;
-    assert!(saved.is_some());
-
     save_choice(thread, /*enabled*/ false).await;
     thread
         .start_or_steer_turn(
@@ -491,7 +488,7 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
     };
     assert_eq!(
         thread
-            .start_goal_turn_if_idle(goal_request(), saved.clone())
+            .start_goal_turn_if_idle(goal_request())
             .await
             .unwrap(),
         crate::StartIfIdleSubmission::NotSubmitted {
@@ -504,11 +501,11 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
         .abort_all_tasks(TurnAbortReason::Interrupted)
         .await;
     thread
-        .start_goal_turn_if_idle(goal_request(), saved.clone())
+        .start_goal_turn_if_idle(goal_request())
         .await
         .unwrap();
     let continuation = admitted_turn(&mut turns, thread).await;
-    assert_eq!(continuation.cyber_access_program, Some(blue));
+    assert_eq!(continuation.cyber_access_program, Some(standard));
 
     thread
         .session
@@ -534,19 +531,13 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
         .session
         .abort_all_tasks(TurnAbortReason::Interrupted)
         .await;
-    thread
-        .start_goal_turn_if_idle(goal_request(), saved)
-        .await
-        .expect("admit and reject old owner's program before sampling");
-    let switched = admitted_turn(&mut turns, thread).await;
-    assert_eq!(switched.cyber_access_program, None);
-    let error = switched
+    let error = continuation
         .extension_data
         .get::<crate::agent::helper_daybreak::turn::SavedProgramResolution>()
         .expect("guard old owner's choice")
         .validate()
         .expect_err("account switch invalidates old preference");
-    assert!(error.to_string().contains("account for this goal"));
+    assert!(error.to_string().contains("account for this thread"));
     thread.shutdown_and_wait().await.expect("shut down root");
 }
 

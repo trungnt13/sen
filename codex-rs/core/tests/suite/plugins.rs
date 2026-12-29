@@ -1026,6 +1026,7 @@ async fn agent_plugin_tool_search_finds_and_calls_a_tool_beyond_the_shared_budge
     )
     .await;
     let test = test_codex()
+        .with_direct_tools()
         .with_home(home)
         .build_with_remote_and_local_env(&server)
         .await?;

@@ -648,8 +648,8 @@ async fn host_drain_rejects_turn_start_paths_without_recording_input(
         .with_config(|config| {
             config
                 .features
-                .disable(Feature::MultiAgentV2)
-                .expect("select multi-agent version from model metadata");
+                .enable(Feature::MultiAgentV2)
+                .expect("enable model-selected multi-agent runtime");
             config
                 .features
                 .enable(Feature::WakeOnAgentMessages)

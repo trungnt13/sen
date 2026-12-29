@@ -325,6 +325,7 @@ async fn cloud_skill_can_read_referenced_resource_without_an_executor() -> Resul
     );
     let chatgpt_base_url = responses_server.uri();
     let mut builder = test_codex()
+        .with_direct_tools()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| config.chatgpt_base_url = chatgpt_base_url)
         .with_exec_server_url("none")

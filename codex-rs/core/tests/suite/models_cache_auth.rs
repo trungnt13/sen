@@ -266,13 +266,19 @@ async fn auth_and_provider_switches_do_not_reuse_chatgpt_catalog() -> Result<()>
         .build_with_auto_env(&server)
         .await?;
     assert!(home.path().join("models_cache.json").exists());
+    let with_external = |models: Vec<_>| {
+        models
+            .into_iter()
+            .chain(codex_models_manager::bundled_models().cloned())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         chatgpt
             .thread_manager
             .get_models_manager()
             .get_remote_models()
             .await,
-        vec![model.clone()]
+        with_external(vec![model.clone()])
     );
     login_with_api_key(
         home.path(),
@@ -283,7 +289,10 @@ async fn auth_and_provider_switches_do_not_reuse_chatgpt_catalog() -> Result<()>
     assert!(chatgpt.thread_manager.auth_manager().reload().await);
     let manager = chatgpt.thread_manager.get_models_manager();
     let bundled = bundled_models_response()?.models;
-    assert_eq!(manager.get_remote_models().await, bundled);
+    assert_eq!(
+        manager.get_remote_models().await,
+        with_external(bundled.clone())
+    );
     assert_eq!(
         manager
             .raw_model_catalog(
@@ -292,7 +301,7 @@ async fn auth_and_provider_switches_do_not_reuse_chatgpt_catalog() -> Result<()>
             )
             .await
             .models,
-        bundled
+        with_external(bundled)
     );
     assert_eq!(models_mock.requests().len(), 1);
     drop(chatgpt);
@@ -381,7 +390,7 @@ async fn auth_and_provider_switches_do_not_reuse_chatgpt_catalog() -> Result<()>
             .get_models_manager()
             .get_remote_models()
             .await,
-        vec![model]
+        with_external(vec![model])
     );
     assert_eq!(other_models.requests().len(), 1);
     Ok(())

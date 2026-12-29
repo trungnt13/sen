@@ -248,15 +248,18 @@ struct HistoryNotesToolOutput {
 impl HistoryNotesToolOutput {
     fn new(mut result: Value) -> Result<Self, FunctionCallError> {
         // Separate attachments before serializing any text or retaining log output.
-        let images = result.as_object_mut().and_then(|map| map.remove("images"));
+        let invalid_image = || {
+            FunctionCallError::RespondToModel(
+                "History backend returned invalid image content.".to_string(),
+            )
+        };
+        let images = match result.as_object_mut().and_then(|map| map.remove("images")) {
+            Some(Value::Array(images)) => images,
+            Some(_) => return Err(invalid_image()),
+            None => Vec::new(),
+        };
         let mut output = FunctionCallOutputPayload::from_text(result.to_string());
-        if let Some(images) = images {
-            let invalid_image = || {
-                FunctionCallError::RespondToModel(
-                    "History backend returned invalid image content.".to_string(),
-                )
-            };
-            let images = images.as_array().ok_or_else(invalid_image)?;
+        if !images.is_empty() {
             let mut content = match output.body {
                 FunctionCallOutputBody::Text(text) => {
                     vec![FunctionCallOutputContentItem::InputText { text }]

@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::TurnInputRequest;
 use codex_exec_server::ExecParams;
+use codex_extension_api::CommandStartInput;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -93,6 +94,8 @@ async fn respond_to_setup_or_hook_request(
 
 #[derive(Default)]
 struct HistoryGate {
+    block_command_start: bool,
+    command_start: Notify,
     prompt_pending: Notify,
     recording: Notify,
     decline: tokio_util::sync::CancellationToken,
@@ -101,6 +104,15 @@ struct HistoryGate {
 }
 
 impl ToolLifecycleContributor for HistoryGate {
+    fn on_command_start<'a>(&'a self, input: CommandStartInput<'a>) -> ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if self.block_command_start && input.call_id == "interrupted-startup" {
+                self.command_start.notify_one();
+                self.decline.cancelled().await;
+            }
+        })
+    }
+
     fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
         Box::pin(async move {
             if input.call_id == "interrupted-startup" {
@@ -321,7 +333,7 @@ async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> R
 
 #[derive(Clone, Copy, PartialEq)]
 enum BlockedLookup {
-    Metrics,
+    CommandStart,
     Attribution,
     AttributionAfterExit,
 }
@@ -329,7 +341,7 @@ enum BlockedLookup {
 #[test_case(AskForApproval::Never, BlockedLookup::Attribution; "resumable")]
 #[test_case(AskForApproval::UnlessTrusted, BlockedLookup::Attribution; "approved_one_shot")]
 #[test_case(AskForApproval::OnRequest, BlockedLookup::Attribution; "cancel_while_recording_third_item")]
-#[test_case(AskForApproval::OnRequest, BlockedLookup::Metrics; "cancel_during_metrics_setup")]
+#[test_case(AskForApproval::OnRequest, BlockedLookup::CommandStart; "cancel_during_command_start")]
 #[test_case(AskForApproval::OnRequest, BlockedLookup::AttributionAfterExit; "cancel_approval_after_sibling_exit")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupt_during_exec_startup_stops_unregistered_command(
@@ -344,11 +356,14 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
     } else {
         ""
     };
-    let before_launch = lookup == BlockedLookup::Metrics;
+    let before_launch = lookup == BlockedLookup::CommandStart;
     let cancel_sibling = approval_policy == AskForApproval::OnRequest;
     let call_id = "interrupted-startup";
     let stdout = "plugin started\n";
-    let gate = Arc::new(HistoryGate::default());
+    let gate = Arc::new(HistoryGate {
+        block_command_start: before_launch,
+        ..HistoryGate::default()
+    });
     let mut extensions = ExtensionRegistryBuilder::new();
     let command = ev_exec_command_call_with_args(
         call_id,
@@ -408,7 +423,7 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
                     Some("process/start") => {
                         assert!(
                             !before_launch,
-                            "launched after cancellation during metrics setup"
+                            "launched after cancellation during command start"
                         );
                         let params: ExecParams = serde_json::from_value(request["params"].clone())
                             .expect("process start");
@@ -449,14 +464,7 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
                         )
                         .await;
                     }
-                    Some("fs/canonicalize")
-                        if started_process.is_some()
-                            || (before_launch
-                                && startup_blocked.is_some()
-                                && request["params"]["path"]
-                                    .as_str()
-                                    .is_some_and(|path| path.ends_with("/scripts/run.sh"))) =>
-                    {
+                    Some("fs/canonicalize") if started_process.is_some() => {
                         startup_blocked
                             .take()
                             .expect("one blocked lookup")
@@ -464,11 +472,6 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
                             .expect("notify test of blocked lookup");
                         if exited {
                             executor_gate.prompt_pending.notified().await;
-                            respond_to_setup_or_hook_request(&mut websocket, &request).await;
-                        } else if before_launch {
-                            // Let metrics setup finish after cancellation. The handler must
-                            // return before the history gate opens, without sending process/start.
-                            executor_gate.decline.cancelled().await;
                             respond_to_setup_or_hook_request(&mut websocket, &request).await;
                         }
                         // Otherwise leave post-launch attribution pending through shutdown.
@@ -502,7 +505,6 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
                 }
             }
         });
-    let base_url = server.uri();
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_home(home)
@@ -513,10 +515,6 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
         .with_auth(codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_exec_server_url(exec_server_url)
         .with_config(move |config| {
-            if before_launch {
-                config.chatgpt_base_url = base_url;
-                config.analytics_enabled = Some(true);
-            }
             config.permissions.network = None;
             config
                 .permissions
@@ -588,9 +586,15 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
     if approval_policy == AskForApproval::UnlessTrusted {
         decide(ReviewDecision::Approved).await?;
     }
-    timeout(STARTUP_TIMEOUT, blocked)
-        .await
-        .context("startup did not reach the blocked lookup")??;
+    if before_launch {
+        timeout(STARTUP_TIMEOUT, gate.command_start.notified())
+            .await
+            .context("startup did not reach the command start callback")?;
+    } else {
+        timeout(STARTUP_TIMEOUT, blocked)
+            .await
+            .context("startup did not reach the blocked lookup")??;
+    }
     if approval_policy == AskForApproval::UnlessTrusted {
         // Keep an unrelated prompt open through shutdown.
         test.codex.increment_out_of_band_elicitation_count().await?;

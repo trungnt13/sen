@@ -511,6 +511,31 @@ impl TestCodexBuilder {
         self
     }
 
+    /// Expose ordinary top-level tools when a fixture exercises direct provider calls.
+    pub fn with_direct_tools(self) -> Self {
+        self.with_config(|config| {
+            for feature in [Feature::CodeModeOnly, Feature::CodeMode] {
+                config.features.disable(feature).expect("direct tool mode");
+            }
+        })
+    }
+
+    /// Isolate prompt layout from additional agent and context-window messages.
+    pub fn with_single_agent_prompt(self) -> Self {
+        self.with_direct_tools().with_config(|config| {
+            config.disable_history_notes();
+            config.token_budget = None;
+            config.agents_enabled = false;
+            for feature in [
+                Feature::MultiAgentV2,
+                Feature::AgentMessageBoard,
+                Feature::TokenBudget,
+            ] {
+                config.features.disable(feature).unwrap();
+            }
+        })
+    }
+
     pub fn with_model(self, model: &str) -> Self {
         let new_model = model.to_string();
         self.with_config(move |config| {

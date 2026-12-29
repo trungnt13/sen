@@ -710,7 +710,7 @@ async fn execution_metadata_applies_captured_settings_to_responses_metadata() {
 }
 
 #[tokio::test]
-async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadata() {
+async fn client_metadata_cannot_claim_guardian_routing_affinity() {
     let uri = "wss://metadata-affinity.chatgpt.com/backend-api/codex/responses"
         .parse()
         .unwrap();
@@ -721,10 +721,10 @@ async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadat
     );
     let affinity =
         codex_http_client::ChatGptRoutingAffinity::from_response(&uri, &headers).unwrap();
-    for (subagent, request_parent, expected) in [
-        (Some("guardian"), "parent", true),
-        (Some("guardian"), "other-parent", false),
-        (None, "parent", false),
+    for (subagent, request_parent) in [
+        (Some("guardian"), "parent"),
+        (Some("guardian"), "other-parent"),
+        (None, "parent"),
     ] {
         let (session, mut turn) = make_session_and_context().await;
         Arc::get_mut(&mut turn.turn_metadata_state)
@@ -753,13 +753,8 @@ async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadat
         let metadata = session
             .responses_metadata(&step, CodexResponsesRequestKind::Turn)
             .await;
-        assert_eq!(
-            metadata
-                .parent_routing_affinity
-                .as_ref()
-                .and_then(|pin| pin.cookie_header(&uri)),
-            expected.then(|| http::HeaderValue::from_static("__oailb=private-parent-pin"))
-        );
+        assert_eq!(metadata.parent_response_id, None);
+        assert!(metadata.parent_routing_affinity.is_none());
         assert!(
             !metadata
                 .turn_metadata_json()

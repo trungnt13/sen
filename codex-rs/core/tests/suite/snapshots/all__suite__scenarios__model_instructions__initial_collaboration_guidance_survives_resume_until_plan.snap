@@ -12,22 +12,48 @@ Scenario: A catalog supplies initial guidance. After a restart, the client selec
     [01] <collaboration_mode>Work directly on the user's request.</collaboration_mode>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <current_agent role="root" model="gpt-5.5"/>
-03:message/user:
+02:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.5"/>
+    [02] <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+
+        You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
+
+        Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task`...k. Use `interrupt_agent` to interrupt a running turn. [hash=e525094964ca722d]
+
+        If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
+
+        In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime expo... direct entry point. Do not assume a fixed namespace. [hash=8341daf44a8ed683]
+
+        All agents share the same directory. In detail:
+        - All agents have access to the same container and filesystem as you.
+        - All agents use the same current working directory.
+        - As a result, edits made by one agent are immediately visible to all other agents.
+
+        When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling. Before waiting, do indep...rker that reports only the result.</multi_agent_role> [hash=74cdde693f8ae262]
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+03:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+04:message/user:
     Inspect the migration.
 -- request 2 (turn) --
-04:message/user:
+05:message/user:
     Check the rollback path too.
 -- request 3 (turn) --
-05:message/developer:
+06:message/developer:
     <collaboration_mode>Prepare a plan before editing.</collaboration_mode>
-06:message/user:
+07:message/user:
     Plan the migration.
 -- request 4 (turn) --
-07:message/developer:
+08:message/developer:
     <collaboration_mode>Resume implementation.</collaboration_mode>
-08:message/user:
+09:message/user:
     Implement the plan.
