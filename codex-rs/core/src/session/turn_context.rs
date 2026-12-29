@@ -294,7 +294,7 @@ pub struct TurnContext {
     pub(crate) overridden_direct_only_tool_namespaces: Option<Vec<String>>,
     /// Captured once so later steps do not re-read config layers to detect user preferences.
     pub(crate) use_model_token_budget_defaults: bool,
-    pub(crate) local_notes_available: bool,
+    local_notes_backend_available: bool,
     pub(crate) auth_manager: Option<Arc<AuthManager>>,
     /// Frozen settings used to construct this context. Legacy turn consumers
     /// keep this view even when later steps use different settings.
@@ -372,6 +372,19 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
+    pub(crate) fn local_notes_available(&self, model_info: &ModelInfo) -> bool {
+        self.local_notes_backend_available
+            && self.code_mode_available
+            && crate::tools::effective_tool_mode(self, model_info)
+                != codex_protocol::openai_models::ToolMode::Direct
+            && !self
+                .config
+                .code_mode
+                .excluded_tool_namespaces
+                .iter()
+                .any(|ns| matches!(ns.as_str(), "memo" | "recall"))
+    }
+
     pub(super) fn token_budget_for_model(
         &self,
         model_info: &ModelInfo,
@@ -383,7 +396,7 @@ impl TurnContext {
             self.config.token_budget.as_ref(),
             self.use_model_token_budget_defaults,
             model_info,
-            self.local_notes_available,
+            self.local_notes_available(model_info),
         ))
     }
 
@@ -431,7 +444,7 @@ impl TurnContext {
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
                 && !has_explicit_settings(&config),
-            local_notes_available: self.local_notes_available,
+            local_notes_backend_available: self.local_notes_backend_available,
             recorder: (config.system1.record_decisions && !config.ephemeral).then(Arc::default),
             config,
             auth_manager: self.auth_manager.clone(),
@@ -852,7 +865,7 @@ impl TurnContext {
                 .overridden_direct_only_tool_namespaces
                 .clone(),
             use_model_token_budget_defaults: self.use_model_token_budget_defaults,
-            local_notes_available: self.local_notes_available,
+            local_notes_backend_available: self.local_notes_backend_available,
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
@@ -1102,7 +1115,7 @@ impl Session {
             budget.auto_compact_fallback_prompt = None;
             budget.auto_compact_fallback_buffer_tokens = None;
         }
-        let local_notes_available = self.isolation != SessionIsolation::Explicit
+        let local_notes_backend_available = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && history_notes.history
             && history_notes.notes
@@ -1176,7 +1189,7 @@ impl Session {
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
             use_model_token_budget_defaults,
-            local_notes_available,
+            local_notes_backend_available,
             auth_manager,
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: session_configuration.disabled_plugin_ids.clone(),

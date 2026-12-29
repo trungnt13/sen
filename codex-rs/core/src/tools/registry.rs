@@ -7,13 +7,9 @@ use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
-use crate::session::note_status::ReadNoteFirst;
-use crate::session::note_status::SavingNote;
-use crate::session::note_status::UnreadNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::AbortedToolOutput;
-use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolCallState;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
@@ -29,6 +25,7 @@ use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolPolicy;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_protocol::items::MemoActivity;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ToolDescriptionPrefixes;
 use codex_protocol::parse_command::ParsedCommand;
@@ -169,10 +166,14 @@ impl AnyToolResult {
         let Self {
             call_id,
             payload,
-            result,
+            mut result,
             ..
         } = self;
         let memo = result.memo_record().map(Box::new);
+        let memo_receipts = result.take_memo_receipts();
+        let memento_only_observation = result.memento_only_observation();
+        let observed_memo_save = result.observed_memo_save().map(str::to_owned);
+        let waited_exec = result.waited_exec().map(str::to_owned);
         let history_truncation_token_limit = result.fallback_token_limit_override();
         let item = result.to_response_item(&call_id, &payload).into();
         let producer_bounded_tool_audio = file_backed_tool_audio
@@ -182,10 +183,18 @@ impl AnyToolResult {
         ResponseItemEnvelope {
             item: item.into(),
             metadata: (memo.is_some()
+                || !memo_receipts.is_empty()
+                || memento_only_observation
+                || waited_exec.is_some()
+                || observed_memo_save.is_some()
                 || producer_bounded_tool_audio
                 || history_truncation_token_limit.is_some())
             .then_some(CodexHarnessMetadata {
                 memo,
+                memo_receipts,
+                memento_only_observation,
+                waited_exec,
+                observed_memo_save,
                 producer_bounded_tool_audio,
                 history_truncation_token_limit,
                 ..Default::default()
@@ -220,6 +229,11 @@ pub(crate) struct RegisteredTool {
 }
 
 impl RegisteredTool {
+    /// Nested ranking must not promote a Code Mode-only runtime to direct search.
+    pub(super) fn available_in_direct_search(&self) -> bool {
+        self.exposure.is_deferred() && self.runtime.exposure() != ToolExposure::CodeModeOnly
+    }
+
     /// Direct declarations and Code Mode without an override use this spec.
     pub(crate) fn spec(&self) -> Arc<ToolSpec> {
         self.model_spec
@@ -578,32 +592,39 @@ impl ToolRegistry {
         call_state: Option<Arc<ToolCallState>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
         let turn = &invocation.step_context.turn;
-        // A refused tool search would look like a search without matches.
-        let gated = !matches!(invocation.source, ToolCallSource::CodeMode { .. })
+        // `exec` and `wait` carry the actual operations, so apply the guard to the
+        // nested calls instead. A refused tool search would look like no matches.
+        let name = &invocation.tool_name;
+        let is_code_mode_control = name.is_default_namespace()
+            && matches!(
+                name.name.as_str(),
+                super::code_mode::PUBLIC_TOOL_NAME | super::code_mode::WAIT_TOOL_NAME
+            );
+        let is_memo = name.namespace.as_deref() == Some("memo");
+        let discovery = name.is_default_namespace()
+            && name.name == codex_tools::TOOL_SEARCH_TOOL_NAME
+            && self
+                .registered_tool(name)
+                .is_some_and(|tool| tool.is_trusted);
+        let gated = !discovery
+            && !is_memo
+            && !is_code_mode_control
             && !matches!(invocation.payload, ToolPayload::ToolSearch { .. });
-        if gated
-            && turn.extension_data.get::<SavingNote>().is_some()
-        {
-            let name = invocation.tool_name.name.as_str();
-            if invocation.tool_name.namespace.as_deref() != Some("memo") {
-                if name != "new_context" {
-                    return Err(FunctionCallError::RespondToModel(
-                        turn.with_note_tool_names("Not run, and retrying will not help: the context limit was reached. Save your note with memo.write_file now, then call new_context."),
-                    ));
-                }
-            } else if name == "read_file" {
-                turn.extension_data.insert(ReadNoteFirst);
+        if gated && turn.local_notes_available(&invocation.step_context.settings.model_info) {
+            let guards = invocation.active_note_guards().await;
+            if guards.saving.is_some()
+                && !(name.is_default_namespace() && name.name == "new_context")
+            {
+                return Err(FunctionCallError::RespondToModel(
+                    "Not run, and retrying will not help: the context limit was reached. Save your note with tools.memo__write_file inside exec, then call new_context.".into(),
+                ));
             }
-        }
-        // Models often restart finished work instead of opening their note. Refuse only once,
-        // so a turn without a readable note can continue.
-        if gated
-            && turn.extension_data.remove::<UnreadNote>().is_some()
-            && invocation.tool_name.namespace.as_deref() != Some("memo")
-        {
-            return Err(FunctionCallError::RespondToModel(
-                turn.with_note_tool_names("Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with memo.read_file first. Then continue from where it stops."),
-            ));
+            // Refuse only once so a turn without a readable note can continue.
+            if guards.consume_unread() {
+                return Err(FunctionCallError::RespondToModel(
+                    "Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with tools.memo__read_file inside exec first. Then continue from where it stops.".into(),
+                ));
+            }
         }
         // Standalone dispatch has no outer task to reserve the ID for it.
         let standalone;
@@ -854,6 +875,13 @@ impl ToolRegistry {
                 Ok(result)
             }
             Ok(result) => {
+                if result
+                    .result
+                    .memo_record()
+                    .is_some_and(|record| record.activity == MemoActivity::NoteRead)
+                {
+                    invocation.active_note_guards().await.confirm_read();
+                }
                 tool.on_tool_result_accepted(&invocation, result.result.as_ref());
                 let status = if success {
                     ExecutionStatus::Completed

@@ -50,7 +50,7 @@ impl SessionTask for CompactTask {
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
         if step_context.token_budget.is_some() {
-            if ctx.local_notes_available
+            if ctx.local_notes_available(&step_context.settings.model_info)
                 && session.note_status().await.needs_save()
                 && session
                     .has_room_to_save(
@@ -72,7 +72,7 @@ impl SessionTask for CompactTask {
                         &[ContextualUserFragment::into(request)],
                     )
                     .await;
-                ctx.extension_data.insert(SavingNote);
+                ctx.extension_data.insert(SavingNote::default());
                 RegularTask::sample(
                     Arc::clone(&session),
                     Arc::clone(&ctx),

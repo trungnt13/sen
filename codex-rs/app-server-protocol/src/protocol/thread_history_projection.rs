@@ -92,18 +92,22 @@ pub fn project_rollout_line(line: &RolloutLine) -> ThreadHistoryChangeSet {
             ..Default::default()
         },
         RolloutItem::ResponseItem(response)
-            if let Some(memo) = response.metadata.as_ref().and_then(|m| m.memo.as_ref()) =>
+            if let Some(metadata) = response.metadata.as_ref()
+                && (metadata.memo.is_some() || !metadata.memo_receipts.is_empty()) =>
         {
-            let changed_items = response
-                .item
-                .turn_id()
-                .zip(ThreadItemPayload::from_memo(&response.item, **memo))
-                .map(|(turn_id, note)| ThreadHistoryItemChange {
+            let changed_items = response.item.turn_id().into_iter().flat_map(|turn_id| {
+                ThreadItemPayload::memo_activity(
+                    &response.item,
+                    metadata.memo.as_deref().copied(),
+                    &metadata.memo_receipts,
+                )
+                .map(move |note| ThreadHistoryItemChange {
                     turn_id: turn_id.to_string(),
                     item: ThreadItem::untimed(note),
-                });
+                })
+            });
             ThreadHistoryChangeSet {
-                changed_items: changed_items.into_iter().collect(),
+                changed_items: changed_items.collect(),
                 ..Default::default()
             }
         }
