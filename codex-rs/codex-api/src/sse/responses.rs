@@ -451,7 +451,7 @@ pub fn process_responses_event(
         }
         "response.custom_tool_call_input.delta" => {
             if let (Some(delta), Some(item_id)) =
-                (event.delta, event.item_id.clone().or(event.call_id.clone()))
+                (event.delta, event.item_id.or_else(|| event.call_id.clone()))
             {
                 return Ok(Some(ResponseEvent::ToolCallInputDelta {
                     item_id,
@@ -1767,6 +1767,7 @@ mod tests {
                 idle_timeout(),
                 /*telemetry*/ None,
                 /*turn_state*/ None,
+                /*request_started_at*/ None,
             );
             let mut events = stream
                 .try_collect::<Vec<_>>()

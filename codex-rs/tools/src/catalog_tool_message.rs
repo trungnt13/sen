@@ -4,6 +4,7 @@
 use crate::ResponsesApiTool;
 use crate::parse_catalog_tool_parameters;
 use codex_protocol::openai_models::ToolMessage;
+use std::sync::Arc;
 
 /// Apply catalog descriptions and parameters without changing the tool's identity or transport.
 pub fn with_catalog_tool_message(
@@ -24,7 +25,7 @@ pub fn with_catalog_tool_message(
                         let property = parameters
                             .properties
                             .as_mut()
-                            .and_then(|properties| properties.get_mut(name))
+                            .and_then(|properties| Arc::make_mut(properties).get_mut(name))
                             .ok_or("schema omits an encrypted parameter")?;
                         property.encrypted = Some(true);
                     }

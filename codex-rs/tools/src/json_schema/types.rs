@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Primitive JSON Schema type names we support in tool definitions.
 ///
@@ -68,8 +69,9 @@ pub struct JsonSchema {
     pub items: Option<Box<JsonSchema>>,
     #[serde(rename = "minItems", skip_serializing_if = "Option::is_none")]
     pub min_items: Option<usize>,
+    /// Shared so that cloning a spec does not copy nested schemas. Mutate with Arc::make_mut.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub properties: Option<Box<BTreeMap<String, JsonSchema>>>,
+    pub properties: Option<Arc<BTreeMap<String, JsonSchema>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<Box<[String]>>,
     #[serde(
@@ -173,7 +175,7 @@ impl JsonSchema {
     ) -> Self {
         Self {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(properties)),
+            properties: Some(Arc::new(properties)),
             required: required.map(Vec::into_boxed_slice),
             additional_properties,
             ..Default::default()

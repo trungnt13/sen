@@ -97,6 +97,10 @@ Other [Linux multi-thread builds](../codex-rs/arg0/src/lib.rs) use `min(availabl
 
 [Linux child creation](../codex-rs/utils/pty/src/linux_spawn.rs) requires threads that live as long as the process. Linux sends the parent-death signal when the creator thread exits. A worker limit cannot prevent this signal.
 
+### File watcher events
+
+SEN uses `notify` 9 to subscribe only to file changes. A missing skill root is watched through its nearest existing ancestor, such as `/etc` or the home directory. With upstream's `notify` 8, each file that another process opens there wakes the server, which then discards the event. Keep the event filter when you merge upstream watcher changes.
+
 ### SEN branding
 
 The README, repository description, releases, workflows, terminal title, installer, TUI and CLI help use SEN. Hints use `sen`. OpenAI Codex retains credit. Branding excludes upstream product names, prompts, markers, identifiers, published assets, upstream installers and links.
