@@ -884,13 +884,13 @@ impl ContextManager {
         if self.rejected_audio_file_ids.is_empty() {
             // History-only metadata can contain entire transcripts and spawn arguments.
             let mut items = Vec::with_capacity(source.len());
-            items.extend(
-                source
-                    .iter()
-                    .filter(|entry| keep_for_prompt(entry))
-                    .map(|entry| Arc::clone(&entry.item)),
-            );
-            items.retain_mut(normalize::keep_after_legacy_mode_removal);
+            for entry in source.iter().filter(|entry| keep_for_prompt(entry)) {
+                let mut item = Arc::clone(&entry.item);
+                if normalize::keep_after_legacy_mode_removal(&mut item) {
+                    items.push(item);
+                }
+            }
+            drop(source);
             normalize::strip_unsupported_media(input_modalities, items.iter_mut());
             replace_unresolvable_media_files(items.iter_mut(), image_store).await;
             keep_latest_updates(&mut items);

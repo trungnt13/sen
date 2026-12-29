@@ -3354,6 +3354,8 @@ async fn try_run_sampling_request(
             return Err(error);
         }
     };
+    // The stream owns its request. Do not retain the projection through tool execution.
+    drop(prompt);
     let can_interrupt = turn_context
         .config
         .features

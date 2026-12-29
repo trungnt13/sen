@@ -102,12 +102,12 @@ pub(super) fn repair_tool_pairs(
     if calls.eq(outputs) {
         return;
     }
-    let items = Arc::make_mut(items);
+    // Parallel calls can finish out of order without requiring any edits.
     for (index, output) in missing_call_outputs(items, restored_through_sequence)
         .into_iter()
         .rev()
     {
-        items.insert(index + 1, output);
+        Arc::make_mut(items).insert(index + 1, output);
     }
     remove_orphan_outputs(items);
 }
@@ -224,7 +224,7 @@ pub(super) fn orphan_outputs(
     })
 }
 
-fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
+fn remove_orphan_outputs(items: &mut Arc<Vec<ResponseItemEnvelope>>) {
     let mut orphan_positions = Vec::new();
     for (position, key) in orphan_outputs(items) {
         let (kind, call_id) = match key {
@@ -239,7 +239,7 @@ fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
     if !orphan_positions.is_empty() {
         let mut orphan_positions = orphan_positions.into_iter().peekable();
         let mut position = 0;
-        items.retain(|_| {
+        Arc::make_mut(items).retain(|_| {
             let retain = orphan_positions.peek() != Some(&position);
             if !retain {
                 orphan_positions.next();
