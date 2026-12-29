@@ -1,6 +1,6 @@
 --- a/test.sh
 +++ b/test.sh
-@@ -50,25 +50,36 @@
+@@ -50,25 +50,37 @@
  # (proto-pollution guard in lib/__tests/helpers/setup.js — still --require'd).
  # No --bail anywhere; mocha runs the whole suite single-process. ---
  rm -f /logs/verifier/base_ctrf.json /logs/verifier/new_ctrf.json
@@ -13,7 +13,8 @@
 +  HOME=$dir TMPDIR=$dir NODE_PATH=/app/node_modules "${nobody[@]}" ./node_modules/.bin/mocha "$@" \
 +    --reporter-options "outputDir=$dir,outputFile=$report"
 +  rc=$?
-+  "${nobody[@]}" bash -c 'kill -KILL -1' 2>/dev/null  # no process may outlive its suite
++  # No live process may outlive its suite. Zombies stay when the container has no init.
++  while pkill -KILL -r R,S,D,T,t -u nobody; do sleep 0.1; done
 +  [ -f "$dir/$report" ] && [ ! -L "$dir/$report" ] && cp "$dir/$report" /logs/verifier/
 +  return "$rc"
 +}
@@ -42,7 +43,7 @@
      log "WARNING: /logs/verifier/$f missing or invalid JSON — that mode's whitelisted ids will count as failed"
    fi
  done
-@@ -77,7 +88,7 @@
+@@ -77,7 +89,7 @@
  # Mocha fullTitle ids embed fixture payloads (raw newlines, control chars, significant edge
  # spaces); whitelist stores \u{xxxx}-escaped forms, so report names are escaped to match
  # (was grader option id_normalize=escape_nonprintable).
