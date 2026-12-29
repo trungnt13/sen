@@ -214,8 +214,17 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     selectors = []
     models = {}
     for i, group in sorted(groups.items()):
-        config = json.loads(next(iter(group.values()))["settings"])
+        settings = {r["task"]: json.loads(r["settings"]) for r in group.values()}
+        config = next(iter(settings.values()))
         opts = config["kwargs"]
+        deadlines = {
+            task: s["kwargs"].get("timeout", s["override_timeout_sec"])
+            for task, s in settings.items()
+        }
+        if len(set(deadlines.values())) > 1:
+            del config["override_timeout_sec"]
+            opts.pop("timeout", None)
+            config["deadlines"] = deadlines
         if config["model_name"]:
             models[i] = config["model_name"]
         label = [str(i), config["name"] or config["model_name"]]
