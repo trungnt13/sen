@@ -261,10 +261,12 @@ impl System1Evidence {
             append_text(&mut text, "\nLatest task update:\n", limit);
             append_text(&mut text, &self.agent_steer, limit);
         }
-        const HEADER: &str = "\nLatest tool output:\n";
-        if text.len() + HEADER.len() >= limit {
-            return text;
-        }
+        let mut excerpts = [
+            ("\nLatest tool output:\n", 2048),
+            ("\nPrevious tool output:\n", 1024),
+            ("\nEarlier tool output:\n", 1024),
+        ]
+        .into_iter();
         for envelope in history.iter().rev() {
             if envelope
                 .metadata
@@ -278,7 +280,10 @@ impl System1Evidence {
             else {
                 continue;
             };
-            if envelope.item.turn_id() != Some(turn_id) {
+            let Some((header, bytes)) = excerpts.next() else {
+                break;
+            };
+            if text.len() + header.len() >= limit || envelope.item.turn_id() != Some(turn_id) {
                 break;
             }
             let mut parts = Vec::new();
@@ -292,12 +297,12 @@ impl System1Evidence {
                     }
                 }
             }
-            if parts.iter().any(|part| !part.is_empty()) {
-                text.push_str(HEADER);
-                let end = limit.min(text.len() + 2048);
-                append_excerpt(&mut text, &parts, end);
+            if parts.iter().all(|part| part.is_empty()) {
+                break;
             }
-            break;
+            text.push_str(header);
+            let end = limit.min(text.len() + bytes);
+            append_excerpt(&mut text, &parts, end);
         }
         text
     }
