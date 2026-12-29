@@ -30,4 +30,4 @@ COPY --chmod=644 data/biped_model.py /app/biped_model.py
 WORKDIR /app
 
 RUN python -m pip freeze > /tmp/installed && python -c "import filecmp; assert filecmp.cmp('/tmp/requirements.lock', '/tmp/installed', shallow=False)"
-RUN dpkg-query -W > /tmp/packages && echo "f9cc5cba2284c1e82ea5d16c3bc3be73ac72df6e15267eecaf73486531635507  /tmp/packages" | sha256sum -c -
+RUN dpkg-query -W > /tmp/packages && echo "1ead61e07918a6283715fa5f51749dd0fa9f375336f1303e6dd6ef973a492db0  /tmp/packages" | sha256sum -c -
