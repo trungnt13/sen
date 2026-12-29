@@ -18,8 +18,11 @@ use crate::protocol::FsWatchMissingParams;
 use crate::protocol::FsWatchMissingResponse;
 use crate::rpc::RpcNotificationSender;
 
+use notify::Config;
 use notify::Event;
 use notify::EventKind;
+use notify::EventKindMask;
+use notify::RecommendedWatcher;
 use notify::RecursiveMode;
 use notify::Watcher;
 #[cfg(target_os = "linux")]
@@ -120,21 +123,24 @@ fn watch_missing(
         .ok();
     let (changed, invalidated) = oneshot::channel();
     let mut changed = Some(changed);
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if event.as_ref().map_or(true, |event| {
-            event.need_rescan()
-                || (!matches!(event.kind, EventKind::Access(_))
-                    && (event.paths.is_empty()
-                        || event.paths.iter().any(|path| {
-                            targets
-                                .iter()
-                                .any(|target| event_may_affect_target(path, target))
-                        })))
-        }) && let Some(changed) = changed.take()
-        {
-            let _ = changed.send(());
-        }
-    })
+    let mut watcher = RecommendedWatcher::new(
+        move |event: notify::Result<Event>| {
+            if event.as_ref().map_or(true, |event| {
+                event.need_rescan()
+                    || (!matches!(event.kind, EventKind::Access(_))
+                        && (event.paths.is_empty()
+                            || event.paths.iter().any(|path| {
+                                targets
+                                    .iter()
+                                    .any(|target| event_may_affect_target(path, target))
+                            })))
+            }) && let Some(changed) = changed.take()
+            {
+                let _ = changed.send(());
+            }
+        },
+        Config::default().with_event_kinds(EventKindMask::CORE),
+    )
     .map_err(io::Error::other)?;
 
     // Ancestors sort before their descendants. If a missing parent is created during

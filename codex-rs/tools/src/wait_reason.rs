@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::JsonSchema;
 
@@ -75,7 +76,7 @@ impl WaitReason {
 }
 
 pub fn require_wait_reason(parameters: &mut JsonSchema) {
-    parameters.properties.get_or_insert_default().insert(
+    Arc::make_mut(parameters.properties.get_or_insert_default()).insert(
         "reason".to_string(),
         JsonSchema::string(Some(WAIT_REASON_DESCRIPTION.to_string())),
     );

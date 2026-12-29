@@ -387,7 +387,7 @@ fn tool_search_spec_converts_to_a_callable_code_mode_definition() {
     assert!(
         definition
             .description
-            .contains("tools[result.name](arguments)")
+            .contains("tools[match.name](args)")
     );
     assert!(!definition.description.contains("Native tool discovery"));
 }

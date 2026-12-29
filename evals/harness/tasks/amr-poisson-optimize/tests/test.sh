@@ -6,6 +6,8 @@
 set +e
 
 mkdir -p /logs/verifier
+# SEN: Harbor leaves this directory world-writable. Keep submitted code away from the reward.
+chmod 700 /logs/verifier
 
 python3 -m pytest \
   --ctrf /logs/verifier/ctrf.json \

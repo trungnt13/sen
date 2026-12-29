@@ -97,10 +97,7 @@ impl ExecCommandHandler {
         if !self.options.allow_tty
             && let ToolSpec::Function(spec) = &mut spec
         {
-            spec.parameters
-                .properties
-                .get_or_insert_default()
-                .remove("tty");
+            Arc::make_mut(spec.parameters.properties.get_or_insert_default()).remove("tty");
         }
         spec
     }
@@ -319,7 +316,7 @@ fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
         "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
         1,
     );
-    let properties = spec.parameters.properties.get_or_insert_default();
+    let properties = Arc::make_mut(spec.parameters.properties.get_or_insert_default());
     properties.remove("tty");
     properties.remove("yield_time_ms");
     properties.insert(
