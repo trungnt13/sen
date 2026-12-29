@@ -1,5 +1,6 @@
 use super::*;
 use codex_history::CodexHarnessMetadata;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use pretty_assertions::assert_eq;
 
@@ -24,8 +25,7 @@ fn message(
 }
 
 #[test]
-fn basic_evidence_includes_task_and_conversation_history() {
-    // Basic: retain the original task, steering, and readable user/assistant/tool history.
+fn basic_evidence_includes_task_steering_and_latest_result() {
     let input = |text: &str| TurnInput::UserInput {
         content: vec![ResolvedUserInput::Text {
             text: text.to_string(),
@@ -34,7 +34,7 @@ fn basic_evidence_includes_task_and_conversation_history() {
         client_id: None,
         metadata: Default::default(),
     };
-    let history = vec![
+    let mut history: Vec<ResponseItemEnvelope> = vec![
         message(
             "user",
             vec![ContentItem::InputText {
@@ -64,6 +64,7 @@ fn basic_evidence_includes_task_and_conversation_history() {
         }
         .into(),
     ];
+    Arc::make_mut(&mut history[2].item).set_turn_id_if_missing("turn");
     let mut evidence = System1Evidence::default();
     evidence.ingest(
         &input("Review performance."),
@@ -76,8 +77,8 @@ fn basic_evidence_includes_task_and_conversation_history() {
         /*include_images*/ false,
     );
     assert_eq!(
-        evidence.render(&history, /*limit*/ 8192),
-        "Latest user message:\nReview documentation only.\nOriginal task:\nReview performance.\nRecent evidence (newest first):\n\ntool: Latency: 100 ms.\nassistant: I will check the measurements.",
+        evidence.render("turn", &history, /*limit*/ 8192),
+        "Latest user message:\nReview documentation only.\nOriginal task:\nReview performance.\nLatest tool output:\nLatency: 100 ms.",
     );
     evidence.ingest(
         &input("Review performance."),
@@ -85,8 +86,8 @@ fn basic_evidence_includes_task_and_conversation_history() {
         /*include_images*/ false,
     );
     assert_eq!(
-        evidence.render(&history, /*limit*/ 8192),
-        "Latest user message:\nReview performance.\nRecent evidence (newest first):\n\ntool: Latency: 100 ms.\nassistant: I will check the measurements.",
+        evidence.render("turn", &history, /*limit*/ 8192),
+        "Latest user message:\nReview performance.\nLatest tool output:\nLatency: 100 ms.",
     );
     assert_eq!(
         evidence.original.as_ref().unwrap().text,
@@ -97,7 +98,7 @@ fn basic_evidence_includes_task_and_conversation_history() {
 
 #[test]
 fn basic_evidence_respects_configured_context_budget() {
-    // Basic: the configured budget bounds Unicode text and reaches older genuine history.
+    // The total budget bounds Unicode text even when the tool excerpt has its own cap.
     let input = TurnInput::UserInput {
         content: vec![ResolvedUserInput::Text {
             text: "界".repeat(/*n*/ 32768),
@@ -106,92 +107,28 @@ fn basic_evidence_respects_configured_context_budget() {
         client_id: None,
         metadata: Default::default(),
     };
-    let history = vec![message(
-        "assistant",
-        vec![ContentItem::OutputText {
-            text: "é".repeat(/*n*/ 32768),
-            annotations: None,
-            logprobs: None,
-        }],
-        /*metadata*/ None,
-    )];
+    let mut result = ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: Some("measurements".to_string()),
+        name: None,
+        namespace: None,
+        output: FunctionCallOutputPayload::from_text("é".repeat(/*n*/ 32768)),
+        internal_chat_message_metadata_passthrough: None,
+    };
+    result.set_turn_id_if_missing("turn");
+    let history = vec![result.into()];
     let mut evidence = System1Evidence::default();
     evidence.ingest(&input, /*limit*/ 32768, /*include_images*/ false);
-    let text = evidence.render(&history, /*limit*/ 32768);
+    let text = evidence.render("turn", &history, /*limit*/ 32768);
     assert!(text.len() <= 32768);
     assert!(text.starts_with("Latest user message:\n界"));
-    assert!(text.contains("\nassistant: é"));
+    let (task, excerpt) = text.split_once("\nLatest tool output:\n").unwrap();
+    assert!(excerpt.len() <= 2048);
+    assert!(excerpt.starts_with('é') && excerpt.ends_with('é'));
+    assert!(excerpt.contains("[truncated]"));
 
-    let user_metadata = Some(CodexHarnessMetadata {
-        user_input_order: Some(0),
-        ..Default::default()
-    });
-    let mut history = vec![message(
-        "user",
-        vec![ContentItem::InputText {
-            text: "EARLIER_USER_CONSTRAINT".to_string(),
-        }],
-        user_metadata.clone(),
-    )];
-    history.extend((0..140).map(|_| {
-        message(
-            "assistant",
-            vec![ContentItem::OutputText {
-                text: "Routine evidence.".to_string(),
-                annotations: None,
-                logprobs: None,
-            }],
-            /*metadata*/ None,
-        )
-    }));
-    history.push(message(
-        "assistant",
-        (0..40)
-            .map(|part| ContentItem::OutputText {
-                text: if part == 39 {
-                    "LATE_ASSISTANT_PART".to_string()
-                } else {
-                    "Short part. ".to_string()
-                },
-                annotations: None,
-                logprobs: None,
-            })
-            .collect(),
-        /*metadata*/ None,
-    ));
-    history.push(message(
-        "user",
-        vec![ContentItem::InputText {
-            text: "INJECTED_INSTRUCTIONS".to_string(),
-        }],
-        /*metadata*/ None,
-    ));
-    history.push(message(
-        "user",
-        vec![ContentItem::InputText {
-            text: "COMPACTION_OUTPUT".to_string(),
-        }],
-        Some(CodexHarnessMetadata {
-            compaction_output: true,
-            ..user_metadata.unwrap()
-        }),
-    ));
-    let evidence = System1Evidence {
-        original: Some(EvidenceMessage {
-            text: "Current task.".to_string(),
-            order: None,
-            user: true,
-        }),
-        ..Default::default()
-    };
-    let default_text = evidence.render(&history, /*limit*/ 8192);
-    assert!(default_text.len() <= 8192);
-    assert!(!default_text.contains("EARLIER_USER_CONSTRAINT"));
-    assert!(!default_text.contains("LATE_ASSISTANT_PART"));
-    let expanded_text = evidence.render(&history, /*limit*/ 32768);
-    assert!(expanded_text.len() <= 32768);
-    assert!(expanded_text.contains("\nuser: EARLIER_USER_CONSTRAINT"));
-    assert!(expanded_text.contains("LATE_ASSISTANT_PART"));
-    assert!(!expanded_text.contains("INJECTED_INSTRUCTIONS"));
-    assert!(!expanded_text.contains("COMPACTION_OUTPUT"));
+    assert_eq!(
+        evidence.render("next-turn", &history, /*limit*/ 32768),
+        task
+    );
 }

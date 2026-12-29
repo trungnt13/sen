@@ -826,7 +826,11 @@ impl Session {
                     .child_token(),
                 deadline,
             };
-            let text = evidence.render(state.history.annotated_items(), config.max_context_bytes);
+            let text = evidence.render(
+                &turn.sub_id,
+                state.history.annotated_items(),
+                config.max_context_bytes,
+            );
             if Instant::now() >= deadline {
                 turn.skip_decision("timeout_preparation");
                 return None;

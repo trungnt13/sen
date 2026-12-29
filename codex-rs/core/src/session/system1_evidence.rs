@@ -1,15 +1,9 @@
 use super::input_queue::TurnInput;
-use crate::tools::is_matching_tool_output;
 use codex_history::ResponseItemEnvelope;
-use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::models::is_local_audio_close_tag_text;
-use codex_protocol::models::is_local_audio_open_tag_text;
-use codex_protocol::models::is_local_image_close_tag_text;
-use codex_protocol::models::is_local_image_open_tag_text;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_image::PromptImageDecoder;
 use codex_utils_image::PromptImageMode;
@@ -111,7 +105,6 @@ impl ImageCandidate {
 
 struct EvidenceMessage {
     text: String,
-    order: Option<u64>,
     user: bool,
 }
 
@@ -128,7 +121,7 @@ pub(super) struct System1Evidence {
 impl System1Evidence {
     pub(super) fn ingest(&mut self, input: &TurnInput, limit: usize, include_images: bool) {
         let mut text = String::new();
-        let (order, user) = match input {
+        let user = match input {
             TurnInput::UserInput {
                 content, metadata, ..
             } => {
@@ -161,7 +154,7 @@ impl System1Evidence {
                     self.image =
                         (!candidates.is_empty()).then(|| Arc::new(System1Image { candidates }));
                 }
-                (metadata.acceptance_order, metadata.origin.is_user())
+                metadata.origin.is_user()
             }
             TurnInput::InterAgentCommunication(message) => {
                 if message.trigger_turn {
@@ -186,7 +179,7 @@ impl System1Evidence {
         if user && (!text.trim().is_empty() || self.image.is_some()) {
             self.encrypted_task_unavailable = false;
         }
-        let message = EvidenceMessage { text, order, user };
+        let message = EvidenceMessage { text, user };
         if self.original.is_none() {
             self.original = Some(message);
         } else if user {
@@ -216,11 +209,16 @@ impl System1Evidence {
                 )
     }
 
-    pub(super) fn render(&self, history: &[ResponseItemEnvelope], limit: usize) -> String {
+    pub(super) fn render(
+        &self,
+        turn_id: &str,
+        history: &[ResponseItemEnvelope],
+        limit: usize,
+    ) -> String {
         let item_limit = limit.div_ceil(/*rhs*/ 64).max(/*other*/ 128);
         let part_limit = limit.div_ceil(/*rhs*/ 256).max(/*other*/ 32);
         let history = &history[history.len().saturating_sub(item_limit)..];
-        let mut text = String::with_capacity(limit.min((history.len() + 1) * 2048));
+        let mut text = String::with_capacity(limit.min(2048));
         let original = self.original.as_ref();
         let latest = self.latest_user.as_ref().or(original.filter(|m| m.user));
         if let Some(message) = latest {
@@ -263,60 +261,43 @@ impl System1Evidence {
             append_text(&mut text, "\nLatest task update:\n", limit);
             append_text(&mut text, &self.agent_steer, limit);
         }
-        append_text(&mut text, "\nRecent evidence (newest first):\n", limit);
-        let mut parts = Vec::new();
-        let mut pending = None;
-        let mut end = limit;
-        for (index, envelope) in history.iter().enumerate().rev() {
-            if end - text.len() < "\ntool: ".len() {
+        const HEADER: &str = "\nLatest tool output:\n";
+        if text.len() + HEADER.len() >= limit {
+            return text;
+        }
+        for envelope in history.iter().rev() {
+            if envelope
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.compaction_output || m.additional_context_tool_output)
+            {
+                continue;
+            }
+            let (ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. }) = envelope.item.as_ref()
+            else {
+                continue;
+            };
+            if envelope.item.turn_id() != Some(turn_id) {
                 break;
             }
-            if !envelope.metadata.as_ref().is_some_and(|metadata| {
-                metadata.compaction_output
-                    || metadata.additional_context_tool_output
-                    || metadata.user_input_order.is_some_and(|order| {
-                        [original, latest]
-                            .into_iter()
-                            .flatten()
-                            .any(|m| m.order == Some(order))
-                    })
-            }) {
-                let start = text.len();
-                parts.clear();
-                let prev = history[..index].last();
-                append_item(&mut text, envelope, prev, &mut parts, end, part_limit);
-                if text.len() == start {
-                    continue;
-                }
-                let left = end - text.len();
-                // Defer one large result so it gets any space the older rows leave unused.
-                if pending.is_none()
-                    && index > 0
-                    && left >= 128
-                    && !matches!(&*envelope.item, ResponseItem::Message { .. })
-                    && parts.iter().map(|s| s.len()).sum::<usize>() > left / 2
-                {
-                    end = left / 2;
-                    let prefix =
-                        std::mem::replace(&mut text, String::with_capacity(end.min(/*other*/ 256)));
-                    pending = Some((prefix, std::mem::take(&mut parts)));
-                    continue;
-                }
-                append_excerpt(&mut text, &parts, end);
-                if let Some(user_text) = text[start..].strip_prefix("\nuser: ")
-                    && [original, latest]
-                        .into_iter()
-                        .flatten()
-                        .any(|m| m.text == user_text)
-                {
-                    text.truncate(start);
+            let mut parts = Vec::new();
+            match &output.body {
+                FunctionCallOutputBody::Text(value) => parts.push(value.as_str()),
+                FunctionCallOutputBody::ContentItems(items) => {
+                    for item in items.iter().take(part_limit) {
+                        if let FunctionCallOutputContentItem::InputText { text } = item {
+                            parts.push(text.as_str());
+                        }
+                    }
                 }
             }
-        }
-        if let Some((mut prefix, result)) = pending {
-            append_excerpt(&mut prefix, &result, limit - text.len());
-            prefix.push_str(&text);
-            return prefix;
+            if parts.iter().any(|part| !part.is_empty()) {
+                text.push_str(HEADER);
+                let end = limit.min(text.len() + 2048);
+                append_excerpt(&mut text, &parts, end);
+            }
+            break;
         }
         text
     }
@@ -391,107 +372,6 @@ fn append_excerpt(output: &mut String, parts: &[&str], limit: usize) {
     }
     if output[start..split].trim().is_empty() && output[split + MARKER.len()..].trim().is_empty() {
         output.truncate(start);
-    }
-}
-
-fn append_item<'a>(
-    output: &mut String,
-    envelope: &'a ResponseItemEnvelope,
-    earlier: Option<&ResponseItemEnvelope>,
-    parts: &mut Vec<&'a str>,
-    limit: usize,
-    part_limit: usize,
-) {
-    match envelope.item.as_ref() {
-        ResponseItem::Message { role, content, .. }
-            if role == "assistant"
-                || (role == "user"
-                    && envelope
-                        .metadata
-                        .as_ref()
-                        .is_some_and(|metadata| metadata.user_input_order.is_some())) =>
-        {
-            append_text(output, &format!("\n{role}: "), limit);
-            for content in content.iter().take(part_limit) {
-                if let ContentItem::InputText { text } | ContentItem::OutputText { text, .. } =
-                    content
-                {
-                    // The user role also carries synthesized local media labels and read errors.
-                    if role == "user"
-                        && (is_local_image_open_tag_text(text)
-                            || is_local_image_close_tag_text(text)
-                            || is_local_audio_open_tag_text(text)
-                            || is_local_audio_close_tag_text(text)
-                            || text.starts_with("Codex could not read the local image at `")
-                            || text.starts_with("Codex could not read the local audio at `")
-                            || text.starts_with("Codex cannot attach audio at `"))
-                    {
-                        continue;
-                    }
-                    parts.push(text);
-                }
-            }
-        }
-        ResponseItem::FunctionCallOutput {
-            output: payload,
-            name,
-            ..
-        }
-        | ResponseItem::CustomToolCallOutput {
-            output: payload,
-            name,
-            ..
-        } => {
-            let name = name.as_deref().or_else(|| {
-                let prev = earlier
-                    .filter(|e| !e.metadata.as_ref().is_some_and(|m| m.compaction_output))?;
-                let id = crate::tools::output_call_id(&envelope.item)?;
-                let call = prev.item.as_ref();
-                if id.len() > 1024
-                    || id.is_empty()
-                    || !is_matching_tool_output(call, &envelope.item)
-                {
-                    return None;
-                }
-                match call {
-                    ResponseItem::FunctionCall { name, .. }
-                    | ResponseItem::CustomToolCall { name, .. } => Some(name.as_str()),
-                    _ => None,
-                }
-            });
-            output.push_str("\ntool");
-            let status = match payload.success {
-                Some(true) => " [tool_success=true]",
-                Some(false) => " [tool_success=false]",
-                None => "",
-            };
-            let room = limit - output.len() - 2;
-            if let Some(name) = name.filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 128
-                    && s.len() + status.len() < room
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-            }) {
-                output.push(' ');
-                output.push_str(name);
-            }
-            if status.len() <= room {
-                output.push_str(status);
-            }
-            output.push_str(": ");
-            match &payload.body {
-                FunctionCallOutputBody::Text(text) => parts.push(text),
-                FunctionCallOutputBody::ContentItems(items) => {
-                    for item in items.iter().take(part_limit) {
-                        if let FunctionCallOutputContentItem::InputText { text } = item {
-                            parts.push(text);
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
     }
 }
 
