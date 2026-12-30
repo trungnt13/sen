@@ -33,6 +33,7 @@ use core_test_support::responses;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::skip_if_no_network;
 use core_test_support::submit_thread_settings;
+use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -41,6 +42,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
+use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 
 pub(super) fn override_builder() -> TestCodexBuilder {
@@ -163,7 +165,6 @@ pub(super) async fn prediction_fork_requests() -> anyhow::Result<Vec<ResponsesRe
     assert_eq!(
         effort_updates(&requests[2]),
         vec![
-            effort_update(ReasoningEffort::High),
             effort_update(ReasoningEffort::Low),
             effort_update(ReasoningEffort::Medium),
         ],
@@ -406,10 +407,7 @@ async fn worker_reasoning_overrides_follow_effective_client_policy(
             }),
         ],
     );
-    let inherited_updates = vec![
-        effort_update(ReasoningEffort::Medium),
-        effort_update(ReasoningEffort::High),
-    ];
+    let inherited_updates = vec![effort_update(ReasoningEffort::High)];
     let mut worker_updates = inherited_updates.clone();
     let expected_worker_requests = if overrides == WorkerOverrides::Enabled {
         worker_updates.push(effort_update(ReasoningEffort::Low));
@@ -422,10 +420,7 @@ async fn worker_reasoning_overrides_follow_effective_client_policy(
     assert_eq!(
         requests.iter().map(effort_updates).collect::<Vec<_>>(),
         [
-            vec![
-                vec![effort_update(ReasoningEffort::Medium)],
-                inherited_updates.clone(),
-            ],
+            vec![vec![], inherited_updates.clone()],
             expected_worker_requests
         ]
         .concat(),
@@ -462,6 +457,33 @@ async fn worker_reasoning_overrides_follow_effective_client_policy(
     Ok(())
 }
 
+// Give the next turn a genuine effort change to persist for replay.
+pub(super) async fn thread_with_changed_effort(
+    server: &MockServer,
+    builder: TestCodexBuilder,
+    effort: ReasoningEffort,
+) -> anyhow::Result<TestCodex> {
+    let baseline = responses::mount_sse_once(server, responses::sse_completed("baseline")).await;
+    let test = builder
+        .with_config(|config| {
+            config.model_reasoning_effort = Some(ReasoningEffort::Low);
+            config.model_provider.supports_websockets = false;
+        })
+        .build_with_auto_env(server)
+        .await?;
+    test.submit_text_turn("establish low effort").await?;
+    assert!(effort_updates(&baseline.single_request()).is_empty());
+    submit_thread_settings(
+        &test.codex,
+        ThreadSettingsOverrides {
+            effort: Some(Some(effort)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(test)
+}
+
 #[test_case(ReasoningEffort::High; "same effort")]
 #[test_case(ReasoningEffort::Medium; "changed effort")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -470,6 +492,8 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
+    let test =
+        thread_with_changed_effort(&server, override_builder(), ReasoningEffort::High).await?;
     // Keep the turn active without allowing any model output after the update.
     responses::mount_response_once(
         &server,
@@ -477,14 +501,6 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
             .set_delay(Duration::from_secs(/*secs*/ 60)),
     )
     .await;
-    let builder = || {
-        override_builder().with_config(|config| {
-            config.model_reasoning_effort = Some(ReasoningEffort::High);
-            // Recovery must work without a prewarm establishing a runtime pin.
-            config.model_provider.supports_websockets = false;
-        })
-    };
-    let test = builder().build_with_auto_env(&server).await?;
     let submission = test
         .codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -520,7 +536,12 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
     )
     .await;
     let cwd = test.config.cwd.clone();
-    let mut resume_builder = builder().with_config(move |config| config.cwd = cwd);
+    let mut resume_builder = override_builder().with_config(move |config| {
+        config.cwd = cwd;
+        config.model_reasoning_effort = Some(ReasoningEffort::High);
+        // Recovery must work without a prewarm establishing a runtime pin.
+        config.model_provider.supports_websockets = false;
+    });
     if let Some(url) = test.executor_environment().exec_server_url() {
         resume_builder = resume_builder.with_exec_server_url(url);
     }
@@ -615,10 +636,7 @@ async fn reasoning_effort_override_capacity_retry_keeps_latest_adjacent_update()
         .build_with_auto_env(&server)
         .await?;
     test.submit_text_turn("establish medium").await?;
-    assert_eq!(
-        effort_updates(&first.single_request()),
-        [effort_update(ReasoningEffort::Medium)]
-    );
+    assert!(effort_updates(&first.single_request()).is_empty());
     test.codex
         .start_or_steer_turn(
             TurnInputRequest::user_input(vec![UserInput::Text {
@@ -666,7 +684,7 @@ async fn reasoning_effort_override_capacity_retry_keeps_latest_adjacent_update()
     assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
     assert_eq!(
         effort_updates(&request),
-        vec![effort_update(ReasoningEffort::Medium); 2]
+        vec![effort_update(ReasoningEffort::Medium)]
     );
     let saved_updates = test
         .codex
@@ -685,12 +703,7 @@ async fn reasoning_effort_override_capacity_retry_keeps_latest_adjacent_update()
         .collect::<Vec<_>>();
     assert_eq!(
         saved_updates,
-        [
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Medium
-        ]
-        .map(effort_update)
+        [ReasoningEffort::High, ReasoningEffort::Medium].map(effort_update)
     );
     Ok(())
 }
@@ -885,10 +898,10 @@ async fn reasoning_effort_override_persistent_transitions(
     assert_eq!(
         requests.iter().map(effort_updates).collect::<Vec<_>>(),
         vec![
-            vec![initial_update.clone()],
-            vec![initial_update.clone(), changed_update.clone()],
-            vec![initial_update.clone(), changed_update.clone()],
-            vec![initial_update.clone(), changed_update, initial_update],
+            vec![],
+            vec![changed_update.clone()],
+            vec![changed_update.clone()],
+            vec![changed_update, initial_update],
         ],
     );
     Ok(())
@@ -981,13 +994,8 @@ async fn reasoning_effort_override_preserves_prefix_and_only_appends_on_change(
         .map(|request| request.body_json()["prompt_cache_key"].clone())
         .collect::<Vec<_>>();
     assert_eq!(cache_keys, vec![cache_keys[0].clone(); requests.len()]);
-    assert_eq!(
-        inputs[0][inputs[0].len() - 2..],
-        [
-            message("user", "first message"),
-            effort_update(ReasoningEffort::Medium)
-        ],
-    );
+    assert!(effort_updates(&requests[0]).is_empty());
+    assert_eq!(inputs[0].last(), Some(&message("user", "first message")));
     let mut expected = inputs[0].clone();
     expected.extend([
         message("user", "second message"),
@@ -1047,10 +1055,7 @@ async fn reasoning_effort_override_normalizes_ultra_before_comparing_updates(
     let requests = [first.single_request(), second.single_request()];
     assert_eq!(
         requests.each_ref().map(effort_updates),
-        [
-            vec![effort_update(resolved_effort.clone())],
-            vec![effort_update(resolved_effort.clone())],
-        ]
+        [Vec::<Value>::new(), Vec::new()]
     );
     assert_eq!(
         requests.map(|request| request.body_json()["reasoning"]["effort"].clone()),
@@ -1325,12 +1330,13 @@ async fn reasoning_effort_override_unavailable_filters_websocket_history(
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
+    let initial =
+        thread_with_changed_effort(&server, override_builder(), ReasoningEffort::Medium).await?;
     let initial_mock = responses::mount_sse_once(
         &server,
         responses::sse(vec![responses::ev_completed("initial")]),
     )
     .await;
-    let initial = override_builder().build_with_auto_env(&server).await?;
     initial
         .submit_text_turn("before disabling overrides")
         .await?;
@@ -1461,6 +1467,8 @@ async fn reasoning_effort_override_unavailable_recovers_saved_history(
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
+    let initial =
+        thread_with_changed_effort(&server, override_builder(), ReasoningEffort::Medium).await?;
     let reply = |id, text| {
         responses::sse(vec![
             responses::ev_assistant_message(id, text),
@@ -1483,7 +1491,6 @@ async fn reasoning_effort_override_unavailable_recovers_saved_history(
         ],
     )
     .await;
-    let initial = override_builder().build_with_auto_env(&server).await?;
     let agent_message = serde_json::from_value(serde_json::json!({
         "type": "agent_message",
         "author": "/root/worker",
@@ -1554,7 +1561,7 @@ async fn reasoning_effort_override_unavailable_recovers_saved_history(
             .collect::<Vec<_>>(),
         [
             (
-                Value::from("medium"),
+                Value::from("low"),
                 vec![effort_update(ReasoningEffort::Medium)]
             ),
             (Value::from("high"), Vec::new()),
@@ -1610,18 +1617,9 @@ async fn reasoning_effort_override_model_switch_reestablishes_selected_effort(
     )
     .await?;
     test.submit_text_turn("second model").await?;
-    assert_eq!(
-        effort_updates(&first.single_request()),
-        [effort_update(ReasoningEffort::Medium)]
-    );
+    assert!(effort_updates(&first.single_request()).is_empty());
     let request = second.single_request();
-    assert_eq!(
-        effort_updates(&request),
-        [
-            effort_update(ReasoningEffort::Medium),
-            effort_update(effort.clone())
-        ]
-    );
+    assert_eq!(effort_updates(&request), [effort_update(effort.clone())]);
     assert_eq!(
         serde_json::json!([
             request.body_json()["model"],
@@ -1694,10 +1692,7 @@ async fn reasoning_effort_override_unsupported_model_round_trip() -> anyhow::Res
         test.submit_text_turn(prompt).await?;
         requests.push(mock.single_request());
     }
-    let initial_updates = vec![
-        effort_update(ReasoningEffort::Medium),
-        effort_update(ReasoningEffort::High),
-    ];
+    let initial_updates = vec![effort_update(ReasoningEffort::High)];
     let mut returned_updates = initial_updates.clone();
     returned_updates.push(effort_update(ReasoningEffort::Low));
     let mut final_updates = returned_updates.clone();
@@ -1715,11 +1710,7 @@ async fn reasoning_effort_override_unsupported_model_round_trip() -> anyhow::Res
             })
             .collect::<Vec<_>>(),
         vec![
-            (
-                Value::from("gpt-6-astra"),
-                Value::from("medium"),
-                vec![effort_update(ReasoningEffort::Medium)]
-            ),
+            (Value::from("gpt-6-astra"), Value::from("medium"), vec![]),
             (
                 Value::from("gpt-6-astra"),
                 Value::from("medium"),
@@ -1826,7 +1817,6 @@ async fn reasoning_effort_override_resume_refreshes_selected_effort(
     assert_eq!(
         effort_updates(&request),
         [
-            effort_update(ReasoningEffort::Medium),
             effort_update(ReasoningEffort::High),
             effort_update(effort.clone())
         ]
@@ -1935,19 +1925,10 @@ async fn reasoning_effort_override_compaction_fallback_uses_each_models_effort()
     assert_eq!(
         requests.each_ref().map(effort_updates),
         [
-            vec![effort_update(ReasoningEffort::Medium)],
-            vec![
-                effort_update(ReasoningEffort::Medium),
-                effort_update(ReasoningEffort::High)
-            ],
-            vec![
-                effort_update(ReasoningEffort::Medium),
-                effort_update(ReasoningEffort::High)
-            ],
-            vec![
-                effort_update(ReasoningEffort::Medium),
-                effort_update(ReasoningEffort::High)
-            ],
+            vec![],
+            vec![effort_update(ReasoningEffort::High)],
+            vec![effort_update(ReasoningEffort::High)],
+            vec![effort_update(ReasoningEffort::High)],
             vec![],
         ]
     );
