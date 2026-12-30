@@ -2,34 +2,21 @@ name: Bug
 description: Report incorrect behavior in SEN.
 labels: [bug]
 body:
-  - type: markdown
+  - type: textarea
     attributes:
-      value: Remove credentials, private prompts, and personal data from examples. Do not attach full session logs.
-  - type: input
-    id: environment
-    attributes:
-      label: SEN version and environment
-      description: Include `sen --version` or a commit, your OS, and the client you used.
-      placeholder: SEN version, Linux x86-64, TUI over SSH
+      label: Code location
+      description: Cite the exact file and line on the latest SEN revision. Use a commit permalink if possible.
     validations:
       required: true
   - type: textarea
-    id: steps
     attributes:
-      label: How can we reproduce it?
-      description: Give the shortest steps or command. Include the provider, model, and relevant settings if they matter.
+      label: Current behavior
+      description: What goes wrong? Include a brief reproduction and the version or commit if relevant. Redact private data.
     validations:
       required: true
   - type: textarea
-    id: actual
     attributes:
-      label: What happened?
-      description: Include any error message and how often the problem occurs.
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: What did you expect?
+      label: Expected behavior
+      description: What should happen under the same conditions?
     validations:
       required: true

@@ -3,30 +3,22 @@ description: Track an upstream Codex fix or improvement that SEN still needs.
 body:
   - type: markdown
     attributes:
-      value: Check [the upstream backlog](https://github.com/trungnt13/sen/issues/464) for existing work. Link this issue from the matching entry rather than duplicating it.
-  - type: input
-    id: upstream
+      value: Check [the upstream backlog](https://github.com/trungnt13/sen/issues/464) for duplicates.
+  - type: textarea
     attributes:
-      label: Upstream PR or commit
-      placeholder: https://github.com/openai/codex/pull/…
+      label: Upstream behavior
+      description: Link the upstream PR or commit. What changed and why?
     validations:
       required: true
   - type: textarea
-    id: gap
     attributes:
-      label: What is missing in SEN?
-      description: Compare upstream behavior with SEN main. Which workflow is affected, and how?
+      label: Current SEN behavior
+      description: How does SEN differ, and who is affected? Cite the relevant code or evidence.
     validations:
       required: true
   - type: textarea
-    id: constraints
     attributes:
-      label: What should the port preserve?
-      description: Note any intentional SEN differences, blockers, or earlier sync decisions.
-  - type: textarea
-    id: verification
-    attributes:
-      label: How will we know the port works?
-      description: Describe an observable result on SEN, not just the presence of the upstream commit.
+      label: Proposed change
+      description: What should SEN adopt or preserve? How will you verify it?
     validations:
       required: true

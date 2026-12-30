@@ -3,21 +3,20 @@ description: Propose a change that improves a SEN workflow.
 labels: [enhancement]
 body:
   - type: textarea
-    id: workflow
     attributes:
-      label: What are you trying to do in SEN?
-      description: Describe a concrete task, what gets in the way, and any workaround you use.
+      label: Current behavior
+      description: What does SEN do today, and where does it fall short?
     validations:
       required: true
   - type: textarea
-    id: outcome
     attributes:
-      label: What should SEN do instead?
-      description: Give an example of the interaction and the result you want.
+      label: Expected behavior
+      description: What should SEN do instead? Give a short example.
     validations:
       required: true
   - type: textarea
-    id: constraints
     attributes:
-      label: What should stay unchanged?
-      description: Mention any constraints, such as offline use, session history, or tool permissions.
+      label: Change plan
+      description: Outline the change and cite the files and lines to update.
+    validations:
+      required: true
