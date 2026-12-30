@@ -874,15 +874,38 @@ impl ContextManager {
     /// is stripped from messages and tool outputs according to `input_modalities`.
     /// Unavailable file images and tool audio are replaced with text placeholders.
     pub(crate) async fn for_prompt(
-        self,
+        &self,
         input_modalities: &[InputModality],
         image_store: &dyn AttachmentStore,
     ) -> Vec<Arc<ResponseItem>> {
-        self.for_prompt_annotated(input_modalities, image_store)
-            .await
-            .into_iter()
-            .map(|envelope| envelope.item)
-            .collect()
+        // Repair only on mismatch. The configuration filter cannot change either pair stream.
+        let mut source = Arc::clone(&self.items);
+        normalize::repair_tool_pairs(&mut source, self.restored_through_sequence);
+        if self.rejected_audio_file_ids.is_empty() {
+            // History-only metadata can contain entire transcripts and spawn arguments.
+            let mut items = Vec::with_capacity(source.len());
+            for entry in source.iter().filter(|entry| keep_for_prompt(entry)) {
+                let mut item = Arc::clone(&entry.item);
+                if normalize::keep_after_legacy_mode_removal(&mut item) {
+                    items.push(item);
+                }
+            }
+            drop(source);
+            normalize::strip_unsupported_media(input_modalities, items.iter_mut());
+            replace_unresolvable_media_files(items.iter_mut(), image_store).await;
+            keep_latest_updates(&mut items);
+            return items;
+        }
+        project_paired_history(
+            Arc::unwrap_or_clone(source),
+            input_modalities,
+            image_store,
+            &self.rejected_audio_file_ids,
+        )
+        .await
+        .into_iter()
+        .map(|envelope| envelope.item)
+        .collect()
     }
 
     /// Returns normalized history envelopes for internal consumers that must retain metadata.
@@ -891,36 +914,15 @@ impl ContextManager {
         input_modalities: &[InputModality],
         image_store: &dyn AttachmentStore,
     ) -> Vec<ResponseItemEnvelope> {
-        // Replacements can bypass recording's admission check; never trust their raw updates.
-        Arc::make_mut(&mut self.items).retain(|envelope| {
-            !matches!(
-                envelope.item.as_ref(),
-                ResponseItem::ConfigurationUpdate { .. }
-            ) || is_api_message(envelope.item.as_ref(), envelope.metadata.as_ref())
-        });
-        self.normalize_history(input_modalities);
-        replace_unresolvable_media_files(
-            Arc::make_mut(&mut self.items)
-                .iter_mut()
-                .map(|envelope| &mut envelope.item),
+        normalize::repair_tool_pairs(&mut self.items, self.restored_through_sequence);
+        let items = Arc::unwrap_or_clone(self.items);
+        project_paired_history(
+            items,
+            input_modalities,
             image_store,
+            &self.rejected_audio_file_ids,
         )
-        .await;
-        self.project_file_audio_for_prompt();
-        let mut items = Arc::unwrap_or_clone(self.items);
-        // After normalization removes items, keep the last complete envelope in each update run.
-        items.reverse();
-        items.dedup_by(|earlier, later| {
-            matches!(
-                earlier.item.as_ref(),
-                ResponseItem::ConfigurationUpdate { .. }
-            ) && matches!(
-                later.item.as_ref(),
-                ResponseItem::ConfigurationUpdate { .. }
-            )
-        });
-        items.reverse();
-        items
+        .await
     }
 
     /// Applies the file-audio request projection to a normalized snapshot whose
@@ -1371,12 +1373,9 @@ impl ContextManager {
     /// 2. every output has a corresponding call entry or names an external tool event
     /// 3. unsupported image and audio content is stripped from messages and tool outputs
     pub(crate) fn normalize_history(&mut self, input_modalities: &[InputModality]) {
+        normalize::repair_tool_pairs(&mut self.items, self.restored_through_sequence);
         let items = Arc::make_mut(&mut self.items);
-
-        normalize::repair_tool_pairs(items, self.restored_through_sequence);
-        normalize::strip_legacy_multi_agent_mode(items);
-        normalize::strip_unsupported_media(input_modalities, items);
-
+        normalize_content(items, input_modalities);
         self.last_model_output_item_count = items
             .iter()
             .rposition(|envelope| is_model_generated_item(&envelope.item))
@@ -1450,6 +1449,56 @@ impl ContextManager {
         }
         cut_idx
     }
+}
+
+async fn project_paired_history(
+    mut items: Vec<ResponseItemEnvelope>,
+    input_modalities: &[InputModality],
+    image_store: &dyn AttachmentStore,
+    rejected_audio_file_ids: &BTreeSet<String>,
+) -> Vec<ResponseItemEnvelope> {
+    items.retain(keep_for_prompt);
+    normalize_content(&mut items, input_modalities);
+    replace_unresolvable_media_files(items.iter_mut().map(|entry| &mut entry.item), image_store)
+        .await;
+    if !rejected_audio_file_ids.is_empty() {
+        rejected_audio::project_file_audio(&mut items, rejected_audio_file_ids);
+    }
+    keep_latest_updates(&mut items);
+    items
+}
+
+fn normalize_content(items: &mut Vec<ResponseItemEnvelope>, input_modalities: &[InputModality]) {
+    items.retain_mut(|entry| normalize::keep_after_legacy_mode_removal(&mut entry.item));
+    normalize::strip_unsupported_media(
+        input_modalities,
+        items.iter_mut().map(|entry| &mut entry.item),
+    );
+}
+
+// Replacements can bypass recording's admission check; never trust their raw updates.
+fn keep_for_prompt(entry: &ResponseItemEnvelope) -> bool {
+    !matches!(
+        entry.item.as_ref(),
+        ResponseItem::ConfigurationUpdate { .. }
+    ) || is_api_message(&entry.item, entry.metadata.as_ref())
+}
+
+// Normalization may remove intervening items. Keep the last complete entry in each run.
+fn keep_latest_updates<T: std::borrow::Borrow<ResponseItem>>(items: &mut Vec<T>) {
+    items.dedup_by(|next, previous| {
+        if matches!((*next).borrow(), ResponseItem::ConfigurationUpdate { .. })
+            && matches!(
+                (*previous).borrow(),
+                ResponseItem::ConfigurationUpdate { .. }
+            )
+        {
+            std::mem::swap(previous, next);
+            true
+        } else {
+            false
+        }
+    });
 }
 
 /// Configuration updates and internal system messages require harness provenance.

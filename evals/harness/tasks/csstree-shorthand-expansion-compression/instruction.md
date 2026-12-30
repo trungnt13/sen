@@ -6,4 +6,4 @@ For box-model shorthands, compression produces the fewest values that would expa
 
 Must support at minimum: margin, padding, border, border-top, border-right, border-bottom, border-left, background, font, outline, overflow, flex, flex-flow, gap, text-decoration, list-style, inset, and border-radius. Must work with custom syntax created via fork(). Expanding a shorthand and then compressing the result should produce an equivalent shorthand value.
 
-IMPORTANT: Please work on this in a new branch from main and commit everything when you are done.
+IMPORTANT: Please work on this in a new branch from master and commit everything when you are done.

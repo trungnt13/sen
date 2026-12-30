@@ -7,6 +7,7 @@ use super::parse_tool_input_schema;
 use super::parse_tool_input_schema_without_compaction;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[test]
 fn catalog_parameters_preserve_schema_without_normalization() {
@@ -511,7 +512,7 @@ fn parse_tool_input_schema_fills_default_properties_for_nullable_object_union() 
                 JsonSchemaPrimitiveType::Object,
                 JsonSchemaPrimitiveType::Null,
             ]))),
-            properties: Some(Box::default()),
+            properties: Some(Arc::default()),
             ..Default::default()
         }
     );
@@ -1410,7 +1411,7 @@ fn parse_tool_input_schema_preserves_refs_and_prunes_unreachable_defs() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "user".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/$defs/User".into()),
@@ -1465,7 +1466,7 @@ fn parse_tool_input_schema_preserves_refs_from_properties_named_def_tables() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "$defs".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/$defs/User".into()),
@@ -1606,7 +1607,7 @@ fn parse_tool_input_schema_handles_cyclic_local_refs() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "node".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/$defs/Node".into()),
@@ -1675,7 +1676,7 @@ fn parse_tool_input_schema_preserves_legacy_definitions() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "user".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/definitions/User".into()),
@@ -1746,7 +1747,7 @@ fn parse_tool_input_schema_preserves_unresolved_and_external_refs() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([
+            properties: Some(Arc::new(BTreeMap::from([
                 (
                     "missing".to_string(),
                     JsonSchema {
@@ -1806,7 +1807,7 @@ fn parse_tool_input_schema_preserves_nested_defs_ref_parent() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "name".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/$defs/User/properties/name".into()),
@@ -1868,7 +1869,7 @@ fn parse_tool_input_schema_preserves_percent_encoded_definition_refs() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([
+            properties: Some(Arc::new(BTreeMap::from([
                 (
                     "profile".to_string(),
                     JsonSchema {
@@ -1924,7 +1925,7 @@ fn parse_tool_input_schema_drops_malformed_definition_tables() {
         schema,
         JsonSchema {
             schema_type: Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Object)),
-            properties: Some(Box::new(BTreeMap::from([(
+            properties: Some(Arc::new(BTreeMap::from([(
                 "user".to_string(),
                 JsonSchema {
                     schema_ref: Some("#/$defs/User".into()),

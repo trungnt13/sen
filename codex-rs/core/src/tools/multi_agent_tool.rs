@@ -33,7 +33,7 @@ pub(crate) fn multi_agent_v2_handler(
         for property in parameters
             .properties
             .iter_mut()
-            .flat_map(|properties| properties.values_mut())
+            .flat_map(|properties| Arc::make_mut(properties).values_mut())
         {
             property.encrypted = None;
         }
@@ -116,7 +116,8 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                         if require_model {
                             require_spawn_agent_model(&mut tool.parameters);
                         }
-                        let properties = tool.parameters.properties.get_or_insert_default();
+                        let properties =
+                            Arc::make_mut(tool.parameters.properties.get_or_insert_default());
                         if let Some(schema) = agent_type {
                             properties
                                 .entry("agent_type".to_string())

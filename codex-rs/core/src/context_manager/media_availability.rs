@@ -21,9 +21,10 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
     items: impl Iterator<Item = &'a mut Arc<ResponseItem>>,
     store: &dyn AttachmentStore,
 ) {
-    let items: Vec<_> = items.collect();
+    let mut referenced = Vec::new();
     let mut file_ids = HashSet::new();
-    for item in &items {
+    for item in items {
+        let mut has_file = false;
         match item.as_ref() {
             ResponseItem::Message { content, .. } => {
                 for part in content.iter() {
@@ -32,6 +33,7 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
                         ..
                     } = part
                     {
+                        has_file = true;
                         file_ids.insert(file_id.clone());
                     }
                 }
@@ -48,6 +50,7 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
                             audio: AudioReference::File { file_id },
                         } = part
                         {
+                            has_file = true;
                             file_ids.insert(file_id.clone());
                         }
                     }
@@ -55,13 +58,19 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
             }
             _ => {}
         }
+        if has_file {
+            referenced.push(item);
+        }
+    }
+    if referenced.is_empty() {
+        return;
     }
     let unavailable_file_ids = unavailable_file_ids(file_ids, store).await;
     if unavailable_file_ids.is_empty() {
         return;
     }
 
-    for item in items {
+    for item in referenced {
         let changes = match item.as_ref() {
             ResponseItem::Message { content, .. } => content.iter().any(|part| matches!(part, ContentItem::InputImage { image: ImageReference::File { file_id }, .. } if unavailable_file_ids.contains(file_id))),
             ResponseItem::FunctionCallOutput { output, .. } | ResponseItem::CustomToolCallOutput { output, .. } => output.content_items().is_some_and(|content| content.iter().any(|part| matches!(part, FunctionCallOutputContentItem::InputImage { image: ImageReference::File { file_id }, .. } | FunctionCallOutputContentItem::InputAudio { audio: AudioReference::File { file_id } } if unavailable_file_ids.contains(file_id)))),

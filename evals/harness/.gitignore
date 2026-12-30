@@ -1,6 +1,5 @@
 /results/
 /tasks/*/.prepare-*/
-/tasks/*/environment/starter.pack
 /tasks/microarch-modeling/environment/data/traces/*.xz
 /tasks/csstree-shorthand-expansion-compression/tests/config.json
 /tasks/csstree-shorthand-expansion-compression/tests/test.patch

@@ -283,7 +283,7 @@ async def main():
     parser.add_argument(
         "--rates", nargs=4, type=float, metavar=("INPUT", "CACHED", "WRITE", "OUTPUT")
     )
-    parser.add_argument("--timeout", type=int, default=SUITE.get("timeout", 180))
+    parser.add_argument("--timeout", type=int)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument(
         "--repeats",
@@ -324,7 +324,12 @@ async def main():
 
     if args.check and "repeats" in SUITE:
         args.repeats = 1
-    if min(args.timeout, args.jobs, args.repeats) < 1:
+    # An explicit deadline replaces the per-task deadlines of the suite.
+    args.timeouts = {}
+    if args.timeout is None:
+        args.timeouts = SUITE.get("timeouts", {})
+        args.timeout = SUITE.get("timeout", 180)
+    if min(args.timeout, args.jobs, args.repeats, *args.timeouts.values()) < 1:
         parser.error("timeout, jobs and repeats must be positive")
     if args.rates and len(args.models) > 1:
         parser.error("set per-model rates in infra/models.toml instead")
@@ -337,6 +342,7 @@ async def main():
             "suite": SUITE,
             # Do not mix earlier prompts with deadline-aware attempts on resume.
             "prompt_timeout_seconds": None if args.check else args.timeout,
+            **({"timeouts": args.timeouts} if args.timeouts else {}),
             "oauth": args.oauth,
             "tasks": args.tasks,
             "jobs": args.jobs,
@@ -415,6 +421,19 @@ async def run_trials(directory, tasks, variants, args, preparation):
             artifact.unlink(missing_ok=True)
         return attempt(slot, path.stem, summary)
 
+    def agent_for(name, i):
+        agent, timeout = variants[i], args.timeouts.get(name)
+        if timeout is None:
+            return agent
+        if args.check:
+            return agent.model_copy(update={"override_timeout_sec": timeout})
+        return agent.model_copy(
+            update={
+                "override_timeout_sec": timeout + 5,
+                "kwargs": agent.kwargs | {"timeout": timeout},
+            }
+        )
+
     def attempt(slot, trial_name, summary):
         name, repeat, position, i = slot
         status, elapsed, cost, checksum, meta = summary
@@ -424,7 +443,7 @@ async def run_trials(directory, tasks, variants, args, preparation):
             repeat=repeat,
             position=position,
             variant=i,
-            settings=variants[i].model_dump_json(),
+            settings=agent_for(name, i).model_dump_json(),
             trial=trial_name,
             status=status,
             seconds=elapsed,
@@ -485,12 +504,14 @@ async def run_trials(directory, tasks, variants, args, preparation):
         nonlocal expired
         name, repeat, _, i = slot
         async with limit:
-            if expires is not None and expires <= time.time() + args.timeout:
+            agent = agent_for(name, i)
+            if (
+                expires is not None
+                and expires <= time.time() + agent.override_timeout_sec
+            ):
                 expired = True
                 return
-            config = TrialConfig(
-                task=tasks[name], trials_dir=directory, agent=variants[i]
-            )
+            config = TrialConfig(task=tasks[name], trials_dir=directory, agent=agent)
             if LOCAL:
                 config.environment.import_path = "offline:OfflineDocker"
                 config.environment.kwargs["image_ids"] = preparation["images"]

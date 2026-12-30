@@ -145,7 +145,7 @@ fn tool_spec<R: Request>(
         .parameters
         .properties
         .iter_mut()
-        .flat_map(|p| p.values_mut())
+        .flat_map(|p| Arc::make_mut(p).values_mut())
     {
         property.encrypted = None;
     }
