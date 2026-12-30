@@ -1,4 +1,4 @@
-name: Backlog Upstream Port
+name: 📥 Backlog Upstream Port
 description: Track an upstream Codex fix or improvement that SEN still needs.
 body:
   - type: markdown
