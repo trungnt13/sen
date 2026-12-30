@@ -416,7 +416,7 @@ mod tests {
                 SlashCommand::Diff,
                 SlashCommand::Mention,
                 SlashCommand::Status,
-                SlashCommand::ContextAudit,
+                SlashCommand::Memento,
                 SlashCommand::Daemon,
                 SlashCommand::Rc,
                 SlashCommand::Warnings,

@@ -94,6 +94,19 @@ fn has_additional_environment_grants(step: &StepContext) -> bool {
     })
 }
 
+fn same_native_scope(original: &StepContext, current: &StepContext) -> bool {
+    !has_additional_environment_grants(original)
+        && !has_additional_environment_grants(current)
+        && original.settings.model_info.slug == current.settings.model_info.slug
+        && original.environments.all_selections() == current.environments.all_selections()
+        && original
+            .turn
+            .permission_profile_for_environments(&original.environments)
+            == current
+                .turn
+                .permission_profile_for_environments(&current.environments)
+}
+
 pub(crate) enum ParkedCellCleanup {
     StoppedBridge,
     AdditionalGrants,
@@ -231,6 +244,28 @@ impl CodeModeService {
         !self.dispatch_broker.active_cell_ids().is_empty()
     }
 
+    pub(crate) fn native_cell_ids(&self) -> Vec<String> {
+        let mut ids = self
+            .dispatch_broker
+            .active_cell_ids()
+            .into_iter()
+            .filter(|id| self.dispatch_broker.parked_cell_scope(id).is_none())
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub(crate) fn can_continue_native_cells(&self, step: &StepContext) -> bool {
+        self.dispatch_broker.active_cell_ids().iter().all(|id| {
+            // The retiring bridge discards its own parked completions on shutdown.
+            self.dispatch_broker.parked_cell_scope(id).is_some()
+                || self.dispatch_broker.yielded_cell(id).is_some_and(|cell| {
+                    cell.step.turn.same_execution(&step.turn) && same_native_scope(&cell.step, step)
+                })
+        })
+    }
+
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(crate) async fn drain_active_cells(&self) -> Result<(), String> {
         self.close_cells(/*retain*/ None).await.map(|_| ())
@@ -274,14 +309,15 @@ impl CodeModeService {
     pub(crate) async fn finish_native_cells(
         &self,
         bridge_stop: CancellationToken,
+        window: String,
     ) -> Result<Option<String>, String> {
-        self.close_cells(Some(bridge_stop)).await
+        self.close_cells(Some((bridge_stop, window))).await
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     async fn close_cells(
         &self,
-        retain: Option<CancellationToken>,
+        retain: Option<(CancellationToken, String)>,
     ) -> Result<Option<String>, String> {
         let Some(session) = self.session.get() else {
             return Ok(None);
@@ -290,14 +326,16 @@ impl CodeModeService {
         // Inspect only a bounded candidate batch; stopping a live candidate can
         // use a slot without retaining a result. Stop all cells concurrently.
         let mut slots = MAX_RETAINED_CELLS;
-        let mut ids = self.dispatch_broker.active_cell_ids();
+        let mut ids = self.dispatch_broker.tracked_cell_ids();
         ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         let mut pending = 0;
         let mut terminals = BTreeSet::new();
         let outcomes =
             join_all(ids.into_iter().map(|cell_id| {
                 let yielded = retain.as_ref().and_then(|_| {
-                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some() {
+                    if self.dispatch_broker.parked_cell_scope(&cell_id).is_some()
+                        || self.dispatch_broker.revoked(&cell_id)
+                    {
                         return None;
                     }
                     self.dispatch_broker.yielded_cell(&cell_id)
@@ -315,13 +353,18 @@ impl CodeModeService {
                         if slots == 0 || has_additional_environment_grants(&cell.step) {
                             return None;
                         }
+                        let (bridge_stop, window) = retain.as_ref()?;
+                        if !self
+                            .cell_originating_call(&cell_id)
+                            .is_some_and(|origin| origin.window_id == *window)
+                        {
+                            return None;
+                        }
                         slots -= 1;
-                        retain.as_ref().map(|bridge_stop| {
-                            Arc::new(ParkedCellScope {
-                                step: Arc::clone(&cell.step),
-                                bridge_stop: bridge_stop.clone(),
-                            })
-                        })
+                        Some(Arc::new(ParkedCellScope {
+                            step: Arc::clone(&cell.step),
+                            bridge_stop: bridge_stop.clone(),
+                        }))
                     });
                 async move {
                     match scope {
@@ -466,14 +509,16 @@ pub(super) fn default_output_tokens(
 }
 
 fn handle_runtime_response(
-    model_info: &codex_protocol::openai_models::ModelInfo,
+    step: &StepContext,
     response: RuntimeResponse,
     max_output_tokens: usize,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
-    turn: &TurnContext,
     reminder: Option<String>,
+    waits: Option<&Mutex<output::CellWaits>>,
 ) -> CodeModeToolOutput {
+    let turn = &step.turn;
+    let model_info = &step.settings.model_info;
     if matches!(response, RuntimeResponse::Terminated { .. }) {
         turn.reset_system1_stability();
     } else if matches!(&response, RuntimeResponse::Yielded { content_items, .. } if content_items.is_empty())
@@ -486,14 +531,15 @@ fn handle_runtime_response(
         .code_mode_host_duration()
         .filter(|_| turn.config.code_mode.experimental_show_cell_overhead);
 
-    let (content_items, error_text) = match response {
+    // Only completed cells can have an empty Memento observation.
+    let (content_items, error_text, waits) = match response {
         RuntimeResponse::Yielded { content_items, .. }
-        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None),
+        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None, None),
         RuntimeResponse::Result {
             content_items,
             error_text,
             ..
-        } => (content_items, error_text),
+        } => (content_items, error_text, waits),
     };
     let mut content_items = into_function_call_output_content_items(content_items);
     sanitize_image_detail_items(supports_original, &mut content_items);
@@ -535,7 +581,11 @@ fn handle_runtime_response(
             output.append_wait_reminder(text, policy);
         }
     }
-    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
+    let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
+    if success && let Some(waits) = waits {
+        result.mark_memento_observation(waits);
+    }
+    result
 }
 
 // Leave 30 seconds for bridge admission and result delivery.
@@ -592,7 +642,7 @@ fn truncate_code_mode_result(
 
 // Submit synchronously so the recorder sees the call before the cell's dispatch gate closes.
 fn submit_nested_tool(
-    thread_id: ThreadId,
+    session: Arc<Session>,
     step_context: Arc<StepContext>,
     tool_runtime: ToolCallRuntime,
     invocation: CodeModeNestedToolCall,
@@ -603,6 +653,7 @@ fn submit_nested_tool(
     FunctionCallError,
 > {
     let dispatch_started = std::time::Instant::now();
+    let thread_id = session.thread_id;
     let CodeModeNestedToolCall {
         cell_id,
         runtime_tool_call_id,
@@ -662,6 +713,7 @@ fn submit_nested_tool(
         .enabled(Feature::CodeModeMcpResultDedup);
     let is_write_stdin =
         call.tool_name.is_default_namespace() && call.tool_name.name == "write_stdin";
+    let is_memento = matches!(call.tool_name.namespace.as_deref(), Some("memo" | "recall"));
     let result = tool_runtime.handle_tool_call_with_source(
         step_context,
         call,
@@ -673,11 +725,24 @@ fn submit_nested_tool(
         Arc::default(),
     );
     Ok(async move {
-        let output = result.await?;
-        let stdin_aborted = is_write_stdin && output.result.was_aborted();
-        match output.code_mode_result() {
+        let waits = session
+            .services
+            .code_mode_service
+            .cell_waits(cell_id.to_string());
+        if let Some(waits) = &waits {
+            let mut waits = waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            waits.ran_memento |= is_memento;
+            waits.ran_other_tool |= !is_memento;
+        }
+        let output = result.await;
+        let output = output?;
+        let aborted = output.result.was_aborted();
+        let result = output.code_mode_result();
+        match result {
             // A surviving cell must not treat the abort message as a successful write.
-            CodeModeToolResult::Json(JsonValue::String(message)) if stdin_aborted => {
+            CodeModeToolResult::Json(JsonValue::String(message)) if is_write_stdin && aborted => {
                 Err(FunctionCallError::RespondToModel(message))
             }
             CodeModeToolResult::McpCallToolResult(value) if !dedup_mcp_result => {

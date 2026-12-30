@@ -65,6 +65,8 @@ pub(super) fn observation_reminder(
 
 #[derive(Default)]
 pub(crate) struct CellWaits {
+    pub(super) ran_memento: bool,
+    pub(super) ran_other_tool: bool,
     /// Active terminal and agent waits. Terminal waits carry their process ID.
     pub(super) collectors: Vec<(CancellationToken, Option<i32>)>,
     // Each live call holds its reason until it returns. None groups overflow.
@@ -184,9 +186,17 @@ pub(super) struct CodeModeToolOutput {
     output: FunctionToolOutput,
     status: String,
     host_duration: Option<Duration>,
+    memento_only_observation: bool,
 }
 
 impl CodeModeToolOutput {
+    pub(super) fn mark_memento_observation(&mut self, waits: &Mutex<CellWaits>) {
+        let waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+        // Keep script-emitted text or media. The first item is the host header.
+        self.memento_only_observation =
+            waits.ran_memento && !waits.ran_other_tool && self.output.body.len() == 1;
+    }
+
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {
         self.output
             .body
@@ -211,11 +221,16 @@ impl CodeModeToolOutput {
             output,
             status,
             host_duration,
+            memento_only_observation: false,
         }
     }
 }
 
 impl ToolOutput for CodeModeToolOutput {
+    fn memento_only_observation(&self) -> bool {
+        self.memento_only_observation
+    }
+
     fn fallback_token_limit_override(&self) -> Option<usize> {
         let limit = self.output.fallback_token_limit_override()?;
         // Measure the final text, including host loss notices and the timing

@@ -75,6 +75,10 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
         ToolName::namespaced(NAMESPACE, TOOL_NAME)
     }
 
+    fn supports_parallel_tool_calls(&self) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         create_sleep_tool()
     }

@@ -417,6 +417,8 @@ pub(super) fn usage_from_counts(
 }
 
 pub(crate) struct RuntimeSlot {
+    // Owned by the runtime, never by the TurnContext held by the bridge.
+    pub(super) rollover: arc_swap::ArcSwapOption<super::bridge::BridgeTurn>,
     // Native queued input is absorbed only after the current tool boundary.
     pub(crate) queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) authentication_required: std::sync::atomic::AtomicBool,
@@ -469,6 +471,7 @@ impl Default for RuntimeSlot {
             authentication_required: Default::default(),
             additional_context_baseline: Default::default(),
             agy_prewarm: Default::default(),
+            rollover: Default::default(),
             state: Default::default(),
             returned: Default::default(),
             continuation_admission: tokio::sync::Semaphore::new(/*permits*/ 1),

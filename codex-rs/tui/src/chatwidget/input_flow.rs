@@ -54,7 +54,7 @@ impl ChatWidget {
                 | SlashCommand::Config
                 | SlashCommand::Title
                 | SlashCommand::Status
-                | SlashCommand::ContextAudit
+                | SlashCommand::Memento
                 | SlashCommand::Statusline
                 | SlashCommand::Theme,
             ) => false,

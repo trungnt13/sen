@@ -22,9 +22,6 @@ use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::WorldState;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
-use crate::session::context_window::ResetRequest;
-use crate::session::note_status;
-use crate::session::note_status::SaveRequest;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn;
@@ -213,7 +210,7 @@ pub(super) async fn after_claude_tools(
     let turn = &step.turn;
     if batch.can_stop_for_context_reset
         && !cancellation.is_cancelled()
-        && ((turn.reset_pending() && !session.reset_request_is_stale(turn).await)
+        && (turn.reset_pending()
             || (turn
                 .extension_data
                 .get::<super::events::RequestContext>()
@@ -290,21 +287,23 @@ pub(super) async fn reset_if_requested(
     session: &Arc<Session>,
     step: &StepContext,
     lease: &mut super::RuntimeLease<'_>,
-    input: &mut Vec<TurnInput>,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<bool> {
+    let Some(actor) = session.take_new_context_window_request(&step.turn).await else {
+        return Ok(false);
+    };
+    reset_window(session, step, lease, actor, cancellation).await
+}
+
+#[tracing::instrument(skip_all)]
+async fn reset_window(
+    session: &Arc<Session>,
+    step: &StepContext,
+    lease: &mut super::RuntimeLease<'_>,
+    actor: ContextTransitionActor,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<bool> {
     let turn = &step.turn;
-    let actor = match session.take_new_context_window_request(turn).await {
-        Some(ResetRequest::Run(actor)) => actor,
-        Some(ResetRequest::Stale(message)) => {
-            // The agent already ended its response, so it needs a prompt to continue.
-            input.push(TurnInput::ResponseItem(ResponseItemEnvelope::new(
-                ContextualUserFragment::into(message),
-            )));
-            return Ok(true);
-        }
-        None => return Ok(false),
-    };
     let runtime = lease.runtime.as_mut().context("missing native session")?;
     anyhow::ensure!(
         super::cursor::finalize(runtime, cancellation).await?,
@@ -465,6 +464,12 @@ pub(super) async fn before_prompt(
         turn.extension_data.insert(unread);
     }
     drop(history);
+    // Between prompts, do not invalidate results parked by a previous response.
+    if session.services.code_mode_service.has_active_cells()
+        && (session.external_runtime.rollover.load().is_none() || lease.runtime.is_none())
+    {
+        return Ok(());
+    }
     // A cold Claude session can have a measured input count only in its checkpoint.
     let cold_claude = lease.runtime.is_none()
         && !turn.config.ephemeral
@@ -502,10 +507,14 @@ pub(super) async fn before_prompt(
         let step = session
             .capture_speculative_step_context(Arc::clone(turn), cancellation)
             .await?;
-        session
-            .request_new_context_window(turn, ContextTransitionActor::Auto)
-            .await;
-        reset_if_requested(session, &step, lease, &mut Vec::new(), cancellation).await?;
+        reset_window(
+            session,
+            &step,
+            lease,
+            ContextTransitionActor::Auto,
+            cancellation,
+        )
+        .await?;
     } else {
         // Cold resume: retire the saved conversation without launching it first.
         // Aborting a warmup is not confirmation that its process and bridge stopped.
@@ -572,19 +581,31 @@ pub(super) struct ClaudeReminderWindow(pub(super) i64);
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    async fn native_budget_usage(&self, turn: &TurnContext) -> Option<(i64, i64)> {
+    async fn native_budget_usage(
+        &self,
+        turn: &TurnContext,
+        checkpoint: Option<&super::Checkpoint>,
+    ) -> Option<(i64, i64)> {
         let model = turn.model_info();
         let (runtime, _) = NativeRuntime::for_model(&model.slug)?;
         let verified = self.native_context_usage(turn, runtime, &model.slug).await;
-        verified.or_else(|| {
-            let window = turn.extension_data.get::<ClaudeReminderWindow>()?.0;
-            let input = turn
-                .extension_data
-                .get::<super::events::RequestContext>()?
-                .usage
-                .input_tokens;
-            (window > 0 && input > 0).then_some((input, window))
-        })
+        verified
+            .or_else(|| {
+                let window = turn.extension_data.get::<ClaudeReminderWindow>()?.0;
+                let input = turn
+                    .extension_data
+                    .get::<super::events::RequestContext>()?
+                    .usage
+                    .input_tokens;
+                (window > 0 && input > 0).then_some((input, window))
+            })
+            .or_else(|| {
+                let saved = checkpoint.filter(|saved| saved.model == model.slug)?;
+                Some((
+                    saved.claude_rollover_input?,
+                    saved.auto_compact_window.filter(|window| *window > 0)?,
+                ))
+            })
     }
 
     #[tracing::instrument(skip_all)]
@@ -594,6 +615,61 @@ impl Session {
         checkpoint: Option<&super::Checkpoint>,
         pending_tokens: i64,
     ) -> bool {
+        let usage = self.native_budget_usage(turn, checkpoint).await;
+        let Some((input, window)) = usage else {
+            return false;
+        };
+        self.rollover_due_for_usage(turn, input, window, pending_tokens)
+            .await
+    }
+
+    // Before accounting, the saved counters still describe the previous
+    // request. Only the response that just ended can qualify its cells.
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn queued_rollover_due(
+        &self,
+        step: &StepContext,
+        runtime: NativeRuntime,
+        result: Option<&serde_json::Value>,
+        launch_window: Option<i64>,
+    ) -> bool {
+        let turn = &step.turn;
+        if !matches!(self.has_input_for_sampling(turn).await, Ok(true)) {
+            return false;
+        }
+        let usage = match runtime {
+            NativeRuntime::Agy => result
+                .and_then(super::completion::agy_last_request_usage)
+                .map(|usage| usage.input_tokens)
+                .zip(launch_window.filter(|window| *window > 0)),
+            NativeRuntime::ClaudeCode if result.is_none() => {
+                self.native_budget_usage(turn, /*checkpoint*/ None).await
+            }
+            NativeRuntime::ClaudeCode => result.and_then(|result| {
+                let context = turn.extension_data.get::<super::events::RequestContext>()?;
+                let window =
+                    super::completion::claude_verified_window(&context, result, launch_window)
+                        .or(launch_window)?;
+                Some((context.usage.input_tokens, window))
+            }),
+            NativeRuntime::CursorAgent => None,
+        };
+        let Some((input, window)) = usage.filter(|(input, window)| *input > 0 && *window > 0)
+        else {
+            return false;
+        };
+        self.rollover_due_for_usage(turn, input, window, self.queued_input_tokens(turn).await)
+            .await
+    }
+
+    #[tracing::instrument(skip_all)]
+    async fn rollover_due_for_usage(
+        &self,
+        turn: &TurnContext,
+        input: i64,
+        window: i64,
+        pending_tokens: i64,
+    ) -> bool {
         if turn.config.ephemeral
             || !turn.config.features.enabled(Feature::TokenBudget)
             || !self.allows_auto_compaction()
@@ -601,18 +677,9 @@ impl Session {
         {
             return false;
         }
-        let usage = self.native_budget_usage(turn).await.or_else(|| {
-            let saved = checkpoint.filter(|saved| saved.model == turn.model_info().slug)?;
-            Some((
-                saved.claude_rollover_input?,
-                saved.auto_compact_window.filter(|window| *window > 0)?,
-            ))
-        });
-        let Some((input, window)) = usage else {
-            return false;
-        };
-        if self.idle_reset_due(turn, input, pending_tokens).await
-            && !self.services.code_mode_service.has_active_cells()
+        if self
+            .idle_reset_due(turn, input, pending_tokens, Some(window))
+            .await
         {
             return true;
         }
@@ -621,9 +688,6 @@ impl Session {
             return false;
         }
         turn.extension_data.get::<FreshWindow>().is_none()
-            && !self.services.code_mode_service.has_active_cells()
-            && !(note_status::fits_save(input.saturating_add(pending_tokens), window)
-                && self.awaiting_note(turn).await)
     }
 
     #[tracing::instrument(skip_all)]
@@ -635,18 +699,10 @@ impl Session {
         {
             return None;
         }
-        let (input, window) = self.native_budget_usage(&step.turn).await?;
+        let (input, window) = self
+            .native_budget_usage(&step.turn, /*checkpoint*/ None)
+            .await?;
         let limit = native_reset_limit(&step.turn, window);
-        if input >= limit && step.turn.extension_data.get::<FreshWindow>().is_none() {
-            if !note_status::fits_save(input, window) {
-                step.turn.extension_data.remove::<note_status::SavingNote>();
-                return None;
-            }
-            return match self.request_note(&step.turn).await {
-                SaveRequest::Ask(request) => Some(request),
-                SaveRequest::Asked | SaveRequest::Proceed => None,
-            };
-        }
         crate::session::token_budget::claim_reminder(
             self,
             step,

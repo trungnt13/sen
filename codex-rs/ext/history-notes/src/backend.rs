@@ -1,7 +1,6 @@
 //! Local execution of the model-facing notes and history tools.
 use crate::notes::Notes;
 use crate::requests::Namespace;
-use crate::tools::ToolResponse;
 use codex_core::ThreadManager;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
@@ -17,9 +16,10 @@ use std::sync::Weak;
 /// Metadata shared by schema registration and local execution. The catalog may override
 /// model-facing descriptions and parameters, while the endpoint stays harness-owned.
 pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static {
+    type Response: JsonSchema;
+
     const NAMESPACE: Namespace;
     const NAME: &'static str;
-    const PARALLEL: bool = true;
 }
 
 /// Executes each tool using the wire representation its backend can read. The local backend accepts typed requests.
@@ -28,15 +28,13 @@ pub(crate) trait Backend: Clone + Send + Sync + 'static {
     type Input<R: Request>: DeserializeOwned + Send;
 }
 
-/// Implements one operation. Each backend chooses its result type for this request.
+/// Implement a single registered request and return its bounded JSON result.
 pub(crate) trait Handle<R: Request>: Backend {
-    type Output: ToolResponse;
-
     fn handle(
         &self,
         budget: TruncationPolicy,
         input: Self::Input<R>,
-    ) -> impl Future<Output = Result<Self::Output, String>> + Send;
+    ) -> impl Future<Output = Result<serde_json::Value, String>> + Send;
 }
 
 #[derive(Clone)]
@@ -49,7 +47,7 @@ pub(crate) struct LocalBackend {
 }
 
 impl Backend for LocalBackend {
-    const EXPOSURE: ToolExposure = ToolExposure::DirectModelOnly;
+    const EXPOSURE: ToolExposure = ToolExposure::CodeModeOnly;
     type Input<R: Request> = R;
 }
 

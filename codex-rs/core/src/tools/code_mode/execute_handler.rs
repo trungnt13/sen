@@ -178,6 +178,7 @@ impl CodeModeExecuteHandler {
             &step_context,
             /*reason*/ None,
         );
+        let waits = Arc::clone(&starting.waits);
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
             starting.record_yield(&exec.session, &call_id, step_context.clone());
         } else {
@@ -188,15 +189,16 @@ impl CodeModeExecuteHandler {
         let wall_time = response
             .code_mode_host_duration()
             .unwrap_or_else(|| started_at.elapsed());
-        Ok(handle_runtime_response(
-            &step_context.settings.model_info,
+        let output = handle_runtime_response(
+            &step_context,
             response,
             max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
-            &exec.turn,
             reminder,
-        ))
+            Some(&waits),
+        );
+        Ok(output)
     }
 
     fn prepare_catalog(

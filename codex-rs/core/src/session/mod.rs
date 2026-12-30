@@ -313,7 +313,6 @@ mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
 pub(crate) mod idle_reset;
-pub(crate) mod note_status;
 mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
@@ -5186,12 +5185,7 @@ impl Session {
         };
         let mut response_items = items
             .iter()
-            .map(|envelope| {
-                (
-                    envelope.item.clone(),
-                    envelope.memo_record(self.thread_id()),
-                )
-            })
+            .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
         let mut pending_handoff = None;
         {
@@ -5207,15 +5201,6 @@ impl Session {
                 {
                     continue;
                 }
-                if envelope.is_memo_write_request() {
-                    envelope.metadata.get_or_insert_default().memo =
-                        Some(Box::new(codex_protocol::items::MemoRecord {
-                            thread_id: self.thread_id(),
-                            activity: codex_protocol::items::MemoActivity::Requested,
-                            detail: None,
-                        }));
-                }
-                state.context_counts.record(self.thread_id(), envelope);
                 if matches!(envelope.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant")
                     || matches!(envelope.item.as_ref(), ResponseItem::FunctionCall { .. })
                     || crate::context::is_user_authorization_message(&envelope.item)
@@ -5260,7 +5245,7 @@ impl Session {
                     )
                     .await?;
                 pending_handoff = Some((prepared, guard));
-                response_items = vec![(envelope.item.clone(), None)];
+                response_items = vec![envelope.item.clone()];
                 items = vec![envelope];
             } else if matches!(&durable, Some(DurableRecord::RealtimeChunk)) {
                 let [envelope] = items.as_slice() else {
@@ -5276,7 +5261,7 @@ impl Session {
                         policy,
                     )
                     .await?;
-                response_items = vec![(envelope.item, None)];
+                response_items = vec![envelope.item];
             } else {
                 if items.iter().any(|envelope| {
                     matches!(envelope.item.as_ref(),
@@ -5340,18 +5325,12 @@ impl Session {
                 .map(RolloutItem::EventMsg)
                 .chain(items.into_iter().map(RolloutItem::ResponseItem))
                 .collect::<Vec<_>>();
-            if !self.persist_rollout_items(&rollout_items).await
-                && response_items
-                    .iter()
-                    .any(|(_, activity)| activity.is_some())
-            {
-                self.state.lock().await.context_counts.incomplete = true;
-            }
+            self.persist_rollout_items(&rollout_items).await;
             drop(settings_guard);
         }
         drop(early_guard);
         if turn_context.config.memories.disable_on_external_context
-            && let Some((item, _)) = response_items.iter().find(|(item, _)| {
+            && let Some(item) = response_items.iter().find(|item| {
                 matches!(
                     item.as_ref(),
                     ResponseItem::FunctionCallOutput { call_id: None, .. }
@@ -5360,7 +5339,7 @@ impl Session {
         {
             mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
         }
-        self.send_raw_response_items(&turn_context.sub_id, &response_items)
+        self.send_raw_response_items(&turn_context.sub_id, response_items)
             .await;
         Ok(recorded_through)
     }
@@ -6191,7 +6170,6 @@ impl Session {
         self.send_event(
             turn_context,
             EventMsg::RawResponseItem(RawResponseItemEvent {
-                memo: None,
                 item: item.as_ref().clone(),
                 spawn_arguments: communication.spawn_arguments.clone(),
             }),
@@ -6675,21 +6653,16 @@ impl Session {
     }
 
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = items.len()))]
-    async fn send_raw_response_items(
-        &self,
-        sub_id: &str,
-        items: &[(Arc<ResponseItem>, Option<codex_protocol::items::MemoRecord>)],
-    ) {
-        for (item, memo) in items {
+    async fn send_raw_response_items(&self, sub_id: &str, items: Vec<Arc<ResponseItem>>) {
+        for item in items {
             self.services
                 .rollout_thread_trace
-                .record_history_item_accepted(sub_id, item, /*source_tool_call_id*/ None);
+                .record_history_item_accepted(sub_id, &item, /*source_tool_call_id*/ None);
             self.send_event_raw(Event {
                 id: sub_id.to_owned(),
                 msg: EventMsg::RawResponseItem(RawResponseItemEvent {
                     item: item.as_ref().clone(),
                     spawn_arguments: None,
-                    memo: *memo,
                 }),
             })
             .await;
@@ -7117,25 +7090,25 @@ impl Session {
                 retained_client_items.entry(position).or_insert(input);
             }
             if retained_task || task_mail.is_some() || resumed.is_some() {
+                let model = &step_context.settings.model_info;
+                let notes_available = turn_context.local_notes_available(model);
                 let message = if !retained_task && resumed.is_some() {
                     "The user asked to resume interrupted work, but the task could not be retained. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if !retained_task {
                     "An agent message woke this turn but could not be retained after the context reset. Recover it from history if available; otherwise ask for clarification rather than guessing."
                 } else if idle.is_some() {
                     "Continue with the retained message that woke this turn."
+                } else if !notes_available {
+                    "SEN started a fresh context partway through the retained request. Continue from the available context without guessing at past actions. Long inputs may be truncated and prior actions may already have succeeded. Check current state rather than repeating completed operations, and ask for clarification if essential details cannot be verified."
                 } else if actor == ContextTransitionActor::Agent {
-                    "Your new_context call succeeded. You are already in the fresh window. The request above is retained for reference, not a new submission. First read your newest note with memo.read_file. Continue only the unfinished work. Do not repeat the save or reset that brought you here. Long inputs may be truncated."
+                    "Your new_context call succeeded. You are already in the fresh window. The request above is retained for reference, not a new submission. If you saved a checkpoint, read it first with tools.memo__read_file inside exec. Use recall for missing context and check current state. Continue only the unfinished work. Do not repeat the reset that brought you here. Long inputs may be truncated."
                 } else {
-                    "The context limit interrupted the request above partway through. If you have a saved note, use memo.read_file to read the newest one before any other action. Then continue from where it stops, not from scratch. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
+                    "The context limit interrupted the request above partway through. If you saved a checkpoint, read it first with tools.memo__read_file inside exec. Continue only the unfinished work. Long inputs may be truncated and prior actions may already have succeeded. Check current state or use recall if available. Do not repeat completed operations. Ask for clarification if essential details or progress cannot be verified."
                 };
-                let mut notice: ResponseItem = ContextualUserFragment::into(
-                    DeveloperInstructions::new(turn_context.with_note_tool_names(message)),
-                );
+                let mut notice: ResponseItem =
+                    ContextualUserFragment::into(DeveloperInstructions::new(message));
                 notice.set_turn_id_if_missing(&turn_context.sub_id);
                 continuation = Some(ResponseItemEnvelope::new(notice));
-                if turn_context.local_notes_available {
-                    turn_context.extension_data.insert(note_status::UnreadNote);
-                }
             }
         }
         crate::context::world_state::ActiveInputContext::from_history(&history)

@@ -42,10 +42,6 @@ impl codex_rollout::RolloutConfigView for Config {
     }
 }
 
-pub(crate) mod list {
-    pub use codex_rollout::find_thread_path_by_id_str;
-}
-
 #[cfg(test)]
 pub(crate) mod recorder {
     pub use codex_rollout::RolloutRecorder;

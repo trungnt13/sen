@@ -157,6 +157,7 @@ pub use images::UnavailableRolloutImages;
 pub use images::envelope::encode_rollout_line;
 pub use images::externalize_rollout_images;
 pub use images::hydrate_rollout_image_fields;
+pub use images::read_rollout_image_data_url;
 pub use images::rollout_image_dimensions;
 pub use images::rollout_image_references;
 pub use list::Cursor;

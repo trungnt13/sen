@@ -7,13 +7,9 @@ use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
-use crate::session::note_status::ReadNoteFirst;
-use crate::session::note_status::SavingNote;
-use crate::session::note_status::UnreadNote;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::AbortedToolOutput;
-use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolCallState;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
@@ -172,7 +168,7 @@ impl AnyToolResult {
             result,
             ..
         } = self;
-        let memo = result.memo_record().map(Box::new);
+        let memento_only_observation = result.memento_only_observation();
         let history_truncation_token_limit = result.fallback_token_limit_override();
         let item = result.to_response_item(&call_id, &payload).into();
         let producer_bounded_tool_audio = file_backed_tool_audio
@@ -181,11 +177,11 @@ impl AnyToolResult {
                  | ResponseItem::CustomToolCallOutput { output, .. } if output.contains_audio());
         ResponseItemEnvelope {
             item: item.into(),
-            metadata: (memo.is_some()
+            metadata: (memento_only_observation
                 || producer_bounded_tool_audio
                 || history_truncation_token_limit.is_some())
             .then_some(CodexHarnessMetadata {
-                memo,
+                memento_only_observation,
                 producer_bounded_tool_audio,
                 history_truncation_token_limit,
                 ..Default::default()
@@ -220,6 +216,11 @@ pub(crate) struct RegisteredTool {
 }
 
 impl RegisteredTool {
+    /// Nested ranking must not promote a Code Mode-only runtime to direct search.
+    pub(super) fn available_in_direct_search(&self) -> bool {
+        self.exposure.is_deferred() && self.runtime.exposure() != ToolExposure::CodeModeOnly
+    }
+
     /// Direct declarations and Code Mode without an override use this spec.
     pub(crate) fn spec(&self) -> Arc<ToolSpec> {
         self.model_spec
@@ -577,34 +578,6 @@ impl ToolRegistry {
         mut invocation: ToolInvocation,
         call_state: Option<Arc<ToolCallState>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
-        let turn = &invocation.step_context.turn;
-        // A refused tool search would look like a search without matches.
-        let gated = !matches!(invocation.source, ToolCallSource::CodeMode { .. })
-            && !matches!(invocation.payload, ToolPayload::ToolSearch { .. });
-        if gated
-            && turn.extension_data.get::<SavingNote>().is_some()
-        {
-            let name = invocation.tool_name.name.as_str();
-            if invocation.tool_name.namespace.as_deref() != Some("memo") {
-                if name != "new_context" {
-                    return Err(FunctionCallError::RespondToModel(
-                        turn.with_note_tool_names("Not run, and retrying will not help: the context limit was reached. Save your note with memo.write_file now, then call new_context."),
-                    ));
-                }
-            } else if name == "read_file" {
-                turn.extension_data.insert(ReadNoteFirst);
-            }
-        }
-        // Models often restart finished work instead of opening their note. Refuse only once,
-        // so a turn without a readable note can continue.
-        if gated
-            && turn.extension_data.remove::<UnreadNote>().is_some()
-            && invocation.tool_name.namespace.as_deref() != Some("memo")
-        {
-            return Err(FunctionCallError::RespondToModel(
-                turn.with_note_tool_names("Not run: this fresh window replaced an earlier one, so part of the request may already be done. If you have a saved note, read the newest one with memo.read_file first. Then continue from where it stops."),
-            ));
-        }
         // Standalone dispatch has no outer task to reserve the ID for it.
         let standalone;
         let reservation = if let Some(state) = &call_state {

@@ -163,10 +163,6 @@ pub(super) async fn record_cursor_frame(
             publish_sample(session, turn, &frame["sample"]).await;
             return Ok(None);
         }
-        Some("agy_response") => {
-            session.record_model_response().await;
-            return Ok(None);
-        }
         Some("agy_context_summary" | "cursor_context_summary") => {
             let message = if kind == Some("agy_context_summary") {
                 clear_native_context_usage(session, turn).await;
@@ -189,7 +185,7 @@ pub(super) async fn record_cursor_frame(
                     "Cursor compacted its native context. SEN did not open a Memento window."
                 }
             };
-            session.rearm_native_token_budget_reminders(turn).await;
+            session.rearm_native_token_budget_reminders().await;
             session
                 .send_event(
                     turn,
@@ -388,7 +384,6 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
     if !requests.seen.insert(index) {
         return;
     }
-    session.record_model_response().await;
     let usage = reported_usage(&sample["usage"]);
     if let Some(usage) = usage.as_ref() {
         requests.counted.add_assign(usage);
