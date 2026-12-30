@@ -2727,8 +2727,6 @@ pub struct ThreadContextAuditParams {
 pub struct ThreadContextAuditResponse {
     pub data: Vec<String>,
     pub next_cursor: Option<String>,
-    pub note_writes: Option<u64>,
-    pub note_reads: Option<u64>,
     pub resets: Option<u64>,
     pub summaries: Option<u64>,
 }

@@ -865,6 +865,9 @@ fn apply_direct_model_only_namespace_overrides(
     }
 
     for tool in registry.entries_mut() {
+        if tool.exposure == ToolExposure::CodeModeOnly {
+            continue;
+        }
         tool.exposure = tool_exposure_with_namespace_override(
             turn_context,
             tool.runtime.tool_name(),

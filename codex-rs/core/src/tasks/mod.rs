@@ -1314,6 +1314,7 @@ impl FinishingTask {
             }
         };
         if let Err(error) = joined {
+            crate::external_runtime::abort_rollover(session).await;
             tracing::warn!(%error, turn_id = %task.turn_context.sub_id, "task did not finish gracefully");
             let reason = if error.is_cancelled() {
                 IncompleteReason::ForcedTeardown

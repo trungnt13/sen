@@ -470,10 +470,6 @@ impl ThreadHistoryBuilder {
             RolloutItem::Compacted(payload) => self.handle_compacted(payload),
             RolloutItem::ResponseItem(item) => {
                 let metadata = item.metadata.as_ref();
-                self.handle_memo(
-                    &item.item,
-                    metadata.and_then(|m| m.memo.as_deref()).copied(),
-                );
                 self.handle_response_item(
                     &item.item,
                     metadata.and_then(|m| m.spawn_arguments.as_deref()),
@@ -553,18 +549,6 @@ impl ThreadHistoryBuilder {
             }
         }
         changes
-    }
-
-    fn handle_memo(
-        &mut self,
-        item: &codex_protocol::models::ResponseItem,
-        memo: Option<codex_protocol::items::MemoRecord>,
-    ) {
-        if let Some(turn_id) = item.turn_id()
-            && let Some(note) = memo.and_then(|memo| ThreadItemPayload::from_memo(item, memo))
-        {
-            self.upsert_item_in_turn_id(turn_id, note);
-        }
     }
 
     fn handle_response_item(

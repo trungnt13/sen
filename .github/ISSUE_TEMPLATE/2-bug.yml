@@ -1,0 +1,22 @@
+name: 🐛 Bug
+description: Report incorrect behavior in SEN.
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: Code location
+      description: Cite the exact file and line on the latest SEN revision. Use a commit permalink if possible.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Current behavior
+      description: What goes wrong? Include a brief reproduction and the version or commit if relevant. Redact private data.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected behavior
+      description: What should happen under the same conditions?
+    validations:
+      required: true

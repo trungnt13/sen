@@ -584,6 +584,7 @@ mod tests {
                 "model".to_string(),
                 "memories".to_string(),
                 "mention".to_string(),
+                "memento".to_string(),
                 "mcp".to_string()
             ]
         );

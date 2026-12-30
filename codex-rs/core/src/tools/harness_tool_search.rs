@@ -126,7 +126,7 @@ pub(crate) fn specs_for_history<T: std::borrow::Borrow<ResponseItem>>(
     for name in discovered {
         let Some(tool) = router
             .registered_tool(&name)
-            .filter(|tool| tool.exposure.is_deferred())
+            .filter(|tool| tool.available_in_direct_search())
         else {
             continue;
         };

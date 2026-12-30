@@ -174,6 +174,23 @@ def batch_targets(binary_ids: list[str]) -> list[str]:
     return [*dict.fromkeys(args), "-E", " | ".join(filters)]
 
 
+def share_graph(args: list[str], option: str) -> None:
+    """Give local builds and tests the same dependency features, so they share artifacts."""
+    end = args.index("--") if "--" in args else len(args)
+    pairs = list(zip(args[:end], args[1:end]))
+    if (option, "dev-small") not in pairs and f"{option}=dev-small" not in args[:end]:
+        return
+    # Cargo 1.99 gates unification on its channel. This variable affects only Cargo;
+    # RUSTC_BOOTSTRAP would also reach rustc and dependency build scripts.
+    os.environ["__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS"] = "nightly"
+    os.environ["CARGO_UNSTABLE_FEATURE_UNIFICATION"] = "true"
+    os.environ["CARGO_RESOLVER_FEATURE_UNIFICATION"] = "workspace"
+    # Any test target makes Cargo include dev-dependency features. Add a tiny one
+    # to CLI builds, or they and the tests compile most workspace crates twice.
+    if "build" in args[:3] and ("-p", "codex-cli") in pairs and "--bin" in args:
+        args[end:end] = ["-p", "codex-utils-rustls-provider", "--test", "provider"]
+
+
 def main() -> int:
     started = time.monotonic()
     args = sys.argv[1:]
@@ -212,6 +229,8 @@ def main() -> int:
     ):
         position = offset + (2 if nextest else 1)
         args[position:position] = [option, "dev-small"]
+    if not (show_status or os.environ.get("CI") or os.name == "nt"):
+        share_graph(args, option)
     if os.environ.get("CI") or os.name == "nt":
         if show_status:
             print(json.dumps({"status": "unavailable"}))
@@ -421,6 +440,7 @@ def main() -> int:
                         "codex-message-board-mcp",
                     ]
                 )
+            share_graph(build, "--profile")
             commands.append(build)
     commands.append(["cargo", *args])
     print(f"Cargo diagnostics: {log_path}", file=sys.stderr)

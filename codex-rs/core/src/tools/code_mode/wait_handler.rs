@@ -137,25 +137,20 @@ impl CodeModeWaitHandler {
                 telemetry.cell_id = Some(args.cell_id.clone());
                 let cell_id = codex_code_mode::CellId::new(args.cell_id);
                 let code_mode = &exec.session.services.code_mode_service;
+                if code_mode.dispatch_broker.revoked(&cell_id) {
+                    telemetry.finish(/*success*/ false);
+                    return Err(FunctionCallError::RespondToModel(format!(
+                        "Code Mode cell {cell_id} is no longer available"
+                    )));
+                }
                 if let Some(parked) = code_mode.dispatch_broker.parked_cell_scope(&cell_id) {
                     let window = exec.session.current_window_id().await;
                     let original = &parked.step;
                     if parked.bridge_stop.is_cancelled()
-                        || super::has_additional_environment_grants(original)
-                        || super::has_additional_environment_grants(&step_context)
+                        || !super::same_native_scope(original, &step_context)
                         || !code_mode
                             .cell_originating_call(&cell_id)
                             .is_some_and(|origin| origin.window_id == window)
-                        || original.settings.model_info.slug
-                            != step_context.settings.model_info.slug
-                        || original.environments.all_selections()
-                            != step_context.environments.all_selections()
-                        || original
-                            .turn
-                            .permission_profile_for_environments(&original.environments)
-                            != exec
-                                .turn
-                                .permission_profile_for_environments(&step_context.environments)
                     {
                         match code_mode.terminate(cell_id.clone().into()).await {
                             Ok(_) => code_mode.finish_cell_dispatch(&cell_id),
@@ -319,13 +314,13 @@ impl CodeModeWaitHandler {
                     && !args.terminate
                     && completed_or_yielded;
                 let mut output = handle_runtime_response(
-                    &step_context.settings.model_info,
+                    &step_context,
                     wait_response.into(),
                     max_output_tokens,
                     code_mode.output_truncation(),
                     wall_time,
-                    &exec.turn,
                     reminder,
+                    yielded.as_ref().map(|cell| cell.waits.as_ref()),
                 );
                 if ordinary_wait && output.success_for_logging() {
                     output.append_wait_reminder(

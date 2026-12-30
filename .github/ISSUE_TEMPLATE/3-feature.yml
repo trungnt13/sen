@@ -1,0 +1,22 @@
+name: 🎁 Feature
+description: Propose a change that improves a SEN workflow.
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: Current behavior
+      description: What does SEN do today, and where does it fall short?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected behavior
+      description: What should SEN do instead? Give a short example.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Change plan
+      description: Outline the change and cite the files and lines to update.
+    validations:
+      required: true

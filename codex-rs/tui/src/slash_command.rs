@@ -57,7 +57,7 @@ pub enum SlashCommand {
     Diff,
     Mention,
     Status,
-    ContextAudit,
+    Memento,
     Daemon,
     #[strum(to_string = "rc", serialize = "remote")]
     Rc,
@@ -134,8 +134,8 @@ impl SlashCommand {
             SlashCommand::Rc => "manage remote control for the local background server",
             SlashCommand::Warnings => "view retained warnings and diagnostic details",
             SlashCommand::Status => "show current session configuration and token usage",
-            SlashCommand::ContextAudit => {
-                "inspect instructions, Memento, Board, and context for this thread"
+            SlashCommand::Memento => {
+                "inspect notes, instructions, Board, and context for this thread"
             }
             SlashCommand::Cd => "change the current working directory",
             SlashCommand::Pwd => "show the current working directory",
@@ -237,7 +237,7 @@ impl SlashCommand {
                 | SlashCommand::Diff
                 | SlashCommand::Mention
                 | SlashCommand::Status
-                | SlashCommand::ContextAudit
+                | SlashCommand::Memento
                 | SlashCommand::Daemon
                 | SlashCommand::Rc
                 | SlashCommand::Warnings
@@ -285,7 +285,7 @@ impl SlashCommand {
                 | SlashCommand::Quit
                 | SlashCommand::Exit
                 | SlashCommand::Status
-                | SlashCommand::ContextAudit
+                | SlashCommand::Memento
                 | SlashCommand::Rc
                 | SlashCommand::Warnings
                 | SlashCommand::DebugConfig
@@ -342,7 +342,7 @@ impl SlashCommand {
             | SlashCommand::Skills
             | SlashCommand::Hooks
             | SlashCommand::Status
-            | SlashCommand::ContextAudit
+            | SlashCommand::Memento
             | SlashCommand::Daemon
             | SlashCommand::Rc
             | SlashCommand::Warnings

@@ -7,11 +7,15 @@ use std::sync::Arc;
 use codex_protocol::ThreadId;
 use codex_protocol::ToolName;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::ImageDetail;
+use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::function_call_output_content_items_to_text;
 use codex_protocol::models::plaintext_agent_message_content;
 use codex_protocol::protocol::HistoryPosition;
 use codex_rollout::ResponseItemEnvelope;
+use codex_rollout::is_rollout_image_reference;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::MementoCheckpoint;
 use codex_thread_store::MementoHistoryRecord;
@@ -19,6 +23,7 @@ use tokio::sync::Mutex;
 
 use crate::backend::LocalBackend;
 use crate::requests::HistoryRole;
+use crate::requests::MAX_READ_BYTES;
 
 mod windows;
 
@@ -37,6 +42,10 @@ const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub(super) struct ItemId(ThreadId, u64);
 
 impl ItemId {
+    pub(super) fn rollout(self) -> ThreadId {
+        self.0
+    }
+
     pub(super) fn parse(text: &str) -> Option<Self> {
         let (rollout, ordinal) = text.rsplit_once(':')?;
         let id = Self(ThreadId::from_string(rollout).ok()?, ordinal.parse().ok()?);
@@ -288,11 +297,24 @@ pub(super) struct Item {
     pub(super) role: HistoryRole,
     pub(super) text: String,
     pub(super) tool: Option<ToolName>,
+    pub(super) attachments: Vec<ItemImage>,
+}
+
+pub(super) struct ItemImage {
+    pub(super) image_url: Arc<str>,
+    pub(super) detail: Option<ImageDetail>,
 }
 
 impl Item {
     fn heap_bytes(&self) -> usize {
-        self.text.capacity() + self.tool.as_ref().map_or(0, tool_heap_bytes)
+        self.text.capacity()
+            + self.tool.as_ref().map_or(0, tool_heap_bytes)
+            + self.attachments.capacity() * size_of::<ItemImage>()
+            + self
+                .attachments
+                .iter()
+                .map(|image| image.image_url.len())
+                .sum::<usize>()
     }
 }
 
@@ -343,7 +365,27 @@ impl Scan {
         {
             return None;
         }
+        let memento_only_observation = item
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.memento_only_observation);
         let mut tool = None;
+        let mut attachments = Vec::new();
+        // Bound cached descriptors and inline payloads without loading stored image bytes.
+        let mut image_budget = MAX_READ_BYTES - 256;
+        let mut attach = |image: &ImageReference, detail: Option<ImageDetail>| {
+            if let ImageReference::Inline { image_url } = image
+                && (is_rollout_image_reference(image_url.as_bytes())
+                    || image_url.starts_with("data:image/") && image_url.contains(";base64,"))
+                && let Some(remaining) = image_budget.checked_sub(image_url.len() + 80)
+            {
+                image_budget = remaining;
+                attachments.push(ItemImage {
+                    image_url: Arc::clone(image_url),
+                    detail,
+                });
+            }
+        };
         let (role, text) = match item.into_item() {
             ResponseItem::Message { role, content, .. } => {
                 let role = match role.as_str() {
@@ -355,8 +397,13 @@ impl Scan {
                 };
                 let mut parts = Arc::unwrap_or_clone(content)
                     .into_iter()
-                    .filter_map(ContentItem::into_text);
-                let mut text = parts.next()?;
+                    .filter_map(|part| {
+                        if let ContentItem::InputImage { image, detail } = &part {
+                            attach(image, *detail);
+                        }
+                        part.into_text()
+                    });
+                let mut text = parts.next().unwrap_or_default();
                 for part in parts {
                     text.push('\n');
                     text.push_str(&part);
@@ -420,16 +467,24 @@ impl Scan {
                 call_id, output, ..
             } => {
                 tool = Some(self.pending_tools.remove(&call_id)?);
+                if memento_only_observation {
+                    return None;
+                }
                 let text = output.text_content().map(str::to_owned).or_else(|| {
-                    output
-                        .content_items()
-                        .and_then(function_call_output_content_items_to_text)
-                })?;
+                    let content = output.content_items()?;
+                    for part in content {
+                        if let FunctionCallOutputContentItem::InputImage { image, detail } = part {
+                            attach(image, *detail);
+                        }
+                    }
+                    function_call_output_content_items_to_text(content)
+                });
+                let text = text.or_else(|| (!attachments.is_empty()).then(String::new))?;
                 (HistoryRole::Tool, text)
             }
             _ => return None,
         };
-        if text.is_empty() && tool.is_none() {
+        if text.is_empty() && tool.is_none() && attachments.is_empty() {
             return None;
         }
         let (window, count) = self.window.as_mut()?;
@@ -437,7 +492,12 @@ impl Scan {
         Some(Arc::new(IndexedItem {
             id,
             window: Arc::clone(window),
-            item: Item { role, text, tool },
+            item: Item {
+                role,
+                text,
+                tool,
+                attachments,
+            },
         }))
     }
 }

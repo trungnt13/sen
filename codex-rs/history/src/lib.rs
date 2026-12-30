@@ -108,8 +108,9 @@ pub enum NativeContextOrigin {
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 pub struct CodexHarnessMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memo: Option<Box<codex_protocol::items::MemoRecord>>,
+    /// A Code Mode result contains only observation boilerplate for nested recovery calls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memento_only_observation: bool,
 
     /// Original spawn arguments for transcript display, never model input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
