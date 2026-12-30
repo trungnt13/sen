@@ -683,9 +683,7 @@ async fn schedule_startup_prewarm_inner(
         return Ok(client_session);
     }
     if socket_only && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
-        session
-            .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
-            .await;
+        // A connected socket has not established a request-effort baseline.
         tracing::debug!("skipping empty startup request after websocket preconnect");
         return Ok(client_session);
     }
