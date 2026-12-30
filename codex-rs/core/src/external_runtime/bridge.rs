@@ -258,7 +258,7 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // Cursor and AGY publish definitions before recording input, without tool authority.
+        // Refresh the inventory when reusing a Claude bridge.
         if self.state.runtime == NativeRuntime::ClaudeCode {
             self.publish_tools(&step).await?;
         }
@@ -279,6 +279,9 @@ impl ExternalMessageBridge {
             previous = None;
         }
         let (tracker, worker) = if let Some(previous) = previous {
+            if cancel.is_cancelled() {
+                return Err(super::ConfirmedInterrupt.into());
+            }
             code_mode.resume_native_cells();
             (Arc::clone(&previous.tracker), Arc::clone(&previous.worker))
         } else {
@@ -364,20 +367,22 @@ impl ExternalMessageBridge {
                     .context("SEN thread stopped during cleanup")?;
                 let code_mode = &session.services.code_mode_service;
                 let retain = retain && !turn.parent_cancel.is_cancelled();
-                // Only an already pending follow-up can require automatic
-                // rollover. Later input must not extend a finished response.
-                if retain
-                    && code_mode.has_active_cells()
-                    && turn.step.tool_router.requires_code_mode_worker()
-                    && (turn.step.turn.reset_pending()
-                        || session
+                // Do not park an ineligible result across a pending reset: it
+                // would block rotation before the next prompt.
+                let active = retain && code_mode.has_active_cells();
+                let rollover = turn.step.turn.reset_pending()
+                    || (active
+                        && session
                             .queued_rollover_due(
                                 &turn.step,
                                 self.state.runtime,
                                 outcome.and_then(|outcome| outcome.result.as_ref()),
                                 launch_window,
                             )
-                            .await)
+                            .await);
+                if active
+                    && rollover
+                    && turn.step.tool_router.requires_code_mode_worker()
                     && code_mode.can_continue_native_cells(&turn.step)
                 {
                     code_mode.pause_native_cells();
@@ -387,7 +392,7 @@ impl ExternalMessageBridge {
                         .store(Some(Arc::clone(&turn)));
                     return Ok(());
                 }
-                let end = if retain && !turn.step.turn.reset_pending() {
+                let end = if retain && !rollover {
                     CellEnd::Complete
                 } else {
                     CellEnd::Stop
@@ -745,8 +750,10 @@ async fn invoke_message_tool(
     {
         super::cursor::publish_sample(&session, &turn.step.turn, sample).await;
     }
+    // Yielded cells keep this step across bridge replacement. Direct dispatch
+    // below still uses the shorter-lived bridge token.
     let step = session
-        .capture_step_context(Arc::clone(&turn.step.turn), &turn.cancel)
+        .capture_step_context(Arc::clone(&turn.step.turn), &turn.parent_cancel)
         .await?;
     let tools = bridge_tools(step.tool_router.model_visible_specs().as_ref())?;
     let mut name = params

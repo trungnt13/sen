@@ -612,10 +612,10 @@ async fn run_conversation(
             runtime.bridge.shutdown().await?;
             lease.runtime = None;
         }
-        let needs_binding = lease.runtime.is_some();
+        let warm_runtime = lease.runtime.is_some();
         let mut new_conversation = false;
         let input_rejection = |error| {
-            if needs_binding && native_runtime != NativeRuntime::ClaudeCode {
+            if warm_runtime && native_runtime != NativeRuntime::ClaudeCode {
                 // No prompt or tool authority has been sent to the warm runtime yet.
                 NativePromptRejected(error).into()
             } else {
@@ -623,9 +623,9 @@ async fn run_conversation(
             }
         };
         let mut launch_agy = None;
-        let mut boundary_without_cells = None;
+        let mut cell_boundary = None;
         let prepared_context = 'prepare: {
-            if needs_binding {
+            if warm_runtime {
                 let prepared = context::capture(
                     session,
                     Arc::clone(turn),
@@ -758,15 +758,18 @@ async fn run_conversation(
                             } else {
                                 "SEN started a fresh context without a summary. If resuming unfinished work, continue from the available context without guessing at past actions."
                             };
-                            let mut message = message.to_owned();
+                            // Reusable state must not advertise cells after a cancelled
+                            // handoff or a Cursor retry. Only this attempt owns their IDs.
+                            initial_context = Some(Value::String(message.to_owned()));
                             if session.external_runtime.rollover.load().is_some() {
                                 let ids = session.services.code_mode_service.native_cell_ids();
                                 if !ids.is_empty() {
-                                    boundary_without_cells = Some(Value::String(message.clone()));
-                                    message.push_str(&format!(" Use wait to collect existing exec cell IDs: {}. Do not restart them.", ids.join(", ")));
+                                    cell_boundary = Some(Value::String(format!(
+                                        "{message} Use wait to collect existing exec cell IDs: {}. Do not restart them.",
+                                        ids.join(", ")
+                                    )));
                                 }
                             }
-                            initial_context = Some(Value::String(message));
                         }
                         uuid::Uuid::new_v4().to_string()
                     } else if previous_window.is_none()
@@ -970,18 +973,8 @@ async fn run_conversation(
                     native_runtime,
                 )
                 .await?;
-                if native_runtime == NativeRuntime::CursorAgent {
-                    bridge.publish_tools(&prepared.step).await?;
-                } else {
-                    // Claude attests its tool inventory during startup, before prompt admission.
-                    bridge
-                        .set_turn(
-                            Arc::clone(session),
-                            Arc::clone(&prepared.step),
-                            cancellation.clone(),
-                        )
-                        .await?;
-                }
+                // Startup needs the inventory, not authority to run callbacks.
+                bridge.publish_tools(&prepared.step).await?;
                 let runtime = ExternalSession::spawn_runtime(
                     &bridge,
                     system_instructions,
@@ -1038,6 +1031,7 @@ async fn run_conversation(
             lease.runtime = Some(bind(runtime, bridge, checkpoint, initial_context));
             prepared
         };
+        let cell_boundary = cell_boundary.as_ref();
         input::normalize_selections(input);
         if input::prepare_input(input).map_err(input_rejection)? > 0 {
             session
@@ -1075,7 +1069,7 @@ async fn run_conversation(
                             )
                         }
                     };
-                    let delivered = if agy && first_prompt && needs_binding {
+                    let delivered = if agy && first_prompt && warm_runtime {
                         usize::MAX
                     } else {
                         checkpoint.input_count
@@ -1087,8 +1081,12 @@ async fn run_conversation(
                     }
                     messages.extend(generated?);
                     let validate = |messages: &[Value]| {
-                        validate_pending_prompt(session, messages, input, boundary, |prompt| {
-                            match process {
+                        validate_pending_prompt(
+                            session,
+                            messages,
+                            input,
+                            cell_boundary.or(boundary),
+                            |prompt| match process {
                                 Some(RuntimeProcess::Claude(_)) => {
                                     codex_external_runtime::validate_claude_prompt(prompt)
                                 }
@@ -1098,8 +1096,8 @@ async fn run_conversation(
                                 Some(RuntimeProcess::Agy(_)) | None => {
                                     codex_external_runtime::AgyRuntime::validate_prompt(prompt)
                                 }
-                            }
-                        })
+                            },
+                        )
                     };
                     validate(&messages).map_err(|error| {
                         *preserve = false;
@@ -1194,25 +1192,11 @@ async fn run_conversation(
                                 } else {
                                     ClaudeEffortUpdate::InitialOrManual
                                 };
-                                match process.set_effort(requested.as_deref(), update).await {
-                                    Ok(true) => {
-                                        runtime.checkpoint.in_flight = true;
-                                        runtime.reconfirm_effort = false;
-                                    }
-                                    Ok(false) => return admitted(&runtime.checkpoint),
-                                    Err(error) => {
-                                        if !needs_binding && error.is::<EffortRejected>() {
-                                            runtime
-                                                .bridge
-                                                .clear_turn(
-                                                    /*outcome*/ None,
-                                                    /*launch_window*/ None,
-                                                )
-                                                .await?;
-                                        }
-                                        return Err(error);
-                                    }
+                                if !process.set_effort(requested.as_deref(), update).await? {
+                                    return admitted(&runtime.checkpoint);
                                 }
+                                runtime.checkpoint.in_flight = true;
+                                runtime.reconfirm_effort = false;
                                 runtime
                                     .checkpoint
                                     .native_effort()
@@ -1330,7 +1314,7 @@ async fn run_conversation(
                 .then(|| Value::String(cursor::RECOVERY_CONTEXT.to_owned()));
             messages::fit_mail(
                 &mail,
-                runtime.initial_context.as_ref(),
+                cell_boundary.or(runtime.initial_context.as_ref()),
                 &pending_messages,
                 recovery.as_ref(),
                 |prompt| match &runtime.runtime {
@@ -1371,27 +1355,20 @@ async fn run_conversation(
         {
             return Ok(last_message);
         }
-        if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
-            runtime
-                .bridge
-                .set_turn(
-                    Arc::clone(session),
-                    Arc::clone(&prepared_step),
-                    cancellation.clone(),
-                )
-                .await?;
-        }
-        // Admission used the larger prompt. If scope changed during startup,
-        // omit the IDs discarded by the replacement bridge.
-        if let Some(boundary) = boundary_without_cells
-            && session.external_runtime.rollover.load().is_none()
-        {
-            runtime.initial_context = Some(boundary);
-        }
-        let prompt_boundary = runtime.initial_context.take();
+        runtime
+            .bridge
+            .set_turn(
+                Arc::clone(session),
+                Arc::clone(&prepared_step),
+                cancellation.clone(),
+            )
+            .await?;
+        let replay_boundary = runtime.initial_context.take();
         let mut prompt = prompt_content(
-            prompt_boundary
-                .iter()
+            cell_boundary
+                .filter(|_| session.external_runtime.rollover.load().is_some())
+                .or(replay_boundary.as_ref())
+                .into_iter()
                 .chain(messages::with_mail(&pending_messages, &mail)),
         )?;
         drop(pending_messages);
@@ -1415,13 +1392,13 @@ async fn run_conversation(
         runtime.checkpoint.input_count = input_count;
         let warn_agy = agy
             && match runtime.linkage {
-                Linkage::Saved if !needs_binding => {
+                Linkage::Saved if !warm_runtime => {
                     let window = session.current_window().await.2;
                     Checkpoint::read(&runtime.checkpoint_path)?
                         .is_none_or(|saved| saved.is_retired(&window))
                 }
                 Linkage::Saved => false,
-                Linkage::Temporary => !needs_binding,
+                Linkage::Temporary => !warm_runtime,
             };
         runtime.foreground_idle = false;
         runtime.checkpoint.claude_rollover_input = None;
@@ -1703,7 +1680,7 @@ async fn run_conversation(
                     );
                     let recovery = Value::String(cursor::RECOVERY_CONTEXT.to_owned());
                     prompt = prompt_content(
-                        prompt_boundary
+                        replay_boundary
                             .iter()
                             .chain(messages::with_mail(&pending_messages, &mail))
                             .chain([&recovery]),

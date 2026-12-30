@@ -509,14 +509,16 @@ pub(super) fn default_output_tokens(
 }
 
 fn handle_runtime_response(
-    model_info: &codex_protocol::openai_models::ModelInfo,
+    step: &StepContext,
     response: RuntimeResponse,
     max_output_tokens: usize,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
-    turn: &TurnContext,
     reminder: Option<String>,
+    waits: Option<&Mutex<output::CellWaits>>,
 ) -> CodeModeToolOutput {
+    let turn = &step.turn;
+    let model_info = &step.settings.model_info;
     if matches!(response, RuntimeResponse::Terminated { .. }) {
         turn.reset_system1_stability();
     } else if matches!(&response, RuntimeResponse::Yielded { content_items, .. } if content_items.is_empty())
@@ -529,14 +531,15 @@ fn handle_runtime_response(
         .code_mode_host_duration()
         .filter(|_| turn.config.code_mode.experimental_show_cell_overhead);
 
-    let (content_items, error_text) = match response {
+    // Only completed cells can have an empty Memento observation.
+    let (content_items, error_text, waits) = match response {
         RuntimeResponse::Yielded { content_items, .. }
-        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None),
+        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None, None),
         RuntimeResponse::Result {
             content_items,
             error_text,
             ..
-        } => (content_items, error_text),
+        } => (content_items, error_text, waits),
     };
     let mut content_items = into_function_call_output_content_items(content_items);
     sanitize_image_detail_items(supports_original, &mut content_items);
@@ -578,7 +581,11 @@ fn handle_runtime_response(
             output.append_wait_reminder(text, policy);
         }
     }
-    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
+    let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
+    if success && let Some(waits) = waits {
+        result.mark_memento_observation(waits);
+    }
+    result
 }
 
 // Leave 30 seconds for bridge admission and result delivery.

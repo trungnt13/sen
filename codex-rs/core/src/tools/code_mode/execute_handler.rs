@@ -189,16 +189,15 @@ impl CodeModeExecuteHandler {
         let wall_time = response
             .code_mode_host_duration()
             .unwrap_or_else(|| started_at.elapsed());
-        let mut output = handle_runtime_response(
-            &step_context.settings.model_info,
+        let output = handle_runtime_response(
+            &step_context,
             response,
             max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
-            &exec.turn,
             reminder,
+            Some(&waits),
         );
-        output.mark_memento_observation(&waits);
         Ok(output)
     }
 

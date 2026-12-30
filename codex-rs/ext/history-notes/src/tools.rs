@@ -196,7 +196,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
                 .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            Ok(Box::new(HistoryNotesToolOutput::new(response)?) as Box<dyn ToolOutput>)
+            Ok(Box::new(HistoryNotesToolOutput { result: response }) as Box<dyn ToolOutput>)
         })
     }
 }
@@ -212,20 +212,6 @@ fn parse_arguments<T: DeserializeOwned>(arguments: &str) -> Result<T, FunctionCa
 
 struct HistoryNotesToolOutput {
     result: Value,
-}
-
-impl HistoryNotesToolOutput {
-    fn new(result: Value) -> Result<Self, FunctionCallError> {
-        if !result.is_object() || !result["encrypted_output"].is_null() {
-            return Err(FunctionCallError::RespondToModel(
-                "Memento did not return a readable result for Code Mode.".into(),
-            ));
-        }
-        if let Some(message) = result.get("error").and_then(Value::as_str) {
-            return Err(FunctionCallError::RespondToModel(message.to_owned()));
-        }
-        Ok(Self { result })
-    }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {

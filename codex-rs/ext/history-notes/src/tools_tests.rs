@@ -18,7 +18,9 @@ fn preserves_images_in_code_mode_without_logging_bytes() {
             {"type": "input_image", "image_url": "data:image/gif;base64,Z2lm"},
         ]
     });
-    let output = HistoryNotesToolOutput::new(result.clone()).expect("valid image output");
+    let output = HistoryNotesToolOutput {
+        result: result.clone(),
+    };
     assert_eq!(output.log_output(), "null");
     let payload = ToolPayload::Function {
         arguments: "{}".to_string(),
@@ -39,7 +41,9 @@ fn accepts_empty_attachments_and_plaintext_results() {
         json!({"content": "history", "attachments": []}),
         json!({"content": "plaintext result"}),
     ] {
-        let output = HistoryNotesToolOutput::new(result.clone()).expect("valid output");
+        let output = HistoryNotesToolOutput {
+            result: result.clone(),
+        };
         assert_eq!(
             output
                 .code_mode_result(&ToolPayload::Function {

@@ -16,12 +16,9 @@ use crate::backend::LocalBackend;
 
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 const CACHE_TIMEOUT: Duration = Duration::from_millis(20);
-// Previous summaries did not count image-only records.
-const SNAPSHOT_VERSION: u8 = 2;
 
 #[derive(serde::Deserialize)]
 struct Snapshot(
-    u8,
     MementoCheckpoint,
     Vec<WindowSummary>,
     WindowSummary,
@@ -32,7 +29,7 @@ impl LocalBackend {
     pub(super) async fn load_windows(&self, thread: ThreadId) -> Option<CachedHistory> {
         let pool = self.notes.window_pool.as_ref()?;
         let read = sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT snapshot FROM window_index_v1 WHERE thread=? AND session=? AND length(snapshot)<=?",
+            "SELECT snapshot FROM window_index_v2 WHERE thread=? AND session=? AND length(snapshot)<=?",
         )
         .bind(thread.to_string())
         .bind(self.session.to_string())
@@ -48,11 +45,7 @@ impl LocalBackend {
         if digest != hash.digest() {
             return None;
         }
-        let Snapshot(version, checkpoint, windows, current, tail) =
-            serde_json::from_slice(bytes).ok()?;
-        if version != SNAPSHOT_VERSION {
-            return None;
-        }
+        let Snapshot(checkpoint, windows, current, tail) = serde_json::from_slice(bytes).ok()?;
         let bytes = windows
             .iter()
             .map(|(id, _)| id.len() + 2 * size_of::<WindowSummary>())
@@ -79,7 +72,7 @@ impl LocalBackend {
             return;
         };
         let write = sqlx::query(
-            "INSERT INTO window_index_v1(thread, session, snapshot)
+            "INSERT INTO window_index_v2(thread, session, snapshot)
              SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM deleted_threads WHERE id IN (?1, ?2))
              ON CONFLICT(thread) DO UPDATE SET snapshot=excluded.snapshot
              WHERE session=excluded.session AND snapshot<>excluded.snapshot",
@@ -98,7 +91,6 @@ impl CachedHistory {
         if serde_json::to_writer(
             &mut snapshot,
             &(
-                SNAPSHOT_VERSION,
                 &self.checkpoint,
                 &self.index.windows,
                 self.scan.window.as_ref()?,

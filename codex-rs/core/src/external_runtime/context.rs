@@ -216,10 +216,6 @@ pub(super) async fn after_claude_tools(
                 .get::<super::events::RequestContext>()
                 .is_some()
                 && session
-                    .services
-                    .code_mode_service
-                    .can_continue_native_cells(step)
-                && session
                     .native_rollover_due(turn, Some(checkpoint), /*pending_tokens*/ 0)
                     .await
                 && matches!(session.has_input_for_sampling(turn).await, Ok(false))))

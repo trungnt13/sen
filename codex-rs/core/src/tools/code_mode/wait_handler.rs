@@ -314,17 +314,14 @@ impl CodeModeWaitHandler {
                     && !args.terminate
                     && completed_or_yielded;
                 let mut output = handle_runtime_response(
-                    &step_context.settings.model_info,
+                    &step_context,
                     wait_response.into(),
                     max_output_tokens,
                     code_mode.output_truncation(),
                     wall_time,
-                    &exec.turn,
                     reminder,
+                    yielded.as_ref().map(|cell| cell.waits.as_ref()),
                 );
-                if let Some(cell) = &yielded {
-                    output.mark_memento_observation(&cell.waits);
-                }
                 if ordinary_wait && output.success_for_logging() {
                     output.append_wait_reminder(
                         reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),

@@ -49,7 +49,11 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS window_index_v1 (
         thread TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL, snapshot BLOB NOT NULL
     ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS window_index_session_v1 ON window_index_v1(session);";
+    CREATE INDEX IF NOT EXISTS window_index_session_v1 ON window_index_v1(session);
+    CREATE TABLE IF NOT EXISTS window_index_v2 (
+        thread TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL, snapshot BLOB NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS window_index_session_v2 ON window_index_v2(session);";
 
 pub(crate) struct Notes {
     pool: SqlitePool,
@@ -198,18 +202,18 @@ pub(crate) async fn delete(sqlite: &SqliteConfig, threads: &[ThreadId]) -> Resul
             .execute(&mut *tx)
             .await
             .map_err(storage_error)?;
-        sqlx::query("DELETE FROM window_index_v1 WHERE session=? OR thread=?")
-            .bind(&id)
-            .bind(&id)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_error)?;
-        sqlx::query("DELETE FROM notes WHERE session=? OR thread=?")
-            .bind(&id)
-            .bind(&id)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_error)?;
+        for query in [
+            "DELETE FROM window_index_v1 WHERE session=? OR thread=?",
+            "DELETE FROM window_index_v2 WHERE session=? OR thread=?",
+            "DELETE FROM notes WHERE session=? OR thread=?",
+        ] {
+            sqlx::query(query)
+                .bind(&id)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+        }
     }
     tx.commit().await.map_err(storage_error)
 }
