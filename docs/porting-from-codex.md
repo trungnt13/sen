@@ -116,6 +116,7 @@ Everything the fork owns uses `sen`, including model-visible text, `SEN_*` varia
 - The [Cursor SDK](../codex-rs/ext/external-runtime/src/cursor_sdk.mjs) still loads from its former default folder or `ASM_CURSOR_SDK_ROOT`.
 - [V8 152.2.0](../.github/scripts/verify-fork-v8.py) stays pinned to its immutable `asm-v8-v` tags. Later V8 releases use `sen-v8-v`.
 - The [local Cargo](../scripts/local-cargo.py) target lock must have the same name in every checkout.
+- Local `dev-small` commands select one set of dependency features for the whole workspace. CLI builds also compile a small test target, so they share dependencies with the tests. `just codex` and `just exec` use `cargo run`, which cannot select that target, so they rebuild some dependencies after `just build-dev`.
 
 Linux process labels differ from executable names. Other platforms retain upstream behavior.
 
