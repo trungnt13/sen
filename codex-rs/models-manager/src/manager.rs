@@ -217,6 +217,11 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Like refreshed_model_catalog, but only within the provider response TTL.
+    fn fresh_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
+        None
+    }
+
     /// Confirm a complete exact match before inferring a program. Model settings may
     /// come from a prefix, a namespaced suffix, or a cached account snapshot.
     fn confirms_access_programs(&self, _model: &ModelInfo) -> bool {
@@ -709,6 +714,10 @@ impl ModelsManager for OpenAiModelsManager {
 
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
         Some(Arc::clone(&self.current_provider_catalog()?.models))
+    }
+
+    fn fresh_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
+        Some(Arc::clone(&self.fresh_provider_catalog()?.models))
     }
 
     fn confirms_access_programs(&self, model: &ModelInfo) -> bool {

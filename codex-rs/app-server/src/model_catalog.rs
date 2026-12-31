@@ -238,6 +238,7 @@ impl ModelCatalog {
     pub(crate) async fn inherited_model_default(
         threads: &ThreadManager,
         config: &Config,
+        service_name: Option<&str>,
     ) -> Option<ModelPreset> {
         let saved = config.model.as_deref()?;
         if NativeRuntime::for_model(saved).is_some()
@@ -249,49 +250,45 @@ impl ModelCatalog {
         {
             return None;
         }
-        let manager = threads.models_manager_for_config(config);
+        let manager = threads
+            .startup_models_manager(
+                config,
+                &codex_rollout::InitialHistory::New,
+                service_name,
+                &threads.session_source(),
+            )
+            .await;
         let current;
         let inventory = if let Some(catalog) = &config.model_catalog {
             catalog.models.as_slice()
         } else {
             // Only a provider response can establish membership. The picker
             // also contains bundled models the gateway may not actually serve.
-            let previous = manager.refreshed_model_catalog();
-            if previous
-                .as_ref()
-                .is_some_and(|models| models.iter().any(|m| m.slug == saved))
-            {
-                return None;
-            }
-            tokio::time::timeout(
-                std::time::Duration::from_secs(/*secs*/ 5),
-                manager.list_models(RefreshStrategy::Online, config.http_client_factory()),
-            )
-            .await
-            .ok()?;
-            current = manager.refreshed_model_catalog()?;
-            // Failed refreshes deliberately retain the previous snapshot.
-            if previous
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, &current))
-            {
-                return None;
+            if let Some(fresh) = manager.fresh_model_catalog() {
+                current = fresh;
+            } else {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(/*secs*/ 5),
+                    manager.list_models(RefreshStrategy::Online, config.http_client_factory()),
+                )
+                .await
+                .ok()?;
+                current = manager.fresh_model_catalog()?;
             }
             current.as_ref()
         };
         if inventory.iter().any(|model| model.slug == saved) {
             return None;
         }
-        manager
-            .build_available_models(inventory.to_vec())
-            .into_iter()
-            .find(|model| {
-                model.is_default
-                    && model.show_in_picker
-                    && !model.model.trim().is_empty()
-                    && config.allows_implicit_model(&model.model)
-                    && config.model_picker_visibility.get(&model.model) != Some(&false)
+        let models = inventory
+            .iter()
+            .filter(|model| {
+                !model.slug.trim().is_empty() && config.allows_implicit_model(&model.slug)
             })
+            .cloned();
+        Self::visible_presets(config, &manager, models)
+            .into_iter()
+            .find(|model| model.is_default && model.show_in_picker)
     }
 
     pub(crate) async fn list_models_from_snapshot(
@@ -426,19 +423,8 @@ impl ModelCatalog {
         });
         let models = catalog
             .into_iter()
-            .map(|entry| {
-                let mut model = Arc::unwrap_or_clone(entry.model);
-                if let Some(visible) = route_config.model_picker_visibility.get(&model.slug) {
-                    model.visibility = if *visible {
-                        ModelVisibility::List
-                    } else {
-                        ModelVisibility::Hide
-                    };
-                }
-                model
-            })
-            .collect();
-        let mut presets = models_manager.build_available_models(models);
+            .map(|entry| Arc::unwrap_or_clone(entry.model));
+        let mut presets = Self::visible_presets(route_config, models_manager, models);
         if let Some(default) = presets.iter().find(|preset| preset.is_default)
             && !config.allows_implicit_model(&default.model)
         {
@@ -461,6 +447,26 @@ impl ModelCatalog {
                 .sort_by_key(|preset| positions.get(&preset.model).copied().unwrap_or(usize::MAX));
         }
         presets
+    }
+
+    fn visible_presets(
+        config: &Config,
+        manager: &SharedModelsManager,
+        models: impl Iterator<Item = codex_protocol::openai_models::ModelInfo>,
+    ) -> Vec<ModelPreset> {
+        let models = models
+            .map(|mut model| {
+                if let Some(visible) = config.model_picker_visibility.get(&model.slug) {
+                    model.visibility = if *visible {
+                        ModelVisibility::List
+                    } else {
+                        ModelVisibility::Hide
+                    };
+                }
+                model
+            })
+            .collect();
+        manager.build_available_models(models)
     }
 
     /// Start watching the default list after the first successful reply.

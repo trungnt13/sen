@@ -1858,9 +1858,6 @@ impl ThreadRequestProcessor {
         let (request_id, local_creation) = request.parts();
         let thread_start_started_at = std::time::Instant::now();
         let inherited = allow_provider_model_fallback && typesafe_overrides.model.is_none();
-        let explicit_effort = config_overrides
-            .as_ref()
-            .is_some_and(|values| values.contains_key("model_reasoning_effort"));
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
         #[cfg(unix)]
@@ -1965,15 +1962,28 @@ impl ThreadRequestProcessor {
                 .map_err(|err| config_load_error(&err))?;
         }
 
+        // Server -c and request config overrides share the session flags layer.
+        let explicit = |key: &str| {
+            config.config_layer_stack.layers_high_to_low().any(|layer| {
+                layer.name == codex_config::ConfigLayerSource::SessionFlags
+                    && layer.config.get(key).is_some()
+            })
+        };
+        let static_fallback = allow_provider_model_fallback
+            && (!inherited
+                || (!explicit("model")
+                    && config.has_bound_model_catalog(&config.model_provider_id)));
         if inherited
+            && !explicit("model")
             && let Some(default) = crate::model_catalog::ModelCatalog::inherited_model_default(
                 &listener_task_context.thread_manager,
                 &config,
+                service_name.as_deref(),
             )
             .await
         {
             config.model = Some(default.model);
-            if !explicit_effort {
+            if !explicit("model_reasoning_effort") {
                 config.model_reasoning_effort = Some(default.default_reasoning_effort);
             }
         }
@@ -2121,7 +2131,7 @@ impl ThreadRequestProcessor {
         let new_thread = listener_task_context
             .thread_manager
             .start_thread(StartThreadOptions {
-                allow_provider_model_fallback: allow_provider_model_fallback && !inherited,
+                allow_provider_model_fallback: static_fallback,
                 initial_history: match session_start_source
                     .unwrap_or(codex_app_server_protocol::ThreadStartSource::Startup)
                 {
