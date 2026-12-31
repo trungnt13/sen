@@ -530,12 +530,6 @@ impl Session {
                 async_message_tool.as_ref(),
             ));
         }
-        if step_context.tool_router.exposes_self_reasoning()
-            && let Some(state) =
-                self.self_reasoning_state(turn_context, &step_context.extension_data)
-        {
-            world_state.add_section(state);
-        }
         if turn_context.config.include_environment_context {
             world_state.host_roster_reader = self.host_roster_reader(turn_context).cloned();
             let mode = if step_context.settings.model_info.defer_environment_context

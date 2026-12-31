@@ -28,7 +28,6 @@ Harbor starts fresh containers. First use downloads tasks and images.
 - [Fixed Medium](fixed-medium.toml) is the Medium-effort control with System1
   off. [Fixed High](fixed-high.toml) remains available for comparisons with the
   previous baseline. [OpenAI Decisions](openai-decisions.toml) is an optional selector comparator.
-- [Self](self.toml) uses the same Medium baseline and XHigh ceiling as SEN Optimized. The executing model adjusts effort inside Code Mode without a selector key. Compare with `--configs sen-optimized.toml self.toml`.
 - Use `--models NAME [NAME ...]` for other SEN models. An explicit
   `--configs FILE [FILE ...]` replaces the full default config. The runner
   passes model names through to SEN. Provider endpoints must be reachable
@@ -161,9 +160,7 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   harness-authored configuration update. Neither proves how the provider
   executed the request.
   Native selection alone does not confirm application. Completed native turns count for outcomes.
-  Self reports parsed model decisions without HTTP. Its log starts on demand:
-  “No log” is not a measured zero or a trial failure. Unpaired records flag
-  completed trials, as do missing decisions from an external selector.
+  Unpaired records or a lack of accepted or native decisions flag a completed trial.
   Agent timeouts stay in pass rates even if no selector log was collected.
   An immediate return undoes a raise on the next logged decision; cadence
   skips are invisible. Step latency includes unsuccessful decisions, excludes

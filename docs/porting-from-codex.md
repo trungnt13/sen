@@ -260,14 +260,20 @@ Built-in profiles do not need a profile table:
 
 | `system1.profile` | Protocol | Model | Key variable |
 | --- | --- | --- | --- |
-| `self` | Code Mode | Executing model | None |
 | `jev` | `typesafe` | `jev-1.16.0` | `JEV_API_KEY` |
 | `decision_api` | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` |
 
 - A custom profile replaces a built-in profile of the same name in full. SEN validates all profiles. `backend` is an alias for `protocol`; they cannot occur together. Profile selection is optional only when disabled. SEN does not infer a connection or fall back from an unknown name.
-- Built-in `self` starts each turn at the manual baseline or model default. Expose `tools.update_reasoning_effort({effort})` eagerly inside Code Mode only, on routes with mid-conversation updates and `tool_result` enabled. Use the same rubric, including turn-start and steering guidance, tier descriptions and eligible next-step choices. Append the baseline and current effort to context only when they change, not to the tool description. The baseline is not a floor. Bundle updates with work where possible. Return the accepted level; discard the adjustment at turn end. Never start a Decisions client, schedule selector calls or silently switch profiles.
-- For external profiles, first use fixes the profile, protocol, endpoint, image permission and model for the session, even if credential lookup fails. SEN can retry missing credential lookup. An initialized client keeps its credentials. There is no automatic failover or adapter retry.
+- First use fixes the profile, protocol, endpoint, image permission and model for the session, even if credential lookup fails. SEN can retry missing credential lookup. An initialized client keeps its credentials. There is no automatic failover or adapter retry.
 - The default endpoint is the official endpoint of the protocol. A custom endpoint receives credentials and bounded conversation evidence. SEN uses the full URL as supplied. It requires HTTPS except on loopback. URLs cannot contain credentials or fragments. Validation rejects blank URLs. Client construction rejects malformed destinations. SEN reads only the selected environment variable, not main-model authentication. It does not log keys, endpoints, evidence or attachments.
+
+### Model-requested minimum
+
+With System1 on, eligible models get `tools.update_reasoning_effort({effort})` inside Code Mode, only on routes with mid-conversation updates. The next step uses the higher of the selection and this minimum. The selector can go above the minimum, not below it.
+
+- SEN raises only the captured step and never stores the raised value as the selection. A release then returns to the selector's choice. A selector failure restores the baseline but keeps the minimum.
+- The lowest offered level releases the minimum. A manual effort change or the end of the turn also releases it. Each request resets adaptive spacing.
+- The tool never offers Max. Its description stays fixed when effort changes, so the cached prefix does not change. Turning System1 on or off changes the tool list.
 
 ### Effort selection
 

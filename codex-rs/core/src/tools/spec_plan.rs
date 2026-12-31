@@ -119,7 +119,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
-    session_step: Option<(&'a Session, &'a ExtensionData)>,
+    effort_choices: Option<&'a crate::session::EffortChoices>,
     tool_policy: &'a codex_extension_api::ToolPolicy,
     can_defer_tools: bool,
     turn_context: &'a TurnContext,
@@ -219,8 +219,9 @@ pub(crate) fn build_tool_router(
             DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
             DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
         });
+    let effort_choices = step_store.get::<crate::session::EffortChoices>();
     let context = CoreToolPlanContext {
-        session_step: Some((session, step_store)),
+        effort_choices: effort_choices.as_deref(),
         tool_policy: &tool_policy,
         can_defer_tools,
         turn_context,
@@ -480,7 +481,7 @@ pub(crate) fn build_core_tool_registry(
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
-        session_step: None,
+        effort_choices: None,
         tool_policy: &Default::default(),
         can_defer_tools: tool_search_enabled(turn_context, model_info, &registry),
         turn_context,
@@ -1403,21 +1404,8 @@ fn register_code_mode_executors(
         }
     }
     indirect_prefixes.apply_exec_prompt(&mut enabled_tools, &mut namespace_descriptions);
-    // Mixed Code Mode has a declaration budget; spend it on reasoning control first.
-    let prioritize_reasoning = tool_mode == ToolMode::CodeMode
-        && registry
-            .registered_tool(&ToolName::plain(UpdateReasoningEffort::NAME))
-            .is_some_and(|tool| tool.is_trusted && tool.exposure == ToolExposure::CodeModeOnly);
-    let is_reasoning = |tool: &codex_code_mode::ToolDefinition| {
-        prioritize_reasoning
-            && tool.tool_name.is_default_namespace()
-            && tool.tool_name.name == UpdateReasoningEffort::NAME
-    };
-    enabled_tools.sort_by(|left, right| {
-        is_reasoning(right)
-            .cmp(&is_reasoning(left))
-            .then_with(|| compare_code_mode_tools(left, right, &namespace_descriptions))
-    });
+    enabled_tools
+        .sort_by(|left, right| compare_code_mode_tools(left, right, &namespace_descriptions));
     let image_detail_visibility =
         if unified_image_budget_enabled(&turn_context.config.features, model_info) {
             codex_code_mode::ImageDetailVisibility::Hidden
@@ -1643,21 +1631,14 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     add_shell_tools(context, registry);
     add_mcp_resource_tools(context, registry);
     add_core_utility_tools(context, registry, id_only_context);
-    let turn_context = context.turn_context;
-    let model_info = context.model_info;
-    let reasoning_tool = ToolName::plain(UpdateReasoningEffort::NAME);
-    if exec_enabled(effective_tool_mode(turn_context, model_info), &registry)
-        && !is_excluded_from_code_mode(turn_context, &reasoning_tool)
-        && tool_exposure_with_namespace_override(
-            turn_context,
-            reasoning_tool,
-            ToolExposure::CodeModeOnly,
-        ) == ToolExposure::CodeModeOnly
-        && let Some((session, step_store)) = context.session_step
-        && let Some((rubric, choices)) = session.self_reasoning_policy(turn_context, step_store)
+    let mode = effective_tool_mode(context.turn_context, context.model_info);
+    let name = ToolName::plain(UpdateReasoningEffort::NAME);
+    if let Some(choices) = context.effort_choices
+        && exec_enabled(mode, registry)
+        && !is_excluded_from_code_mode(context.turn_context, &name)
     {
         registry.add_with_exposure(
-            UpdateReasoningEffort::new(rubric, choices),
+            UpdateReasoningEffort::new(choices),
             ToolExposure::CodeModeOnly,
         );
     }

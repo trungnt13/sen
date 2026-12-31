@@ -204,13 +204,9 @@ impl System1Config {
         }
     }
 
-    pub fn is_self_directed(&self) -> bool {
-        self.profile.as_deref() == Some("self") && !self.profiles.contains_key("self")
-    }
-
     pub fn selected_profile(&self) -> Result<(&str, &System1Profile), String> {
         let name = self.profile.as_deref().ok_or_else(|| {
-            "System1 requires system1.profile to select jev, decision_api, self, or a configured profile"
+            "System1 requires system1.profile to select jev, decision_api, or a configured profile"
                 .to_string()
         })?;
         self.profiles
@@ -317,7 +313,7 @@ impl System1Config {
                 ));
             }
         }
-        if (self.enabled || self.profile.is_some()) && !self.is_self_directed() {
+        if self.enabled || self.profile.is_some() {
             self.selected_profile()?;
         }
         for (name, profile) in &self.profiles {

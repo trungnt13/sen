@@ -141,7 +141,7 @@ pub(super) async fn run_decision(
                 let error = match &api {
                     DecisionApiOutcome::Error(error) => Some(super::system1::health::classify_error(*error)),
                     DecisionApiOutcome::InvalidImage | DecisionApiOutcome::ImagePreparationFailed => None,
-                    DecisionApiOutcome::Success | DecisionApiOutcome::Timeout | DecisionApiOutcome::Cancelled | DecisionApiOutcome::NotUsed => unreachable!(),
+                    DecisionApiOutcome::Success | DecisionApiOutcome::Timeout | DecisionApiOutcome::Cancelled => unreachable!(),
                 };
                 (api, DecisionDisposition::TargetUnavailable, None, error)
             },

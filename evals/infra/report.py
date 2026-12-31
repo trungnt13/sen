@@ -41,9 +41,7 @@ def validity(row):
     if (s := meta.get("system1")) is not None and row["status"] != "timeout":
         if s.get("nonaccepted"):
             issues.append("degraded")
-        if s["missing"] or not (
-            s.get("efforts") or s.get("selected") or s.get("self_log_absent")
-        ):
+        if s["missing"] or not (s.get("efforts") or s.get("selected")):
             issues.append("incomplete")
     return ", ".join(issues)
 

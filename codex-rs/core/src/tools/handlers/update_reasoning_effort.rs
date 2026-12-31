@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
 use crate::function_tool::FunctionCallError::RespondToModel;
-use crate::tools::context::ToolCallSource;
+use crate::session::EffortChoices;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
@@ -17,7 +16,6 @@ use codex_tools::ToolExecutorFuture;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
-use serde_json::Value;
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -31,31 +29,27 @@ pub(in crate::tools) struct UpdateReasoningEffort(ToolSpec);
 impl UpdateReasoningEffort {
     pub(in crate::tools) const NAME: &str = "update_reasoning_effort";
 
-    pub(in crate::tools) fn new(rubric: String, choices: Vec<(String, String)>) -> Self {
-        let mut description = format!(
-            "Actively manage your reasoning effort throughout the task. Reassess before substantive investigation, implementation, and verification. Raise effort when assumptions fail or difficult judgment remains. Lower it when the approach is settled. Combine adjustments with useful work in the same Code Mode cell. Changes apply to the next response. Avoid standalone calls solely to lower effort; the baseline is restored at turn end. The latest <reasoning_effort> message gives task_baseline_effort and last_effort, the effort of this response.\n\n{rubric}\n\nAvailable efforts:"
-        );
-        let efforts: Vec<_> = choices
-            .into_iter()
-            .map(|(effort, guidance)| {
-                write!(description, "\n- {effort}: {guidance}").expect("write to string");
-                Value::String(effort)
-            })
-            .collect();
+    pub(in crate::tools) fn new(EffortChoices(choices): &EffortChoices) -> Self {
+        let (lowest, highest) = (&choices[0], &choices[choices.len() - 1]);
         Self(ToolSpec::Function(ResponsesApiTool {
             name: Self::NAME.into(),
-            description,
+            description: format!(
+                "Stuck, failed assumptions or surprising results → raise effort. Several approaches failed → {highest}. Path clear → {lowest}, which returns control to System1. Applies from your next response and resets at turn end. Combine with other work in the same cell. Returns the effort now set."
+            ),
             strict: false,
             defer_loading: None,
             parameters: JsonSchema::object(
                 BTreeMap::from([(
                     "effort".into(),
-                    JsonSchema::string_enum(efforts.clone(), /*description*/ None),
+                    JsonSchema::string_enum(
+                        choices.iter().map(|effort| json!(effort)).collect(),
+                        /*description*/ None,
+                    ),
                 )]),
                 /*required*/ Some(vec!["effort".into()]),
                 /*additional_properties*/ Some(false.into()),
             ),
-            output_schema: Some(json!({"type": "string", "enum": efforts}).into()),
+            output_schema: Some(json!({"type": "string"}).into()),
         }))
     }
 }
@@ -75,27 +69,15 @@ impl ToolExecutor<ToolInvocation> for UpdateReasoningEffort {
 
     fn handle(&self, invocation: ToolInvocation) -> ToolExecutorFuture<'_> {
         Box::pin(async move {
-            if !matches!(invocation.source, ToolCallSource::CodeMode { .. }) {
-                return Err(RespondToModel(
-                    "Use tools.update_reasoning_effort inside Code Mode.".into(),
-                ));
-            }
             let ToolPayload::Function { arguments } = &invocation.payload else {
                 return Err(RespondToModel("Expected function arguments.".into()));
             };
             let UpdateReasoningEffortArgs { effort } = parse_arguments(arguments)?;
-            let accepted = json!(effort.as_str());
-            if !invocation
+            let applied = invocation
                 .session
-                .update_reasoning_effort(&invocation.step_context, effort)
-                .await
-            {
-                return Err(RespondToModel(
-                    "Reasoning effort not changed: the choice is unavailable or the request is stale."
-                        .into(),
-                ));
-            }
-            Ok(boxed_tool_output(JsonToolOutput::new(accepted)))
+                .set_effort_minimum(&invocation.step_context, effort)
+                .ok_or_else(|| RespondToModel("That effort is not available.".into()))?;
+            Ok(boxed_tool_output(JsonToolOutput::new(json!(applied))))
         })
     }
 }

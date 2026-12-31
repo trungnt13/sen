@@ -39,13 +39,6 @@ def system1_enabled(cfg):
     return cfg.get("system1", cfg.get("adaptive_reasoning", {})).get("enabled", False)
 
 
-def uses_external_selector(cfg):
-    policy = cfg.get("system1", cfg.get("adaptive_reasoning", {}))
-    return system1_enabled(cfg) and (
-        policy.get("profile") != "self" or "self" in policy.get("profiles", {})
-    )
-
-
 def codex_login():
     home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
     try:
@@ -136,7 +129,6 @@ class Sen(BaseAgent):
         self.config = config
         self.config_hash = config_hash
         self.decision_dir = None
-        self.self_directed = False
         self.login = None
         self.env = {name: os.environ[source] for name, source in env_names.items()}
         self.pass_env = pass_env
@@ -176,7 +168,6 @@ class Sen(BaseAgent):
                 sums += f"\n{self.config_hash}  home/config.toml"
                 cfg = tomllib.loads(raw.decode())
                 if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
-                    self.self_directed = not uses_external_selector(cfg)
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
             install = "mv config.toml home/ && " if self.config else ""
@@ -347,18 +338,12 @@ class Sen(BaseAgent):
             thread = str(UUID(meta["thread"]))
             source = self.decision_dir / thread / "decision.jsonl"
             # Read inside the container: a task can replace logs with symlinks.
-            command = shlex.join(["head", "-c", str(MAX_SOURCE_BYTES + 1), str(source)])
-            if self.self_directed:
-                # The runtime opens its log lazily. No file is not proof of zero calls.
-                command = f"if test -e {shlex.quote(str(source))}; then {command}; fi"
-            result = await environment.exec(command)
-            log = result.stdout or ""
-            if result.return_code or len(log.encode()) > MAX_SOURCE_BYTES:
+            result = await environment.exec(
+                shlex.join(["head", "-c", str(MAX_SOURCE_BYTES + 1), str(source)])
+            )
+            if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
                 raise ValueError("Missing or oversized System1 log")
-            if self.self_directed and not log:
-                meta["system1"] = {"self_log_absent": True, "missing": 0}
-            else:
-                meta["system1"] = decision_summary(log, thread, self.self_directed)
+            meta["system1"] = decision_summary(result.stdout, thread)
         if "seconds" not in meta:
             return
         after = await snapshot(environment)
@@ -391,10 +376,7 @@ def code_delta(before, after):
     return {"added": added, "complexity": delta}
 
 
-def decision_summary(log, thread, self_directed=False):
-    purpose, success = (
-        ("self_directed", "not_used") if self_directed else ("step", "success")
-    )
+def decision_summary(log, thread):
     pending = {}
     seen = set()
     efforts = []
@@ -409,7 +391,7 @@ def decision_summary(log, thread, self_directed=False):
         if row["purpose"] == "warmup":
             warmups += row["phase"] == "end" and row["http_attempted"]
             continue
-        if row["purpose"] != purpose:
+        if row["purpose"] != "step":
             continue
         attempt = row["attempt_id"]
         if row["phase"] == "start" and attempt not in seen:
@@ -432,7 +414,7 @@ def decision_summary(log, thread, self_directed=False):
             else:
                 missing += 1
         elif disposition not in ("applied", "unchanged"):
-            reason = row["api"] if row["api"] != success else disposition
+            reason = row["api"] if row["api"] != "success" else disposition
             if reason not in (
                 "timeout",
                 "error",
@@ -443,7 +425,7 @@ def decision_summary(log, thread, self_directed=False):
             ):
                 reason = "unknown"
             failures[reason] += 1
-        elif row["api"] != success or effort not in EFFORTS:
+        elif row["api"] != "success" or effort not in EFFORTS:
             missing += 1
         else:
             efforts.append(effort)

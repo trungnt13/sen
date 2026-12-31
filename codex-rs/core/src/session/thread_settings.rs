@@ -183,15 +183,13 @@ pub(super) async fn update(
             task.turn_context.reset_system1_stability();
         }
         if updates_effort {
-            task.turn_context
-                .extension_data
-                .insert(super::system1::System1Baseline(
-                    commit
-                        .configuration
-                        .step_settings
-                        .collaboration_mode
-                        .reasoning_effort(),
-                ));
+            task.turn_context.set_system1_baseline(
+                commit
+                    .configuration
+                    .step_settings
+                    .collaboration_mode
+                    .reasoning_effort(),
+            );
         }
     }
     // A registered running task retains its lineage so it can be recovered after a daemon

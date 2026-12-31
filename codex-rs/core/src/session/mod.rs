@@ -321,6 +321,7 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub(crate) use system1::EffortChoices;
 pub use system1::recorder::Row as DecisionStep;
 pub use system1::recorder::decision_files;
 mod system1_evidence;
@@ -5534,13 +5535,13 @@ impl Session {
             active_collaboration_mode,
             environments,
             inherited_environments,
-            self_reasoning,
+            effort_choices,
         ) = {
             // Serialize fallback with accepted manual baseline updates.
             let _settings_guard = thread_settings::acquire_persistence_lock(self)
                 .or_cancel(cancellation_token)
                 .await?;
-            let (active, state) = self
+            let (_active, state) = self
                 .lock_active_with(&self.state)
                 .or_cancel(cancellation_token)
                 .await?;
@@ -5554,14 +5555,11 @@ impl Session {
             if !Arc::ptr_eq(&current, &settings) {
                 turn_context.next_step_settings.store(Arc::clone(&settings));
             }
+            let effort_choices =
+                self.effort_choices(&settings, &state.session_configuration, &turn_context);
+            let settings = self.raise_to_minimum(settings, &turn_context);
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
-            let self_reasoning = self.capture_self_reasoning_step(
-                &turn_context,
-                &settings,
-                active.as_ref(),
-                state.session_configuration.thread_source.as_ref(),
-            );
             (
                 settings,
                 active_collaboration_mode,
@@ -5569,7 +5567,7 @@ impl Session {
                 self.features
                     .enabled(Feature::SubagentThreadEnvironments)
                     .then(|| self.services.turn_environments.configured_snapshot_now()),
-                self_reasoning,
+                effort_choices,
             )
         };
         let mut settings_before_tier_inheritance = None;
@@ -5704,8 +5702,8 @@ impl Session {
             }
             let extension_data =
                 codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
-            if let Some(self_reasoning) = self_reasoning {
-                extension_data.insert(self_reasoning);
+            if let Some(choices) = effort_choices {
+                extension_data.insert(choices);
             }
             if turn_context.config.include_environment_context
                 && let Some(local) = environments.local()

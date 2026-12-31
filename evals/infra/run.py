@@ -22,12 +22,7 @@ from harbor.tasks.client import TaskClient
 from harbor.trial.hooks import TrialEvent
 from harbor.trial.trial import Trial
 from report import report
-from sen import (
-    codex_login,
-    credential_values,
-    system1_enabled,
-    uses_external_selector,
-)
+from sen import codex_login, credential_values, system1_enabled
 from storage import index, write_receipt
 
 ROOT = Path.cwd()
@@ -141,7 +136,7 @@ def credentials(cfg, args, parser):
             keys.add(info.get("env_key"))
             keys.update(info.get("env_http_headers", {}).values())
         env = {name: name for name in args.env if name in keys}
-    if uses_external_selector(cfg):
+    if system1_enabled(cfg):
         policy = cfg.get("system1", cfg.get("adaptive_reasoning"))
         name = policy.get("profile")
         profile = policy.get("profiles", {}).get(name)
