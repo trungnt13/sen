@@ -158,10 +158,18 @@ impl ChatWidget {
             // The replacement fetch owns any pending input hold. Keep the parent
             // picker and its selection, but discard actions built from old rows.
             self.model_popup_request_id = None;
+            let had_popup = !self.no_modal_or_popup_active();
             while self
                 .bottom_pane
                 .dismiss_view_by_id(super::model_popups::MODEL_OPTIONS_VIEW_ID)
             {}
+            // Retained rows need actions for the new generation even if discovery fails.
+            if self.model_picker_presets().next().is_some() {
+                self.refresh_open_model_picker();
+            }
+            if had_popup && self.no_modal_or_popup_active() {
+                self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
+            }
             self.sync_model_commands();
         }
         active || switch

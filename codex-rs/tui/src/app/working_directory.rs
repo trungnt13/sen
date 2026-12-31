@@ -595,6 +595,11 @@ impl App {
                         .working_directory_error(format!("Cannot read defaults: {error:#}"));
                 }
             };
+            // The reviewer may come from the resumed session, not a config layer.
+            choices.apply_configured_reviewer(
+                &config.config_layer_stack,
+                Some(config.approvals_reviewer),
+            );
             if !is_new_worktree {
                 config.service_tier.clone_from(&tier);
                 choices.service_tier = tier.map(Some);

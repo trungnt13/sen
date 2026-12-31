@@ -1969,10 +1969,6 @@ impl ThreadRequestProcessor {
                     && layer.config.get(key).is_some()
             })
         };
-        let static_fallback = allow_provider_model_fallback
-            && (!inherited
-                || (!explicit("model")
-                    && config.has_bound_model_catalog(&config.model_provider_id)));
         if inherited
             && !explicit("model")
             && let Some(default) = crate::model_catalog::ModelCatalog::inherited_model_default(
@@ -2131,7 +2127,8 @@ impl ThreadRequestProcessor {
         let new_thread = listener_task_context
             .thread_manager
             .start_thread(StartThreadOptions {
-                allow_provider_model_fallback: static_fallback,
+                // Bundled rows alone cannot disprove an inherited model.
+                allow_provider_model_fallback: allow_provider_model_fallback && !inherited,
                 initial_history: match session_start_source
                     .unwrap_or(codex_app_server_protocol::ThreadStartSource::Startup)
                 {
