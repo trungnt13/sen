@@ -406,20 +406,16 @@ fn normalize_line_endings(text: &str) -> String {
 
 fn normalize_stable_text(text: &str) -> String {
     static SYSTEM_SKILL_PATH: OnceLock<Regex> = OnceLock::new();
-    static TURN_TIME: OnceLock<Regex> = OnceLock::new();
     static SANDBOX: OnceLock<Regex> = OnceLock::new();
     let skill = SYSTEM_SKILL_PATH.get_or_init(|| {
         Regex::new(r"/[^)\n]*/skills/\.system/([^/\n]+)/SKILL\.md")
             .expect("system skill path regex")
     });
-    let time = TURN_TIME
-        .get_or_init(|| Regex::new(r#""turn_started_at_unix_ms":\d+"#).expect("turn time regex"));
     let sandbox =
         SANDBOX.get_or_init(|| Regex::new(r#""sandbox":"[^"]+""#).expect("sandbox regex"));
     let text = normalize_line_endings(text);
     let text = skill.replace_all(&text, "<SYSTEM_SKILLS_ROOT>/$1/SKILL.md");
     let text = uuid_regex().replace_all(&text, "<UUID>");
-    let text = time.replace_all(&text, r#""turn_started_at_unix_ms":<UNIX_MS>"#);
     sandbox
         .replace_all(&text, r#""sandbox":"<SANDBOX>""#)
         .into_owned()

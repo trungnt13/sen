@@ -14,7 +14,6 @@ use super::RemoteCompactionV2Output;
 use super::run_remote_compaction_request_v2;
 use crate::Prompt;
 use crate::client::ModelClientSession;
-use crate::compact::CompactionAnalyticsDetails;
 use crate::compact_remote_history::trim_function_call_history_to_fit_context_window;
 use crate::context::world_state::WorldState;
 use crate::context_manager::ContextManager;
@@ -33,7 +32,6 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::protocol::TokenUsage;
 use codex_rollout_trace::CompactionTraceContext;
 use codex_tools::ToolSpec;
 use tokio_util::sync::CancellationToken;
@@ -47,7 +45,6 @@ pub(super) struct RemoteCompactV2Attempt {
     pub(super) prompt_input_metadata: Vec<Option<CodexHarnessMetadata>>,
     pub(super) compaction_output: ResponseItem,
     pub(super) compaction_response_id: String,
-    pub(super) token_usage: Option<TokenUsage>,
     /// Keeps a session created for standalone compaction alive through lifecycle completion.
     pub(super) owned_client_session: Option<ModelClientSession>,
 }
@@ -78,7 +75,6 @@ pub(super) async fn run_remote_compact_v2_attempt(
     step_context: &Arc<StepContext>,
     compaction_trace: &CompactionTraceContext,
     compaction_metadata: CompactionTurnMetadata,
-    analytics_details: &mut CompactionAnalyticsDetails,
     input: RemoteCompactV2AttemptInput<'_>,
 ) -> CodexResult<RemoteCompactV2Attempt> {
     let turn_context = &step_context.turn;
@@ -107,7 +103,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
             } else {
                 sess.get_prompt_base_instructions().await
             };
-            let (rewritten_outputs, estimated_deleted_tokens) =
+            let (rewritten_outputs, _estimated_deleted_tokens) =
                 trim_function_call_history_to_fit_context_window(
                     &mut history,
                     turn_context,
@@ -121,15 +117,6 @@ pub(super) async fn run_remote_compact_v2_attempt(
                     "rewrote history outputs before remote compaction v2"
                 );
             }
-            if estimated_deleted_tokens > 0 {
-                let max_local_deleted_tokens = sess.estimated_tokens_since_last_usage().await;
-                analytics_details.active_context_tokens_before = analytics_details
-                    .active_context_tokens_before
-                    .map(|active_context_tokens_before| {
-                        active_context_tokens_before
-                            .saturating_sub(estimated_deleted_tokens.min(max_local_deleted_tokens))
-                    });
-            }
             let trace_input_history = compaction_trace
                 .is_enabled()
                 .then(|| history.raw_items().cloned().collect());
@@ -142,9 +129,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .into_iter()
                 .map(|envelope| (envelope.item, envelope.metadata))
                 .unzip();
-            sess.services
-                .executed_tool_calls
-                .attach_to_compaction_prompt(&mut input);
+            crate::tools::clear_recorded_tool_calls(&mut input);
             let client_session = client_session.unwrap_or_else(|| {
                 owned_client_session.insert(sess.services.inference().client.new_session())
             });
@@ -244,7 +229,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
         saved_program: turn_context.extension_data.get(),
     });
 
-    let mut responses_metadata = match captured_window {
+    let responses_metadata = match captured_window {
         Some(window) => {
             sess.compaction_responses_metadata_for_window(step_context, compaction_metadata, window)
         }
@@ -253,13 +238,12 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .await
         }
     };
-    responses_metadata.tool_namespaces_info = tool_router.tool_namespaces_info().cloned();
     let mut audio_retries = 0;
     let mut retried_file = false;
     let RemoteCompactionV2Output {
         compaction_output,
         response_id,
-        token_usage,
+        token_usage: _,
     } = loop {
         // Recompute attribution against each smaller request. A file that
         // disappears after preflight still gets at most one file retry.
@@ -355,14 +339,12 @@ pub(super) async fn run_remote_compact_v2_attempt(
         prompt_input_metadata,
         compaction_output,
         compaction_response_id: response_id,
-        token_usage,
         owned_client_session,
     })
 }
 
 // Defer normalization and attribution until the caller releases the session lock.
 pub(crate) async fn capture_background_input(
-    sess: &Session,
     step_context: &StepContext,
     mut snapshot: ContextManager,
     base_instructions: BaseInstructions,
@@ -397,9 +379,7 @@ pub(crate) async fn capture_background_input(
         .into_iter()
         .map(|envelope| (envelope.item, envelope.metadata))
         .unzip();
-    sess.services
-        .executed_tool_calls
-        .attach_to_compaction_prompt(&mut input);
+    crate::tools::clear_recorded_tool_calls(&mut input);
     BackgroundCompactionInput {
         prefix,
         turn_state,
@@ -437,7 +417,6 @@ pub(crate) async fn run_background_compaction(
         &step_context,
         &CompactionTraceContext::disabled(),
         metadata,
-        &mut CompactionAnalyticsDetails::default(),
         RemoteCompactV2AttemptInput::Background(Box::new(prepared_input)),
     )
     .await?;

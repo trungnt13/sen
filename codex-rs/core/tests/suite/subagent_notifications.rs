@@ -86,7 +86,6 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 use super::compact::summary_test_codex;
-use super::direct_tool_metadata::tool_call_metadata;
 
 #[path = "code_mode_agent_message_tests.rs"]
 mod code_mode_agent_message_tests;
@@ -1589,12 +1588,6 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable V2 spawn");
-            if plaintext {
-                config
-                    .features
-                    .enable(Feature::ExecutedToolCallMetadata)
-                    .expect("enable tool-call metadata");
-            }
         });
     let test = builder.build(&server).await?;
     let root_thread_id = test.session_configured.thread_id;
@@ -1710,16 +1703,6 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
                     && item["encrypted_function_args"] == json!([])
             }),
             "plaintext function-call metadata should survive replay"
-        );
-        assert_eq!(
-            tool_call_metadata(parent_request.function_call_output(SPAWN_CALL_ID)),
-            json!({
-                "executed_tool_calls": [{
-                    "name": "agents__spawn_agent",
-                    "arguments": serde_json::from_str::<Value>(&spawn_args)?,
-                }],
-                "tool_calls_complete": true,
-            }),
         );
     }
 

@@ -108,10 +108,7 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 use wiremock::matchers::query_param;
 
-const INSTALLATION_ID_FILENAME: &str = "installation_id";
 const TEST_WINDOW_ID: &str = "test-thread:0";
-const TEST_INSTALLATION_ID: &str = "11111111-1111-4111-8111-111111111111";
-
 #[test_case::test_case(false, false)]
 #[test_case::test_case(false, true)]
 #[test_case::test_case(true, false)]
@@ -222,13 +219,9 @@ fn rollout_response_item(item: ResponseItem) -> RolloutItem {
     RolloutItem::ResponseItem(item.into())
 }
 
-fn test_turn_responses_metadata(
-    _client: &ModelClient,
-    thread_id: ThreadId,
-) -> codex_core::CodexResponsesMetadata {
+fn test_turn_responses_metadata(thread_id: ThreadId) -> codex_core::CodexResponsesMetadata {
     let thread_id = thread_id.to_string();
     test_responses_metadata(
-        TEST_INSTALLATION_ID,
         &thread_id,
         &thread_id,
         /*turn_id*/ None,
@@ -279,15 +272,10 @@ fn response_message_item_id(request: &ResponsesRequest, role: &str, text: &str) 
 
 fn assert_codex_client_metadata(
     request_body: &serde_json::Value,
-    installation_id: &str,
     session_id: &str,
     thread_id: &str,
 ) {
     let client_metadata = &request_body["client_metadata"];
-    assert_eq!(
-        client_metadata["x-codex-installation-id"].as_str(),
-        Some(installation_id)
-    );
     assert_eq!(client_metadata["session_id"].as_str(), Some(session_id));
     assert_eq!(client_metadata["thread_id"].as_str(), Some(thread_id));
     let turn_metadata_str = client_metadata["x-codex-turn-metadata"]
@@ -295,10 +283,6 @@ fn assert_codex_client_metadata(
         .expect("missing x-codex-turn-metadata client metadata");
     let turn_metadata = serde_json::from_str::<serde_json::Value>(turn_metadata_str)
         .expect("invalid x-codex-turn-metadata json");
-    assert_eq!(
-        turn_metadata["installation_id"].as_str(),
-        Some(installation_id)
-    );
     assert_eq!(turn_metadata["session_id"].as_str(), Some(session_id));
     assert_eq!(turn_metadata["thread_id"].as_str(), Some(thread_id));
     assert_eq!(
@@ -1550,9 +1534,6 @@ async fn includes_session_id_thread_id_and_model_headers_in_request(
         .expect("authorization header");
     let request_originator = request.header("originator").expect("originator header");
     let request_body = request.body_json();
-    let installation_id =
-        std::fs::read_to_string(test.codex_home_path().join(INSTALLATION_ID_FILENAME))
-            .expect("read installation id");
     let session_id_string = expected_session_id.to_string();
     let thread_id_string = expected_thread_id.to_string();
 
@@ -1570,7 +1551,6 @@ async fn includes_session_id_thread_id_and_model_headers_in_request(
     );
     assert_codex_client_metadata(
         &request_body,
-        installation_id.as_str(),
         session_id_string.as_str(),
         thread_id_string.as_str(),
     );
@@ -1790,7 +1770,7 @@ async fn send_request_with_provider(provider: ModelProviderInfo) {
         config.workspace_routing_context(),
         Vec::new(),
     );
-    let responses_metadata = test_turn_responses_metadata(&client, thread_id);
+    let responses_metadata = test_turn_responses_metadata(thread_id);
     let mut client_session = client.new_session();
     if preconnect {
         client_session
@@ -1934,9 +1914,6 @@ async fn chatgpt_auth_sends_correct_request() {
 
     let request_session_id = request.header("session-id").expect("session-id header");
     let request_thread_id = request.header("thread-id").expect("thread-id header");
-    let installation_id =
-        std::fs::read_to_string(test.codex_home_path().join(INSTALLATION_ID_FILENAME))
-            .expect("read installation id");
     let session_id_string = expected_session_id.to_string();
     let thread_id_string = expected_thread_id.to_string();
     assert_eq!(request_session_id, session_id_string.as_str());
@@ -1951,7 +1928,6 @@ async fn chatgpt_auth_sends_correct_request() {
     );
     assert_codex_client_metadata(
         &request_body,
-        installation_id.as_str(),
         session_id_string.as_str(),
         thread_id_string.as_str(),
     );
@@ -2034,7 +2010,6 @@ async fn prefers_apikey_when_config_prefers_apikey_even_with_chatgpt_tokens() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(codex_core::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         codex_core::passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -3521,7 +3496,7 @@ async fn azure_responses_request_does_not_store_and_preserves_prefixed_item_ids(
         config.workspace_routing_context(),
         Vec::new(),
     );
-    let responses_metadata = test_turn_responses_metadata(&client, thread_id);
+    let responses_metadata = test_turn_responses_metadata(thread_id);
     let mut client_session = client.new_session();
 
     let mut prompt = Prompt::default();

@@ -21,7 +21,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::analytics_utils::analytics_events_client_from_config;
 use crate::config_manager::ConfigManager;
 use crate::connection_cleanup::ConnectionCleanupTasks;
 use crate::message_processor::ConnectionSessionState;
@@ -45,7 +44,6 @@ use crate::transport::start_control_socket_acceptor;
 use crate::transport::start_remote_control;
 use crate::transport::start_stdio_connection;
 use crate::transport::start_websocket_acceptor;
-use codex_analytics::AppServerRpcTransport;
 use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::MESSAGE_BOARD_CLIENT_NAME;
@@ -96,7 +94,6 @@ fn is_unsupported_untrusted_approval_policy_error(err: &std::io::Error) -> bool 
 pub use codex_agent_message_board_host::delete_agent_message_boards;
 pub use codex_agent_message_board_host::install_agent_message_board;
 
-mod analytics_utils;
 mod app_info;
 mod app_server_tracing;
 mod attestation;
@@ -161,7 +158,6 @@ pub mod thread_tool_output;
 mod transcript_compat;
 mod transport;
 mod turn_admission;
-mod turn_cost_worker;
 mod turn_metadata;
 mod user_verification;
 mod user_verification_response;
@@ -740,15 +736,7 @@ pub async fn run_main_with_transport_options(
         .features
         .enabled(Feature::RuntimeAgentInstances)
         .then(codex_runtime_agent_instance::RuntimeAuthSlot::default);
-    let analytics_events_client = analytics_events_client_from_config(
-        Arc::clone(&auth_manager),
-        &config,
-        runtime_auth_slot.clone(),
-    );
-    let outgoing_message_sender = Arc::new(OutgoingMessageSender::new(
-        outgoing_tx,
-        analytics_events_client.clone(),
-    ));
+    let outgoing_message_sender = Arc::new(OutgoingMessageSender::new(outgoing_tx));
     let feedback = if config.diagnostic_log_capture {
         CodexFeedback::new()
     } else {
@@ -854,14 +842,6 @@ pub async fn run_main_with_transport_options(
         ));
     }
     let installation_id = resolve_installation_id(&config.codex_home).await?;
-    let statsig = config
-        .start_statsig(
-            codex_core::statsig::StatsigSurface::AppServer,
-            codex_core::statsig::HostIdentity::ServingAccount {
-                auth: Arc::clone(&auth_manager),
-            },
-        )
-        .await;
     let transport_shutdown_token = CancellationToken::new();
     // Remote enrollment must cancel before RPC drain without shutting down telemetry.
     let remote_control_shutdown_token = transport_shutdown_token.child_token();
@@ -1050,7 +1030,6 @@ pub async fn run_main_with_transport_options(
         let mut processor = MessageProcessor::new(MessageProcessorArgs {
             cloud_skill_provider,
             outgoing: outgoing_message_sender,
-            analytics_events_client,
             arg0_paths,
             config: Arc::new(config),
             startup_cwd,
@@ -1069,7 +1048,7 @@ pub async fn run_main_with_transport_options(
             runtime_auth_slot,
             installation_id,
             code_mode_session_provider,
-            rpc_transport: analytics_rpc_transport(&transport),
+            stdio_transport: matches!(transport, AppServerTransport::Stdio),
             remote_control_handle: Some(remote_control_handle.clone()),
             plugin_startup_tasks: matches!(
                 runtime_options.plugin_startup_tasks,
@@ -1384,7 +1363,6 @@ pub async fn run_main_with_transport_options(
         let _ = handle.await;
     }
 
-    codex_core::statsig::StatsigRuntime::finish(statsig).await;
     Ok(AppServerExit::Graceful)
 }
 
@@ -1562,15 +1540,6 @@ fn loader_overrides_with_test_user_config_file(
     let _ = test_user_config_file;
 
     Ok(loader_overrides)
-}
-
-fn analytics_rpc_transport(transport: &AppServerTransport) -> AppServerRpcTransport {
-    match transport {
-        AppServerTransport::Stdio => AppServerRpcTransport::Stdio,
-        AppServerTransport::UnixSocket { .. }
-        | AppServerTransport::WebSocket { .. }
-        | AppServerTransport::Off => AppServerRpcTransport::Websocket,
-    }
 }
 
 #[cfg(test)]

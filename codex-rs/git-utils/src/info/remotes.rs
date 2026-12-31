@@ -34,25 +34,6 @@ pub async fn get_git_remote_urls(cwd: &Path) -> Option<BTreeMap<String, Sanitize
 pub async fn get_git_remote_urls_assume_git_repo(
     cwd: &Path,
 ) -> Option<BTreeMap<String, SanitizedGitUrl>> {
-    get_git_remote_urls_with_progress(cwd, |_| {}).await
-}
-
-/// Publishes verified fetch URLs as they become available, keeping previously resolved names.
-pub async fn observe_git_remote_urls(
-    cwd: &Path,
-    updates: &tokio::sync::watch::Sender<BTreeMap<String, SanitizedGitUrl>>,
-) {
-    get_git_remote_urls_with_progress(cwd, |urls| {
-        updates.send_modify(|known| known.extend(urls.clone()));
-    })
-    .await;
-}
-
-/// Publishes unambiguous configured URLs, then each successful native resolution.
-async fn get_git_remote_urls_with_progress(
-    cwd: &Path,
-    mut publish_verified: impl FnMut(&BTreeMap<String, SanitizedGitUrl>),
-) -> Option<BTreeMap<String, SanitizedGitUrl>> {
     let deadline = tokio::time::Instant::now() + GIT_COMMAND_TIMEOUT;
     // `git remote` ignores GIT_CONFIG, but `git config` treats it as an explicit
     // file. Clear it so the machine-readable query observes the same configuration.
@@ -120,9 +101,6 @@ async fn get_git_remote_urls_with_progress(
             remotes.insert(name.to_owned(), url);
         }
     }
-    if !remotes.is_empty() {
-        publish_verified(&remotes);
-    }
     // Let Git implement insteadOf precedence and version-dependent URL resets.
     let origin = pending.remove_entry("origin");
     let (known, ambiguous): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(_, empty)| !empty);
@@ -158,9 +136,7 @@ async fn get_git_remote_urls_with_progress(
         .filter_map(std::future::ready);
     let mut resolved = std::pin::pin!(resolved);
     while let Some(remote) = resolved.next().await {
-        let update = BTreeMap::from([remote]);
-        publish_verified(&update);
-        remotes.extend(update);
+        remotes.insert(remote.0, remote.1);
     }
     (!remotes.is_empty()).then_some(remotes)
 }

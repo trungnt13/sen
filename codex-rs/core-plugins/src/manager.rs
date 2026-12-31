@@ -50,7 +50,6 @@ use crate::loader::load_plugin_skill_inventory;
 use crate::loader::load_plugins_from_layer_stack;
 use crate::loader::log_plugin_load_errors;
 use crate::loader::materialize_marketplace_plugin_source;
-use crate::loader::plugin_capability_summary_from_root;
 use crate::loader::plugin_is_eligible_for_target_marketplace;
 use crate::loader::refresh_curated_plugin_cache;
 use crate::loader::refresh_non_curated_plugin_cache_with_mode;
@@ -107,8 +106,6 @@ use crate::store::PluginStoreError;
 use crate::store::RemoteCacheGate;
 use crate::store::RemoteCacheWriter;
 use crate::tool_suggest_metadata::ToolSuggestMetadataCache;
-use codex_analytics::AnalyticsEventsClient;
-use codex_analytics::PluginInstallSource;
 use codex_config::ConfigLayerStack;
 use codex_config::SkillConfigRules;
 use codex_config::clear_user_plugin;
@@ -129,7 +126,6 @@ use codex_plugin::AppConnectorId;
 use codex_plugin::PluginCapabilitySummary;
 use codex_plugin::PluginId;
 use codex_plugin::PluginIdError;
-use codex_plugin::PluginTelemetryMetadata;
 use codex_plugin::app_connector_ids_from_declarations;
 use codex_plugin::prompt_safe_plugin_description;
 use codex_plugin_archive_verification::SigningKeyCache;
@@ -739,9 +735,7 @@ pub struct PluginsManager {
     restriction_product: Option<Product>,
     auth_manager: Arc<AuthManager>,
     runtime_auth: RuntimeAuthSlot,
-    analytics_events_client: RwLock<Option<AnalyticsEventsClient>>,
     catalog_provider: Arc<dyn PluginProvider>,
-    plugin_install_source: PluginInstallSource,
 }
 
 #[derive(Clone)]
@@ -889,7 +883,7 @@ impl PluginsManager {
         self.store
             .manifest_cache
             .load(self.store.plugin_root(id, &version).as_path())
-            .and_then(|loaded| loaded.manifest.version.clone())
+            .and_then(|loaded| loaded.manifest.version)
             .or_else(|| {
                 (!is_openai_curated_marketplace_name(&id.marketplace_name)).then_some(version)
             })
@@ -981,7 +975,6 @@ impl PluginsManager {
             Arc::clone(&self.skill_root_loader),
             Arc::clone(&self.catalog_provider),
         )
-        .with_plugin_install_source(self.plugin_install_source)
     }
 
     // TODO: Remove this constructor once all callers explicitly provide a PluginProvider.
@@ -1050,9 +1043,7 @@ impl PluginsManager {
             restriction_product,
             auth_manager,
             runtime_auth,
-            analytics_events_client: RwLock::new(None),
             catalog_provider,
-            plugin_install_source: PluginInstallSource::Manual,
         }
     }
 
@@ -1094,11 +1085,6 @@ impl PluginsManager {
             .await
     }
 
-    pub fn with_plugin_install_source(mut self, source: PluginInstallSource) -> Self {
-        self.plugin_install_source = source;
-        self
-    }
-
     pub fn auth_mode(&self) -> Option<AuthMode> {
         self.auth_manager.get_api_auth_mode()
     }
@@ -1130,14 +1116,6 @@ impl PluginsManager {
                 on_effective_plugins_changed,
             );
         }
-    }
-
-    pub fn set_analytics_events_client(&self, analytics_events_client: AnalyticsEventsClient) {
-        let mut stored_client = match self.analytics_events_client.write() {
-            Ok(client_guard) => client_guard,
-            Err(err) => err.into_inner(),
-        };
-        *stored_client = Some(analytics_events_client);
     }
 
     fn restriction_product_matches(&self, products: Option<&[Product]>) -> bool {
@@ -1560,82 +1538,6 @@ impl PluginsManager {
     ) -> bool {
         let auth = self.auth_manager.auth_cached();
         RemoteInstalledPluginsAuthIdentity::from_auth(auth.as_ref()) == *auth_identity
-    }
-
-    pub async fn telemetry_metadata_for_installed_plugin(
-        &self,
-        plugin_id: &PluginId,
-    ) -> PluginTelemetryMetadata {
-        let mut metadata = self.telemetry_metadata_for_plugin_id(plugin_id);
-        metadata.capability_summary = match self.store.active_plugin_root(plugin_id) {
-            Some(plugin_root) => {
-                plugin_capability_summary_from_root(
-                    plugin_id,
-                    &plugin_root,
-                    self.skill_root_loader.as_ref(),
-                    &self.store.manifest_cache,
-                )
-                .await
-            }
-            None => None,
-        };
-        metadata
-    }
-
-    pub async fn telemetry_metadata_for_installed_plugin_with_remote_id(
-        &self,
-        plugin_id: &PluginId,
-        remote_plugin_id: &str,
-    ) -> PluginTelemetryMetadata {
-        let mut metadata =
-            self.telemetry_metadata_for_plugin_id_with_remote_id(plugin_id, remote_plugin_id);
-        metadata.capability_summary = match self.store.active_plugin_root(plugin_id) {
-            Some(plugin_root) => {
-                plugin_capability_summary_from_root(
-                    plugin_id,
-                    &plugin_root,
-                    self.skill_root_loader.as_ref(),
-                    &self.store.manifest_cache,
-                )
-                .await
-            }
-            None => None,
-        };
-        metadata
-    }
-
-    pub fn telemetry_metadata_for_plugin_id(
-        &self,
-        plugin_id: &PluginId,
-    ) -> PluginTelemetryMetadata {
-        PluginTelemetryMetadata {
-            plugin_id: Some(plugin_id.clone()),
-            remote_plugin_id: self.remote_plugin_id_for(plugin_id),
-            capability_summary: None,
-        }
-    }
-
-    pub fn telemetry_metadata_for_plugin_id_with_remote_id(
-        &self,
-        plugin_id: &PluginId,
-        remote_plugin_id: &str,
-    ) -> PluginTelemetryMetadata {
-        PluginTelemetryMetadata {
-            remote_plugin_id: Some(remote_plugin_id.to_string()),
-            ..self.telemetry_metadata_for_plugin_id(plugin_id)
-        }
-    }
-
-    pub fn telemetry_metadata_for_capability_summary(
-        &self,
-        summary: &PluginCapabilitySummary,
-    ) -> Option<PluginTelemetryMetadata> {
-        let plugin_id = PluginId::parse(&summary.config_name).ok()?;
-        Some(PluginTelemetryMetadata {
-            remote_plugin_id: self.remote_plugin_id_for(&plugin_id),
-            plugin_id: Some(plugin_id),
-            capability_summary: Some(summary.clone()),
-        })
     }
 
     pub fn build_remote_installed_plugin_marketplaces_from_cache(
@@ -2740,15 +2642,6 @@ impl PluginsManager {
                 error = %err,
                 "plugin install failed while resolving marketplace plugin"
             );
-            self.emit_plugin_install_failed(
-                PluginTelemetryMetadata {
-                    plugin_id: None,
-                    remote_plugin_id: None,
-                    capability_summary: None,
-                },
-                marketplace_error_type(err),
-                sub_error_type,
-            );
         }
     }
 
@@ -2766,31 +2659,6 @@ impl PluginsManager {
             error = %error_message,
             "plugin install failed"
         );
-        self.emit_plugin_install_failed(
-            self.telemetry_metadata_for_plugin_id(plugin_id),
-            error_type,
-            sub_error_type,
-        );
-    }
-
-    fn emit_plugin_install_failed(
-        &self,
-        plugin: PluginTelemetryMetadata,
-        error_type: &'static str,
-        sub_error_type: Option<String>,
-    ) {
-        let analytics_events_client = match self.analytics_events_client.read() {
-            Ok(client) => client.clone(),
-            Err(err) => err.into_inner().clone(),
-        };
-        if let Some(analytics_events_client) = analytics_events_client {
-            analytics_events_client.track_plugin_install_failed(
-                plugin.into(),
-                self.plugin_install_source,
-                error_type.to_string(),
-                sub_error_type,
-            );
-        }
     }
 
     async fn install_resolved_plugin(
@@ -2851,18 +2719,6 @@ impl PluginsManager {
         .await
         .map_err(anyhow::Error::from)?;
 
-        let analytics_events_client = match self.analytics_events_client.read() {
-            Ok(client) => client.clone(),
-            Err(err) => err.into_inner().clone(),
-        };
-        if let Some(analytics_events_client) = analytics_events_client {
-            analytics_events_client.track_plugin_installed(
-                self.telemetry_metadata_for_installed_plugin(&result.plugin_id)
-                    .await
-                    .into(),
-            );
-        }
-
         Ok(PluginInstallOutcome {
             plugin_id: result.plugin_id,
             plugin_version: result.plugin_version,
@@ -2898,14 +2754,6 @@ impl PluginsManager {
     }
 
     async fn uninstall_plugin_id(&self, plugin_id: PluginId) -> Result<(), PluginUninstallError> {
-        let plugin_telemetry = if self.store.active_plugin_root(&plugin_id).is_some() {
-            Some(
-                self.telemetry_metadata_for_installed_plugin(&plugin_id)
-                    .await,
-            )
-        } else {
-            None
-        };
         let store = self.store.clone();
         let plugin_id_for_store = plugin_id.clone();
         tokio::task::spawn_blocking(move || store.uninstall(&plugin_id_for_store))
@@ -2915,16 +2763,6 @@ impl PluginsManager {
         clear_user_plugin(&self.codex_home, plugin_id.as_key())
             .await
             .map_err(anyhow::Error::from)?;
-
-        let analytics_events_client = match self.analytics_events_client.read() {
-            Ok(client) => client.clone(),
-            Err(err) => err.into_inner().clone(),
-        };
-        if let Some(plugin_telemetry) = plugin_telemetry
-            && let Some(analytics_events_client) = analytics_events_client
-        {
-            analytics_events_client.track_plugin_uninstalled(plugin_telemetry);
-        }
 
         Ok(())
     }

@@ -254,10 +254,6 @@ impl CodeModeWaitHandler {
                     cell_trace.record_wait_target(&call_id);
                     tracing::Span::current().record("cell.id", trace_id(runtime_cell_id.as_str()));
                     telemetry.cell_id = Some(runtime_cell_id.to_string());
-                    exec.session
-                        .services
-                        .executed_tool_calls
-                        .register_cell(runtime_cell_id, &call_id);
                     if !matches!(response, RuntimeResponse::Yielded { .. }) {
                         telemetry.record_cell_timing(
                             runtime_cell_id,

@@ -219,7 +219,6 @@ async fn wait_handler_rejects_invalid_cell_id() -> anyhow::Result<()> {
         session.thread_id,
         Arc::new(WaitTestSessionProvider),
         &turn.config.code_mode,
-        session.services.executed_tool_calls.clone(),
     );
 
     let registry = ToolRegistry::with_handler_for_test(Arc::new(CodeModeWaitHandler::new(

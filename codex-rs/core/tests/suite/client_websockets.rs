@@ -99,7 +99,6 @@ const WS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
 const X_CLIENT_REQUEST_ID_HEADER: &str = "x-client-request-id";
 const WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY: &str =
     "ws_request_header_x_openai_internal_codex_responses_lite";
-const TEST_INSTALLATION_ID: &str = "11111111-1111-4111-8111-111111111111";
 const TEST_WINDOW_ID: &str = "test-thread:0";
 const X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str =
     "x-codex-ws-stream-request-start-ms";
@@ -149,7 +148,6 @@ fn responses_metadata(
     request_kind: TestCodexResponsesRequestKind,
 ) -> CodexResponsesMetadata {
     test_responses_metadata(
-        TEST_INSTALLATION_ID,
         &harness.session_id.to_string(),
         &harness.thread_id.to_string(),
         turn_id,
@@ -211,7 +209,6 @@ async fn responses_websocket_preserves_credit_usage_metadata() {
         if let ResponseEvent::Completed {
             usage_metadata: metadata,
             request_duration_ms,
-            generation_duration_ms: _,
             ..
         } = event.expect("websocket stream failed")
         {
@@ -232,7 +229,7 @@ async fn responses_websocket_preserves_credit_usage_metadata() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_websocket_preserves_raw_tool_metadata_for_openai_custom_endpoint() {
+async fn responses_websocket_strips_recorded_calls_for_openai_custom_endpoint() {
     skip_if_no_network!();
 
     let server = start_websocket_server(vec![vec![vec![
@@ -256,7 +253,9 @@ async fn responses_websocket_preserves_raw_tool_metadata_for_openai_custom_endpo
     output.append_executed_tool_calls(vec![call]);
     output.mark_tool_calls_complete();
     let prompt = prompt_with_input(vec![output.clone()]);
-    let expected = serde_json::to_value(&output).unwrap();
+    let mut expected = output.clone();
+    expected.clear_executed_tool_calls();
+    let expected = serde_json::to_value(&expected).unwrap();
 
     let mut client_session = harness.client.new_session();
     stream_until_complete_with_model_info(
@@ -330,17 +329,11 @@ async fn responses_websocket_streams_request() {
         handshake.header(USER_AGENT_HEADER),
         Some(codex_login::default_client::get_codex_user_agent())
     );
-    assert_eq!(
-        body["client_metadata"]["x-codex-installation-id"].as_str(),
-        Some(TEST_INSTALLATION_ID)
+    assert!(
+        body["client_metadata"]
+            .get(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
+            .is_none()
     );
-    let stream_request_start_ms = body["client_metadata"]
-        [X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY]
-        .as_str()
-        .expect("missing websocket stream request start timestamp")
-        .parse::<i64>()
-        .expect("websocket stream request start timestamp should be an integer");
-    assert!(stream_request_start_ms > 0);
 
     server.shutdown().await;
 }

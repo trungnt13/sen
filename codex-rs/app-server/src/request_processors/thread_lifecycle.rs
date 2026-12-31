@@ -42,7 +42,6 @@ pub(super) struct ListenerTaskContext {
     pub(super) thread_watch_manager: ThreadWatchManager,
     pub(super) codex_home: PathBuf,
     pub(super) skills_watcher: Arc<SkillsWatcher>,
-    pub(super) turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
 }
 
 // The active listener watches retaining subscriptions. After shutdown the relay
@@ -524,7 +523,6 @@ async fn start_listener(
         pending_thread_unloads,
         thread_watch_manager,
         codex_home,
-        turn_cost_worker,
         ..
     } = listener_task_context;
     let outgoing_for_task = Arc::clone(&outgoing);
@@ -584,15 +582,6 @@ async fn start_listener(
                             break false;
                         }
                     };
-
-                    if let Some(worker) = &turn_cost_worker {
-                        worker.observe_event(
-                            conversation_id,
-                            config.as_ref(),
-                            &event,
-                            || conversation.session_telemetry(),
-                        );
-                    }
 
                     // Track the event before emitting any typed translations
                     // so thread-local state such as raw event opt-in stays
@@ -825,7 +814,6 @@ async fn start_listener(
         drop(conversation);
         drop(config);
         drop(thread_manager);
-        drop(turn_cost_worker);
 
         if shutdown_complete {
             // Close registration and take the queue under the same lock used by turn/interrupt.
@@ -1376,7 +1364,6 @@ async fn handle_pending_thread_resume_request(
         workspace_roots,
         reasoning_effort,
         collaboration_mode,
-        originator,
         ..
     } = config_snapshot;
     let instruction_sources = pending.instruction_sources;
@@ -1417,9 +1404,7 @@ async fn handle_pending_thread_resume_request(
     let stopped = thread_state_manager
         .begin_resume_replay(conversation_id, connection_id)
         .await;
-    outgoing
-        .send_response_with_thread_originator(request_id, response, originator)
-        .await;
+    outgoing.send_response(request_id, response).await;
     for notification in in_progress_notifications {
         outgoing
             .send_server_notification_to_connections(&[connection_id], notification)

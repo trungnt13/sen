@@ -5,7 +5,6 @@ use super::FRAGMENT_SIZE;
 use super::ResponsesWebsocketTimingLogContext;
 use super::UPLOAD_READ_AHEAD_BYTES;
 use super::WsPump;
-use super::WsRequestText;
 use super::WsSendOutcome;
 use super::WsStream;
 use super::request_frames;
@@ -115,10 +114,7 @@ async fn upload_with_interrupt(
     let result = run_websocket_response_stream(
         &mut client,
         tx,
-        WsRequestText {
-            text: large_request_text(),
-            private: false,
-        },
+        large_request_text(),
         TIMEOUT,
         telemetry,
         /*turn_state*/ None,
@@ -304,10 +300,7 @@ async fn websocket_completion_only_carries_one_matching_measurement() {
         let stream = run_websocket_response_stream(
             &mut client,
             tx,
-            WsRequestText {
-                text: r#"{"type":"response.create"}"#.into(),
-                private: false,
-            },
+            r#"{"type":"response.create"}"#.into(),
             TIMEOUT,
             /*telemetry*/ None,
             /*turn_state*/ None,

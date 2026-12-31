@@ -59,7 +59,6 @@ use codex_exec_server::EnvironmentManager;
 use codex_exec_server::ExecServerRuntimeOptions;
 use codex_features::Feature;
 use codex_login::AuthConfig;
-use codex_login::default_client::originator;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::enforce_login_restrictions;
 use codex_login::is_workload_identity_selected;
@@ -222,7 +221,6 @@ mod startup_recovery;
 mod status;
 mod status_indicator_widget;
 mod status_line_labels;
-mod statusline_metrics;
 mod statusline_provider;
 mod streaming;
 mod style;
@@ -236,7 +234,6 @@ pub use terminal_capabilities::stdout_supports_color;
 mod terminal_hyperlinks;
 mod terminal_palette;
 use terminal_capabilities::terminal_probe;
-mod terminal_size_telemetry;
 mod terminal_title;
 mod terminal_visualization_instructions;
 mod text_formatting;
@@ -1221,7 +1218,6 @@ async fn run_ratatui_app(
     remote_cwd_override: Option<PathBuf>,
     initial_config: Config,
     mut local_settings: LocalSettings,
-    statusline_metrics: statusline_metrics::StatuslineMetrics,
     overrides: ConfigOverrides,
     cli_kv_overrides: Vec<(String, toml::Value)>,
     mut cloud_config_bundle: CloudConfigBundleLoader,
@@ -1232,9 +1228,6 @@ async fn run_ratatui_app(
     managed_worktree: Option<ManagedTuiWorktree>,
     daemon_startup_warning: Option<String>,
     managed_daemon: bool,
-    launch_telemetry: daemon_telemetry::Launch<
-        impl FnOnce(&'static str) -> terminal_size_telemetry::LaunchTags,
-    >,
     startup_draft: startup_draft::StartupDraft,
 ) -> color_eyre::Result<AppExitInfo> {
     // Capture host credentials and project inputs before resume/fork reloads executor config.
@@ -1287,7 +1280,6 @@ async fn run_ratatui_app(
                 UpdatePromptOutcome::Continue => {}
                 UpdatePromptOutcome::RunUpdate(action) => {
                     terminal_restore_guard.restore()?;
-                    launch_telemetry.record("update_requested");
                     return Ok(AppExitInfo {
                         update_action: Some(action),
                         ..Default::default()
@@ -1367,20 +1359,12 @@ async fn run_ratatui_app(
         )
         .await;
     let mut app_server_session = match startup_app_server {
-        Ok(Ok(app_server)) => {
-            tui.terminal_size_tags = launch_telemetry.record(match &app_server_target {
-                AppServerTarget::Embedded => "in_process",
-                AppServerTarget::LocalDaemon { .. } => "local_daemon",
-                AppServerTarget::Remote { .. } => "remote",
-                AppServerTarget::Cloud => "cloud",
-            });
-            AppServerSession::new(
-                backend_id,
-                app_server,
-                app_server_target.thread_params_mode(),
-            )
-            .with_local_codex_home(&initial_config.codex_home)
-        }
+        Ok(Ok(app_server)) => AppServerSession::new(
+            backend_id,
+            app_server,
+            app_server_target.thread_params_mode(),
+        )
+        .with_local_codex_home(&initial_config.codex_home),
         Ok(Err(err)) => {
             clear_inline_loading(&mut tui);
             terminal_restore_guard.restore_silently();
@@ -2107,18 +2091,6 @@ async fn run_ratatui_app(
     startup_draft.apply_settings(&local_settings, config.cwd.as_path());
 
     let display = &local_settings.tui;
-    // Count launches that reach final config resolution, regardless of screen policy.
-    if config.analytics_enabled != Some(false)
-        && config.otel.metrics_exporter != codex_config::types::OtelExporterKind::None
-        && let Some(metrics) = codex_otel::global()
-    {
-        let _ = metrics.counter(
-            "codex.tui.fullscreen_transcript",
-            /*inc*/ 1,
-            &[("enabled", &display.fullscreen_transcript.to_string())],
-        );
-    }
-
     // Cloud configuration and session selection can change screen policy after first paint.
     let use_alt_screen = determine_alt_screen_mode(
         cli.no_alt_screen,
@@ -2354,7 +2326,6 @@ async fn run_ratatui_app(
         initial_backends,
         config,
         local_settings,
-        statusline_metrics,
         current_cwd.to_path_buf(),
         backend_preference_context,
         cli_kv_overrides.clone(),
@@ -2649,7 +2620,6 @@ fn should_show_gateway_setup_wizard(
 
 mod daemon_recovery;
 mod daemon_startup;
-mod daemon_telemetry;
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]

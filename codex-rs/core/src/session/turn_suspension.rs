@@ -95,9 +95,6 @@ pub(super) async fn suspend_turn_and_shutdown(
     // Normal shutdown records a terminal turn event, preventing another worker from
     // recovering this turn under its original ID. Cancel the task without that event.
     task.cancellation_token.cancel();
-    task.turn_context
-        .turn_metadata_state
-        .cancel_git_enrichment_task();
     let recorded = closing
         .settle_cancelled(session, /*abort_reason*/ None)
         .await;

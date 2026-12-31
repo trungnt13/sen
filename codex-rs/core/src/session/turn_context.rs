@@ -21,7 +21,6 @@ use crate::exec_policy::AllowPrefixRules;
 use crate::skills::HostSkillDiscovery;
 use crate::tools::sandboxing::configured_windows_sandbox_selection;
 use crate::tools::sandboxing::executor_windows_sandbox_selection;
-use crate::turn_metadata::TurnGitEnrichment;
 use arc_swap::ArcSwap;
 use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::TrustedPluginRoots;
@@ -1320,7 +1319,6 @@ impl Session {
             options,
             TurnContextBuildMode::Full,
             &self.services.inference().catalog,
-            self.git_enrichment_policy,
         ))
         .await
     }
@@ -1339,7 +1337,6 @@ impl Session {
             NewTurnContextOptions::default(),
             TurnContextBuildMode::StartupPrewarm,
             catalog,
-            GitEnrichmentPolicy::Skip,
         ))
         .await
     }
@@ -1357,7 +1354,6 @@ impl Session {
         options: NewTurnContextOptions,
         build_mode: TurnContextBuildMode,
         catalog: &SharedModelsManager,
-        git_enrichment_policy: GitEnrichmentPolicy,
     ) -> Arc<TurnContext> {
         let default_turn_environment = turn_environments.resolve_env(/*target*/ None).ok();
         let mut per_turn_config = Self::build_per_turn_config(
@@ -1375,12 +1371,6 @@ impl Session {
         let cwd = default_turn_environment
             .and_then(|environment| environment.cwd().to_abs_path().ok())
             .unwrap_or_else(|| session_configuration.cwd().clone());
-        // TODO(anp): Collect Git metadata for each selected repository.
-        let git_enrichment_cwd = if git_enrichment_policy == GitEnrichmentPolicy::Fresh {
-            turn_environments.single_local_environment_cwd()
-        } else {
-            None
-        };
         let model_info = session_configuration
             .step_settings
             .resolve_model_info(
@@ -1550,16 +1540,6 @@ impl Session {
         if let Some(program) = turn_context.cyber_access_program {
             turn_context.extension_data.insert(program);
         }
-        // Model, plugin, skill, and helper setup may change repository state.
-        // Read refs after setup; status waits until the turn is admitted.
-        if let Some(cwd) = git_enrichment_cwd {
-            turn_context
-                .turn_metadata_state
-                .set_git_enrichment(TurnGitEnrichment::start(
-                    cwd,
-                    Arc::clone(&self.services.git_root_discovery),
-                ));
-        }
         Arc::new(turn_context)
     }
 
@@ -1629,7 +1609,6 @@ impl Session {
             build_mode,
             &self.services.inference().catalog,
             // Replay, history injection and shutdown never submit this context to the model.
-            GitEnrichmentPolicy::Skip,
         ))
         .await
     }

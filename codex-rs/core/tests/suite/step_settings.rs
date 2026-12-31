@@ -1615,7 +1615,6 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             for feature in [Feature::ShellTool, Feature::UnifiedExec] {
                 config.features.enable(feature).expect("enable shell tools");
             }
-            config.tool_registry.turn_metadata_includes_tool_info = true;
             for model in &mut config.model_catalog.as_mut().expect("models").models {
                 model.use_responses_lite = true;
                 model.shell_type = if model.slug == MODEL_B {
@@ -1701,27 +1700,6 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             vec!["apply_patch"],
             vec!["exec_command", "write_stdin"]
         ],
-    );
-    let metadata = requests
-        .iter()
-        .map(|request| {
-            serde_json::from_str::<Value>(
-                request["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("request metadata"),
-            )
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|metadata| {
-                metadata["tool_namespaces_info"]["functions"]["functions"]
-                    .get("apply_patch")
-                    .is_some()
-            })
-            .collect::<Vec<_>>(),
-        vec![false, true, false],
     );
     assert!(
         requests[2]["input"]

@@ -1327,19 +1327,9 @@ dependencies = [
 name = "codex-analytics"
 version = "0.181.1-alpha.34.2"
 dependencies = [
- "codex-app-server-protocol",
- "codex-features",
- "codex-login",
- "codex-model-provider",
- "codex-plugin",
- "codex-plugin-archive-verification",
  "codex-protocol",
- "codex-runtime-agent-instance",
- "codex-state",
  "codex-utils-path-uri",
- "http",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1372,7 +1362,6 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "http",
- "log",
  "pretty_assertions",
  "rcgen",
  "regex-lite",
@@ -1405,7 +1394,6 @@ dependencies = [
  "chrono",
  "clap",
  "codex-agent-message-board-host",
- "codex-analytics",
  "codex-api",
  "codex-app-server-daemon",
  "codex-app-server-protocol",
@@ -2305,7 +2293,6 @@ dependencies = [
  "codex-utils-cached-str",
  "codex-utils-cargo-bin",
  "codex-utils-critical-path",
- "codex-utils-git-discovery",
  "codex-utils-head-tail-buffer",
  "codex-utils-home-dir",
  "codex-utils-image",
@@ -2397,7 +2384,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
- "codex-analytics",
  "codex-app-server-protocol",
  "codex-config",
  "codex-connectors",
@@ -2916,7 +2902,6 @@ version = "0.181.1-alpha.34.2"
 dependencies = [
  "anyhow",
  "chrono",
- "codex-analytics",
  "codex-core",
  "codex-extension-api",
  "codex-otel",
@@ -4553,19 +4538,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-utils-git-discovery"
-version = "0.181.1-alpha.34.2"
-dependencies = [
- "codex-git-utils",
- "codex-utils-absolute-path",
- "futures",
- "pretty_assertions",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "codex-utils-head-tail-buffer"
 version = "0.181.1-alpha.34.2"
 dependencies = [
@@ -5077,7 +5049,6 @@ dependencies = [
  "base64 0.22.1",
  "codex-agent-graph-store",
  "codex-agent-message-board-host",
- "codex-analytics",
  "codex-arg0",
  "codex-attachment-store",
  "codex-config",

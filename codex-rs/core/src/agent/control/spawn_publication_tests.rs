@@ -141,7 +141,6 @@ async fn publication_harness(
         harness.manager.environment_manager(),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         harness.manager.image_store(),
         match history {
             PublicationHistory::Local => {

@@ -78,7 +78,6 @@ pub async fn build_prompt_input(
         ),
         extensions,
         user_instructions_provider,
-        /*analytics_events_client*/ None,
         crate::thread_manager::passthrough_image_store(),
         thread_store,
         crate::local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -156,7 +155,6 @@ pub async fn build_prompt_request_from_thread(
         step_context.settings.reasoning_summary,
         step_context.settings.service_tier.clone(),
         &metadata,
-        /*include_internal*/ false,
     )?;
     Ok(PromptRequestAudit {
         schema_version: 1,

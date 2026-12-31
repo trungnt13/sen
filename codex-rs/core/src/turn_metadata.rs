@@ -1,26 +1,17 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::future::Future;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use serde_json::Value;
-use tokio::sync::oneshot;
-use tokio::sync::watch;
-use tokio_util::task::AbortOnDropHandle;
 
 use crate::responses_metadata::AGENT_NAME_KEY;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
-use crate::responses_metadata::MAX_EXTRA_METADATA_VALUE_BYTES;
 use crate::responses_metadata::PARENT_TURN_ID_KEY;
 use crate::responses_metadata::ROOT_TURN_ID_KEY;
-use crate::responses_metadata::TurnMetadataWorkspace;
 use crate::responses_metadata::filter_extra_metadata;
 use crate::responses_metadata::subagent_header_value;
 use crate::responses_metadata::subagent_metadata_kind;
@@ -28,12 +19,6 @@ use crate::sandbox_tags::SandboxTags;
 use crate::sandbox_tags::record_policy_metadata;
 use crate::session::step_settings::ResolvedStepSettings;
 use codex_file_system::WindowsSandboxSelection;
-use codex_git_utils::GitHeadState;
-use codex_git_utils::GitWorktreeStatus;
-use codex_git_utils::SanitizedGitUrl;
-use codex_git_utils::get_head_state;
-use codex_git_utils::get_worktree_status_in_repo;
-use codex_git_utils::observe_git_remote_urls;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
@@ -43,18 +28,11 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::turn_input::ResponsesApiClientMetadataUpdate;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_git_discovery::GitRootDiscovery;
-use futures::FutureExt;
-use futures::future::FusedFuture;
-
-// Memory requests await this optional metadata before sending their model request.
-const MEMORY_GIT_METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 const MODEL_KEY: &str = "model";
 const CODEX_VERSION_KEY: &str = "codex_version";
 const REASONING_EFFORT_KEY: &str = "reasoning_effort";
 const USER_INPUT_REQUESTED_DURING_TURN_KEY: &str = "user_input_requested_during_turn";
-const WORKSPACE_KIND_KEY: &str = "workspace_kind";
 
 fn is_targeted_continuation(value: &str) -> bool {
     serde_json::from_str::<Value>(value).is_ok_and(|value| value.get("review_target").is_some())
@@ -104,10 +82,7 @@ impl<'a> ExecutionMetadata<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn detached_memory_responses_metadata(
-    thread_manager: &crate::ThreadManager,
-    installation_id: String,
+pub fn detached_memory_responses_metadata(
     session_id: String,
     thread_id: String,
     window_id: String,
@@ -125,52 +100,14 @@ pub async fn detached_memory_responses_metadata(
         turn_trigger: Some("memory_consolidation".to_owned()),
         subagent_header: subagent_header_value(session_source),
         sandbox: sandbox.map(ToString::to_string),
-        workspaces: memory_workspaces(
-            cwd,
-            thread_manager.git_root_discovery().discover(cwd.clone()),
-        )
-        .await,
-        ..CodexResponsesMetadata::new(installation_id, session_id, thread_id, window_id)
+        ..CodexResponsesMetadata::new(session_id, thread_id, window_id)
     };
     record_policy_metadata(permission_profile, cwd.as_path(), &mut metadata);
     metadata
 }
 
-/// A single turn owns both its current Git snapshot and the task publishing it.
-#[derive(Debug, Default)]
-pub(crate) struct TurnGitEnrichment {
-    workspaces: Option<watch::Receiver<BTreeMap<String, TurnMetadataWorkspace>>>,
-    task: Option<AbortOnDropHandle<()>>,
-    admission: Option<oneshot::Sender<()>>,
-}
-
-impl TurnGitEnrichment {
-    pub(crate) fn start(cwd: AbsolutePathBuf, git_root_discovery: Arc<GitRootDiscovery>) -> Self {
-        let (updates, workspaces) = watch::channel(BTreeMap::new());
-        let (admission, request) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let repo_root = git_root_discovery.discover(cwd.clone());
-            collect_git_workspaces(
-                &cwd,
-                repo_root,
-                GitCollectionAdmission::Pending(request),
-                |observed| {
-                    updates.send_replace(observed);
-                },
-            )
-            .await;
-        });
-        Self {
-            workspaces: Some(workspaces),
-            task: Some(AbortOnDropHandle::new(task)),
-            admission: Some(admission),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct TurnMetadataState {
-    cwd: AbsolutePathBuf,
     session_id: String,
     thread_id: String,
     agent_name: String,
@@ -191,43 +128,9 @@ pub(crate) struct TurnMetadataState {
     auto_review_enabled: bool,
     node_repl_auto_review_required: bool,
     node_repl_disabled: bool,
-    git_enrichment: Mutex<TurnGitEnrichment>,
-    turn_started_at_unix_ms: RwLock<Option<i64>>,
-    /// Kept separate from client metadata, which tools and child agents inherit.
-    inferred_workspace_kind: OnceLock<String>,
     responses_api_metadata: RwLock<BTreeMap<String, String>>,
     responsesapi_client_metadata: RwLock<BTreeMap<String, String>>,
     user_input_requested_during_turn: AtomicBool,
-}
-
-impl codex_analytics::TurnAnalyticsMetadata for TurnMetadataState {
-    fn root_turn_id(&self) -> Option<String> {
-        TurnMetadataState::root_turn_id(self)
-    }
-
-    fn turn_trigger(&self) -> Option<String> {
-        self.turn_trigger
-            .get()
-            .filter(|trigger| trigger.len() <= MAX_EXTRA_METADATA_VALUE_BYTES)
-            .cloned()
-    }
-
-    fn codex_turn_source(&self) -> Option<String> {
-        // Match Responses metadata precedence without copying oversized client values to analytics.
-        let configured_metadata = self
-            .responses_api_metadata
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let client_metadata = self
-            .responsesapi_client_metadata
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        configured_metadata
-            .get("source")
-            .or_else(|| client_metadata.get("source"))
-            .filter(|source| source.len() <= MAX_EXTRA_METADATA_VALUE_BYTES)
-            .cloned()
-    }
 }
 
 impl TurnMetadataState {
@@ -258,7 +161,6 @@ impl TurnMetadataState {
             .unwrap_or_else(AgentPath::root)
             .to_string();
         Self {
-            cwd,
             session_id,
             thread_id,
             agent_name,
@@ -277,9 +179,6 @@ impl TurnMetadataState {
             auto_review_enabled,
             node_repl_auto_review_required: model_info.computer_use_review_required(),
             node_repl_disabled: model_info.node_repl_disabled,
-            git_enrichment: Mutex::default(),
-            turn_started_at_unix_ms: RwLock::new(None),
-            inferred_workspace_kind: OnceLock::new(),
             responses_api_metadata: RwLock::new(BTreeMap::new()),
             responsesapi_client_metadata: RwLock::new(BTreeMap::new()),
             user_input_requested_during_turn: AtomicBool::new(false),
@@ -316,8 +215,6 @@ impl TurnMetadataState {
             responses_metadata.extra.remove("misalignment_override");
         }
         execution.apply_to(&mut responses_metadata);
-        // Never serialize harness-owned tool inventory for tool requests.
-        responses_metadata.tool_namespaces_info = None;
         let Value::Object(mut metadata) = responses_metadata.turn_metadata_value()? else {
             return None;
         };
@@ -344,21 +241,10 @@ impl TurnMetadataState {
 
     pub(crate) fn to_responses_metadata(
         &self,
-        installation_id: String,
         window_id: String,
         request_kind: CodexResponsesRequestKind,
     ) -> CodexResponsesMetadata {
         let mut metadata = self.responses_metadata_template();
-        // All requests keep the initial snapshot. Only ordinary turns follow later updates.
-        if !matches!(request_kind, CodexResponsesRequestKind::Turn) {
-            metadata.workspace_updates = None;
-        }
-        if let Some(kind) = self.inferred_workspace_kind.get() {
-            metadata
-                .extra
-                .entry(WORKSPACE_KIND_KEY.to_owned())
-                .or_insert_with(|| kind.clone());
-        }
         if matches!(request_kind, CodexResponsesRequestKind::Compaction(_))
             && metadata
                 .extra
@@ -370,7 +256,6 @@ impl TurnMetadataState {
             metadata.extra.remove("misalignment_override");
         }
         CodexResponsesMetadata {
-            installation_id,
             window_id,
             request_kind: Some(request_kind),
             ..metadata
@@ -486,10 +371,6 @@ impl TurnMetadataState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = metadata;
     }
 
-    pub(crate) fn set_inferred_workspace_kind(&self, kind: String) {
-        let _ = self.inferred_workspace_kind.set(kind);
-    }
-
     fn responses_metadata_template(&self) -> CodexResponsesMetadata {
         let mut metadata = self.mcp_metadata_template();
         if metadata.parent_thread_id.is_some() {
@@ -526,11 +407,6 @@ impl TurnMetadataState {
         {
             extra.remove(key);
         }
-        let mut workspace_updates = self.workspace_updates();
-        let workspaces = workspace_updates
-            .as_mut()
-            .map(|updates| updates.borrow_and_update().clone())
-            .unwrap_or_default();
         let mut metadata = CodexResponsesMetadata {
             parent_response_id,
             turn_id: Some(self.turn_id.clone()),
@@ -546,13 +422,8 @@ impl TurnMetadataState {
             auto_review_enabled: Some(self.auto_review_enabled),
             node_repl_auto_review_required: Some(self.node_repl_auto_review_required),
             node_repl_disabled: Some(self.node_repl_disabled),
-            workspaces,
-            workspace_updates,
-            tool_namespaces_info: None,
-            turn_started_at_unix_ms: self.current_turn_started_at_unix_ms(),
             extra,
             ..CodexResponsesMetadata::new(
-                String::new(),
                 self.session_id.clone(),
                 self.thread_id.clone(),
                 String::new(),
@@ -561,194 +432,7 @@ impl TurnMetadataState {
         self.sandbox_tags.record_metadata(&mut metadata);
         metadata
     }
-
-    fn workspace_updates(
-        &self,
-    ) -> Option<watch::Receiver<BTreeMap<String, TurnMetadataWorkspace>>> {
-        self.git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .workspaces
-            .clone()
-    }
-
-    fn current_turn_started_at_unix_ms(&self) -> Option<i64> {
-        *self
-            .turn_started_at_unix_ms
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn set_turn_started_at_unix_ms(&self, turn_started_at_unix_ms: i64) {
-        *self
-            .turn_started_at_unix_ms
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_started_at_unix_ms);
-    }
-
-    pub(crate) fn set_git_enrichment(&self, enrichment: TurnGitEnrichment) {
-        *self
-            .git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = enrichment;
-    }
-
-    pub(crate) fn spawn_git_enrichment_task(&self, git_root_discovery: Arc<GitRootDiscovery>) {
-        let mut enrichment = self
-            .git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if enrichment.task.is_none() {
-            *enrichment = TurnGitEnrichment::start(self.cwd.clone(), git_root_discovery);
-        }
-    }
-
-    pub(crate) async fn wait_for_git_enrichment(&self) {
-        if let Some(mut workspaces) = self.workspace_updates() {
-            // Only the collector owns a sender. Completion and cancellation both close it.
-            while workspaces.changed().await.is_ok() {}
-        }
-    }
-
-    pub(crate) fn admit_git_enrichment(&self) {
-        let admission = self
-            .git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .admission
-            .take();
-        if let Some(admission) = admission {
-            let _ = admission.send(());
-        }
-    }
-
-    pub(crate) fn cancel_git_enrichment_task(&self) {
-        self.git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .task
-            .take();
-    }
 }
-
-async fn memory_workspaces(
-    cwd: &AbsolutePathBuf,
-    repo_root: impl Future<Output = Option<PathBuf>>,
-) -> BTreeMap<String, TurnMetadataWorkspace> {
-    let mut workspaces = BTreeMap::new();
-    let collect = collect_git_workspaces(
-        cwd,
-        repo_root,
-        GitCollectionAdmission::Immediate,
-        |observed| workspaces = observed,
-    );
-    let _ = tokio::time::timeout(MEMORY_GIT_METADATA_TIMEOUT, collect).await;
-    workspaces
-}
-
-async fn collect_git_workspaces(
-    cwd: &AbsolutePathBuf,
-    repo_root: impl Future<Output = Option<PathBuf>>,
-    admission: GitCollectionAdmission,
-    mut publish: impl FnMut(BTreeMap<String, TurnMetadataWorkspace>),
-) {
-    let Some(repo_root) = repo_root.await else {
-        return;
-    };
-    let workspace_key = repo_root.to_string_lossy().into_owned();
-    let status =
-        collect_git_status_after_admission(admission, get_worktree_status_in_repo(cwd, &repo_root));
-    collect_workspace_git_metadata(
-        get_head_state(cwd),
-        |updates| async move { observe_git_remote_urls(cwd, &updates).await },
-        status,
-        |workspace| {
-            publish(BTreeMap::from([(workspace_key.clone(), workspace)]));
-        },
-    )
-    .await;
-}
-
-enum GitCollectionAdmission {
-    Immediate,
-    Pending(oneshot::Receiver<()>),
-}
-
-async fn collect_git_status_after_admission(
-    admission: GitCollectionAdmission,
-    status: impl Future<Output = Option<GitWorktreeStatus>>,
-) -> Option<GitWorktreeStatus> {
-    if let GitCollectionAdmission::Pending(request) = admission
-        && request.await.is_err()
-    {
-        return None;
-    }
-    status.await
-}
-
-async fn collect_workspace_git_metadata<R: Future<Output = ()>>(
-    head: impl Future<Output = GitHeadState>,
-    collect_remotes: impl FnOnce(watch::Sender<BTreeMap<String, SanitizedGitUrl>>) -> R,
-    status: impl Future<Output = Option<GitWorktreeStatus>>,
-    mut publish: impl FnMut(TurnMetadataWorkspace),
-) {
-    let (updates, mut remotes) = watch::channel(BTreeMap::new());
-    let observe = async {
-        let mut head = std::pin::pin!(head.fuse());
-        let mut status = std::pin::pin!(status.fuse());
-        let mut head_state = GitHeadState::Unavailable;
-        let mut observed_status = None;
-        let mut latest_git_commit_hash = None;
-        let mut has_changes = None;
-        let mut observed_remote_urls = false;
-        loop {
-            let mut changed = tokio::select! {
-                result = &mut head, if !head.is_terminated() => {
-                    head_state = result;
-                    if let GitHeadState::Commit(sha) = &head_state {
-                        latest_git_commit_hash = Some(sha.0.clone());
-                    }
-                    latest_git_commit_hash.is_some()
-                }
-                Ok(()) = remotes.changed() => {
-                    observed_remote_urls = true;
-                    true
-                }
-                result = &mut status, if !status.is_terminated() => {
-                    observed_status = result;
-                    false
-                }
-                else => break,
-            };
-            // A shared scan can be stale. Use its HEAD and status together when
-            // the independent lookup failed, but reject a conflicting known HEAD.
-            if head.is_terminated()
-                && let Some(observed) = observed_status.take()
-            {
-                let matches_head = match &head_state {
-                    GitHeadState::Commit(sha) => observed.head_commit_hash.as_ref() == Some(sha),
-                    GitHeadState::Missing => observed.head_commit_hash.is_none(),
-                    GitHeadState::Unavailable => true,
-                };
-                if matches_head {
-                    latest_git_commit_hash = observed.head_commit_hash.map(|sha| sha.0);
-                    has_changes = Some(observed.has_changes);
-                    changed = true;
-                }
-            }
-            if changed {
-                publish(TurnMetadataWorkspace {
-                    associated_remote_urls: observed_remote_urls
-                        .then(|| remotes.borrow_and_update().clone()),
-                    latest_git_commit_hash: latest_git_commit_hash.clone(),
-                    has_changes,
-                });
-            }
-        }
-    };
-    tokio::join!(collect_remotes(updates), observe);
-}
-
 #[cfg(test)]
 #[path = "turn_metadata_tests.rs"]
 mod tests;

@@ -34,9 +34,9 @@ async fn prepare_response_items(
     mode: ImagePreparationMode,
     resize_notice_mode: ImageResizeNoticeMode,
     image_store: &dyn AttachmentStore,
-) -> Vec<ImagePreparationMetadata> {
+) {
     let mut envelopes = items.drain(..).map(ResponseItemEnvelope::new).collect();
-    let metadata = super::prepare_response_items(
+    super::prepare_response_items(
         thread_id,
         ephemeral,
         &mut envelopes,
@@ -46,7 +46,6 @@ async fn prepare_response_items(
     )
     .await;
     items.extend(envelopes.into_iter().map(ResponseItemEnvelope::into_item));
-    metadata
 }
 
 pub(crate) struct FailingAttachmentStore;
@@ -258,21 +257,18 @@ async fn preparation_preserves_small_image_bytes_and_replaces_remote_urls() {
 
 #[test_case::test_case(
     &[Some(ImageDetail::High), Some(ImageDetail::Auto), None],
-    ImageDetailSetting::High,
     (2048, 2048),
     (1600, 1600);
     "high"
 )]
 #[test_case::test_case(
     &[Some(ImageDetail::Original)],
-    ImageDetailSetting::Original,
     (6401, 100),
     (6000, 94);
     "original_edge_limit"
 )]
 #[test_case::test_case(
     &[Some(ImageDetail::Original)],
-    ImageDetailSetting::Original,
     (3201, 3201),
     (3200, 3200);
     "original_patch_limit"
@@ -280,7 +276,6 @@ async fn preparation_preserves_small_image_bytes_and_replaces_remote_urls() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn detail_policies_apply_the_expected_budgets(
     details: &[Option<ImageDetail>],
-    effective_detail: ImageDetailSetting,
     input_dimensions: (u32, u32),
     expected_dimensions: (u32, u32),
 ) {
@@ -303,7 +298,7 @@ async fn detail_policies_apply_the_expected_budgets(
             internal_chat_message_metadata_passthrough: None,
         }];
 
-        let metadata = prepare_response_items(
+        prepare_response_items(
             "image-preparation-thread",
             /*ephemeral*/ false,
             &mut items,
@@ -326,62 +321,7 @@ async fn detail_policies_apply_the_expected_budgets(
             panic!("expected image");
         };
         assert_eq!(decoded_image(image_url).1.dimensions(), expected_dimensions);
-        assert_eq!(
-            metadata,
-            vec![ImagePreparationMetadata {
-                message_role: Some("user".to_string()),
-                item_id: None,
-                effective_detail,
-                source_width: input_dimensions.0,
-                source_height: input_dimensions.1,
-                prepared_width: expected_dimensions.0,
-                prepared_height: expected_dimensions.1,
-            }]
-        );
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn preparation_reports_tool_output_item_id() {
-    let call_id = "call-image";
-    let (image_url, _) = png_data_url(/*width*/ 64, /*height*/ 32);
-    let mut items = vec![ResponseItem::FunctionCallOutput {
-        id: None,
-        call_id: Some(call_id.to_string()),
-        name: None,
-        namespace: None,
-        output: FunctionCallOutputPayload::from_content_items(vec![
-            FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline {
-                    image_url: Arc::from(image_url),
-                },
-                detail: Some(ImageDetail::High),
-            },
-        ]),
-        internal_chat_message_metadata_passthrough: None,
-    }];
-    let metadata = prepare_response_items(
-        "image-preparation-thread",
-        /*ephemeral*/ false,
-        &mut items,
-        ImagePreparationMode::default(),
-        ImageResizeNoticeMode::Disabled,
-        &InlineAttachmentStore,
-    )
-    .await;
-
-    assert_eq!(
-        metadata,
-        vec![ImagePreparationMetadata {
-            message_role: None,
-            item_id: Some(call_id.to_string()),
-            effective_detail: ImageDetailSetting::High,
-            source_width: 64,
-            source_height: 32,
-            prepared_width: 64,
-            prepared_height: 32,
-        }]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

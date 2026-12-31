@@ -297,8 +297,6 @@ pub enum PromptCacheTtl {
 pub struct TurnStartOptions {
     /// Opaque client ID for a new turn or recovery of that same turn.
     pub client_turn_id: Option<String>,
-    /// Fallback workspace kind for the new turn's model requests and analytics.
-    pub inferred_workspace_kind: Option<String>,
     /// Source classification for this request. Recorded on new turns and captured
     /// as input provenance when steering, without changing the active turn's trigger.
     pub turn_trigger: Option<String>,

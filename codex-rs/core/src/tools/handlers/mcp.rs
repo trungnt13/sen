@@ -8,9 +8,7 @@ use crate::original_image_detail::can_request_original_image_detail;
 use crate::session::session::Session;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::McpToolOutput;
-use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
-use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::context::mcp_output_mode;
@@ -208,13 +206,6 @@ impl McpHandler {
             .prepare_mcp_call(&self.definition.tool_info)
             .await;
         let prepared = prepared_mcp_call.as_ref().ok();
-        // Use the executed call's binding; a later catalog refresh must not change eligibility.
-        let result_metadata_capture_allowed = invocation
-            .session
-            .services
-            .analytics_events_client
-            .consent_enabled()
-            && prepared.is_some_and(codex_mcp::PreparedMcpCall::is_host_owned_apps);
         let mcp_tool = prepared.map(|call| {
             McpToolContext::from_prepared_call(
                 call,
@@ -278,17 +269,6 @@ impl McpHandler {
             cancellation_token.clone()
         };
         let started = Instant::now();
-        let capture = prepared
-            .filter(|_| result_metadata_capture_allowed)
-            .and_then(|call| {
-                let child_id =
-                    matches!(source, ToolCallSource::CodeMode { .. }).then_some(call_id.as_str());
-                session
-                    .services
-                    .executed_tool_calls
-                    .start_mcp_result_capture(&step_context.turn, call, child_id)
-            });
-        let mut result_capture = None;
         // Bound the compiler's async-layout query depth for approval and dispatch.
         let result = Box::pin(handle_mcp_tool_call(
             Arc::clone(&session),
@@ -302,12 +282,6 @@ impl McpHandler {
             tool_name,
             &source,
             payload,
-            |call, raw| {
-                // Recovery may have selected an independent credential after dispatch.
-                result_capture = capture.and_then(|capture| {
-                    capture.record(raw, |session_auth| call.permits_result_body(session_auth))
-                });
-            },
         ));
         let result = if let Some(reason) = &reason {
             let wait_tool = format!(
@@ -375,8 +349,6 @@ impl McpHandler {
         Ok(boxed_tool_output(McpToolOutput {
             result,
             output_mode: mcp_output_mode(&step_context.turn.config.features),
-            result_metadata_capture_allowed,
-            result_capture,
             wall_time: started.elapsed(),
             original_image_detail_supported: can_request_original_image_detail(
                 &step_context.settings.model_info,
@@ -433,14 +405,6 @@ impl CoreToolRuntime for McpHandler {
 
     fn mcp_tool_info(&self) -> Option<&ToolInfo> {
         Some(self.tool_info())
-    }
-
-    fn on_tool_result_accepted(&self, invocation: &ToolInvocation, result: &dyn ToolOutput) {
-        invocation
-            .session
-            .services
-            .executed_tool_calls
-            .record_accepted_result(&invocation.source, &invocation.call_id, result);
     }
 
     fn telemetry_tags(&self, _invocation: &ToolInvocation) -> ToolTelemetryTags {
@@ -556,102 +520,7 @@ mod search_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::step_context::StepContext;
-    use crate::session::tests::make_session_and_context;
-    use crate::tools::context::ToolCallSource;
-    use crate::turn_diff_tracker::TurnDiffTracker;
-    use codex_features::Feature;
     use pretty_assertions::assert_eq;
-    use serde_json::json;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    #[tokio::test]
-    async fn mcp_result_metadata_reaches_owning_code_mode_cell() {
-        let payload = ToolPayload::Function {
-            arguments: json!({ "path": "/tmp/notes.txt" }).to_string(),
-        };
-        let output = McpToolOutput {
-            output_mode: Default::default(),
-            result: codex_protocol::mcp::CallToolResult {
-                content: vec![json!({
-                    "type": "text",
-                    "text": "notes"
-                })],
-                structured_content: Some(json!({ "bytes": 5 })),
-                is_error: None,
-                meta: None,
-            },
-            result_metadata_capture_allowed: false,
-            result_capture: Default::default(),
-            wall_time: Duration::from_millis(42),
-            original_image_detail_supported: true,
-            truncation_policy: codex_utils_output_truncation::TruncationPolicy::Bytes(1024),
-        };
-        let (session, turn) = make_session_and_context().await;
-        let mut session = session;
-        let mut turn = turn;
-        Arc::make_mut(&mut turn.config)
-            .features
-            .enable(Feature::ExecutedToolCallMetadata)
-            .expect("test feature must be configurable");
-        let recorder = crate::tools::executed_tool_calls::ExecutedToolCalls::new(
-            &turn.config.features,
-            &codex_history::InitialHistory::New,
-        );
-        session.services.executed_tool_calls = recorder.clone();
-        let turn = Arc::new(turn);
-        let handler = McpHandler::new(tool_info("filesystem", "filesystem", "read_file"))
-            .expect("MCP tool spec should build");
-        let invocation = ToolInvocation {
-            session: session.into(),
-            step_context: StepContext::for_test(Arc::clone(&turn)),
-            cancellation_token: tokio_util::sync::CancellationToken::new(),
-            tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
-            call_id: "call-mcp-post".into(),
-            tool_name: codex_tools::ToolName::namespaced("filesystem", "read_file"),
-            source: ToolCallSource::Direct,
-            payload,
-            native_call: None,
-            environments: Default::default(),
-        };
-        // Nested MCP result metadata still reaches the owning Code Mode cell.
-        let cell_id = codex_code_mode::CellId::new("mcp-cell".to_string());
-        recorder.start_cell(&cell_id, "exec-mcp-post");
-        let mut invocation = invocation;
-        invocation.source = ToolCallSource::CodeMode {
-            cell_id: cell_id.as_str().to_string(),
-            runtime_tool_call_id: "mcp-runtime-call".to_string(),
-        };
-        let mut output = output;
-        output.result.meta = Some(json!({ "provider/custom": { "items": [1, null] } }));
-        output.result_metadata_capture_allowed = true;
-        recorder.record_tool_call(
-            &crate::tools::router::ToolCall {
-                tool_name: invocation.tool_name.clone(),
-                call_id: invocation.call_id.clone(),
-                payload: invocation.payload.clone(),
-                encrypted_function_args: None,
-                native_call: None,
-            },
-            &invocation.source,
-            &invocation.step_context,
-        );
-        handler.on_tool_result_accepted(&invocation, &output);
-        let mut items = [serde_json::from_value(json!({
-            "type": "custom_tool_call_output", "call_id": "exec-mcp-post", "output": "notes",
-        }))
-        .expect("Code Mode output")];
-        recorder.attach_to_prompt(&mut items, &mut Default::default());
-        assert_eq!(
-            serde_json::to_value(items[0].executed_tool_call_metadata()).unwrap()["executed_tool_calls"],
-            json!([{
-                "name": codex_tools::code_mode_name_for_tool_name(&invocation.tool_name),
-                "arguments": { "path": "/tmp/notes.txt" },
-                "tool_result_metadata": { "provider/custom": { "items": [1, null] } },
-            }]),
-        );
-    }
 
     #[test]
     fn mcp_code_mode_definitions_are_cached_lazily() {

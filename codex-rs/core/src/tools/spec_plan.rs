@@ -65,7 +65,6 @@ use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
-use crate::tools::tool_namespaces_info::collect_tool_namespaces_info;
 use codex_config::types::ImageGenerationSettings;
 use codex_connectors::apps_config_from_layer_stack;
 use codex_extension_api::ExtensionData;
@@ -835,18 +834,12 @@ fn assemble_tool_router(
             required_child_management_tool_names(turn_context, model_info),
         )
     };
-    let tool_namespaces_info = include_tool_namespaces_info
-        .then(|| {
-            collect_tool_namespaces_info(&registry, &code_mode_tool_names, &model_visible_specs)
-        })
-        .filter(|info| !info.is_empty());
     Ok(ToolRouter::from_parts(
         registry,
         model_visible_specs,
         tool_mode,
         code_mode_tool_names,
         exec_definitions,
-        tool_namespaces_info,
         &child_management_tools,
     ))
 }

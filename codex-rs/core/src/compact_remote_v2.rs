@@ -15,9 +15,6 @@ use crate::client_common::SamplingEvent;
 use crate::client_common::SamplingStream;
 use crate::client_common::SamplingUsage;
 use crate::compact::CompactedHistoryMetadata;
-use crate::compact::CompactionAnalyticsAttempt;
-use crate::compact::CompactionAnalyticsDetails;
-use crate::compact::compaction_status_from_result;
 use crate::compact_model_fallback::record_model_fallback;
 use crate::compact_model_fallback::should_retry_with_current_model;
 use crate::compact_pending_input::MAX_RETAINED_AGENT_MESSAGE_TOKENS;
@@ -186,23 +183,7 @@ async fn run_remote_compact_task_inner(
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
-    let trigger = compaction_metadata.trigger();
-    let reason = compaction_metadata.reason();
-    let implementation = compaction_metadata.implementation();
     let phase = compaction_metadata.phase();
-    let mut analytics_details = CompactionAnalyticsDetails {
-        active_context_tokens_before: Some(sess.get_total_token_usage().await),
-        ..Default::default()
-    };
-    let attempt = CompactionAnalyticsAttempt::begin(
-        sess.as_ref(),
-        turn_context.as_ref(),
-        trigger,
-        reason,
-        implementation,
-        phase,
-    )
-    .await;
     let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
         let item = crate::compact::new_compaction_item(sess);
         sess.emit_turn_item_started(turn_context, &item).await;
@@ -218,7 +199,6 @@ async fn run_remote_compact_task_inner(
         client_session,
         &world_state,
         compaction_metadata,
-        &mut analytics_details,
         started_item.as_ref(),
         candidate.map(|candidate| *candidate),
         fallback,
@@ -233,11 +213,6 @@ async fn run_remote_compact_task_inner(
         }
         return Ok(false);
     }
-    let status = compaction_status_from_result(&result);
-    let codex_error = result.as_ref().err();
-    attempt
-        .track(sess.as_ref(), status, codex_error, analytics_details)
-        .await;
     let result = if interrupted {
         Err(CodexErr::TurnAborted)
     } else {
@@ -253,7 +228,6 @@ async fn run_remote_compact_task_inner(
             Err(err)
         }
         Err(err) => {
-            sess.track_turn_codex_error(turn_context, &err);
             // Pre-turn failures are reported by run_turn after preserving the incoming prompt.
             if !matches!(phase, CompactionPhase::PreTurn) {
                 let event = EventMsg::Error(terminal_error_event(

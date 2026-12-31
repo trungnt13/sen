@@ -16,7 +16,6 @@ use crate::OutboundProxyRoute;
 use crate::RouteFailureClass;
 use crate::client::apply_default_headers;
 use crate::request_draft::RequestDraft;
-use crate::request_draft::prevent_body_redirects;
 use crate::route_aware_redirect::MAX_REDIRECTS;
 use crate::route_aware_redirect::insert_referer;
 use crate::route_aware_redirect::is_redirect;
@@ -101,7 +100,6 @@ impl RouteAwareClientPool {
                     request = RequestDraft {
                         request,
                         headers,
-                        private_body: draft.private_body,
                         same_origin_redirects_only: draft.same_origin_redirects_only,
                     }
                     .build(&client)?;
@@ -126,11 +124,6 @@ impl RouteAwareClientPool {
                 let version = request.version();
                 let timeout = request.timeout().copied();
                 let replay = request.try_clone();
-                let private_body = draft.private_body && redirects == 0;
-                if private_body {
-                    // Private bodies must not be replayed by the transport's redirect policy.
-                    prevent_body_redirects(&mut request);
-                }
                 let result = if follows_redirects_manually {
                     client.execute_without_request_logging(request).await
                 } else {
@@ -169,7 +162,7 @@ impl RouteAwareClientPool {
                             headers,
                             version,
                             timeout,
-                            replay.filter(|_| !private_body),
+                            replay,
                             next_url,
                         )
                     })

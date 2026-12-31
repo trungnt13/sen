@@ -117,7 +117,6 @@ pub(crate) struct TurnRequestProcessor {
     thread_manager: Arc<ThreadManager>,
     thread_store: Arc<dyn ThreadStore>,
     outgoing: Arc<OutgoingMessageSender>,
-    analytics_events_client: AnalyticsEventsClient,
     config: Arc<Config>,
     config_manager: ConfigManager,
     pending_thread_unloads: PendingThreadUnloads,
@@ -125,7 +124,6 @@ pub(crate) struct TurnRequestProcessor {
     thread_watch_manager: ThreadWatchManager,
     steer_recency_writer: Arc<Semaphore>,
     skills_watcher: Arc<SkillsWatcher>,
-    turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
 }
 
 fn map_additional_context(
@@ -176,20 +174,17 @@ impl TurnRequestProcessor {
         thread_manager: Arc<ThreadManager>,
         thread_store: Arc<dyn ThreadStore>,
         outgoing: Arc<OutgoingMessageSender>,
-        analytics_events_client: AnalyticsEventsClient,
         config: Arc<Config>,
         config_manager: ConfigManager,
         pending_thread_unloads: PendingThreadUnloads,
         thread_state_manager: ThreadStateManager,
         thread_watch_manager: ThreadWatchManager,
         skills_watcher: Arc<SkillsWatcher>,
-        turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
     ) -> Self {
         Self {
             thread_manager,
             thread_store,
             outgoing,
-            analytics_events_client,
             config,
             config_manager,
             pending_thread_unloads,
@@ -197,7 +192,6 @@ impl TurnRequestProcessor {
             thread_watch_manager,
             steer_recency_writer: Arc::new(Semaphore::new(/*permits*/ 1)),
             skills_watcher,
-            turn_cost_worker,
         }
     }
 
@@ -221,13 +215,11 @@ impl TurnRequestProcessor {
 
     pub(crate) async fn thread_guardian_review(
         &self,
-        request_id: &ConnectionRequestId,
         params: ThreadGuardianReviewParams,
         _cancellation: &CancellationToken,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         self.config_manager
             .check_thread_model_provider_for_input(&thread)
             .await
@@ -237,22 +229,19 @@ impl TurnRequestProcessor {
 
     pub(crate) async fn thread_inject_items(
         &self,
-        request_id: &ConnectionRequestId,
         params: ThreadInjectItemsParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_inject_items_response_inner(request_id, params)
+        self.thread_inject_items_response_inner(params)
             .await
             .map(|response| Some(response.into()))
     }
 
     pub(crate) async fn thread_prepare_approved_plan(
         &self,
-        request_id: &ConnectionRequestId,
         params: ThreadPrepareApprovedPlanParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         let actual_chars = params.markdown.chars().count();
         if actual_chars > MAX_USER_INPUT_TEXT_CHARS {
             return Err(Self::input_too_large_error(actual_chars));
@@ -275,7 +264,6 @@ impl TurnRequestProcessor {
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) async fn thread_openai_billing(
         &self,
-        request_id: &ConnectionRequestId,
         params: codex_app_server_protocol::ThreadOpenaiBillingParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         if params.version != 1 {
@@ -284,8 +272,7 @@ impl TurnRequestProcessor {
             ));
         }
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         let (mode, api_available, using_api) = thread
             .openai_billing(params.mode)
             .await
@@ -347,8 +334,7 @@ impl TurnRequestProcessor {
         params: TurnSettingsUpdateParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         if let Some(model) = params.model.as_deref() {
             self.config_manager
                 .check_thread_model_provider_for_selection(
@@ -413,11 +399,9 @@ impl TurnRequestProcessor {
         request_id: &ConnectionRequestId,
         params: TurnInterruptParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let result = self.turn_interrupt_inner(request_id, params).await;
-        if let Err(error) = &result {
-            self.track_error_response(request_id, error, /*error_type*/ None);
-        }
-        result.map(|response| response.map(Into::into))
+        self.turn_interrupt_inner(request_id, params)
+            .await
+            .map(|response| response.map(Into::into))
     }
 
     pub(crate) async fn thread_realtime_start(
@@ -490,8 +474,7 @@ impl TurnRequestProcessor {
         params: ReviewStartParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         if codex_protocol::openai_models::is_native_runtime_model(
             &thread.config_snapshot().await.model,
         ) {
@@ -520,20 +503,6 @@ impl TurnRequestProcessor {
         ))
     }
 
-    fn track_error_response(
-        &self,
-        request_id: &ConnectionRequestId,
-        error: &JSONRPCErrorError,
-        error_type: Option<AnalyticsJsonRpcError>,
-    ) {
-        self.analytics_events_client.track_error_response(
-            request_id.connection_id.0,
-            request_id.request_id.clone(),
-            error.clone(),
-            error_type,
-        );
-    }
-
     async fn load_thread(
         &self,
         thread_id: &str,
@@ -549,36 +518,6 @@ impl TurnRequestProcessor {
             .map_err(|_| invalid_request(format!("thread not found: {thread_id}")))?;
 
         Ok((thread_id, thread))
-    }
-
-    async fn thread_workspace_kind(&self, thread: &CodexThread) -> Option<String> {
-        let db = thread.state_db()?;
-        let thread_id = thread.startup_metadata().thread_id;
-        // Saving a new thread consumes its staged assignment, so read staging first.
-        let staged_project_id = self
-            .thread_manager
-            .thread_store()
-            .read_pending_thread_metadata(thread_id)
-            .await
-            .ok()?
-            .and_then(|patch| patch.project_id.flatten());
-        let assigned = db
-            .thread_has_project(thread_id, staged_project_id.as_deref())
-            .await
-            .ok()?;
-        Some(if assigned { "project" } else { "projectless" }.to_owned())
-    }
-
-    async fn ensure_direct_input_allowed(
-        &self,
-        request_id: &ConnectionRequestId,
-        thread: &CodexThread,
-    ) -> Result<(), JSONRPCErrorError> {
-        ensure_direct_input_allowed(thread)
-            .await
-            .inspect_err(|error| {
-                self.track_error_response(request_id, error, /*error_type*/ None);
-            })
     }
 
     fn normalize_collaboration_mode(
@@ -682,14 +621,8 @@ impl TurnRequestProcessor {
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
     ) -> Result<TurnStartResponse, JSONRPCErrorError> {
-        let (thread_id, thread) =
-            self.load_thread(&params.thread_id)
-                .await
-                .inspect_err(|error| {
-                    self.track_error_response(&request_id, error, /*error_type*/ None);
-                })?;
-        self.ensure_direct_input_allowed(&request_id, thread.as_ref())
-            .await?;
+        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         let requested_model = params
             .collaboration_mode
             .as_ref()
@@ -743,13 +676,7 @@ impl TurnRequestProcessor {
                         .sum(),
                 });
         if actual_chars > MAX_USER_INPUT_TEXT_CHARS {
-            let error = Self::input_too_large_error(actual_chars);
-            self.track_error_response(
-                &request_id,
-                &error,
-                Some(AnalyticsJsonRpcError::Input(InputError::TooLarge)),
-            );
-            return Err(error);
+            return Err(Self::input_too_large_error(actual_chars));
         }
         // Validate before changing the thread's live MCP policy.
         let additional_context = params.additional_context.take().map(map_additional_context);
@@ -757,10 +684,7 @@ impl TurnRequestProcessor {
             .iter()
             .flat_map(BTreeMap::values)
             .try_for_each(CoreAdditionalContextEntry::validate)
-            .map_err(invalid_request)
-            .inspect_err(|error| {
-                self.track_error_response(&request_id, error, /*error_type*/ None);
-            })?;
+            .map_err(invalid_request)?;
         if super::desktop_speed_selection(
             app_server_client_name.as_deref(),
             params.service_tier.as_ref().and_then(Option::as_deref),
@@ -770,23 +694,12 @@ impl TurnRequestProcessor {
                 params.service_tier = None;
             }
         }
-        // TUI composer prompts carry a client message ID. Helper requests omit it.
-        let inferred_workspace_kind = if app_server_client_name.as_deref() == Some("codex-tui")
-            && params.client_user_message_id.is_some()
-        {
-            self.thread_workspace_kind(&thread).await
-        } else {
-            None
-        };
         Self::set_app_server_client_info(
             thread.as_ref(),
             app_server_client_name,
             app_server_client_version,
         )
-        .await
-        .inspect_err(|error| {
-            self.track_error_response(&request_id, error, /*error_type*/ None);
-        })?;
+        .await?;
         let runtime_workspace_roots = params
             .runtime_workspace_roots
             .map(resolve_runtime_workspace_roots);
@@ -864,7 +777,6 @@ impl TurnRequestProcessor {
                 TurnInputRequest::new(input)
                     .with_thread_settings(thread_settings)
                     .on_start(TurnStartOptions {
-                        inferred_workspace_kind,
                         turn_trigger: params.turn_trigger,
                         parent_turn_id: params.parent_turn_id,
                         root_turn_id: params.root_turn_id,
@@ -880,13 +792,9 @@ impl TurnRequestProcessor {
                     .with_trace(self.request_trace_context(&request_id).await),
             )
             .await
-            .map_err(|err| {
-                let error = match err.details() {
-                    CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
-                    _ => internal_error(format!("failed to submit turn input: {err}")),
-                };
-                self.track_error_response(&request_id, &error, /*error_type*/ None);
-                error
+            .map_err(|err| match err.details() {
+                CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
+                _ => internal_error(format!("failed to submit turn input: {err}")),
             })?;
         let (turn_id, root_turn_id, started) = match submission {
             TurnInputSubmission::Accepted => {
@@ -910,7 +818,6 @@ impl TurnRequestProcessor {
                 } else {
                     internal_error(format!("failed to submit turn input: {reason:?}"))
                 };
-                self.track_error_response(&request_id, &error, /*error_type*/ None);
                 return Err(error);
             }
         };
@@ -1232,8 +1139,7 @@ impl TurnRequestProcessor {
         params: ThreadSettingsUpdateParams,
     ) -> Result<ThreadSettingsUpdateResponse, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         if let Some(model) = params
             .collaboration_mode
             .as_ref()
@@ -1329,7 +1235,6 @@ impl TurnRequestProcessor {
 
     async fn thread_inject_items_response_inner(
         &self,
-        request_id: &ConnectionRequestId,
         params: ThreadInjectItemsParams,
     ) -> Result<ThreadInjectItemsResponse, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
@@ -1354,8 +1259,7 @@ impl TurnRequestProcessor {
                 })
         }) && !thread.config().await.multi_agent_v2.disable_native_tools;
         if !agent_mail {
-            self.ensure_direct_input_allowed(request_id, thread.as_ref())
-                .await?;
+            ensure_direct_input_allowed(thread.as_ref()).await?;
         }
         let mut items = items?;
 
@@ -1441,14 +1345,8 @@ impl TurnRequestProcessor {
         params: TurnSteerParams,
         background_tasks: &TaskTracker,
     ) -> Result<TurnSteerResponse, JSONRPCErrorError> {
-        let (thread_id, thread) =
-            self.load_thread(&params.thread_id)
-                .await
-                .inspect_err(|error| {
-                    self.track_error_response(request_id, error, /*error_type*/ None);
-                })?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
         self.config_manager
             .check_thread_model_provider_for_input(&thread)
             .await
@@ -1460,14 +1358,7 @@ impl TurnRequestProcessor {
         self.outgoing
             .record_request_turn_id(request_id, &params.expected_turn_id)
             .await;
-        if let Err(error) = Self::validate_v2_input_limit(&params.input) {
-            self.track_error_response(
-                request_id,
-                &error,
-                Some(AnalyticsJsonRpcError::Input(InputError::TooLarge)),
-            );
-            return Err(error);
-        }
+        Self::validate_v2_input_limit(&params.input)?;
 
         let mapped_items: Vec<CoreInputItem> = params
             .input
@@ -1488,45 +1379,32 @@ impl TurnRequestProcessor {
                 params.expected_turn_id,
             )
             .await
-            .map_err(|err| {
-                let error = match err.details() {
-                    CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
-                    _ => internal_error(format!("failed to steer turn: {err}")),
-                };
-                self.track_error_response(request_id, &error, /*error_type*/ None);
-                error
+            .map_err(|err| match err.details() {
+                CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
+                _ => internal_error(format!("failed to steer turn: {err}")),
             })?;
         let turn_id = match submission {
             SteerSubmission::Steered { turn_id, .. } => turn_id,
             SteerSubmission::NotSubmitted { reason } => {
-                let (message, data, error_type) = match reason {
+                let (message, data) = match reason {
                     NotSubmittedReason::ServerDraining => {
                         return Err(crate::error_code::server_draining_error());
                     }
-                    NotSubmittedReason::NoActiveTurn | NotSubmittedReason::NotIdle => (
-                        "no active turn to steer".to_string(),
-                        None,
-                        Some(AnalyticsJsonRpcError::TurnSteer(
-                            TurnSteerRequestError::NoActiveTurn,
-                        )),
-                    ),
+                    NotSubmittedReason::NoActiveTurn | NotSubmittedReason::NotIdle => {
+                        ("no active turn to steer".to_string(), None)
+                    }
                     NotSubmittedReason::ExpectedTurnMismatch { expected, actual } => (
                         format!("expected active turn id `{expected}` but found `{actual}`"),
                         None,
-                        Some(AnalyticsJsonRpcError::TurnSteer(
-                            TurnSteerRequestError::ExpectedTurnMismatch,
-                        )),
                     ),
                     NotSubmittedReason::ActiveTurnNotSteerable { turn_kind } => {
-                        let (message, turn_steer_error) = match turn_kind {
-                            codex_protocol::protocol::NonSteerableTurnKind::Review => (
-                                "cannot steer a review turn".to_string(),
-                                TurnSteerRequestError::NonSteerableReview,
-                            ),
-                            codex_protocol::protocol::NonSteerableTurnKind::Compact => (
-                                "cannot steer a compact turn".to_string(),
-                                TurnSteerRequestError::NonSteerableCompact,
-                            ),
+                        let message = match turn_kind {
+                            codex_protocol::protocol::NonSteerableTurnKind::Review => {
+                                "cannot steer a review turn".to_string()
+                            }
+                            codex_protocol::protocol::NonSteerableTurnKind::Compact => {
+                                "cannot steer a compact turn".to_string()
+                            }
                         };
                         let error = TurnError {
                             misalignment: None,
@@ -1546,35 +1424,21 @@ impl TurnRequestProcessor {
                                 None
                             }
                         };
-                        (
-                            message,
-                            data,
-                            Some(AnalyticsJsonRpcError::TurnSteer(turn_steer_error)),
-                        )
+                        (message, data)
                     }
-                    NotSubmittedReason::EmptyInput => (
-                        "input must not be empty".to_string(),
-                        None,
-                        Some(AnalyticsJsonRpcError::Input(InputError::Empty)),
-                    ),
+                    NotSubmittedReason::EmptyInput => ("input must not be empty".to_string(), None),
                     NotSubmittedReason::ActiveTurnOutputSchemaMismatch => (
                         "active turn uses a different output schema".to_string(),
-                        None,
                         None,
                     ),
                     NotSubmittedReason::PendingTriggerTurn
                     | NotSubmittedReason::PlanMode
-                    | NotSubmittedReason::Superseded => (
-                        "no active turn to steer".to_string(),
-                        None,
-                        Some(AnalyticsJsonRpcError::TurnSteer(
-                            TurnSteerRequestError::NoActiveTurn,
-                        )),
-                    ),
+                    | NotSubmittedReason::Superseded => {
+                        ("no active turn to steer".to_string(), None)
+                    }
                 };
                 let mut error = invalid_request(message);
                 error.data = data;
-                self.track_error_response(request_id, &error, error_type);
                 return Err(error);
             }
         };
@@ -1613,8 +1477,7 @@ impl TurnRequestProcessor {
         thread_id: &str,
     ) -> Result<Option<(ThreadId, Arc<CodexThread>)>, JSONRPCErrorError> {
         let (thread_id, thread) = self.load_thread(thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
 
         match self
             .ensure_conversation_listener(
@@ -1981,7 +1844,6 @@ impl TurnRequestProcessor {
             thread_watch_manager: self.thread_watch_manager.clone(),
             codex_home: self.config.codex_home.to_path_buf(),
             skills_watcher: Arc::clone(&self.skills_watcher),
-            turn_cost_worker: self.turn_cost_worker.clone(),
         }
     }
 

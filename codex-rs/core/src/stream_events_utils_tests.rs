@@ -22,7 +22,6 @@ use crate::turn_diff_tracker::TurnDiffTracker;
 use codex_exec_server::Environment;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::TurnItemContributor;
-use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::ResponseItemId;
 use codex_protocol::config_types::ModeKind;
@@ -444,15 +443,11 @@ async fn handle_output_item_done_returns_contributed_last_agent_message() {
 }
 
 #[tokio::test]
-async fn direct_results_keep_their_own_records_when_call_ids_repeat() {
+async fn direct_results_keep_their_call_id_when_call_ids_repeat() {
     let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
-            config
-                .features
-                .enable(Feature::ExecutedToolCallMetadata)
-                .expect("enable metadata");
             config.update_plan_enabled = true;
         },
     )
@@ -472,22 +467,10 @@ async fn direct_results_keep_their_own_records_when_call_ids_repeat() {
         .await
         .expect("direct call should be handled");
         assert!(result.needs_follow_up);
-        pending.push((
-            arguments,
-            result.tool_future.expect("dispatched direct call"),
-        ));
+        pending.push(result.tool_future.expect("dispatched direct call"));
     }
 
-    // Reapplying an enabled config keeps the same recording lifetime.
-    let current_config = session.get_config().await;
-    let config = current_config.as_ref().clone();
-    assert_eq!(
-        session.refresh_runtime_config(current_config, config).await,
-        crate::ConfigRefreshOutcome::Published
-    );
-    // Await in reverse order: each result must already own its record before history attachment.
-    let mut outputs = Vec::new();
-    for (arguments, future) in pending.into_iter().rev() {
+    for future in pending.into_iter().rev() {
         let envelope = future.await.expect("plan result");
         let item = envelope.item.as_ref();
         let ResponseItem::FunctionCallOutput {
@@ -500,78 +483,7 @@ async fn direct_results_keep_their_own_records_when_call_ids_repeat() {
         };
         assert_eq!(output_call_id.as_deref(), Some("reused"));
         assert_eq!(output.text_content(), Some("Plan updated"));
-        let metadata = item
-            .executed_tool_call_metadata()
-            .expect("recorded direct call");
-        assert_eq!(metadata.tool_calls_complete, Some(true));
-        assert_eq!(
-            serde_json::to_value(&metadata.executed_tool_calls).expect("call metadata"),
-            json!([{
-                "name": "update_plan", "arguments": arguments,
-            }])
-        );
-        outputs.push(envelope.item);
     }
-    let original = outputs.clone();
-    session
-        .services
-        .executed_tool_calls
-        .attach_to_prompt(&mut outputs, &mut Default::default());
-    assert_eq!(outputs, original);
-
-    let mut pending = Vec::new();
-    for call_id in ["disabled", "re-enabled"] {
-        let call = serde_json::from_value(json!({
-            "type": "function_call", "call_id": call_id, "name": "update_plan",
-            "arguments": "{\"plan\": []}",
-        }))
-        .expect("direct input");
-        pending.push(
-            handle_output_item_done(
-                &mut ctx, call, /*previously_active_item*/ None, /*moderation*/ None,
-            )
-            .await
-            .expect("direct call should be handled")
-            .tool_future
-            .expect("dispatched direct call"),
-        );
-    }
-    let current_config = session.get_config().await;
-    let mut config = current_config.as_ref().clone();
-    config
-        .features
-        .disable(Feature::ExecutedToolCallMetadata)
-        .expect("disable metadata");
-    let _ = session
-        .refresh_runtime_config(current_config, config.clone())
-        .await;
-    let result = pending
-        .remove(0)
-        .await
-        .expect("plan result after capture disabled");
-    assert!(result.item.executed_tool_call_metadata().is_none());
-    session
-        .services
-        .executed_tool_calls
-        .attach_to_prompt(&mut outputs, &mut Default::default());
-    let mut expected = original;
-    for item in &mut expected {
-        std::sync::Arc::make_mut(item).clear_executed_tool_calls();
-    }
-    assert_eq!(outputs, expected);
-
-    config
-        .features
-        .enable(Feature::ExecutedToolCallMetadata)
-        .expect("re-enable metadata");
-    let current_config = session.get_config().await;
-    let _ = session.refresh_runtime_config(current_config, config).await;
-    let result = pending
-        .pop()
-        .expect("call prepared before disable")
-        .await
-        .expect("plan result after capture re-enabled");
-    assert!(result.item.executed_tool_call_metadata().is_none());
 }
 
 #[test_case::test_case(false; "default_mode")]

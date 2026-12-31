@@ -6,7 +6,6 @@ use base64::Engine;
 use codex_core::CodexThread;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
-use codex_core::X_CODEX_INSTALLATION_ID_HEADER as INSTALLATION_HEADER;
 use codex_features::Feature;
 use codex_features::RuntimeAuthMode;
 use codex_history::InitialHistory;
@@ -46,11 +45,10 @@ use wiremock::matchers::path;
 const TEST_NAME: &str = "suite::runtime_auth::harness_shares_runtime_and_honors_thread_auth_config";
 
 #[tokio::test]
-async fn responds_with_persisted_installation_id_on_oauth_requests() -> Result<()> {
+async fn responses_follow_service_redirects_with_and_without_auth() -> Result<()> {
     use wiremock::matchers::header;
 
     skip_if_no_network!(Ok(()));
-    const ID: &str = "11111111-1111-4111-8111-111111111111";
     const RESPONSES_PATH: &str = "/backend-api/codex/responses";
     const REDIRECT_URL: &str = "https://us.chatgpt.com/redirected/responses";
     let server = MockServer::start().await;
@@ -75,9 +73,6 @@ async fn responds_with_persisted_installation_id_on_oauth_requests() -> Result<(
                     // The test subprocess routes the native stack through its TLS proxy.
                     config.respect_system_proxy = false;
                 })
-                .with_pre_build_hook(|home| {
-                    std::fs::write(home.join("installation_id"), ID).expect("seed installation ID");
-                })
                 .build(&server)
                 .await?;
             test.codex.prewarm().await;
@@ -101,7 +96,6 @@ async fn responds_with_persisted_installation_id_on_oauth_requests() -> Result<(
         request
             .and(path(RESPONSES_PATH))
             .and(header("authorization", "Bearer Access Token"))
-            .and(header(INSTALLATION_HEADER, ID))
             .respond_with(response)
             .expect(1)
             .mount(&server)
@@ -113,10 +107,7 @@ async fn responds_with_persisted_installation_id_on_oauth_requests() -> Result<(
     Mock::given(method("GET"))
         .and(path("/unauthenticated/responses"))
         .and(header("upgrade", "websocket"))
-        .and(|request: &wiremock::Request| {
-            !request.headers.contains_key("authorization")
-                && !request.headers.contains_key(INSTALLATION_HEADER)
-        })
+        .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
         .respond_with(ResponseTemplate::new(426))
         .expect(1)
         .mount(&server)
@@ -125,21 +116,13 @@ async fn responds_with_persisted_installation_id_on_oauth_requests() -> Result<(
         responses::mount_sse_once_match(&server, path("/unauthenticated/responses"), sse).await;
     run_harness_through_proxy(
         &server,
-        "suite::runtime_auth::responds_with_persisted_installation_id_on_oauth_requests",
+        "suite::runtime_auth::responses_follow_service_redirects_with_and_without_auth",
         /*realtime_target*/ None,
     )
     .await?;
-    let redirect = redirect.single_request();
+    redirect.single_request();
     let unauthenticated = unauthenticated.single_request();
-    assert_eq!(redirect.header(INSTALLATION_HEADER).as_deref(), Some(ID));
-    assert_eq!(unauthenticated.header(INSTALLATION_HEADER), None);
     assert_eq!(unauthenticated.header("authorization"), None);
-    for request in [redirect, unauthenticated] {
-        assert_eq!(
-            request.body_json()["client_metadata"][INSTALLATION_HEADER],
-            ID
-        );
-    }
     Ok(())
 }
 
@@ -304,24 +287,6 @@ async fn harness_shares_runtime_and_honors_thread_auth_config() -> Result<()> {
                     .map(String::as_str),
                 Some(label)
             );
-        }
-        match label {
-            Some(
-                "startup-disabled" | "catalog-dual" | "catalog-assertion" | "parent-dual"
-                | "child-assertion",
-            ) => {
-                let body = request.body_json();
-                let installation_id = body["client_metadata"][INSTALLATION_HEADER]
-                    .as_str()
-                    .expect("persisted installation ID");
-                assert_eq!(
-                    request.header(INSTALLATION_HEADER).as_deref(),
-                    Some(installation_id),
-                    "{label:?}"
-                );
-            }
-            Some("third-party") => assert_eq!(request.header(INSTALLATION_HEADER), None),
-            _ => {}
         }
         let auth = request.header("authorization").unwrap();
         let proof = if expected_auth == "AgentAssertion " {

@@ -3412,7 +3412,6 @@ async fn pre_sampling_compact_falls_back_after_previous_model_invalid_request_on
         .with_config(move |config| {
             config.model_provider_id = provider_id.to_owned();
             config.model_provider = model_provider;
-            config.tool_registry.turn_metadata_includes_tool_info = true;
             set_test_compact_prompt(config);
         });
     let test = builder
@@ -3460,25 +3459,6 @@ async fn pre_sampling_compact_falls_back_after_previous_model_invalid_request_on
     );
     assert_eq!(requests[2].body_json()["model"].as_str(), Some(next_model));
     assert_eq!(requests[3].body_json()["model"].as_str(), Some(next_model));
-
-    // Preparing the non-Lite fallback must not clear the previous model's inventory
-    // before its compaction attempt is sent.
-    let [first_metadata, compact_metadata] = [&requests[0], &requests[1]].map(|request| {
-        serde_json::from_str::<Value>(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("request should include turn metadata"),
-        )
-        .expect("turn metadata should be valid JSON")
-    });
-    let inventory = first_metadata["tool_namespaces_info"]
-        .as_object()
-        .expect("Responses Lite request should include tool inventory");
-    assert!(!inventory.is_empty());
-    assert_eq!(
-        compact_metadata["tool_namespaces_info"],
-        first_metadata["tool_namespaces_info"],
-    );
 }
 
 /// Only a recoverable compaction error can replay on the same or a different model.

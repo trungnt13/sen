@@ -579,7 +579,6 @@ mod tests {
             codex_protocol::openai_models::ToolMode::Direct,
             Default::default(),
             /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
             &[],
         );
         let config = codex_protocol::openai_models::IndirectDescriptionPrefixes {

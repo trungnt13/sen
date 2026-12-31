@@ -76,7 +76,6 @@ async fn dispatch_revokes_access_and_holds_call_id_through_callbacks() -> anyhow
         ToolMode::Direct,
         Default::default(),
         /*exec_definitions*/ None,
-        /*tool_namespaces_info*/ None,
         &[],
     );
     let step = StepContext::for_test(turn.clone()).with_tool_router_for_test(Arc::new(router));

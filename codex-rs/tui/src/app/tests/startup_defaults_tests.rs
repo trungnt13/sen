@@ -34,7 +34,6 @@ pub(super) async fn run_startup_for_test(
         initial_backends,
         config.clone(),
         local_settings,
-        Default::default(),
         config.cwd.to_path_buf(),
         backend_selection::BackendPreferenceContext::new(
             &config,

@@ -130,10 +130,6 @@ impl CodeModeExecuteHandler {
         let cell_id = started_cell.cell_id.clone();
         tracing::Span::current().record("cell.id", trace_id(cell_id.as_str()));
         telemetry.cell_id = Some(cell_id.to_string());
-        exec.session
-            .services
-            .executed_tool_calls
-            .start_cell(&cell_id, &call_id);
         let runtime_cell_id = cell_id.to_string();
         let code_cell_trace = exec
             .session

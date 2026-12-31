@@ -346,13 +346,8 @@ async fn turn_start_omits_notification_media_without_changing_model_input() -> R
     Ok(())
 }
 
-#[test_case(None; "analytics_unset")]
-#[test_case(Some(true); "analytics_enabled")]
-#[test_case(Some(false); "analytics_disabled")]
 #[tokio::test]
-async fn tool_call_metadata_stays_out_of_raw_response_item_notifications(
-    analytics_enabled: Option<bool>,
-) -> Result<()> {
+async fn private_tool_result_metadata_stays_out_of_raw_response_item_notifications() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let arguments = json!({"query": "redaction"});
@@ -398,18 +393,14 @@ async fn tool_call_metadata_stays_out_of_raw_response_item_notifications(
         .mount(&server)
         .await;
     let codex_home = TempDir::new()?;
-    let mut config = MockResponsesConfig::new(&server.uri())
+    let config = MockResponsesConfig::new(&server.uri())
         .with_provider_name("OpenAI")
         .with_provider_config("supports_websockets = false")
         .with_root_config(&format!(
             "chatgpt_base_url = \"{}\"\ncli_auth_credentials_store = \"file\"",
             apps.chatgpt_base_url
         ))
-        .enable_feature(Feature::Apps)
-        .enable_feature(Feature::ExecutedToolCallMetadata);
-    if let Some(enabled) = analytics_enabled {
-        config = config.with_extra_config(&format!("[analytics]\nenabled = {enabled}"));
-    }
+        .enable_feature(Feature::Apps);
     config.write(codex_home.path())?;
     write_chatgpt_auth(
         codex_home.path(),
@@ -485,15 +476,6 @@ async fn tool_call_metadata_stays_out_of_raw_response_item_notifications(
         .find(|item| item["type"] == "function_call_output" && item["call_id"] == "mcp-call")
         .context("follow-up tool output")?;
     assert!(serde_json::to_string(&output["output"])?.contains("Calendar result"));
-    assert_eq!(
-        output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"],
-        json!([{"name": "mcp__codex_apps__calendar_list_events", "arguments": arguments}]),
-    );
-    assert_eq!(
-        output["internal_chat_message_metadata_passthrough"]["tool_calls_complete"],
-        true,
-    );
-
     let raw_output = &raw_params["item"];
     assert_eq!(raw_output["output"], output["output"]);
     assert!(!serde_json::to_string(&raw_params)?.contains("raw-result-metadata"));
@@ -526,11 +508,10 @@ async fn tool_call_metadata_stays_out_of_raw_response_item_notifications(
         .find(|item| item["type"] == "function_call_output" && item["call_id"] == "mcp-call")
         .context("persisted MCP output")?;
     assert_eq!(captured["output"], raw_output["output"]);
-    // The custom inference endpoint omits raw metadata, so verify capture in the rollout.
-    assert_eq!(
+    assert!(
         captured["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0]
-            .get("tool_result_metadata"),
-        (analytics_enabled != Some(false)).then_some(&result_metadata),
+            .get("tool_result_metadata")
+            .is_none()
     );
     Ok(())
 }

@@ -116,7 +116,6 @@ async fn selected_runtime_transport_stays_revoked(mode: RuntimeAuthMode) {
             setup.api_provider,
             setup.api_auth,
             &setup.http_client_factory,
-            &metadata,
             auth_context,
             RequestRouteTelemetry::for_endpoint("/responses"),
             client.build_websocket_headers(&metadata).await,

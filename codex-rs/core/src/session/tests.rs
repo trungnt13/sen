@@ -126,7 +126,6 @@ use std::collections::BTreeMap;
 use tracing::Span;
 
 use crate::connectors::AppInfo;
-use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::rollout::recorder::RolloutRecorder;
 use crate::session::Submission;
 use crate::state::ActiveTurn;
@@ -326,7 +325,6 @@ impl StepContext {
                 ToolMode::Direct,
                 BTreeMap::new(),
                 /*exec_definitions*/ None,
-                /*tool_namespaces_info*/ None,
                 &[],
             )),
             loaded_agents_md: None,
@@ -389,7 +387,7 @@ async fn default_turn_context_assigns_missing_response_item_ids() {
     .into_iter()
     .map(ResponseItemEnvelope::new)
     .collect();
-    let (items, _) = session
+    let items = session
         .prepare_conversation_items_for_history(&turn_context, turn_context.model_info(), items)
         .await;
 
@@ -5767,24 +5765,6 @@ pub(crate) async fn build_world_state_from_turn_context(
         .expect("world state should build")
 }
 
-#[tokio::test]
-async fn responses_metadata_uses_selected_harness_analytics_client() {
-    for enabled in [true, false] {
-        let (mut session, mut turn_context) = make_session_and_context().await;
-        session.services.analytics_events_client = AnalyticsEventsClient::new(
-            Arc::clone(&session.services.auth_manager),
-            turn_context.config.chatgpt_base_url.clone(),
-            Some(enabled),
-        );
-        Arc::make_mut(&mut turn_context.config).analytics_enabled = Some(!enabled);
-        let step_context = StepContext::for_test(Arc::new(turn_context));
-        let metadata = session
-            .responses_metadata(&step_context, CodexResponsesRequestKind::Turn)
-            .await;
-        assert_eq!(metadata.analytics_enabled, Some(enabled));
-    }
-}
-
 pub(crate) fn install_reviewer_scoped_skills(config: &mut Config) {
     let rules = ["review", "oracle"].map(|name| {
         let skill_dir = config.codex_home.join("skills").join(name);
@@ -5947,8 +5927,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     ));
     let network_approval = Arc::new(NetworkApprovalService::default());
     let mcp_runtime = Arc::new(codex_mcp::McpRuntime::empty(config.prefix_mcp_tool_names()));
-    let executed_tool_calls =
-        crate::state::ExecutedToolCalls::new(&config.features, &InitialHistory::Forked(Vec::new()));
     let hooks = Hooks::new(
         HooksConfig {
             legacy_notify_argv: config.notify.clone(),
@@ -5971,11 +5949,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
             config.background_terminal_timeout_bounds(),
         ),
         elicitations: crate::elicitation::ElicitationService::new(),
-        analytics_events_client: AnalyticsEventsClient::new(
-            Arc::clone(&auth_manager),
-            config.chatgpt_base_url.trim_end_matches('/').to_string(),
-            config.analytics_enabled,
-        ),
         hooks: arc_swap::ArcSwap::from_pointee(hooks),
         rollout_thread_trace: codex_rollout_trace::ThreadTraceContext::disabled(),
         user_shell: Arc::new(default_user_shell()),
@@ -5989,7 +5962,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         )
         .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
-        git_root_discovery: Arc::default(),
         tool_approvals: Mutex::new(ApprovalStore::default()),
         granted_permissions_by_environment_id: Arc::default(),
         runtime_handle: tokio::runtime::Handle::current(),
@@ -6055,13 +6027,11 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
                 Vec::new(),
             ),
         })),
-        executed_tool_calls: executed_tool_calls.clone(),
         critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
             thread_id,
             Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),
             &config.code_mode,
-            executed_tool_calls,
         ),
         tool_search_handler_cache: Default::default(),
         turn_environments: Arc::clone(&turn_environments),
@@ -6107,7 +6077,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         active_turn: Mutex::new(None),
         input_queue: super::input_queue::InputQueue::new(),
         services,
-        git_enrichment_policy: GitEnrichmentPolicy::Fresh,
         fork_persistence: ForkPersistence::Copied,
         history_initialization: HistoryInitialization::New,
         forked_from_ordinal_exclusive: None,
@@ -6287,7 +6256,6 @@ async fn make_session_with_config_and_rx(
         auth_manager,
         /*runtime_auth*/ Default::default(),
         models_manager,
-        Arc::default(),
         model_info,
         Arc::new(ExecPolicyManager::default()),
         tx_event,
@@ -6308,7 +6276,6 @@ async fn make_session_with_config_and_rx(
         environment_manager,
         /*inherited_environments*/ None,
         /*inherited_model_id_mapping*/ None,
-        /*analytics_events_client*/ None,
         crate::passthrough_image_store(),
         Arc::new(codex_thread_store::LocalThreadStore::new(
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
@@ -6320,7 +6287,6 @@ async fn make_session_with_config_and_rx(
         /*attestation_provider*/ None,
         /*external_time_provider*/ None,
         Some(config.multi_agent_version_from_features()),
-        GitEnrichmentPolicy::Fresh,
         codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
     )
     .await?;
@@ -6433,7 +6399,6 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         auth_manager,
         /*runtime_auth*/ Default::default(),
         models_manager,
-        Arc::default(),
         model_info,
         Arc::new(ExecPolicyManager::default()),
         tx_event,
@@ -6454,7 +6419,6 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         environment_manager,
         /*inherited_environments*/ None,
         /*inherited_model_id_mapping*/ None,
-        /*analytics_events_client*/ None,
         crate::passthrough_image_store(),
         Arc::new(codex_thread_store::LocalThreadStore::new(
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
@@ -6473,7 +6437,6 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         /*attestation_provider*/ None,
         /*external_time_provider*/ None,
         Some(config.multi_agent_version_from_features()),
-        GitEnrichmentPolicy::Fresh,
         codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
     )
     .await?;
@@ -8198,8 +8161,6 @@ where
     ));
     let network_approval = Arc::new(NetworkApprovalService::default());
     let mcp_runtime = Arc::new(codex_mcp::McpRuntime::empty(config.prefix_mcp_tool_names()));
-    let executed_tool_calls =
-        crate::state::ExecutedToolCalls::new(&config.features, &InitialHistory::Forked(Vec::new()));
     let hooks = Hooks::new(
         HooksConfig {
             legacy_notify_argv: config.notify.clone(),
@@ -8222,11 +8183,6 @@ where
             config.background_terminal_timeout_bounds(),
         ),
         elicitations: crate::elicitation::ElicitationService::new(),
-        analytics_events_client: AnalyticsEventsClient::new(
-            Arc::clone(&auth_manager),
-            config.chatgpt_base_url.trim_end_matches('/').to_string(),
-            config.analytics_enabled,
-        ),
         hooks: arc_swap::ArcSwap::from_pointee(hooks),
         rollout_thread_trace: codex_rollout_trace::ThreadTraceContext::disabled(),
         user_shell: Arc::new(default_user_shell()),
@@ -8240,7 +8196,6 @@ where
         )
         .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
-        git_root_discovery: Arc::default(),
         tool_approvals: Mutex::new(ApprovalStore::default()),
         granted_permissions_by_environment_id: Arc::default(),
         runtime_handle: tokio::runtime::Handle::current(),
@@ -8306,13 +8261,11 @@ where
                 Vec::new(),
             ),
         })),
-        executed_tool_calls: executed_tool_calls.clone(),
         critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
             thread_id,
             Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),
             &config.code_mode,
-            executed_tool_calls,
         ),
         tool_search_handler_cache: Default::default(),
         turn_environments: Arc::clone(&turn_environments),
@@ -8358,7 +8311,6 @@ where
         active_turn: Mutex::new(None),
         input_queue: super::input_queue::InputQueue::new(),
         services,
-        git_enrichment_policy: GitEnrichmentPolicy::Fresh,
         fork_persistence: ForkPersistence::Copied,
         history_initialization: HistoryInitialization::New,
         forked_from_ordinal_exclusive: None,

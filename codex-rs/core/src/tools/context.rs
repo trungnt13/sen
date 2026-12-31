@@ -2,7 +2,6 @@ use crate::original_image_detail::sanitize_original_image_detail;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnEnvironment;
-use crate::tools::executed_tool_calls::PendingResultBody;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::unified_exec::output::CapturedStream;
 use crate::unified_exec::resolve_max_tokens;
@@ -18,7 +17,6 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::models::ToolResultMetadata;
 use codex_protocol::models::function_call_output_content_items_to_text;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::LoadableToolSpec;
@@ -160,9 +158,6 @@ pub(crate) fn mcp_output_mode(features: &Features) -> McpOutputMode {
 pub struct McpToolOutput {
     pub result: CallToolResult,
     pub(crate) output_mode: McpOutputMode,
-    // This flag controls analytics capture only, not the original result.
-    pub(crate) result_metadata_capture_allowed: bool,
-    pub(crate) result_capture: Option<Arc<PendingResultBody>>,
     pub wall_time: Duration,
     pub original_image_detail_supported: bool,
     pub truncation_policy: TruncationPolicy,
@@ -211,24 +206,6 @@ impl ToolOutput for McpToolOutput {
 
     fn mcp_result(&self) -> Option<&CallToolResult> {
         Some(&self.result)
-    }
-
-    fn tool_result_metadata(&self) -> ToolResultMetadata {
-        if !self.result_metadata_capture_allowed {
-            return ToolResultMetadata::default();
-        }
-        let result_id = self
-            .result_capture
-            .as_ref()
-            .filter(|_| self.result.success())
-            .and_then(|capture| capture.accept());
-        self.result
-            .without_auth_challenge()
-            .meta
-            .as_ref()
-            .map(ToolResultMetadata::new)
-            .unwrap_or_default()
-            .with_result_id(result_id)
     }
 }
 

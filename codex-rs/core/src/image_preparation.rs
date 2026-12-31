@@ -7,8 +7,6 @@ use crate::context::ImageResizeNotice;
 use crate::context::ImageResizeNoticeSource;
 use crate::context::ResizedImage;
 use crate::original_image_detail::can_request_original_image_detail;
-use codex_analytics::ImageDetailSetting;
-use codex_analytics::ImagePreparationMetadata;
 use codex_attachment_store::AttachmentStore;
 use codex_attachment_store::PreparedImageInfo;
 use codex_attachment_store::SanitizedImageColor;
@@ -89,14 +87,6 @@ pub(crate) fn unified_image_budget_enabled(
         && (model_info.use_responses_lite || can_request_original_image_detail(model_info))
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ImageOrigin<'a> {
-    thread_id: &'a str,
-    ephemeral: bool,
-    message_role: Option<&'a str>,
-    item_id: Option<&'a str>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageResizeNoticeMode {
     Disabled,
@@ -114,7 +104,8 @@ struct PreparedImageResize {
 struct ImagePreparation<'a> {
     mode: ImagePreparationMode,
     image_store: &'a dyn AttachmentStore,
-    analytics: &'a mut Vec<ImagePreparationMetadata>,
+    thread_id: &'a str,
+    ephemeral: bool,
     history: &'a mut Option<CodexHarnessMetadata>,
 }
 
@@ -122,25 +113,12 @@ const REPLAY_IMAGE_DATA_URL_PREFIX: &str = "data:application/octet-stream;base64
 
 pub(crate) struct PreparedInlineImage {
     encoded: EncodedImage,
-    effective_detail: ImageDetailSetting,
     resize: Option<PreparedImageResize>,
 }
 
 impl PreparedInlineImage {
     pub(crate) fn into_data_url(self) -> String {
         self.encoded.into_data_url()
-    }
-
-    fn metadata(&self, origin: ImageOrigin<'_>) -> ImagePreparationMetadata {
-        ImagePreparationMetadata {
-            message_role: origin.message_role.map(str::to_string),
-            item_id: origin.item_id.map(str::to_string),
-            effective_detail: self.effective_detail,
-            source_width: self.encoded.source_width,
-            source_height: self.encoded.source_height,
-            prepared_width: self.encoded.width,
-            prepared_height: self.encoded.height,
-        }
     }
 }
 
@@ -177,8 +155,7 @@ pub(crate) async fn prepare_response_items(
     mode: ImagePreparationMode,
     resize_notice_mode: ImageResizeNoticeMode,
     image_store: &dyn AttachmentStore,
-) -> Vec<ImagePreparationMetadata> {
-    let mut image_preparations = Vec::new();
+) {
     let mut prepared_items = Vec::with_capacity(items.len());
     for mut envelope in std::mem::take(items) {
         if mode.replay && !has_inline_image(&envelope.item) {
@@ -189,7 +166,8 @@ pub(crate) async fn prepare_response_items(
         let mut preparation = ImagePreparation {
             mode,
             image_store,
-            analytics: &mut image_preparations,
+            thread_id,
+            ephemeral,
             history: &mut envelope.metadata,
         };
         let item = std::sync::Arc::make_mut(&mut envelope.item);
@@ -201,12 +179,6 @@ pub(crate) async fn prepare_response_items(
                 };
                 let resized_images = prepare_message_content(
                     &mut content,
-                    ImageOrigin {
-                        thread_id,
-                        ephemeral,
-                        message_role: Some(role.as_str()),
-                        item_id: None,
-                    },
                     if role.as_str() == "user" {
                         resize_notice_mode
                     } else {
@@ -220,31 +192,9 @@ pub(crate) async fn prepare_response_items(
                     ImageResizeNotice::new(ImageResizeNoticeSource::UserMessage, resized_images)
                 })
             }
-            ResponseItem::FunctionCallOutput {
-                call_id, output, ..
-            } => {
-                prepare_tool_output(
-                    thread_id,
-                    ephemeral,
-                    output,
-                    call_id.as_deref(),
-                    resize_notice_mode,
-                    &mut preparation,
-                )
-                .await
-            }
-            ResponseItem::CustomToolCallOutput {
-                call_id, output, ..
-            } => {
-                prepare_tool_output(
-                    thread_id,
-                    ephemeral,
-                    output,
-                    Some(call_id.as_str()),
-                    resize_notice_mode,
-                    &mut preparation,
-                )
-                .await
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => {
+                prepare_tool_output(output, resize_notice_mode, &mut preparation).await
             }
             ResponseItem::AdditionalTools { .. }
             | ResponseItem::Reasoning { .. }
@@ -270,7 +220,6 @@ pub(crate) async fn prepare_response_items(
         }
     }
     *items = prepared_items;
-    image_preparations
 }
 
 fn has_inline_image(item: &ResponseItem) -> bool {
@@ -350,26 +299,13 @@ fn replay_image_url<'a>(
 }
 
 async fn prepare_tool_output(
-    thread_id: &str,
-    ephemeral: bool,
     output: &mut FunctionCallOutputPayload,
-    item_id: Option<&str>,
     resize_notice_mode: ImageResizeNoticeMode,
     preparation: &mut ImagePreparation<'_>,
 ) -> Option<ImageResizeNotice> {
     let content = output.content_items_mut()?;
-    let resized_images = prepare_tool_output_content(
-        content,
-        ImageOrigin {
-            thread_id,
-            ephemeral,
-            message_role: None,
-            item_id,
-        },
-        resize_notice_mode,
-        preparation,
-    )
-    .await;
+    let resized_images =
+        prepare_tool_output_content(content, resize_notice_mode, preparation).await;
     if resized_images.is_empty() {
         None
     } else {
@@ -382,7 +318,6 @@ async fn prepare_tool_output(
 
 async fn prepare_message_content(
     items: &mut [AnnotatedContent],
-    origin: ImageOrigin<'_>,
     resize_notice_mode: ImageResizeNoticeMode,
     preparation: &mut ImagePreparation<'_>,
 ) -> Vec<ResizedImage> {
@@ -397,7 +332,7 @@ async fn prepare_message_content(
     for item in items {
         if let ContentItem::InputImage { image, detail } = item.content_mut() {
             image_number += 1;
-            match prepare_image(image, detail, origin, preparation).await {
+            match prepare_image(image, detail, preparation).await {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -425,7 +360,6 @@ async fn prepare_message_content(
 
 async fn prepare_tool_output_content(
     items: &mut [FunctionCallOutputContentItem],
-    origin: ImageOrigin<'_>,
     resize_notice_mode: ImageResizeNoticeMode,
     preparation: &mut ImagePreparation<'_>,
 ) -> Vec<ResizedImage> {
@@ -438,7 +372,7 @@ async fn prepare_tool_output_content(
     for item in items {
         if let FunctionCallOutputContentItem::InputImage { image, detail } = item {
             image_number += 1;
-            match prepare_image(image, detail, origin, preparation).await {
+            match prepare_image(image, detail, preparation).await {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -477,7 +411,6 @@ fn is_data_url(image_url: &str) -> bool {
 async fn prepare_image(
     image: &mut ImageReference,
     detail: &mut Option<ImageDetail>,
-    origin: ImageOrigin<'_>,
     preparation: &mut ImagePreparation<'_>,
 ) -> Result<Option<PreparedImageResize>, ImagePreparationError> {
     let ImageReference::Inline { image_url } = image else {
@@ -496,11 +429,10 @@ async fn prepare_image(
     let Some(prepared) = resize_image(replay_url.unwrap_or(image_url), detail, mode)? else {
         return Ok(None);
     };
-    preparation.analytics.push(prepared.metadata(origin));
     let resize = prepared.resize;
     let request = UploadRequest {
-        thread_id: origin.thread_id.to_owned(),
-        ephemeral: origin.ephemeral,
+        thread_id: preparation.thread_id.to_owned(),
+        ephemeral: preparation.ephemeral,
         content: UploadContent::Image {
             file_name: None,
             tags: HashMap::new(),
@@ -588,20 +520,12 @@ pub(crate) fn resize_image(
         return Ok(None);
     }
 
-    let (effective_detail, image_mode) = if mode.unified_budget {
-        (
-            ImageDetailSetting::Original,
-            PromptImageMode::ORIGINAL_DETAIL,
-        )
+    let image_mode = if mode.unified_budget {
+        PromptImageMode::ORIGINAL_DETAIL
     } else {
         match detail {
-            None | Some(ImageDetail::Auto | ImageDetail::High) => {
-                (ImageDetailSetting::High, PromptImageMode::HIGH_DETAIL)
-            }
-            Some(ImageDetail::Original) => (
-                ImageDetailSetting::Original,
-                PromptImageMode::ORIGINAL_DETAIL,
-            ),
+            None | Some(ImageDetail::Auto | ImageDetail::High) => PromptImageMode::HIGH_DETAIL,
+            Some(ImageDetail::Original) => PromptImageMode::ORIGINAL_DETAIL,
             Some(ImageDetail::Low) => return Err(ImagePreparationError::UnsupportedLowDetail),
         }
     };
@@ -618,11 +542,7 @@ pub(crate) fn resize_image(
         // image detail field. Responses Lite removes this compatibility hint before sending.
         *detail = Some(ImageDetail::Original);
     }
-    Ok(Some(PreparedInlineImage {
-        encoded,
-        effective_detail,
-        resize,
-    }))
+    Ok(Some(PreparedInlineImage { encoded, resize }))
 }
 
 #[cfg(test)]

@@ -32,7 +32,6 @@ use super::telemetry::NestedToolDispatchTrace;
 use super::telemetry::trace_id;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::tools::ExecutedToolCalls;
 use crate::tools::call_trace;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::parallel::ToolCallRuntime;
@@ -42,7 +41,6 @@ pub(super) struct CodeModeDispatchBroker {
     dispatch_tx: async_channel::Sender<DispatchMessage>,
     dispatch_rx: async_channel::Receiver<DispatchMessage>,
     dispatch_gates: Arc<Mutex<HashMap<CellId, CellDispatchGate>>>,
-    executed_tool_calls: ExecutedToolCalls,
 }
 
 /// Retains the step advertised to one execution, including callbacks after it yields.
@@ -184,11 +182,8 @@ impl super::CodeModeService {
             .dispatch_gates
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, gate) in gates.iter_mut() {
+        for gate in gates.values_mut() {
             gate.state = CellDispatchState::Revoked;
-            self.dispatch_broker
-                .executed_tool_calls
-                .finish_cell_recording(id);
         }
     }
 
@@ -218,14 +213,13 @@ impl super::CodeModeService {
 }
 
 impl CodeModeDispatchBroker {
-    pub(super) fn new(thread_id: ThreadId, executed_tool_calls: ExecutedToolCalls) -> Self {
+    pub(super) fn new(thread_id: ThreadId) -> Self {
         let (dispatch_tx, dispatch_rx) = async_channel::unbounded();
         Self {
             thread_id,
             dispatch_tx,
             dispatch_rx,
             dispatch_gates: Arc::new(Mutex::new(HashMap::new())),
-            executed_tool_calls,
         }
     }
 
@@ -281,7 +275,6 @@ impl CodeModeDispatchBroker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let gate = dispatch_gates.remove(cell_id);
-        self.executed_tool_calls.finish_cell_recording(cell_id);
         drop(dispatch_gates);
         drop(gate);
     }
@@ -298,7 +291,6 @@ impl CodeModeDispatchBroker {
             return false;
         }
         gate.state = CellDispatchState::Parked(scope);
-        self.executed_tool_calls.finish_cell_recording(cell_id);
         true
     }
 
@@ -431,35 +423,11 @@ impl CodeModeDispatchBroker {
                                 .send(Err("code mode nested tool call cancelled".to_string()));
                             continue;
                         };
-                        let track_completeness =
-                            ExecutedToolCalls::is_enabled(&step_context.turn.config.features);
                         let host = Arc::clone(&host);
-                        let dispatch_gates = Arc::clone(&dispatch_gates);
                         let span = dispatch_trace.span.clone();
                         tasks.spawn(async move {
-                            let invocation = {
-                                let dispatch_gate = track_completeness.then(|| {
-                                    dispatch_gates
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                });
-                                if dispatch_gate.as_ref().is_some_and(|gates| {
-                                    cancellation_token.is_cancelled()
-                                        || gates
-                                            .get(&cell_id)
-                                            .and_then(CellDispatchGate::ready)
-                                            .is_none()
-                                }) {
-                                    let outcome = if cancellation_token.is_cancelled() {
-                                        DispatchInterruption::Cancelled
-                                    } else {
-                                        DispatchInterruption::CellClosed
-                                    };
-                                    dispatch_trace.interruption = Some(outcome);
-                                    return;
-                                }
-                                // Submission and cell closure share this gate.
-                                span.in_scope(|| {
+                            let invocation = span
+                                .in_scope(|| {
                                     dispatch_trace.interruption = None;
                                     host.submit_tool(
                                         invocation,
@@ -468,8 +436,7 @@ impl CodeModeDispatchBroker {
                                         cancellation_token.clone(),
                                     )
                                 })
-                                .instrument(span)
-                            };
+                                .instrument(span);
                             tokio::pin!(invocation);
                             let response = tokio::select! {
                                 biased;

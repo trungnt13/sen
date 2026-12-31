@@ -1526,35 +1526,6 @@ async fn guardian_mcp_tool_call_request_meta_excludes_actor_confirmation_policy(
 }
 
 #[tokio::test]
-async fn mcp_tool_call_request_meta_includes_turn_started_at_unix_ms() {
-    let (_, turn_context) = make_session_and_context().await;
-    let turn_context = Arc::new(turn_context);
-    let step_context = StepContext::for_test(Arc::clone(&turn_context));
-    turn_context
-        .turn_metadata_state
-        .set_turn_started_at_unix_ms(/*turn_started_at_unix_ms*/ 1_700_000_000_123);
-
-    let meta = build_mcp_tool_call_request_meta(
-        &step_context,
-        "custom_server",
-        "call-custom",
-        /*metadata*/ None,
-        /*is_host_owned_apps*/ false,
-    )
-    .expect("custom servers should receive turn metadata");
-    let turn_metadata = meta
-        .get(crate::X_CODEX_TURN_METADATA_HEADER)
-        .expect("turn metadata should be present");
-
-    assert_eq!(
-        turn_metadata
-            .get("turn_started_at_unix_ms")
-            .and_then(serde_json::Value::as_i64),
-        Some(1_700_000_000_123)
-    );
-}
-
-#[tokio::test]
 async fn mcp_sandbox_cwd_uses_matching_server_environment_uri() -> anyhow::Result<()> {
     let (_, mut turn_context) = make_session_and_context().await;
     let secondary_cwd = PathUri::parse("file:///C:/remote/project")?;
@@ -1871,28 +1842,6 @@ fn codex_apps_auth_failure_metadata() -> McpToolApprovalMetadata {
         Some("Create Event"),
         Some("Create a calendar event."),
     )
-}
-
-#[test]
-fn codex_apps_auth_classification_requires_the_trusted_server_and_connector() {
-    let result = codex_apps_auth_failure_result();
-
-    assert_eq!(
-        mcp_tool_call_auth_elicitation_type(
-            "untrusted_mcp_server",
-            Some("connector_calendar"),
-            &result,
-        ),
-        None
-    );
-    assert_eq!(
-        mcp_tool_call_auth_elicitation_type(
-            CODEX_APPS_MCP_SERVER_NAME,
-            Some("connector_drive"),
-            &result,
-        ),
-        None
-    );
 }
 
 #[tokio::test]

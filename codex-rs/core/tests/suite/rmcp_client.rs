@@ -2078,7 +2078,6 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
                 .enable(Feature::FastMode)
                 .expect("enable Fast Mode for routing hint");
             config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
-            config.tool_registry.turn_metadata_includes_tool_info = use_responses_lite;
             config.mcp_optional_startup_grace = Duration::ZERO;
             let barrier_file = config.cwd.join("allow-prewarm-mcp-initialize");
             insert_mcp_server(
@@ -2168,18 +2167,6 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     assert_eq!(prewarm["generate"].as_bool(), Some(false));
     assert!(prewarm.get("previous_response_id").is_none());
     assert_eq!(prewarm["service_tier"].as_str(), Some(service_tier));
-    let metadata: Value = serde_json::from_str(
-        prewarm["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("prewarm should include turn metadata")?,
-    )?;
-    if use_responses_lite {
-        assert!(
-            metadata["tool_namespaces_info"][namespace]["functions"]["echo"].is_object(),
-            "Responses Lite prewarm metadata should reflect discovered MCP tools: {metadata:?}"
-        );
-    }
-
     fixture.submit_text_turn("hello").await?;
     let first_turn = tokio::time::timeout(
         Duration::from_secs(5),

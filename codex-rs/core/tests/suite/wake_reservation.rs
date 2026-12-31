@@ -189,32 +189,6 @@ async fn interrupt_during_wake_context_construction_does_not_start_turn() -> any
         .with_extensions(Arc::new(extensions.build()))
         .build_with_auto_env(&server)
         .await?;
-    #[cfg(unix)]
-    let git_root = test
-        .codex
-        .environment_selections()
-        .await
-        .iter()
-        .any(|selection| selection.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
-        .then(|| test.config.cwd.as_path().to_path_buf());
-    #[cfg(unix)]
-    if let Some(root) = &git_root {
-        super::git_enrichment::run_git(root, &["init", "-q", "-b", "main"])?;
-        std::fs::write(root.join("tracked"), "initial\n")?;
-        super::git_enrichment::run_git(root, &["add", "tracked"])?;
-        super::git_enrichment::run_git(
-            root,
-            &[
-                "-c",
-                "user.name=Codex",
-                "-c",
-                "user.email=codex@example.invalid",
-                "commit",
-                "-qm",
-                "initial",
-            ],
-        )?;
-    }
     let codex = &test.codex;
     codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -223,27 +197,6 @@ async fn interrupt_during_wake_context_construction_does_not_start_turn() -> any
         }]))
         .await?;
     sleeping_turn.stop.entered.notified().await;
-    #[cfg(unix)]
-    if let Some(root) = &git_root {
-        codex_git_utils::get_worktree_status_in_repo(root, root)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("initial status should complete"))?;
-        std::fs::create_dir_all(root.join(".git/info"))?;
-        std::fs::write(root.join(".git/info/attributes"), "tracked filter=wake\n")?;
-        super::git_enrichment::run_git(
-            root,
-            &[
-                "config",
-                "filter.wake.clean",
-                "printf ran > .git/wake-status-ran; cat",
-            ],
-        )?;
-        let tracked = root.join("tracked");
-        std::fs::write(&tracked, "changed\n")?;
-        std::fs::File::open(tracked)?
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))?;
-    }
-
     // Queue mail while the completed turn still owns the reservation, so its
     // completion starts the wake independently of the submission loop.
     codex
@@ -279,10 +232,6 @@ async fn interrupt_during_wake_context_construction_does_not_start_turn() -> any
     sleeping_turn.finished.notified().await;
 
     assert_eq!(sleeping_turn.started.load(Ordering::SeqCst), 1);
-    #[cfg(unix)]
-    if let Some(root) = &git_root {
-        assert!(!root.join(".git/wake-status-ran").exists());
-    }
     requests.single_request();
     codex.shutdown_and_wait().await?;
     Ok(())

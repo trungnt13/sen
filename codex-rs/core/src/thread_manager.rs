@@ -39,7 +39,6 @@ use crate::mcp::McpManager;
 use crate::rollout::truncation;
 use crate::session::ChildServiceTier;
 use crate::session::ForkPersistence;
-use crate::session::GitEnrichmentPolicy;
 use crate::session::INITIAL_SUBMIT_ID;
 use crate::session::SessionIo;
 use crate::session::SessionSpawnArgs;
@@ -52,7 +51,6 @@ use crate::thread_startup_metadata::ThreadStartupMetadata;
 use crate::tools::registry::RESERVED_EXTERNAL_TOOL_NAMES;
 use codex_agent_graph_store::AgentGraphStore;
 use codex_agent_graph_store::LocalAgentGraphStore;
-use codex_analytics::AnalyticsEventsClient;
 use codex_attachment_store::AttachmentStore;
 use codex_attachment_store::InlineAttachmentStore;
 use codex_code_mode::CodeModeSessionProvider;
@@ -135,7 +133,6 @@ use codex_thread_store::ThreadStoreError;
 use codex_thread_store::ThreadStoreResumePreparation;
 use codex_thread_store::UpdateThreadMetadataParams;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_git_discovery::GitRootDiscovery;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -342,51 +339,6 @@ pub enum McpRefreshReason {
     UserConfigReloaded,
     /// Links to the field-level diff logged when the installed plugin cache changed.
     InstalledPluginMetadata(uuid::Uuid),
-}
-
-impl McpRefreshReason {
-    pub(crate) fn telemetry_label(&self) -> &'static str {
-        match self {
-            Self::AccountAuthReloaded => "account_auth_reloaded",
-            Self::AccountLoggedOut => "account_logged_out",
-            Self::AccountLoginCompleted => "account_login_completed",
-            Self::AccountPluginCacheChanged => "account_plugin_cache_changed",
-            Self::AccountWorkspaceSwitched => "account_workspace_switched",
-            Self::AuthChangeNotification => "auth_change_notification",
-            Self::CodexAppsToolRefresh => "codex_apps_tool_refresh",
-            Self::CurrentEnvironmentsChanged => "current_environments_changed",
-            Self::DisabledPluginSelectionChanged => "disabled_plugin_selection_changed",
-            Self::EffectivePluginsChanged => "effective_plugins_changed",
-            Self::EnterpriseAuthDisabled => "enterprise_auth_disabled",
-            Self::EnvironmentBindingsChanged => "environment_bindings_changed",
-            Self::ExecutorCapabilityDiscoveryRecovered => "executor_capability_discovery_recovered",
-            Self::ExecutorCapabilityInventoryChanged => "executor_capability_inventory_changed",
-            Self::ExplicitInvalidation => "explicit_invalidation",
-            Self::ExplicitServerReconnect => "explicit_server_reconnect",
-            Self::ExtensionCatalogChanged => "extension_catalog_changed",
-            Self::HardRefreshCodexAppsTools => "hard_refresh_codex_apps_tools",
-            Self::MarketplaceUpgraded => "marketplace_upgraded",
-            Self::McpConfigReloaded => "mcp_config_reloaded",
-            Self::McpOAuthLoginCompleted => "mcp_oauth_login_completed",
-            Self::NonCuratedPluginCacheRefreshed => "non_curated_plugin_cache_refreshed",
-            Self::OAuthCredentialsRecovered => "oauth_credentials_recovered",
-            Self::PluginInstalled => "plugin_installed",
-            Self::PluginOAuthLoginCompleted => "plugin_oauth_login_completed",
-            Self::PluginUninstalled => "plugin_uninstalled",
-            Self::PreviousRefreshUnpublished => "previous_refresh_unpublished",
-            Self::RemotePluginUninstalled => "remote_plugin_uninstalled",
-            Self::RuntimeAuthChanged => "runtime_auth_changed",
-            Self::SelectedCapabilityRootsChanged => "selected_capability_roots_changed",
-            Self::ServerStartupFailed => "server_startup_failed",
-            Self::SessionMcpInputsChanged => "session_mcp_inputs_changed",
-            Self::SessionPermissionsGranted => "session_permissions_granted",
-            Self::SkillMcpDependenciesAdded => "skill_mcp_dependencies_added",
-            Self::TurnStartContributorPreparedMcp => "turn_start_contributor_prepared_mcp",
-            Self::UserConfigFilesReloaded => "user_config_files_reloaded",
-            Self::UserConfigReloaded => "user_config_reloaded",
-            Self::InstalledPluginMetadata(_) => "installed_plugin_metadata",
-        }
-    }
 }
 
 /// [`ThreadManager`] is responsible for creating threads and maintaining
@@ -800,7 +752,6 @@ pub(crate) struct ThreadManagerState {
     auth_manager: Arc<AuthManager>,
     runtime_auth: crate::runtime_auth::RuntimeAuthSlot,
     model_catalog: model_catalog::ThreadModelCatalog,
-    git_root_discovery: Arc<GitRootDiscovery>,
     environment_manager: Arc<EnvironmentManager>,
     starting_mcp_runtimes: std::sync::Mutex<Vec<std::sync::Weak<StartupMcpInvalidations>>>,
     skills_service: Arc<HostSkillsService>,
@@ -816,7 +767,6 @@ pub(crate) struct ThreadManagerState {
     external_time_provider: Option<Arc<dyn TimeProvider>>,
     session_source: SessionSource,
     installation_id: String,
-    analytics_events_client: Option<AnalyticsEventsClient>,
     // Captures submitted ops for testing purpose when test mode is enabled.
     ops_log: Option<SharedCapturedOps>,
 }
@@ -851,7 +801,6 @@ impl ThreadManager {
         environment_manager: Arc<EnvironmentManager>,
         extensions: Arc<ExtensionRegistry<Config>>,
         user_instructions_provider: Arc<dyn UserInstructionsProvider>,
-        analytics_events_client: Option<AnalyticsEventsClient>,
         image_store: Arc<dyn AttachmentStore>,
         thread_store: Arc<dyn ThreadStore>,
         agent_graph_store: Option<Arc<dyn AgentGraphStore>>,
@@ -907,7 +856,6 @@ impl ThreadManager {
                 child_thread_id_generator: None,
                 agent_control_factory: None,
                 model_catalog,
-                git_root_discovery: Arc::default(),
                 environment_manager,
                 starting_mcp_runtimes: std::sync::Mutex::new(Vec::new()),
                 skills_service,
@@ -925,7 +873,6 @@ impl ThreadManager {
                 runtime_auth,
                 session_source,
                 installation_id,
-                analytics_events_client,
                 ops_log: should_use_test_thread_manager_behavior()
                     .then(|| Arc::new(std::sync::Mutex::new(Vec::new()))),
             }),
@@ -1160,7 +1107,6 @@ impl ThreadManager {
                         runtime_auth: None,
                     },
                 ),
-                git_root_discovery: Arc::default(),
                 environment_manager,
                 starting_mcp_runtimes: std::sync::Mutex::new(Vec::new()),
                 skills_service,
@@ -1179,7 +1125,6 @@ impl ThreadManager {
                 auth_manager,
                 session_source: SessionSource::Exec,
                 installation_id,
-                analytics_events_client: None,
                 ops_log: should_use_test_thread_manager_behavior()
                     .then(|| Arc::new(std::sync::Mutex::new(Vec::new()))),
             }),
@@ -1361,15 +1306,6 @@ impl ThreadManager {
             cwd,
             workspace_roots,
         )
-    }
-
-    pub(crate) fn git_root_discovery(&self) -> Arc<GitRootDiscovery> {
-        Arc::clone(&self.state.git_root_discovery)
-    }
-
-    /// Finds the Git root using the shared, bounded background discovery service.
-    pub async fn discover_git_root(&self, cwd: AbsolutePathBuf) -> Option<PathBuf> {
-        self.state.git_root_discovery.discover(cwd).await
     }
 
     /// Returns the startup catalog. Use [`CodexThread::model_info`] for a live chat or
@@ -3499,14 +3435,10 @@ impl ThreadManagerState {
             codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile
         };
         // A resumed actor and its descendants share an owner, not the harness default's credentials.
-        let (runtime_auth, plugins_manager, analytics_events_client) = if Arc::ptr_eq(
-            &auth_manager,
-            &self.auth_manager,
-        ) {
+        let (runtime_auth, plugins_manager) = if Arc::ptr_eq(&auth_manager, &self.auth_manager) {
             (
                 inherited_runtime_auth.unwrap_or_else(|| Arc::clone(&self.runtime_auth)),
                 Arc::clone(&self.plugins_manager),
-                self.analytics_events_client.clone(),
             )
         } else {
             let threads = self.threads.read().await;
@@ -3519,7 +3451,6 @@ impl ThreadManagerState {
                     inherited_runtime_auth
                         .unwrap_or_else(|| Arc::clone(&parent.session.services.runtime_auth)),
                     Arc::clone(&parent.session.services.plugins_manager),
-                    Some(parent.session.services.analytics_events_client.clone()),
                 )
             } else {
                 let runtime_auth = inherited_runtime_auth.unwrap_or_default();
@@ -3527,35 +3458,7 @@ impl ThreadManagerState {
                     self.plugins_manager
                         .for_auth_context(Arc::clone(&auth_manager), Arc::clone(&runtime_auth)),
                 );
-                let runtime_provider = config
-                    .features
-                    .enabled(Feature::RuntimeAgentInstances)
-                    .then(|| (Arc::clone(&runtime_auth), config.runtime_auth_mode));
-                let analytics = self.analytics_events_client.as_ref().map(|client| {
-                        let api_key_headers = if codex_model_provider::provider_uses_first_party_auth_path(
-                            &config.model_provider,
-                        ) {
-                            match config.model_provider.build_header_map() {
-                                Ok(headers) => headers,
-                                Err(error) => {
-                                    tracing::warn!(%error, "failed to resolve analytics resource selectors");
-                                    return codex_analytics::AnalyticsEventsClient::disabled();
-                                }
-                            }
-                        } else {
-                            Default::default()
-                        };
-                        client.for_auth_context(
-                            Arc::clone(&auth_manager),
-                            config.chatgpt_base_url.clone(),
-                            runtime_provider,
-                            api_key_headers,
-                        )
-                    });
-                if let Some(client) = &analytics {
-                    plugins.set_analytics_events_client(client.clone());
-                }
-                (runtime_auth, plugins, analytics)
+                (runtime_auth, plugins)
             }
         };
         let mcp_manager = if Arc::ptr_eq(&plugins_manager, &self.plugins_manager) {
@@ -3604,7 +3507,6 @@ impl ThreadManagerState {
             auth_manager,
             runtime_auth,
             models_manager,
-            git_root_discovery: Arc::clone(&self.git_root_discovery),
             environment_manager: Arc::clone(&self.environment_manager),
             skills_service: Arc::clone(&self.skills_service),
             plugins_manager,
@@ -3646,22 +3548,11 @@ impl ThreadManagerState {
             turn_extension_init,
             client_mcp_extensions,
             reserved_thread_id,
-            analytics_events_client,
             image_store: Arc::clone(&self.image_store),
             thread_store: Arc::clone(&self.thread_store),
             attestation_provider: self.attestation_provider.clone(),
             external_time_provider: self.external_time_provider.clone(),
             inherited_multi_agent_version: startup_context.multi_agent_version,
-            git_enrichment_policy: if matches!(
-                &tracked_session_source,
-                SessionSource::Internal(
-                    InternalSessionSource::Guardian | InternalSessionSource::MemoryConsolidation
-                )
-            ) {
-                GitEnrichmentPolicy::Skip
-            } else {
-                GitEnrichmentPolicy::Fresh
-            },
             windows_sandbox_proxy_settings_mode,
         })
         .await;

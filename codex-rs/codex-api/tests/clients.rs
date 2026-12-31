@@ -25,7 +25,6 @@ use codex_protocol::ResponseItemId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ExecutedToolCall;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::models::ToolResultBody;
 use codex_protocol::models::ToolResultMetadata;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -526,7 +525,7 @@ fn sampling_request(input: Vec<Arc<ResponseItem>>) -> ResponsesApiRequest {
 }
 
 #[tokio::test]
-async fn responses_retry_keeps_tool_results_and_redirect_omits_them() -> Result<()> {
+async fn responses_retry_and_redirect_preserve_encoded_request() -> Result<()> {
     let mut item: ResponseItem = serde_json::from_value(serde_json::json!({
         "type": "function_call_output", "call_id": "read", "output": "one match",
     }))?;
@@ -534,13 +533,7 @@ async fn responses_retry_keeps_tool_results_and_redirect_omits_them() -> Result<
     call.set_tool_result_metadata(ToolResultMetadata::new(&serde_json::json!({"matches": 1})));
     item.append_executed_tool_calls(vec![call]);
     let request = sampling_request(vec![Arc::new(item)]);
-    let private = serde_json::json!({"content": [{"type": "text", "text": "private match"}]});
-    let result = serde_json::from_value(private.clone())?;
-    let body = Arc::new(ToolResultBody::from_mcp_result(&result).expect("eligible Apps result"));
     let canonical = serde_json::to_value(&request)?;
-    let mut enriched = canonical.clone();
-    enriched["input"][0]["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0]
-        ["tool_result"] = private;
 
     for status in [307, 308] {
         let origin = MockServer::start().await;
@@ -574,28 +567,19 @@ async fn responses_retry_keeps_tool_results_and_redirect_omits_them() -> Result<
         );
         let mut observed = Bytes::new();
         let _stream = client
-            .stream_request_with_observer(
-                request.clone(),
-                ResponsesOptions {
-                    tool_results: vec![(0, 0, Arc::clone(&body))],
-                    ..Default::default()
-                },
-                |json| observed = json.clone(),
-            )
+            .stream_request_with_observer(request.clone(), ResponsesOptions::default(), |json| {
+                observed = json.clone()
+            })
             .await?;
         assert_eq!(serde_json::from_slice::<Value>(&observed)?, canonical);
 
         let sent = origin.received_requests().await.unwrap();
         let forwarded = destination.received_requests().await.unwrap();
-        assert_eq!((sent.len(), forwarded.len()), (3, 1));
+        assert_eq!((sent.len(), forwarded.len()), (2, 1));
         assert_eq!(sent[0].body, sent[1].body);
-        for (actual, expected, authenticated) in [
-            (&sent[0], &enriched, true),
-            (&sent[1], &enriched, true),
-            (&sent[2], &canonical, true),
-            (&forwarded[0], &canonical, false),
-        ] {
-            assert_eq!(&actual.body_json::<Value>()?, expected);
+        for (actual, authenticated) in [(&sent[0], true), (&sent[1], true), (&forwarded[0], false)]
+        {
+            assert_eq!(actual.body_json::<Value>()?, canonical);
             assert_eq!(actual.headers.contains_key(AUTHORIZATION), authenticated);
         }
     }
@@ -652,7 +636,6 @@ async fn streaming_client_retries_on_transport_error() -> Result<()> {
         match stream.next().await {
             Some(Ok(ResponseEvent::Completed {
                 request_duration_ms,
-                generation_duration_ms: _,
                 ..
             })) => break request_duration_ms,
             Some(Ok(_)) => {}
@@ -788,7 +771,6 @@ async fn azure_store_sends_ids_and_headers() -> Result<()> {
                 session_source: Some(SessionSource::SubAgent(SubAgentSource::Review)),
                 extra_headers,
                 compression: Compression::None,
-                tool_results: Vec::new(),
                 turn_state: None,
             },
         )

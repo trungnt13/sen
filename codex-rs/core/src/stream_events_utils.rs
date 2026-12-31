@@ -407,10 +407,6 @@ pub(crate) async fn handle_output_item_done(
         }
         // No tool call: convert messages/reasoning into turn items and mark them as complete.
         Ok(None) => {
-            ctx.sess
-                .services
-                .executed_tool_calls
-                .observe_non_dispatched_call(&item);
             let finalized_turn_item = finalize_non_tool_response_item(
                 ctx.sess.as_ref(),
                 TurnItemContext::Completed(&ctx.step_context, ctx.turn_store.as_ref()),
@@ -458,10 +454,6 @@ pub(crate) async fn handle_output_item_done(
             | FunctionCallError::Blocked(message),
         ) => {
             ctx.step_context.turn.reset_system1_stability();
-            ctx.sess
-                .services
-                .executed_tool_calls
-                .observe_non_dispatched_call(&item);
             let response = ResponseInputItem::FunctionCallOutput {
                 call_id: String::new(),
                 output: FunctionCallOutputPayload {

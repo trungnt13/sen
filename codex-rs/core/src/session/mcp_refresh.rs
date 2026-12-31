@@ -1,7 +1,5 @@
 use crate::McpRefreshReason;
-use codex_analytics::McpRuntimeRefreshEvent;
 use codex_protocol::ThreadId;
-use indexmap::IndexSet;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -134,20 +132,6 @@ pub(super) struct McpRefreshInvalidationGuard<'a> {
 impl McpRefreshInvalidationGuard<'_> {
     pub(super) fn mark_published(&mut self) {
         self.published = true;
-    }
-
-    pub(super) fn analytics_event(&self, thread_id: ThreadId) -> McpRuntimeRefreshEvent {
-        // Multiple plugin change IDs can map to the same exported reason.
-        let labels: IndexSet<_> = self
-            .reasons
-            .iter()
-            .map(McpRefreshReason::telemetry_label)
-            .collect();
-        McpRuntimeRefreshEvent {
-            thread_id: thread_id.to_string(),
-            reasons: labels.into_iter().map(str::to_owned).collect(),
-            occurred_at_ms: codex_analytics::now_unix_millis(),
-        }
     }
 }
 

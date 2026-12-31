@@ -4,7 +4,6 @@ use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::app_mcp_routing::apps_route_available;
 use crate::app_mcp_routing::plugin_supports_apps;
 use crate::is_openai_curated_marketplace_name;
-use crate::manifest::ManifestCache;
 use crate::manifest::PluginManifest;
 use crate::manifest::PluginManifestFormat;
 use crate::manifest::PluginManifestHooks;
@@ -37,11 +36,9 @@ use codex_mcp::parse_agent_plugin_mcp_config;
 use codex_mcp::parse_plugin_mcp_config;
 use codex_plugin::AppDeclaration;
 use codex_plugin::LoadedPlugin;
-use codex_plugin::PluginCapabilitySummary;
 use codex_plugin::PluginHookSource;
 use codex_plugin::PluginId;
 use codex_plugin::PluginIdError;
-use codex_plugin::app_connector_ids_from_declarations;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::Product;
 use codex_skills::SkillMetadata;
@@ -1319,71 +1316,6 @@ async fn load_apps_from_paths(
         }));
     }
     app_declarations
-}
-
-pub(crate) async fn plugin_capability_summary_from_root(
-    plugin_id: &PluginId,
-    plugin_root: &AbsolutePathBuf,
-    skill_root_loader: &dyn SkillRootLoader<PluginSkillRoot>,
-    manifest_cache: &ManifestCache,
-) -> Option<PluginCapabilitySummary> {
-    let loaded_manifest = manifest_cache.load(plugin_root.as_path())?;
-    let manifest_format = loaded_manifest.format;
-    let manifest = loaded_manifest.manifest;
-    let plugin_identity = PluginIdentity {
-        plugin_id: plugin_id.as_key(),
-        remote_plugin_id: None,
-    };
-
-    let manifest_paths = &manifest.paths;
-    let has_skills = match manifest_format {
-        PluginManifestFormat::Legacy => {
-            !plugin_skill_roots(plugin_root, manifest_paths, manifest_format).is_empty()
-        }
-        PluginManifestFormat::AgentPlugin => {
-            !load_plugin_skill_inventory(
-                plugin_root,
-                &plugin_identity,
-                &manifest,
-                manifest_format,
-                /*restriction_product*/ None,
-                /*plugin_skill_snapshots*/ None,
-                skill_root_loader,
-            )
-            .await
-            .skills
-            .is_empty()
-        }
-    };
-    let mut mcp_server_names = load_plugin_mcp_servers_from_manifest_with_format(
-        plugin_root.as_path(),
-        manifest_paths,
-        /*plugin_policy*/ None,
-        /*plugin_data_root*/ None,
-        manifest_format,
-    )
-    .await
-    .into_keys()
-    .collect::<Vec<_>>();
-    mcp_server_names.sort_unstable();
-    mcp_server_names.dedup();
-
-    let app_declarations = if plugin_supports_apps(manifest_format, plugin_id) {
-        load_plugin_apps_from_manifest(plugin_root.as_path(), manifest_paths).await
-    } else {
-        Vec::new()
-    };
-    let app_connector_ids = app_connector_ids_from_declarations(&app_declarations);
-
-    Some(PluginCapabilitySummary {
-        config_name: plugin_id.as_key(),
-        display_name: plugin_id.plugin_name.clone(),
-        plugin_namespace: Some(manifest.name.clone()),
-        description: None,
-        has_skills,
-        mcp_server_names,
-        app_connector_ids,
-    })
 }
 
 /// Loads plugin MCP servers without applying user-specific policy overrides.

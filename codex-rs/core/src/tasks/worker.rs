@@ -34,18 +34,7 @@ impl Session {
         task_cancellation_token: CancellationToken,
     ) {
         let task_kind = task.kind();
-        let mut _tool_result_capture = None;
         let mut task_result = async {
-            let mut on_admitted = || {
-                if task_kind == TaskKind::Regular
-                    && self.services.executed_tool_calls.captures_result_bodies()
-                    && self.services.analytics_events_client.consent_enabled()
-                {
-                    _tool_result_capture = self.services.executed_tool_calls.begin_turn(&ctx);
-                }
-                ctx.turn_metadata_state.admit_git_enrichment();
-                task.on_admitted(&ctx);
-            };
             let announce = async {
                 // Reviews forward the start of their delegate.
                 if task_kind != TaskKind::Review {
@@ -59,11 +48,11 @@ impl Session {
                     announce.await;
                     let input =
                         admission::admit(self, &ctx, provider, &task_cancellation_token).await?;
-                    on_admitted();
+                    task.on_admitted(&ctx);
                     input
                 }
                 None => {
-                    on_admitted();
+                    task.on_admitted(&ctx);
                     announce.await;
                     task_input
                 }

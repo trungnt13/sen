@@ -50,7 +50,6 @@ fn router(registry: ToolRegistry) -> ToolRouter {
         ToolMode::Direct,
         Default::default(),
         /*exec_definitions*/ None,
-        /*tool_namespaces_info*/ None,
         &[],
     )
 }

@@ -898,7 +898,6 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
         .with_model("gpt-5.2")
         .with_config(move |config| {
             config.update_plan_enabled = update_plan_enabled;
-            config.analytics_enabled = Some(false);
             if incremental_tools {
                 config
                     .features

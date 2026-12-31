@@ -1,5 +1,4 @@
 use crate::function_tool::FunctionCallError;
-use crate::responses_metadata::TurnToolNamespacesInfo;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 #[cfg(test)]
@@ -113,7 +112,6 @@ pub struct ToolRouter {
     tool_mode: ToolMode,
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
-    tool_namespaces_info: Option<TurnToolNamespacesInfo>,
     can_manage_children: bool,
 }
 
@@ -154,7 +152,6 @@ impl ToolRouter {
         tool_mode: ToolMode,
         code_mode_tool_names: BTreeMap<String, ToolName>,
         exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
-        tool_namespaces_info: Option<TurnToolNamespacesInfo>,
         child_management_tools: &[ToolName],
     ) -> Self {
         let mut router = Self {
@@ -163,7 +160,6 @@ impl ToolRouter {
             tool_mode,
             code_mode_tool_names,
             exec_definitions,
-            tool_namespaces_info,
             can_manage_children: false,
         };
         router.can_manage_children = !child_management_tools.is_empty()
@@ -193,11 +189,6 @@ impl ToolRouter {
     /// The normalized nested identities chosen after exclusions and collisions.
     pub(crate) fn code_mode_tool_names(&self) -> &BTreeMap<String, ToolName> {
         &self.code_mode_tool_names
-    }
-
-    /// Optional request inventory for this exact plan, without publishing it to turn state.
-    pub(crate) fn tool_namespaces_info(&self) -> Option<&TurnToolNamespacesInfo> {
-        self.tool_namespaces_info.as_ref()
     }
 
     /// Whether the model can both start and interact with a terminal process.

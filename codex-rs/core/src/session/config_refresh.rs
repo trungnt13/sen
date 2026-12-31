@@ -310,13 +310,6 @@ impl Session {
                 self.services.skills_service.clear_cache();
                 self.services.plugins_manager.clear_cache();
             }
-            // A host refresh carries current rollout settings for recording. A
-            // legacy file reload uses its original snapshot and bypasses this path.
-            if matches!(scope, User | Manual) {
-                self.services
-                    .executed_tool_calls
-                    .refresh(&next_config.features);
-            }
             let previous_config = notify_contributors
                 .then(|| Self::build_effective_session_config(&state.session_configuration));
             if config.mcp_enterprise_managed_auth.is_none() {

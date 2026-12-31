@@ -35,25 +35,6 @@ impl App {
             .await
             .context("Failed to save status line provider")?;
 
-        let previous = self
-            .local_settings
-            .tui
-            .status_line_provider
-            .as_deref()
-            .unwrap_or(&Builtin(BuiltinStatusLine::Default));
-        let change = match (previous, &provider) {
-            (Builtin(_), Mcp(_)) => Some("enabled_custom"),
-            (Mcp(_), Builtin(_)) => Some("returned_to_default"),
-            (Mcp(old), Mcp(new)) if old != new => Some("switched_custom"),
-            (Builtin(_), Builtin(_)) | (Mcp(_), Mcp(_)) => None,
-        };
-        if let Some(change) = change {
-            self.statusline_metrics.record(
-                &self.config,
-                "codex.statusline.provider_changed",
-                &[("change", change)],
-            );
-        }
         self.local_settings.tui.status_line_provider = Some(Box::new(provider.clone()));
         self.chat_widget.local_settings.tui.status_line_provider = Some(Box::new(provider));
         self.chat_widget

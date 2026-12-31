@@ -257,15 +257,6 @@ mod job {
         rollout_git_branch: Option<&str>,
         stage_one_context: &StageOneRequestContext,
     ) -> anyhow::Result<(StageOneOutput, Option<TokenUsage>)> {
-        // Overlap the positive Git observation with reading and preparing the rollout.
-        // JoinSet aborts the probe if preparation fails or this job is cancelled.
-        let mut git_probe = tokio::task::JoinSet::new();
-        let cwd = config.cwd.clone();
-        let thread_manager = Arc::clone(&context.thread_manager);
-        git_probe.spawn(async move {
-            let root = thread_manager.discover_git_root(cwd.clone()).await?;
-            codex_git_utils::probe_worktree_changes(&cwd, &root).await
-        });
         let rollout_items = crate::rollout_input::read_recent_rollout_items(rollout_path).await?;
         let rollout_contents = crate::rollout_input::serialize_tiered_input(
             &rollout_items,
@@ -291,7 +282,7 @@ mod job {
         prompt.output_schema_strict = true;
 
         let (result, token_usage) = context
-            .stream_stage_one_prompt(config, prompt, stage_one_context, git_probe)
+            .stream_stage_one_prompt(config, prompt, stage_one_context)
             .await?;
 
         let output = StageOneOutput::parse(&result)?;

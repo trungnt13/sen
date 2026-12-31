@@ -735,7 +735,6 @@ pub(crate) struct ThreadRequestProcessor {
     pub(crate) background_tasks: TaskTracker,
     pub(super) sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     pub(super) skills_watcher: Arc<SkillsWatcher>,
-    pub(super) turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
     pub(super) initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
 }
 
@@ -794,7 +793,6 @@ impl ThreadRequestProcessor {
         state_db: Option<StateDbHandle>,
         log_db: Option<LogDbLayer>,
         skills_watcher: Arc<SkillsWatcher>,
-        turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
         initial_config_warnings: Vec<ConfigWarningNotification>,
         sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     ) -> Self {
@@ -817,7 +815,6 @@ impl ThreadRequestProcessor {
             background_tasks: TaskTracker::new(),
             sample_responses,
             skills_watcher,
-            turn_cost_worker,
             initial_config_warnings: Arc::new(initial_config_warnings),
         }
     }
@@ -1584,7 +1581,6 @@ impl ThreadRequestProcessor {
             thread_watch_manager: self.thread_watch_manager.clone(),
             codex_home: self.config.codex_home.to_path_buf(),
             skills_watcher: Arc::clone(&self.skills_watcher),
-            turn_cost_worker: self.turn_cost_worker.clone(),
         }
     }
 
@@ -2227,7 +2223,6 @@ impl ThreadRequestProcessor {
             let active_permission_profile = thread_response_active_permission_profile(
                 config_snapshot.active_permission_profile,
             );
-            let thread_originator = config_snapshot.originator;
 
             let response = ThreadStartResponse {
                 system1_enabled: config_snapshot.system1_enabled,
@@ -2255,7 +2250,7 @@ impl ThreadRequestProcessor {
             };
             listener_task_context
                 .outgoing
-                .send_response_with_thread_originator(request_id, response, thread_originator)
+                .send_response(request_id, response)
                 .instrument(tracing::info_span!(
                     "app_server.thread_start.send_response",
                     otel.name = "app_server.thread_start.send_response",
@@ -5261,8 +5256,6 @@ impl ThreadRequestProcessor {
                         redact_thread_resume_payloads(&mut initial_turns_page.data);
                     }
                 }
-
-                let thread_originator = config_snapshot.originator.clone();
                 let response = ThreadResumeResponse {
                     system1_enabled: config_snapshot.system1_enabled,
                     system1_revision: config_snapshot.system1_revision,
@@ -5292,9 +5285,7 @@ impl ThreadRequestProcessor {
                 };
 
                 let connection_id = request_id.connection_id;
-                self.outgoing
-                    .send_response_with_thread_originator(request_id, response, thread_originator)
-                    .await;
+                self.outgoing.send_response(request_id, response).await;
                 // `excludeTurns` is explicitly the cheap resume path, so avoid
                 // rebuilding history only to attribute a replayed usage update.
                 if let Some(token_usage_turn_id) = token_usage_turn_id {
@@ -6924,7 +6915,6 @@ impl ThreadRequestProcessor {
             let active_permission_profile = thread_response_active_permission_profile(
                 config_snapshot.active_permission_profile,
             );
-            let thread_originator = config_snapshot.originator;
             let turns = std::mem::take(&mut thread.turns);
             let response = ThreadForkResponse {
                 system1_enabled: config_snapshot.system1_enabled,
@@ -6953,9 +6943,7 @@ impl ThreadRequestProcessor {
             };
 
             let connection_id = request_id.connection_id;
-            self.outgoing
-                .send_response_with_thread_originator(request_id, response, thread_originator)
-                .await;
+            self.outgoing.send_response(request_id, response).await;
             // `excludeTurns` is the cheap fork path, so skip restored usage replay
             // instead of rebuilding history only to attribute a historical update.
             if let Some(token_usage_turn_id) = token_usage_turn_id {

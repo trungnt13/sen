@@ -499,8 +499,8 @@ impl ToolExecutor for ReadTool {
                             skill_entry.invocation(&selected_source, InvocationType::Implicit),
                         )
                         .await;
-                    } else if let Some(analytics) = self.context.analytics.as_ref() {
-                        analytics.track_skill_invocation(
+                    } else {
+                        self.context.skill_metrics.record_skill_invocation(
                             skill_entry,
                             &selected_source,
                             call.model.clone(),

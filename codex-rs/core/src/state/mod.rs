@@ -5,7 +5,6 @@ mod session;
 mod turn;
 mod turn_token_usage;
 
-pub(crate) use crate::tools::ExecutedToolCalls;
 pub(crate) use active_turn::ActiveTurn;
 pub(crate) use active_turn::FinishingTask;
 pub(crate) use active_turn::RunningTask;
