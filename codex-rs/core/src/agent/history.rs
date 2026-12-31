@@ -307,11 +307,13 @@ fn keep_forked_rollout_item(item: &RolloutItem, preserve_context_baselines: bool
         // from the parent's durable baseline unless legacy compaction requires rebuilding it.
         RolloutItem::TurnContext(_) | RolloutItem::WorldState(_) => preserve_context_baselines,
         // Child threads inherit model context, not the parent's cumulative usage state.
-        RolloutItem::TokenUsageRecord(_)
-        | RolloutItem::EventMsg {
+        RolloutItem::TokenUsageRecord(_) => false,
+        RolloutItem::EventMsg {
             event: EventMsg::RawResponseCompleted(_),
-            ..
-        } => false,
+            metadata,
+        } => metadata
+            .as_ref()
+            .is_some_and(|meta| meta.request_effort.is_some()),
         RolloutItem::DynamicToolsUpdated { .. }
         | RolloutItem::Compacted(_)
         | RolloutItem::EventMsg { .. }
@@ -417,7 +419,13 @@ impl ChildForkLimit {
             |ids| ContextManager::new(ids, /*retention*/ None),
             model_info.truncation_policy.into(),
         );
-        strip_unsupported_media(&model_info.input_modalities, &mut reconstructed.history);
+        strip_unsupported_media(
+            &model_info.input_modalities,
+            reconstructed
+                .history
+                .iter_mut()
+                .map(|entry| &mut entry.item),
+        );
         let tokens = reconstructed.history.iter().fold(0i64, |total, envelope| {
             total.saturating_add(estimate_item_token_count_with_audio(
                 &envelope.item,

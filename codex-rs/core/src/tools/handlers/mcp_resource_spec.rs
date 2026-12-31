@@ -7,6 +7,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_tools::with_catalog_tool_message;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(crate) const MCP_RESOURCE_NAMESPACE: &str = "mcp_utils";
 pub(crate) const DEFERRED_MCP_RESOURCE_TOOLS: &str = "deferred_mcp_resource_tools";
@@ -151,7 +152,7 @@ pub(super) fn create_read_mcp_resource_tool(
     };
     let mut tool = with_catalog_tool_message(tool, messages);
     if include_origin_call_id {
-        tool.parameters.properties.get_or_insert_default().insert(
+        Arc::make_mut(tool.parameters.properties.get_or_insert_default()).insert(
             "origin_call_id".to_string(),
             JsonSchema::string(Some("For a resource_link with origin_call_id, copy that ID and URI and use server 'codex_apps'. Omit for listed resources.".to_string())),
         );
@@ -166,10 +167,7 @@ fn resource_tool_spec(
 ) -> ToolSpec {
     if include_environment_id {
         // Catalog schemas can replace the parameters, but cannot remove environment selection.
-        tool.parameters
-            .properties
-            .get_or_insert_default()
-            .insert(
+        Arc::make_mut(tool.parameters.properties.get_or_insert_default()).insert(
                 "environment_id".to_string(),
                 JsonSchema::string(Some(
                     "Environment ID from resource listings or environment context. Use with a server name. Required for environment-owned servers when multiple environments are attached. Omit for shared servers.".to_string(),

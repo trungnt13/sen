@@ -81,11 +81,10 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     [03] </context_window>
 06:message/user:
     Plan a database migration.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/assistant:
+07:message/assistant:
     The migration is scheduled for Thursday.
-09:message/developer:
+08:message/developer:
     <side_conversation>You are in a side conversation, not the main thread.
 
     Follow the user’s requests in this side conversation without disrupting the main thread. Do not present yourself as continuing the main thread's active task.
@@ -101,22 +100,20 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     Normal permissions and approval requirements still apply. Keep actions local to the current request and avoid disrupting the main thread.
 
     Scheduled updates can’t run in temporary side chats. If the user asks for a recurring monitor here, expl...tandalone task remains available.</side_conversation> [hash=1f1fd2f1622935fa]
-10:message/user:
+09:message/user:
     Side conversation boundary.
 
     Everything before this boundary is inherited parent history, provided for reference only. Do not resume ...are active. If there is no new request, wait for one. [hash=bec31ffa023f84ef]
-11:message/developer:
+10:message/developer:
     <context_window>
     Agent name: /root
     First context window id: <UUID 2>
     Current context window id: <UUID 2>
     </context_window>
-12:message/user:
+11:message/user:
     What is the safest rollback plan?
-13:configuration_update:reasoning={"effort":"low"}
 -- request 3 (turn) --
-14:message/assistant:
+12:message/assistant:
     Stage a rollback before migration.
-15:message/user:
+13:message/user:
     What did you recommend before I closed the chat?
-16:configuration_update:reasoning={"effort":"low"}

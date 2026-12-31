@@ -1,5 +1,4 @@
-//! Project confirmed operations to subscribed UIs. Do not retain note bodies,
-//! create model items or insert receipts into the canonical tool history.
+//! Project confirmed context summaries to subscribed UIs without adding them to history.
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::items::ContextTransitionActor;
 use codex_protocol::items::ContextTransitionKind;
@@ -26,14 +25,10 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             };
             (&item.id, label)
         }
-        EventMsg::RawResponseItem(raw) => {
-            return ThreadItemPayload::from_memo(&raw.item, raw.memo?);
-        }
         _ => return None,
     };
     Some(ThreadItemPayload::context_activity(
         format!("sen:context:{id}"),
         label.to_string(),
-        /*read_only_hint*/ None,
     ))
 }

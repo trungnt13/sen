@@ -95,6 +95,15 @@ impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
                     return;
                 }
             };
+            if !ephemeral {
+                let notes = Arc::clone(&notes);
+                input.thread_store.insert(HistoryNotesAvailable {
+                    has_saved_note: Box::new(move || {
+                        let notes = Arc::clone(&notes);
+                        Box::pin(async move { notes.has_saved_note(thread).await })
+                    }),
+                });
+            }
             input.thread_store.insert(LocalBackend {
                 manager: self.manager.clone(),
                 notes,
@@ -102,9 +111,6 @@ impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
                 thread,
                 agent,
             });
-            if !ephemeral {
-                input.thread_store.insert(HistoryNotesAvailable);
-            }
         })
     }
 }

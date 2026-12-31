@@ -133,10 +133,7 @@ async fn check_side_chat_first_request(storage: SideChatStorage) -> Result<()> {
     assert!(child.input().starts_with(&parent_request.input()));
     assert_eq!(
         child.inputs_of_type("configuration_update"),
-        vec![
-            json!({"type": "configuration_update", "reasoning": {"effort": "disabled"}}),
-            json!({"type": "configuration_update", "reasoning": {"effort": "low"}}),
-        ]
+        vec![json!({"type": "configuration_update", "reasoning": {"effort": "low"}})]
     );
     let instructions = child.message_input_texts("developer");
     assert!(instructions.iter().any(|text| {
@@ -462,8 +459,6 @@ async fn pending_scrollback_switch_keeps_pasted_input_in_the_source_draft() -> R
     app.configure_test_thread_quiet(parent);
     app.chat_widget
         .show_memento_counts(codex_app_server_protocol::ThreadContextAuditResponse {
-            note_writes: Some(0),
-            note_reads: Some(0),
             resets: Some(0),
             summaries: Some(0),
             ..Default::default()
@@ -509,7 +504,7 @@ async fn pending_scrollback_switch_keeps_pasted_input_in_the_source_draft() -> R
     Main
     › Check the build
 
-      tes def·/tmp/project·Ctx0%·N0/0·R0·S0
+      tes def·/tmp/project·Ctx0%·R0·S0
       Switching chats… · esc to cancel
     ");
 

@@ -26,6 +26,19 @@ For upstream rebases, run builds, generators and focused compatibility checks lo
 
 Review upstream changes and SEN resolutions for inline text, prompts, skills, tool descriptions and review rubrics. Report text, selection, assembly and delivery changes in rebase reports and sync PRs. State if none. Link sources. Identify recipients, conditions and SEN decisions. Separate built-ins from overrides and provider additions. Source inspection does not prove delivery.
 
+## Porting lesson: verify behavior before rejecting a fix
+
+In [SEN #463](https://github.com/trungnt13/sen/pull/463), we reversed [upstream #68979](https://github.com/openai/codex/pull/68979). When startup skipped prewarm, the first request could still send the same reasoning effort twice: once on the request and once in a configuration update.
+
+| Failure | What went wrong |
+| --- | --- |
+| **Incorrect attribution** | Existing upstream behavior was mistaken for a SEN-specific requirement. |
+| **Incomplete reasoning** | Successful preconnect was treated as representative of every startup path. |
+| **Circular validation** | Existing snapshots and assertions were preserved as evidence of correctness, despite encoding the bug. |
+| **Acceptance failure** | The lead accepted an unsupported equivalence claim without verifying the actual request. |
+
+Preserving fork behavior is not sufficient justification for rejecting an upstream correctness fix. Before accepting an equivalent implementation, the lead must check the upstream failure case against SEN’s observable output. For model-visible changes, inspect the outbound request. If equivalence remains uncertain, record the gap in the upstream backlog.
+
 ## Deferred upstream improvements
 
 Update [#464](https://github.com/trungnt13/sen/issues/464) before each sync or port PR update or submission. Record missing or partial ports for supported workflows. Avoid duplicate entries. Include source, impact, blocker and completion check. Cite the issue in the PR. Report failed updates as blockers.

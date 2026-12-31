@@ -98,12 +98,9 @@ fn decoded_audio_budget_combines_messages_and_custom_tool_parts() {
         unreachable!();
     };
     output.content_items_mut().unwrap().remove(0);
-    expected[0]
-        .metadata
-        .as_mut()
-        .unwrap()
-        .file_audio_transcripts
-        .clear();
+    let metadata = expected[0].metadata.as_mut().unwrap();
+    metadata.file_audio_transcripts.clear();
+    metadata.source_incomplete = true;
     assert_eq!(items, expected);
 }
 

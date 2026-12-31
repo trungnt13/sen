@@ -2,7 +2,6 @@
 
 use crate::backend::Handle;
 use crate::backend::Request;
-use crate::notes::NoteResponse;
 use crate::requests::HISTORY;
 use crate::requests::HistoryListItems;
 use crate::requests::HistoryListWindows;
@@ -15,11 +14,13 @@ use crate::requests::NotesListFilesByPrefix;
 use crate::requests::NotesReadFile;
 use crate::requests::NotesSearchContents;
 use crate::requests::NotesWriteFile;
+use crate::responses;
 use codex_core::config::HistoryNotesConfig;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ResponsesApiTool;
 use codex_extension_api::ToolCall;
+use codex_extension_api::ToolCallSource;
 use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolExecutorFuture;
 use codex_extension_api::ToolName;
@@ -27,21 +28,15 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
-use codex_protocol::items::MemoRecord;
-use codex_protocol::models::FunctionCallOutputBody;
-use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
-use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::openai_models::HistoryToolMessages;
 use codex_protocol::openai_models::NotesToolMessages;
 use codex_protocol::openai_models::ToolMessage;
 use codex_tools::CodeModeToolResult;
-use codex_tools::JsonToolOutput;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExposure;
-use codex_tools::ToolOutputSchema;
 use codex_tools::with_catalog_tool_message;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
@@ -56,12 +51,12 @@ pub(crate) type Executor = Arc<dyn ToolExecutor>;
 // Keep the catalog key, tool name, request type and HTTP route in one registration.
 macro_rules! register_tools {
     ($( $catalog:ident: $messages:ty => $namespace:ident {
-        $( $name:ident: $request:ty $( [parallel = $parallel:literal] )? ),+ $(,)?
+        $( $name:ident: $request:ty => $response:ty ),+ $(,)?
     } ),+ $(,)?) => {
         $($(impl Request for $request {
+            type Response = $response;
             const NAMESPACE: Namespace = $namespace;
             const NAME: &'static str = stringify!($name);
-            $(const PARALLEL: bool = $parallel;)?
         })+)+
 
         pub(crate) fn history_notes_tools<B>(
@@ -78,7 +73,7 @@ macro_rules! register_tools {
                 $(executors.push(Arc::new(HistoryNotesTool::<$request, B> {
                     request: PhantomData,
                     backend: backend.clone(),
-                    spec: tool_spec::<$request, <B as Handle<$request>>::Output>(
+                    spec: tool_spec::<$request>(
                         $catalog.as_deref().and_then(|messages| messages.namespace_description.as_deref()),
                         $catalog.as_deref().and_then(|messages| messages.$name.as_ref()),
                     ),
@@ -91,17 +86,17 @@ macro_rules! register_tools {
 
 register_tools! {
     history: HistoryToolMessages => HISTORY {
-        list_windows: HistoryListWindows,
-        list_items: HistoryListItems,
-        read_item: HistoryReadItem,
-        search_contents: HistorySearchContents,
+        list_windows: HistoryListWindows => responses::HistoryListWindowsResult,
+        list_items: HistoryListItems => responses::HistoryItemsResult<responses::ItemPreview>,
+        read_item: HistoryReadItem => responses::HistoryReadItemResult,
+        search_contents: HistorySearchContents => responses::HistoryItemsResult<responses::HistoryMatch>,
     },
     notes: NotesToolMessages => NOTES {
-        list_files_by_prefix: NotesListFilesByPrefix,
-        read_file: NotesReadFile,
-        search_contents: NotesSearchContents,
-        append_to_file: NotesAppendToFile [parallel = false],
-        write_file: NotesWriteFile [parallel = false],
+        list_files_by_prefix: NotesListFilesByPrefix => responses::NoteFiles<responses::FileMetadata>,
+        read_file: NotesReadFile => responses::NotesReadFileResult,
+        search_contents: NotesSearchContents => responses::NoteFiles<responses::FileMatches>,
+        append_to_file: NotesAppendToFile => responses::WriteResult,
+        write_file: NotesWriteFile => responses::WriteResult,
     },
 }
 
@@ -121,7 +116,7 @@ pub(crate) fn schema<T: JsonSchema>(option_add_null_type: bool) -> Value {
     clippy::expect_used,
     reason = "the bundled request schemas are derived from fixed, documented types"
 )]
-fn tool_spec<R: Request, S: ToolResponse>(
+fn tool_spec<R: Request>(
     namespace_description: Option<&str>,
     message: Option<&ToolMessage>,
 ) -> ToolSpec {
@@ -141,16 +136,16 @@ fn tool_spec<R: Request, S: ToolResponse>(
         description,
         strict: false,
         parameters,
-        output_schema: S::output_schema(),
+        output_schema: Some(schema::<R::Response>(/*option_add_null_type*/ true).into()),
         defer_loading: None,
     };
-    let mut tool = S::with_catalog_message(tool, message);
+    let mut tool = with_catalog_tool_message(tool, message);
     // Catalog overrides can reintroduce the remote transport's encryption markers.
     for property in tool
         .parameters
         .properties
         .iter_mut()
-        .flat_map(|p| p.values_mut())
+        .flat_map(|p| Arc::make_mut(p).values_mut())
     {
         property.encrypted = None;
     }
@@ -183,18 +178,25 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
-        R::PARALLEL
+        // The notes transaction orders mutations. Never wait for unrelated
+        // shell commands or agent waits to give up the global tool lock.
+        true
     }
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
+            if !matches!(call.source, ToolCallSource::CodeMode { .. }) {
+                return Err(FunctionCallError::RespondToModel(
+                    "This tool is only available in Code Mode.".into(),
+                ));
+            }
             let input = parse_arguments(call.function_arguments()?)?;
             let response = self
                 .backend
                 .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            response.into_tool_output()
+            Ok(Box::new(HistoryNotesToolOutput { result: response }) as Box<dyn ToolOutput>)
         })
     }
 }
@@ -208,100 +210,13 @@ fn parse_arguments<T: DeserializeOwned>(arguments: &str) -> Result<T, FunctionCa
     .map_err(|err| FunctionCallError::RespondToModel(err.to_string()))
 }
 
-/// Supplies the advertised output schema and renders a backend response for the model.
-pub(crate) trait ToolResponse {
-    fn output_schema() -> Option<ToolOutputSchema> {
-        None
-    }
-
-    fn with_catalog_message(
-        tool: ResponsesApiTool,
-        message: Option<&ToolMessage>,
-    ) -> ResponsesApiTool {
-        with_catalog_tool_message(tool, message)
-    }
-
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
-}
-
-impl ToolResponse for Value {
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        Ok(Box::new(HistoryNotesToolOutput::new(self)?))
-    }
-}
-
-impl ToolResponse for NoteResponse {
-    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        let (result, memo) = self;
-        let mut output = HistoryNotesToolOutput::new(result)?;
-        output.memo = memo;
-        Ok(Box::new(output))
-    }
-}
-
 struct HistoryNotesToolOutput {
-    memo: Option<MemoRecord>,
     result: Value,
-    output: FunctionCallOutputPayload,
-}
-
-impl HistoryNotesToolOutput {
-    fn new(mut result: Value) -> Result<Self, FunctionCallError> {
-        // Separate attachments before serializing any text or retaining log output.
-        let invalid_image = || {
-            FunctionCallError::RespondToModel(
-                "History backend returned invalid image content.".to_string(),
-            )
-        };
-        let images = match result.as_object_mut().and_then(|map| map.remove("images")) {
-            Some(Value::Array(images)) => images,
-            Some(_) => return Err(invalid_image()),
-            None => Vec::new(),
-        };
-        let mut output = FunctionCallOutputPayload::from_text(result.to_string());
-        if !images.is_empty() {
-            let mut content = match output.body {
-                FunctionCallOutputBody::Text(text) => {
-                    vec![FunctionCallOutputContentItem::InputText { text }]
-                }
-                FunctionCallOutputBody::ContentItems(content) => content,
-            };
-            for image in images {
-                let data = image
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(invalid_image)?;
-                let mime_type = image
-                    .get("mime_type")
-                    .and_then(Value::as_str)
-                    .ok_or_else(invalid_image)?;
-                let detail =
-                    serde_json::from_value(image.get("detail").cloned().unwrap_or(Value::Null))
-                        .map_err(|_| invalid_image())?;
-                content.push(FunctionCallOutputContentItem::InputImage {
-                    image: ImageReference::Inline {
-                        image_url: Arc::from(format!("data:{mime_type};base64,{data}")),
-                    },
-                    detail,
-                });
-            }
-            output = FunctionCallOutputPayload::from_content_items(content);
-        }
-        Ok(Self {
-            result,
-            output,
-            memo: None,
-        })
-    }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {
-    fn memo_record(&self) -> Option<MemoRecord> {
-        self.memo
-    }
-
     fn log_output(&self) -> String {
-        JsonToolOutput::new(self.result.clone()).log_output()
+        "null".to_string()
     }
 
     fn success_for_logging(&self) -> bool {
@@ -311,14 +226,16 @@ impl ToolOutput for HistoryNotesToolOutput {
     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
         ResponseInputItem::FunctionCallOutput {
             call_id: call_id.to_string(),
-            output: self.output.clone(),
+            output: FunctionCallOutputPayload::from_text("[Memento result]".into()),
         }
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        CodeModeToolResult::from(Value::String(
-            "History tools are unavailable in code mode.".to_string(),
-        ))
+        CodeModeToolResult::from(self.result.clone())
+    }
+
+    fn into_code_mode_result(self: Box<Self>, _payload: &ToolPayload) -> CodeModeToolResult {
+        CodeModeToolResult::from(self.result)
     }
 }
 

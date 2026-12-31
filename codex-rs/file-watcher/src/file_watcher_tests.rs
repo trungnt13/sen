@@ -333,8 +333,8 @@ fn recursive_registration_downgrades_to_non_recursive_after_drop() {
         let inner = watcher.inner.as_ref().expect("watcher inner");
         let inner = inner.lock().expect("inner lock");
         assert_eq!(
-            inner.watched_paths.get(&root),
-            Some(&RecursiveMode::Recursive)
+            inner.watched_paths.get(&root).map(|watch| watch.mode),
+            Some(RecursiveMode::Recursive)
         );
     }
 
@@ -344,8 +344,8 @@ fn recursive_registration_downgrades_to_non_recursive_after_drop() {
         let inner = watcher.inner.as_ref().expect("watcher inner");
         let inner = inner.lock().expect("inner lock");
         assert_eq!(
-            inner.watched_paths.get(&root),
-            Some(&RecursiveMode::NonRecursive)
+            inner.watched_paths.get(&root).map(|watch| watch.mode),
+            Some(RecursiveMode::NonRecursive)
         );
     }
 
@@ -425,8 +425,8 @@ fn unregister_holds_state_lock_until_unwatch_finishes() {
     let inner = watcher.inner.as_ref().expect("watcher inner");
     let inner = inner.lock().expect("inner lock");
     assert_eq!(
-        inner.watched_paths.get(&root),
-        Some(&RecursiveMode::NonRecursive)
+        inner.watched_paths.get(&root).map(|watch| watch.mode),
+        Some(RecursiveMode::NonRecursive)
     );
     drop(inner);
 
@@ -752,7 +752,11 @@ async fn registration_reports_missing_os_watches() -> Result<(), Box<dyn std::er
             .lock()
             .map_err(|_| "poisoned watcher lock")?;
         assert_eq!(
-            inner.watched_paths,
+            inner
+                .watched_paths
+                .iter()
+                .map(|(path, watch)| (path.clone(), watch.mode))
+                .collect::<HashMap<_, _>>(),
             HashMap::from([(watched.clone(), RecursiveMode::Recursive)])
         );
     }

@@ -215,6 +215,33 @@ pub async fn hydrate_rollout_image_fields(
     restore_fields(Some(codex_home), owner, fields).await
 }
 
+/// Loads an owner-authorized image reference without exceeding the encoded URL budget.
+pub async fn read_rollout_image_data_url(
+    db: &RolloutImageDb,
+    owner: RolloutImageOwner,
+    reference: &str,
+    max_url_bytes: usize,
+) -> io::Result<Option<Arc<str>>> {
+    let Some(image) = Image::parse(reference, ImageRepresentation::DataUrl)? else {
+        return Ok(None);
+    };
+    let bytes_limit = max_url_bytes.saturating_sub(image.prefix.len()) / 4 * 3;
+    if bytes_limit == 0 {
+        return Ok(None);
+    }
+    let bytes = db
+        .load(
+            owner,
+            image.digest,
+            bytes_limit.min(MAX_RECORD_IMAGE_BYTES) as u64,
+        )
+        .await?;
+    let mut url = String::with_capacity(image.prefix.len() + bytes.len().div_ceil(3) * 4);
+    url.push_str(image.prefix);
+    STANDARD.encode_string(bytes, &mut url);
+    Ok(Some(url.into()))
+}
+
 pub(crate) async fn restore_fields(
     home: Option<&Path>,
     owner: RolloutImageOwner,

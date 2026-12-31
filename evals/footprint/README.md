@@ -37,8 +37,9 @@ host with a same-method A/A control, not a single pair.
 ## Refresh v3 layout and outlining protection
 
 Refresh the lists when fewer than 99% of Rust names match in the build log,
-after V8 or compiler updates, or after large code changes. New lists invalidate
-the v3 build cache.
+after V8 or compiler updates, or after large code changes. Also check for
+**missing** functions: even a 100% match says nothing about code the old list
+never contained. New lists invalidate the v3 build cache.
 
 Start with the unpacked package of a release build with `SEN_V3_STRIP=none`, which
 keeps the symbols. For the CLI package, have `llvm-nm`, `qemu-x86_64`, `bwrap`,
@@ -51,16 +52,31 @@ uv pip install --python ~/.cache/sen-layout-venv/bin/python \
   aiohttp==3.14.3 zstandard==0.26.0
 ~/.cache/sen-layout-venv/bin/python evals/footprint/train.py \
   --package /path/to/unstripped-v3 \
+  --cli-order /path/to/target/codex-v3.order \
   --output /path/to/new-orders
 ```
 
+Use the uncompressed order the linker resolved for this exact CLI build
+(`$CARGO_TARGET_DIR/codex-v3.order`), not the compressed pinned names.
+With `--cli-order`, the report counts orderable function addresses and those
+missing from the list, per case and across all traces. A match on any alias
+covers that address. `unlisted_pcs` counts QEMU translation records in those
+missing functions, out of `orderable_pcs`. Repeated traces add records, but
+only vote once per scenario. `unlisted_function_bytes` sums function or fragment
+sizes, not executed bytes, page residency or execution frequency. Compare
+like cases between releases. Investigate rising gaps even with a high build
+match rate. Omit the option for a first build without an order.
+
 The trainer uses QEMU translation coverage, not timings. The CLI orders cases
-as app idle, short turns, [one offline app-server workload](../../scripts/pgo/workload/run.py),
-children, TUI idle, short headless exec and history. The scripted case runs two
-waves of agents, follows up with a worker, resets context after writing a note,
-reads, resumes and forks history, then runs concurrent threads with MCP.
-It replaces the six cases used for the checked-in orders. Expect a narrower
-set of code paths on refresh. Each case contributes its largest QEMU trace.
+as app idle, short turns, [team](../../scripts/pgo/workload/run.py), children,
+TUI idle, short headless exec, history and [sampling](sampling.py). Team runs two waves of
+agents, follows up with a worker, resets context after writing a note, reads,
+resumes and forks history, then runs concurrent threads with MCP. Sampling
+warms a single thread, then sends a long prefix and streams 20 consecutive
+Code Mode shell calls in four-character chunks. Each result must continue
+the preceding response and carry the expected shell marker. Sampling
+responses include token usage. Each case contributes its
+largest QEMU trace. Neither case is an independent performance holdout.
 The executor gets separate idle and request traces, and the Code Mode
 host runs the `evals/v8/run.py --smoke` cases.
 
@@ -73,10 +89,11 @@ and history in that order.
 To adopt the lists, write each with `gzip -9n` to
 `scripts/pgo/<binary>-v3.order.gz`, rebuild, and compare the new package with
 the previous one here, including workloads the training did not cover. New lists
-change what the compiler inlines, so train once more on the rebuild and append
-the names that the CLI list lacks. This saved another 1-3 MB per CLI process.
-For existing QEMU traces,
-use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ...` directly.
+can change which functions LLVM outlines. Check the rebuilt CLI again, and
+append missing names without reordering the protected prefix. A new trace
+can miss paths covered by an earlier release. Check for lost coverage before
+replacing the list. For existing QEMU traces,
+use `scripts/pgo/v3_layout.py ELF OUTPUT CASE=TRACE ... --bound-order /path/to/codex-v3.order` directly.
 
 ### Refresh CLI and executor blocks
 

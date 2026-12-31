@@ -17,6 +17,7 @@ class Thread:
         self.turn = self.step = -1
         self.expect = None
         self.last_call = None
+        self.last_response = None
         self.output = ""
         self.done = 0
 
@@ -156,12 +157,24 @@ class Provider:
             raise ValueError(f"{thread.key} turn {thread.turn} ran past its script")
         items, thread.expect = steps[thread.step](thread)
         lines = [created]
-        reasoning = {
-            "type": "reasoning",
-            "summary": [],
-            "encrypted_content": "abcd" * 1200,
-        }
-        for item in [reasoning, *items]:
+        if thread.key == "sampling":
+            if thread.last_call and previous != thread.last_response:
+                raise ValueError("Sampling lost its WebSocket continuation")
+            thread.last_response = response["id"]
+            output_tokens = 1 if thread.turn == 0 else 150
+            response["usage"] = {
+                "input_tokens": 1000,
+                "output_tokens": output_tokens,
+                "total_tokens": 1000 + output_tokens,
+            }
+        else:
+            reasoning = {
+                "type": "reasoning",
+                "summary": [],
+                "encrypted_content": "abcd" * 1200,
+            }
+            lines.extend(self.stream(thread, reasoning))
+        for item in items:
             lines.extend(self.stream(thread, item))
         lines.append(self.completed(response))
         if items[-1]["type"] == "message":
@@ -195,7 +208,7 @@ class Provider:
         )
         start = index = 0
         while start < len(body):
-            width = (11, 6, 25, 16)[index % 4]
+            width = 4 if thread.key == "sampling" else (11, 6, 25, 16)[index % 4]
             yield json.dumps(
                 {"type": event, **base, "delta": body[start : start + width]}
             )

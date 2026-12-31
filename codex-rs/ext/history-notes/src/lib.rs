@@ -5,6 +5,7 @@ mod extension;
 mod history;
 mod notes;
 mod requests;
+mod responses;
 mod tools;
 
 pub use extension::install;

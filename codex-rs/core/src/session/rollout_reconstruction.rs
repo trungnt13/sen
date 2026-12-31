@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 pub(crate) struct RolloutReconstruction {
     pub(super) context_counts: codex_history::ContextCounts,
     pub(crate) history: Vec<ResponseItemEnvelope>,
+    pub(super) completed_efforts: Vec<Arc<codex_history::RequestEffort>>,
     pub(super) rejected_audio_file_ids: BTreeSet<String>,
     pub(crate) retained_context: codex_history::RetainedContext,
     pub(super) guardian_history: Option<codex_history::GuardianHistoryCheckpoint>,
@@ -101,7 +102,7 @@ struct ActiveReplaySegment<'a> {
     previous_turn_settings: Option<PreviousTurnSettings>,
     reference_context_item: TurnReferenceContextItem,
     turn_attribution: Option<TurnAttribution>,
-    world_state_replay: Vec<&'a RolloutItem>,
+    context_replay: Vec<&'a RolloutItem>,
     history_checkpoint: Option<ReplayCheckpoint<'a>>,
     window: Option<ReconstructedWindow>,
 }
@@ -129,7 +130,7 @@ fn finalize_active_segment<'a>(
     history_checkpoint: &mut Option<ReplayCheckpoint<'a>>,
     previous_turn_settings: &mut Option<PreviousTurnSettings>,
     reference_context_item: &mut TurnReferenceContextItem,
-    world_state_replay: &mut Vec<&'a RolloutItem>,
+    context_replay: &mut Vec<&'a RolloutItem>,
     window: &mut Option<ReconstructedWindow>,
     pending_rollback_turns: &mut usize,
 ) -> Option<TurnAttribution> {
@@ -149,11 +150,11 @@ fn finalize_active_segment<'a>(
     // before the segment's latest compaction.
     let has_context_baseline = active_segment.counts_as_user_turn
         || active_segment
-            .world_state_replay
+            .context_replay
             .iter()
             .take_while(|item| !matches!(item, RolloutItem::Compacted(_)))
             .any(|item| matches!(item, RolloutItem::WorldState(state) if state.full));
-    world_state_replay.extend(active_segment.world_state_replay);
+    context_replay.extend(active_segment.context_replay);
 
     // A surviving replacement-history compaction is a complete history base. Once we
     // know the newest surviving one, older rollout items do not affect rebuilt history.
@@ -235,7 +236,7 @@ impl ContextManager {
         };
         // A fork can replay a foreign prefix under its own header. Ignore
         // unscoped legacy records there until a local settings record proves
-        // ownership. Scoped receipts and checkpoints identify their own writer.
+        // ownership. Scoped checkpoints identify their own writer.
         let mut inherited = header.is_some_and(|meta| meta.forked_from_id.is_some());
         for item in rollout_items {
             if let Some(meta) = header {
@@ -256,9 +257,6 @@ impl ContextManager {
                                 })
                             })
                             .is_none_or(|id| id == meta.id),
-                        RolloutItem::ResponseItem(record) => {
-                            record.memo_activity(meta.id).is_some()
-                        }
                         _ => false,
                     };
                 }
@@ -356,7 +354,7 @@ impl ContextManager {
         let mut previous_turn_settings = None;
         let mut reference_context_item = TurnReferenceContextItem::NeverSet;
         let mut turn_attribution = None;
-        let mut world_state_replay = Vec::new();
+        let mut context_replay = Vec::new();
         // Rollback is "drop the newest N user turns". While scanning in reverse, that becomes
         // "skip the next N user-turn segments we finalize".
         let mut pending_rollback_turns = 0usize;
@@ -373,7 +371,7 @@ impl ContextManager {
                 RolloutItem::Compacted(compacted) => {
                     let active_segment =
                         active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    active_segment.world_state_replay.push(item);
+                    active_segment.context_replay.push(item);
                     if active_segment.window.is_none()
                         && let Some(compaction_window) =
                             reconstructed_window_from_compaction(compacted)
@@ -477,10 +475,18 @@ impl ContextManager {
                         }
                     }
                 }
-                RolloutItem::WorldState(_) => {
+                RolloutItem::WorldState(_)
+                | RolloutItem::EventMsg {
+                    event: EventMsg::RawResponseCompleted(_),
+                    metadata:
+                        Some(RolloutEventMetadata {
+                            request_effort: Some(_),
+                            ..
+                        }),
+                } => {
                     let active_segment =
                         active_segment.get_or_insert_with(ActiveReplaySegment::default);
-                    active_segment.world_state_replay.push(item);
+                    active_segment.context_replay.push(item);
                 }
                 RolloutItem::EventMsg {
                     event: EventMsg::TurnStarted(event),
@@ -518,7 +524,7 @@ impl ContextManager {
                             &mut history_checkpoint,
                             &mut previous_turn_settings,
                             &mut reference_context_item,
-                            &mut world_state_replay,
+                            &mut context_replay,
                             &mut window,
                             &mut pending_rollback_turns,
                         );
@@ -564,7 +570,7 @@ impl ContextManager {
                 &mut history_checkpoint,
                 &mut previous_turn_settings,
                 &mut reference_context_item,
-                &mut world_state_replay,
+                &mut context_replay,
                 &mut window,
                 &mut pending_rollback_turns,
             );
@@ -695,13 +701,26 @@ impl ContextManager {
             reference_context_item
         };
 
-        // Replay the collected world-state records chronologically so compaction resets and merge
-        // patches keep their original meaning.
-        world_state_replay.reverse();
+        // Replay only surviving records, in order, within the selected context window.
+        let mut completed_efforts = Vec::new();
+        context_replay.reverse();
         let mut world_state_baseline: Option<WorldStateSnapshot> = None;
-        for item in world_state_replay {
+        for item in context_replay {
             match item {
-                RolloutItem::Compacted(_) => world_state_baseline = None,
+                RolloutItem::Compacted(_) => {
+                    world_state_baseline = None;
+                    completed_efforts.clear();
+                }
+                RolloutItem::EventMsg {
+                    metadata:
+                        Some(RolloutEventMetadata {
+                            request_effort: Some(request),
+                            ..
+                        }),
+                    ..
+                } => {
+                    completed_efforts.push(Arc::clone(request));
+                }
                 RolloutItem::WorldState(world_state) if world_state.full => {
                     world_state_baseline = Some(WorldStateSnapshot::from(&world_state.state));
                 }
@@ -723,7 +742,7 @@ impl ContextManager {
                 | RolloutItem::RetainedContext(_)
                 | RolloutItem::SecurityRiskScore(_)
                 | RolloutItem::EventMsg { .. } => {
-                    unreachable!("only world-state replay items are collected")
+                    unreachable!("only context replay items are collected")
                 }
             }
         }
@@ -740,6 +759,7 @@ impl ContextManager {
             guardian_history: history.guardian_history_checkpoint(),
             last_started_turn_id,
             history: history.into_annotated_items(),
+            completed_efforts,
             rejected_audio_file_ids,
             previous_turn_settings,
             reference_context_item,

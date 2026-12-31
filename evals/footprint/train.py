@@ -22,6 +22,7 @@ CLI_ORDER = (
     "foot-tui-idle",
     "foot-exec",
     "foot-history",
+    "sampling",
 )
 HOST_CASES = (
     "command_dynamic",
@@ -45,22 +46,32 @@ def largest_trace(trace):
     )
 
 
+def trace_scripted(package, qemu, work, name):
+    scripted = work / name
+    scripted.mkdir(mode=0o700)
+    print(f"Trace codex / {name}", flush=True)
+    # Only the synthetic project and trace directory need to be writable.
+    home = Path.home()
+    cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
+    cmd += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    cmd += ["--tmpfs", home / ".codex", "--bind", scripted, scripted]
+    cmd += ["--ro-bind", package, package, "--chdir", scripted, "--"]
+    driver = ROOT / (
+        "scripts/pgo/workload/run.py"
+        if name == "team"
+        else "evals/footprint/sampling.py"
+    )
+    cmd += [sys.executable, driver, package]
+    subprocess.run(cmd + qemu_command(qemu, "sen", scripted / name), check=True)
+    return largest_trace(scripted / name)
+
+
 def trace_cli(package, qemu, work, *, blocks=False):
     traces = {name: {} for name in BINARIES}
     cli = traces["codex"]
     if not blocks:
-        scripted = work / "workload"
-        scripted.mkdir(mode=0o700)
-        print("Trace codex / team", flush=True)
-        # Only the synthetic project and trace directory need to be writable.
-        home = Path.home()
-        cmd = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
-        cmd += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-        cmd += ["--tmpfs", home / ".codex", "--bind", scripted, scripted]
-        cmd += ["--ro-bind", package, package, "--chdir", scripted, "--"]
-        cmd += [sys.executable, ROOT / "scripts/pgo/workload/run.py", package]
-        subprocess.run(cmd + qemu_command(qemu, "sen", scripted / "team"), check=True)
-        cli["team"] = [largest_trace(scripted / "team")]
+        for name in ("team", "sampling"):
+            cli[name] = [trace_scripted(package, qemu, work, name)]
 
     for case in FOOTPRINT_CLI_CASES:
         trace = work / f"foot-{case}"
@@ -143,7 +154,7 @@ def trace_server(package, qemu, work):
     return {name: traces}
 
 
-def train(package, dest, work, traces, readobj=None):
+def train(package, dest, work, traces, readobj=None, cli_order=None):
     suffix = "blocks" if readobj else "order"
     for name, cases in traces.items():
         subprocess.run(
@@ -153,6 +164,11 @@ def train(package, dest, work, traces, readobj=None):
                 package / "bin" / name,
                 work / f"{name}.{suffix}",
                 *(["--blocks", readobj] if readobj else []),
+                *(
+                    ["--bound-order", cli_order]
+                    if name == "codex" and cli_order
+                    else []
+                ),
                 *(f"{case}={path}" for case, paths in cases.items() for path in paths),
             ],
             check=True,
@@ -183,12 +199,21 @@ def main():
         metavar="LLVM_READOBJ",
         help="Train CLI and executor blocks from an unsplit build with block maps",
     )
+    parser.add_argument(
+        "--cli-order",
+        type=Path,
+        help="Measure coverage against the uncompressed codex-v3.order from this build",
+    )
     args = parser.parse_args()
     if args.output.exists():
         parser.error(f"Refusing to overwrite {args.output}")
     qemu = shutil.which(args.qemu)
     package = args.package.resolve(strict=True)
     server = (package / "bin/codex-app-server").is_file()
+    if args.cli_order and (server or args.blocks or not args.cli_order.is_file()):
+        parser.error(
+            "--cli-order needs a resolved order file and a CLI function training run"
+        )
     if not qemu or not shutil.which("llvm-nm"):
         parser.error("Require qemu-x86_64 and llvm-nm")
     qemu = os.path.abspath(qemu)
@@ -203,7 +228,7 @@ def main():
             if server
             else trace_cli(package, qemu, work, blocks=bool(args.blocks))
         )
-        train(package, args.output, work, traces, args.blocks)
+        train(package, args.output, work, traces, args.blocks, args.cli_order)
     print(f"Saved profiles in {args.output}")
 
 

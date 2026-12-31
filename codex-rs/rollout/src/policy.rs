@@ -145,9 +145,9 @@ fn persisted_event_msg<'a>(
     metadata: Option<&RolloutEventMetadata>,
 ) -> Option<Cow<'a, EventMsg>> {
     match ev {
-        EventMsg::RawResponseCompleted(event) => {
-            event.guardian.is_some().then_some(Cow::Borrowed(ev))
-        }
+        EventMsg::RawResponseCompleted(event) => (event.guardian.is_some()
+            || metadata.is_some_and(|meta| meta.request_effort.is_some()))
+        .then_some(Cow::Borrowed(ev)),
         EventMsg::ItemCompleted(event) => {
             persisted_item_completed_event(ev, event, history_mode, metadata)
         }

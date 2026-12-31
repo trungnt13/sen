@@ -13,6 +13,8 @@ use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ResponseItemEnvelope;
 use codex_rollout::RolloutForwardReader;
+use codex_rollout::RolloutImageDb;
+use codex_rollout::RolloutImageOwner;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutLine;
 use codex_rollout::RolloutPrefix;
@@ -72,6 +74,36 @@ pub enum MementoHistoryRecord<'a> {
 }
 
 impl LocalThreadStore {
+    /// Opens the image store for a record from an authorized Memento scan.
+    pub async fn memento_image_source(
+        &self,
+        thread: ThreadId,
+        rollout: ThreadId,
+    ) -> Option<(RolloutImageDb, RolloutImageOwner)> {
+        let leaf = thread_rollout_resolver::resolve_current_including_archived(self, thread)
+            .await
+            .ok()??;
+        let path = if leaf.rollout_id == rollout {
+            leaf.path
+        } else {
+            self.resolve_rollout_lineage(thread, Some(leaf.path))
+                .await
+                .ok()?
+                .segments
+                .into_iter()
+                .find(|segment| segment.rollout_id == rollout)?
+                .rollout_path
+        };
+        let (path, home) = codex_rollout::rollout_image_home(&self.config.codex_home, &path)
+            .await
+            .ok()?;
+        let owner = codex_rollout::rollout_image_owner(&path).await.ok()?;
+        if owner.thread_id != thread {
+            return None;
+        }
+        Some((RolloutImageDb::open_read_only(&home).await.ok()?, owner))
+    }
+
     /// Validate the complete history before allowing reset, including any newly written tail.
     #[tracing::instrument(level = "trace", skip_all)]
     pub async fn memento_history_readable(&self, thread_id: ThreadId) -> ThreadStoreResult<bool> {

@@ -22,9 +22,9 @@ pub trait ToolOutput: Send {
 
     fn success_for_logging(&self) -> bool;
 
-    /// Evidence from a completed local note operation, never from model output.
-    fn memo_record(&self) -> Option<codex_protocol::items::MemoRecord> {
-        None
+    /// The observed cell ran recovery tools only and did not print evidence.
+    fn memento_only_observation(&self) -> bool {
+        false
     }
 
     fn observed_failure(&self) -> bool {
@@ -94,8 +94,8 @@ where
         (**self).success_for_logging()
     }
 
-    fn memo_record(&self) -> Option<codex_protocol::items::MemoRecord> {
-        (**self).memo_record()
+    fn memento_only_observation(&self) -> bool {
+        (**self).memento_only_observation()
     }
 
     fn observed_failure(&self) -> bool {

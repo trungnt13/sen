@@ -58,6 +58,9 @@ async fn fresh_step_metadata_retires_only_incompatible_pins(
             .await,
         Some(original.clone())
     );
+    session
+        .record_completed_effort(&turn, &old_step, Some(original.clone()), "first")
+        .await;
     if previous == ReasoningEffort::High {
         model.supported_reasoning_levels = vec![ReasoningEffortPreset {
             description: selected.to_string(),
@@ -79,12 +82,7 @@ async fn fresh_step_metadata_retires_only_incompatible_pins(
         Some(expected.clone())
     );
     assert_eq!(
-        session
-            .state
-            .lock()
-            .await
-            .reasoning_effort_pin
-            .get(&old_step.model_info.slug),
+        session.state.lock().await.prefix_effort(&old_step),
         Some(original.clone())
     );
     assert_eq!(
@@ -109,7 +107,7 @@ history_revision: None,
     rollout_path: None,
 }); "resume")]
 #[tokio::test]
-async fn initial_replay_preserves_prewarmed_effort(history: InitialHistory) {
+async fn initial_replay_does_not_inherit_prewarm_effort(history: InitialHistory) {
     let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
@@ -130,7 +128,7 @@ async fn initial_replay_preserves_prewarmed_effort(history: InitialHistory) {
         Arc::clone(&model_info),
         &codex_features::Features::default(),
     );
-    // Force the ordering where prewarm pins its request before initial replay finishes.
+    // The prewarm reads its settings before initial replay finishes.
     assert_eq!(
         session
             .reasoning_effort_for_request(&prewarm_settings, RequestEffortUsage::Sampling)
@@ -149,7 +147,7 @@ async fn initial_replay_preserves_prewarmed_effort(history: InitialHistory) {
         session
             .reasoning_effort_for_request(&turn_settings, RequestEffortUsage::Sampling)
             .await,
-        Some(ReasoningEffort::Medium),
+        Some(ReasoningEffort::High),
     );
 }
 
@@ -166,13 +164,19 @@ async fn compaction_effort_lookup_preserves_pin_for_fallback_models() {
         },
     )
     .await;
-    session
-        .state
-        .lock()
-        .await
-        .reasoning_effort_pin
-        .pin("original", ReasoningEffort::Low);
     let mut settings = (*turn_context.initial_settings).clone();
+    let original = Arc::make_mut(&mut settings.model_info);
+    original.slug = "original".to_owned();
+    original.supports_reasoning_effort_updates = true;
+    original.default_reasoning_level = Some(ReasoningEffort::Low);
+    session
+        .record_completed_effort(
+            &turn_context,
+            &settings,
+            Some(ReasoningEffort::Low),
+            "first",
+        )
+        .await;
     let effort = ReasoningEffort::Medium;
     let model = Arc::make_mut(&mut settings.model_info);
     model.slug = "fallback".to_string();
@@ -190,8 +194,8 @@ async fn compaction_effort_lookup_preserves_pin_for_fallback_models() {
             .state
             .lock()
             .await
-            .reasoning_effort_pin
-            .get("original"),
+            .completed_effort("original")
+            .and_then(|request| request.effort.clone()),
         Some(ReasoningEffort::Low)
     );
 }
@@ -211,14 +215,16 @@ async fn unsupported_model_compaction_uses_selected_effort_without_mutating_pin(
     )
     .await;
     let mut settings = (*turn_context.initial_settings).clone();
-    Arc::make_mut(&mut settings.model_info).supports_reasoning_effort_updates = false;
+    Arc::make_mut(&mut settings.model_info).supports_reasoning_effort_updates = true;
     session
-        .state
-        .lock()
-        .await
-        .reasoning_effort_pin
-        .pin(&settings.model_info.slug, ReasoningEffort::Low);
-
+        .record_completed_effort(
+            &turn_context,
+            &settings,
+            Some(ReasoningEffort::Low),
+            "first",
+        )
+        .await;
+    Arc::make_mut(&mut settings.model_info).supports_reasoning_effort_updates = false;
     assert_eq!(
         session
             .reasoning_effort_for_request(&settings, RequestEffortUsage::Compaction)
@@ -230,11 +236,11 @@ async fn unsupported_model_compaction_uses_selected_effort_without_mutating_pin(
             .state
             .lock()
             .await
-            .reasoning_effort_pin
-            .get(&settings.model_info.slug),
+            .completed_effort(&settings.model_info.slug)
+            .and_then(|request| request.effort.clone()),
         Some(ReasoningEffort::Low),
     );
-    // Sampling retires the old baseline, so a later supported request starts afresh.
+    // A lookup alone cannot retire a completed baseline.
     assert_eq!(
         session
             .reasoning_effort_for_request(&settings, RequestEffortUsage::Sampling)
@@ -246,6 +252,6 @@ async fn unsupported_model_compaction_uses_selected_effort_without_mutating_pin(
         session
             .reasoning_effort_for_request(&settings, RequestEffortUsage::Sampling)
             .await,
-        Some(ReasoningEffort::High),
+        Some(ReasoningEffort::Low),
     );
 }
