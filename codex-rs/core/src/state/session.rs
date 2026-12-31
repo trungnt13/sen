@@ -4,7 +4,6 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::BaseInstructionsProvenance;
 #[cfg(test)]
 use codex_protocol::models::ResponseItem;
-use codex_protocol::openai_models::ReasoningEffort;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,44 +32,6 @@ use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::protocol::TokenUsageRecord;
 use codex_protocol::protocol::TurnContextItem;
 use tokio_util::task::AbortOnDropHandle;
-
-/// Runtime request effort, inherited from a parent or established by prewarm or sampling.
-#[derive(Clone)]
-pub(crate) enum ReasoningEffortPin {
-    Unset,
-    /// New threads, agent forks, and successful compactions can use the first request as their baseline.
-    UseFirstRequest,
-    /// Request-only transports may render effort into the first prompt tokens.
-    /// Keep the automatic choice separate from the user's configured effort.
-    Request(Arc<codex_history::RequestEffort>),
-    Active {
-        model: String,
-        effort: ReasoningEffort,
-    },
-}
-
-impl ReasoningEffortPin {
-    pub(crate) fn get(&self, model: &str) -> Option<ReasoningEffort> {
-        match self {
-            Self::Active {
-                model: pinned_model,
-                effort,
-            } if pinned_model == model => Some(effort.clone()),
-            Self::Unset | Self::UseFirstRequest | Self::Request(_) | Self::Active { .. } => None,
-        }
-    }
-
-    pub(crate) fn pin(&mut self, model: &str, effort: ReasoningEffort) -> ReasoningEffort {
-        if let Some(pinned) = self.get(model) {
-            return pinned;
-        }
-        *self = Self::Active {
-            model: model.to_owned(),
-            effort: effort.clone(),
-        };
-        effort
-    }
-}
 
 /// Persistent, session-scoped state previously stored directly on `Session`.
 pub(crate) struct SessionState {
@@ -118,8 +79,8 @@ pub(crate) struct SessionState {
     auto_compact_window: AutoCompactWindow,
     pub(crate) last_sampling_cot_removed: Option<bool>,
     pub(crate) async_compaction: crate::session::async_compaction::AsyncCompactionState,
-    /// Original request effort for the current model while configuration updates remain active.
-    pub(crate) reasoning_effort_pin: ReasoningEffortPin,
+    /// Successful request baselines in this provider's current context window, one per model.
+    pub(crate) completed_efforts: Vec<Arc<codex_history::RequestEffort>>,
     /// Explicit thread effort edits only, including same-value reselections.
     pub(crate) effort_revision: u64,
     /// Background model warmup scheduled at startup or while resuming an idle thread.
@@ -173,7 +134,7 @@ impl SessionState {
             restored_turn_routing: None,
             auto_compact_window: AutoCompactWindow::new_with_ids(auto_compact_window_ids),
             async_compaction: crate::session::async_compaction::AsyncCompactionState::default(),
-            reasoning_effort_pin: ReasoningEffortPin::Unset,
+            completed_efforts: Vec::new(),
             effort_revision: 0,
             startup_prewarm: None,
             shell_snapshot_prewarm: None,

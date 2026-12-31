@@ -3784,6 +3784,7 @@ async fn try_run_sampling_request(
             }
             ResponseEvent::ModelsEtag(etag) => refresh_models(EtagHint::Catalog(etag)).await,
             ResponseEvent::Completed {
+                interrupted,
                 response_id,
                 token_usage,
                 usage_metadata,
@@ -3820,6 +3821,19 @@ async fn try_run_sampling_request(
                 sampling_timing_guard
                     .set_engine_timing(engine_timing.and_then(|timing| timing.completed));
                 response_completed = true;
+                if !interrupted
+                    && !wait_for_bill_only
+                    && !tool_cancellation.is_cancelled()
+                    && !cancellation_token.is_cancelled()
+                {
+                    sess.record_completed_effort(
+                        &turn_context,
+                        &step_context.settings,
+                        effort.clone(),
+                        &response_id,
+                    )
+                    .await;
+                }
                 if let Some(sampled_text) = &sampled_text {
                     sampled_text.fill_response_id(&response_id);
                 }

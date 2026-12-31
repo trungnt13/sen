@@ -111,9 +111,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <current_agent role="root" model="no-command-polling"/>
 15:message/user:
     Check the command while polling is unavailable.
-16:configuration_update:reasoning={"effort":"low"}
 -- request 5 (compaction) --
-17:compaction_trigger
+16:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
@@ -209,4 +208,3 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <ENVIRONMENT_CONTEXT>
 27:message/user:
     Check command sessions after restarting.
-28:configuration_update:reasoning={"effort":"low"}

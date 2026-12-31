@@ -1784,16 +1784,6 @@ impl Session {
             }
             thread_extension_data.insert(Arc::clone(&state.session_configuration.dynamic_tools));
             state.base_instructions_provenance = base_instructions_provenance.clone();
-            // Restore a provided effort baseline before startup prewarm can establish a new one.
-            if let Some(pin) = thread_extension_data.remove::<ReasoningEffortPin>() {
-                state.reasoning_effort_pin = pin.as_ref().clone();
-            } else if matches!(initial_history, InitialHistory::New | InitialHistory::Cleared)
-                || (matches!(initial_history, InitialHistory::Forked(_))
-                    && (session_configuration.session_source.parent_thread_id().is_some()
-                        || inherited_session_id.is_some()))
-            {
-                state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
-            }
             state.active_disabled_plugin_ids = session_configuration.disabled_plugin_ids.clone();
             let managed_network_requirements_configured =
                 config.config_layer_stack.requirements().network.is_some();

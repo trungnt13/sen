@@ -90,6 +90,8 @@ pub(super) enum RolloutItemWire<'a> {
         payload: RolloutEventPayload<'a>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort_revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_effort: Option<std::sync::Arc<super::RequestEffort>>,
     },
     RealtimeItem {
         payload: Cow<'a, RealtimeItem>,
@@ -391,6 +393,9 @@ impl<'a> From<&'a RolloutItem> for RolloutItemWire<'a> {
                 payload: Cow::Borrowed(payload),
             },
             RolloutItem::EventMsg { event, metadata } => Self::EventMsg {
+                request_effort: metadata
+                    .as_ref()
+                    .and_then(|meta| meta.request_effort.clone()),
                 effort_revision: metadata.as_ref().and_then(|meta| meta.effort_revision),
                 payload: RolloutEventPayload {
                     event: Cow::Borrowed(event),
@@ -491,11 +496,14 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
             RolloutItemWire::EventMsg {
                 payload,
                 effort_revision,
+                request_effort,
             } => Self::EventMsg {
                 event: payload.event.into_owned(),
-                metadata: (effort_revision.is_some()
+                metadata: (request_effort.is_some()
+                    || effort_revision.is_some()
                     || !payload.rejected_audio_file_ids.is_empty())
                 .then(|| RolloutEventMetadata {
+                    request_effort,
                     effort_revision,
                     rejected_audio_file_ids: payload.rejected_audio_file_ids.into_owned(),
                     ..Default::default()

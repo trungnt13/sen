@@ -112,10 +112,8 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     </context_window>
 11:message/user:
     What is the safest rollback plan?
-12:configuration_update:reasoning={"effort":"low"}
 -- request 3 (turn) --
-13:message/assistant:
+12:message/assistant:
     Stage a rollback before migration.
-14:message/user:
+13:message/user:
     What did you recommend before I closed the chat?
-15:configuration_update:reasoning={"effort":"low"}

@@ -396,16 +396,12 @@ async fn worker_reasoning_overrides_follow_effective_client_policy(
             .iter()
             .map(|request| request.body_json()["reasoning"]["effort"].clone())
             .collect::<Vec<_>>(),
-        vec![
-            Value::from("medium"),
-            Value::from("medium"),
-            Value::from("low"),
-            Value::from(if overrides == WorkerOverrides::Enabled {
-                "low"
-            } else {
-                "high"
-            }),
-        ],
+        match overrides {
+            WorkerOverrides::Enabled => vec![Value::from("medium"); 4],
+            WorkerOverrides::Disabled => ["medium", "medium", "low", "high"]
+                .map(Value::from)
+                .to_vec(),
+        },
     );
     let inherited_updates = vec![effort_update(ReasoningEffort::High)];
     let mut worker_updates = inherited_updates.clone();
@@ -599,10 +595,7 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
         vec![effort_update(effort.clone())]
     );
     assert_eq!(request.input().last(), Some(&effort_update(effort.clone())));
-    assert_eq!(
-        request.body_json()["reasoning"]["effort"],
-        serde_json::to_value(effort)?
-    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "low");
     Ok(())
 }
 
@@ -792,7 +785,7 @@ async fn side_chat_resolves_unset_effort_from_model(
 }
 
 #[test_case(ThreadSource::Feature(ThreadSource::TUI_SIDE_CHAT_SOURCE.to_string()), "medium"; "side chat")]
-#[test_case(ThreadSource::User, "low"; "ordinary fork")]
+#[test_case(ThreadSource::User, "medium"; "ordinary fork")]
 #[tokio::test]
 async fn fork_request_effort_after_switching_to_persistent(
     source: ThreadSource,
@@ -1081,7 +1074,7 @@ enum PrewarmStartup {
 #[test_case(true, PrewarmStartup::Fork; "forked thread feature enabled")]
 #[test_case(false, PrewarmStartup::Fork; "forked thread feature disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reasoning_effort_override_websocket_prewarm_preserves_baseline(
+async fn reasoning_effort_override_websocket_prewarm_only_reuses_completed_baseline(
     feature_enabled: bool,
     startup: PrewarmStartup,
 ) -> anyhow::Result<()> {
@@ -1185,7 +1178,7 @@ async fn reasoning_effort_override_websocket_prewarm_preserves_baseline(
         .collect::<Vec<_>>();
     assert_eq!(
         (first["reasoning"]["effort"].clone(), updates),
-        if feature_enabled {
+        if feature_enabled && !matches!(startup, PrewarmStartup::New) {
             (
                 Value::from("medium"),
                 vec![effort_update(ReasoningEffort::High)],
@@ -1619,7 +1612,7 @@ async fn reasoning_effort_override_model_switch_reestablishes_selected_effort(
     test.submit_text_turn("second model").await?;
     assert!(effort_updates(&first.single_request()).is_empty());
     let request = second.single_request();
-    assert_eq!(effort_updates(&request), [effort_update(effort.clone())]);
+    assert!(effort_updates(&request).is_empty());
     assert_eq!(
         serde_json::json!([
             request.body_json()["model"],
@@ -1720,12 +1713,12 @@ async fn reasoning_effort_override_unsupported_model_round_trip() -> anyhow::Res
             (Value::from("gpt-5.5"), Value::from("low"), vec![]),
             (
                 Value::from("gpt-6-astra"),
-                Value::from("low"),
+                Value::from("medium"),
                 returned_updates
             ),
             (
                 Value::from("gpt-6-astra"),
-                Value::from("low"),
+                Value::from("medium"),
                 final_updates.clone()
             ),
         ],
@@ -1812,15 +1805,12 @@ async fn reasoning_effort_override_resume_refreshes_selected_effort(
         [Value::from("medium"), Value::from("medium")]
     );
     let request = resumed.single_request();
-    assert_eq!(request.body_json()["reasoning"]["effort"], effort.as_str());
-    // Even an unchanged selection must refresh the override when replay invalidates the pin.
-    assert_eq!(
-        effort_updates(&request),
-        [
-            effort_update(ReasoningEffort::High),
-            effort_update(effort.clone())
-        ]
-    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
+    let mut expected = vec![effort_update(ReasoningEffort::High)];
+    if effort != ReasoningEffort::High {
+        expected.push(effort_update(effort));
+    }
+    assert_eq!(effort_updates(&request), expected);
     Ok(())
 }
 

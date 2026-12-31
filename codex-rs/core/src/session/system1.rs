@@ -743,9 +743,8 @@ impl Session {
             // cached prefix. Successful compaction clears the request pin.
             if native_efforts.is_none()
                 && state
-                    .reasoning_effort_pin
-                    .request_for(&expected.model_info.slug)
-                    .is_some()
+                    .completed_effort(&expected.model_info.slug)
+                    .is_some_and(|request| request.request_only.is_some())
                 && !self.request_supports_updates(&expected)
             {
                 turn.skip_decision("skip_pinned");

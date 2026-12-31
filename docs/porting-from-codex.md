@@ -185,13 +185,13 @@ NFS can return stale metadata for a certificate file, directory or symlink targe
 
 ### WebSocket startup and warmup
 
-For new ChatGPT threads on the Codex backend with incremental tools, SEN connects while it captures tools. When startup commits to skipping the empty request, SEN prepares the first turn while its socket connects. It waits for the same worker before compaction or sampling. A successful preconnect keeps the startup reasoning-effort baseline. The first prompt carries instructions and tool declarations. Each child starts a handshake with its own identity and route. It does not borrow a parent socket.
+For new ChatGPT threads on the Codex backend with incremental tools, SEN connects while it captures tools. When startup commits to skipping the empty request, SEN prepares the first turn while its socket connects. It waits for the same worker before compaction or sampling. Neither a socket connection nor a non-generating warmup establishes request effort. The first prompt carries instructions and tool declarations. Each child starts a handshake with its own identity and route. It does not borrow a parent socket.
 
 After the first successful app-server initialization on the default ChatGPT route, SEN checks for the account’s Apps cache file without decoding it. If the file is absent, SEN allows one stateless, read-only exchange with the built-in legacy Apps service. It uses cached credentials and stops on an authentication change, at shutdown or after five seconds. An idle server does not decode the tool list or publish a catalog.
 
 Only the first matching client can use the replies. The account, home, transport, capabilities and authenticated requests must match. SEN accepts a listing only for the first shared startup fetch and only if the cache is still absent. A mismatch, error or expiry uses the ordinary request instead. The thread owns its client, catalog publication and tool calls.
 
-For other automatic WebSocket warmups, including resumes and forks, an admitted regular turn can skip a speculative request. This is possible only before the worker commits to sending the speculative request. SEN reuses the connection. The first generation sets the request effort if it is not already pinned. If the worker commits first, SEN finishes the warmup and reuses its continuation if compatible. This does not change explicit warmups, history uploads, runtime authentication, subagent tier selection or HTTP fallback. Cancellation during turn-start callbacks does not disconnect a pending warmup.
+For other automatic WebSocket warmups, including resumes and forks, an admitted regular turn can skip a speculative request. This is possible only before the worker commits to sending the speculative request. SEN reuses the connection. If the worker commits first, SEN finishes the warmup and reuses its continuation if compatible. This does not change explicit warmups, history uploads, runtime authentication, subagent tier selection or HTTP fallback. Cancellation during turn-start callbacks does not disconnect a pending warmup.
 
 ### Continue through model capacity failures
 
@@ -231,6 +231,10 @@ System1 does not rewrite the prompt or restart a session to change effort. A set
 - **Other HTTP routes:** System1 selects effort once per context window. It keeps that effort through turns, resume and compaction. After successful compaction, it selects effort again. Speculative warmup cannot select effort before the task arrives.
 
 On Fireworks, Together and Antigravity, warn at startup and handoff, reject System1 activation and keep manual effort controls available.
+
+The first successful sample for a provider, wire API and model establishes request effort for that context window. SEN records the sent request setting, not the response echo. Tool-only replies count even without token usage. Failed attempts, interrupted streams and billing-only drains do not count. A catalog change can invalidate the original effort.
+
+SEN saves a change of request baseline as host metadata on a response completion. Resume, rollback and forks use only completions in the surviving prefix. Older rollouts without completion evidence start from the next successful sample. Existing trusted updates still apply. Successful compaction starts a new window.
 
 SEN saves the sampled effort and baseline separately from preferences. A manual selection takes precedence even if the user selects the same value again before restart. Compaction uses the original effort of the old prefix.
 
