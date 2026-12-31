@@ -379,15 +379,10 @@ async fn basic_regular_turn_waits_for_each_decision_before_sampling(scenario: &s
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let high = json!({"type":"configuration_update", "reasoning":{"effort":"high"}});
     let low = json!({"type":"configuration_update", "reasoning":{"effort":"low"}});
     let expected = match scenario {
-        "success" => vec![vec![high.clone()], vec![high.clone()], vec![high, low]],
-        "failure" | "timeout" => vec![
-            vec![high.clone()],
-            vec![high.clone(), low.clone()],
-            vec![high, low],
-        ],
+        "success" => vec![vec![], vec![], vec![low]],
+        "failure" | "timeout" => vec![vec![], vec![low.clone()], vec![low]],
         _ => unreachable!("defined test scenarios"),
     };
     assert_eq!(updates, expected);

@@ -85,15 +85,24 @@ pub struct GuardianMcpHandoff {
     pub recipient: Option<codex_protocol::AgentPath>,
 }
 
-/// Request-only effort that established the cached prefix, not a saved user preference.
+/// Request intent for a completed sample, not the provider echo or a user preference.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct RequestEffort {
-    /// Last explicit thread effort edit observed when the step captured its settings.
-    #[serde(default)]
-    pub effort_revision: u64,
+    pub provider: String,
+    pub api: String,
     pub model: String,
-    pub baseline: Option<ReasoningEffort>,
+    /// Resolved at request time, including the then-current default and alias mapping.
     pub effort: Option<ReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_only: Option<Arc<RequestOnlyEffort>>,
+}
+
+/// A request-only route must distinguish the automatic choice from a manual edit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct RequestOnlyEffort {
+    pub effort_revision: u64,
+    pub baseline: Option<ReasoningEffort>,
+    pub selected: Option<ReasoningEffort>,
 }
 
 /// Who supplied a native developer message. Set by the harness, not by the client.
@@ -140,10 +149,6 @@ pub struct CodexHarnessMetadata {
     /// Compaction carries this checkpoint without advancing it. Never model-visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_through_sequence: Option<u64>,
-
-    /// Restore the effort of the surviving request without adding model-visible history.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_effort: Option<Arc<RequestEffort>>,
 
     /// Original inline images to sanitize again on resume or fork.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -623,6 +628,8 @@ impl RolloutItem {
 /// Host-only data for rollout persistence and recovery.
 #[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// Only on successful ordinary response completions that establish a new prefix.
+    pub request_effort: Option<Arc<RequestEffort>>,
     /// An explicit settings edit supersedes an earlier automatic request effort.
     pub effort_revision: Option<u64>,
     /// Write-time policy only. This flag is never serialized.

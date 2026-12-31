@@ -63,7 +63,7 @@ pub(crate) struct StepSettings {
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedStepSettings {
     /// The sampled setting and its manual baseline travel together across tool steps.
-    pub(crate) request_effort: Option<Arc<codex_history::RequestEffort>>,
+    pub(crate) request_effort: Option<Arc<codex_history::RequestOnlyEffort>>,
     /// Inputs for later sparse patches. Unset defaults and unsupported requested
     /// tiers must not be reconstructed from the effective values below.
     selected: Arc<StepSettings>,

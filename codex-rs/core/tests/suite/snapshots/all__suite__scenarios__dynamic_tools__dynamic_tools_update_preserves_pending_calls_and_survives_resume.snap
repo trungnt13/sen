@@ -108,7 +108,6 @@ Settings: relative to window 1
     Both checks passed.
 10:message/user:
     Which check is available now?
-11:configuration_update:reasoning={"effort":"low"}
 
 ## Window 3 (after request 4)
 Settings: relative to window 2
@@ -146,9 +145,7 @@ Settings: relative to window 2
     Both checks passed.
 10:message/user:
     Which check is available now?
-11:configuration_update:reasoning={"effort":"low"}
-12:message/assistant:
+11:message/assistant:
     The deployment tool is available.
-13:message/user:
+12:message/user:
     Summarize the checks.
-14:configuration_update:reasoning={"effort":"low"}

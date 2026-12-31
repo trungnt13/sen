@@ -742,7 +742,7 @@ async fn schedule_startup_prewarm_inner(
         tracing::debug!("skipping unsent startup request for a waiting turn");
         return Ok(client_session);
     }
-    // A skipped warmup must leave the first real request free to set the effort baseline.
+    // A warmup can reuse a completed prefix, never establish one.
     let effort = session
         .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
         .await;

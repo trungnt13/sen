@@ -384,7 +384,6 @@ use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
 use crate::shell;
 use crate::state::AutoCompactWindowIds;
 use crate::state::PendingApproval;
-use crate::state::ReasoningEffortPin;
 use crate::state::SessionServices;
 use crate::state::SessionState;
 use crate::state::TaskKind;
@@ -2748,6 +2747,7 @@ impl Session {
         let rollout_reconstruction::RolloutReconstruction {
             context_counts,
             mut history,
+            completed_efforts,
             rejected_audio_file_ids,
             retained_context,
             guardian_history,
@@ -2812,18 +2812,7 @@ impl Session {
                     _ => None,
                 })
                 .unwrap_or_default();
-            if !matches!(
-                state.reasoning_effort_pin,
-                ReasoningEffortPin::Active { .. }
-            ) && let Some(pin) = history
-                .iter()
-                .rev()
-                .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
-            {
-                // An edit before the first prompt need not have materialized a rollout.
-                state.effort_revision = state.effort_revision.max(pin.effort_revision);
-                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
-            }
+            state.restore_completed_efforts(turn_context, completed_efforts);
             state.replace_annotated_history(
                 history,
                 reference_context_item,
@@ -3349,44 +3338,21 @@ impl Session {
         ThreadConfigSnapshot,
         WindowsSandboxLevel,
         TurnEnvironmentSnapshot,
-        ReasoningEffortPin,
     ) {
-        let (configuration, environments, mut reasoning_effort_pin) = {
+        let (configuration, environments) = {
             let state = self.state.lock().await;
             (
                 state.session_configuration.clone(),
                 self.services.turn_environments.snapshot_now(),
-                state.reasoning_effort_pin.clone(),
             )
         };
         let config = Self::build_effective_session_config(&configuration);
-        if !config.features.enabled(Feature::ReasoningEffortOverride) {
-            let model = configuration
-                .step_settings
-                .resolve_model_info(
-                    self.services.inference().catalog.as_ref(),
-                    &configuration.model_info_overrides,
-                )
-                .await;
-            if let Some(effort) = config
-                .model_reasoning_effort
-                .clone()
-                .or_else(|| model.default_reasoning_level.clone())
-            {
-                // Without overrides, the parent's selected effort is its request baseline.
-                reasoning_effort_pin = ReasoningEffortPin::Active {
-                    model: model.slug.clone(),
-                    effort: model.resolve_reasoning_effort(effort),
-                };
-            }
-        }
         (
             config,
             self.effective_thread_config_snapshot(&configuration, environments.all_selections())
                 .await,
             configuration.windows_sandbox_level,
             environments,
-            reasoning_effort_pin,
         )
     }
 
@@ -6425,10 +6391,6 @@ impl Session {
                 .assign_prefix_ids(fresh.map(|entry| Arc::make_mut(&mut entry.item)));
             for envelope in &mut items {
                 assign_missing_shared_item_id(&mut envelope.item, &self.context_ids);
-                // Retained output belongs to the old prefix, including on cold replay.
-                if let Some(metadata) = &mut envelope.metadata {
-                    metadata.request_effort = None;
-                }
             }
             // Goal edits are published outside the running task. Keep edits accepted after
             // the compaction input snapshot, in their original order, after its replacement.
@@ -6558,7 +6520,7 @@ impl Session {
                 },
             );
             state.context_counts = context_counts;
-            state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
+            state.completed_efforts.clear();
             if handoff.is_none() {
                 state
                     .history

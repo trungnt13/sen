@@ -1,11 +1,7 @@
-//! Cache-preserving effort updates and the request-effort baseline for a context window.
-//!
-//! Only trusted harness items establish overrides. Replay preserves startup prewarm's
-//! baseline while it is retained.
-//! Successful compaction retires the overrides and allows a fresh request baseline.
-//! Fixed-effort workers always use their selected request-level effort.
-//! Unsupported models use selected request effort without rewriting saved updates.
-//! A provider catalog can retire a request pin that is invalid for a new step.
+//! Request effort follows successful samples, never speculative or failed requests.
+//! A model's first successful request establishes the prefix. Subsequent changes
+//! are trusted, append-only updates. Request-only routes instead record each
+//! change of prefix, including explicit omission of effort.
 
 use super::session::Session;
 use super::step_context::StepContext;
@@ -14,31 +10,70 @@ use super::system1::System1Baseline;
 use super::thread_settings;
 use super::turn_context::AppliedEffort;
 use super::turn_context::TurnContext;
-use crate::state::ReasoningEffortPin;
 use crate::state::SessionState;
 use codex_history::CodexHarnessMetadata;
 use codex_history::RequestEffort;
+use codex_history::RequestOnlyEffort;
 use codex_history::ResponseItemEnvelope;
+use codex_history::RolloutEventMetadata;
 use codex_history::RolloutItem;
 use codex_protocol::models::ConfigurationReasoning;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::RawResponseCompletedEvent;
 use std::sync::Arc;
 
-/// Sampling can establish a pin; compaction must not change live state before it succeeds.
+/// Request-only routes compact with the old prefix, not a pending manual edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestEffortUsage {
     Sampling,
     Compaction,
 }
 
-impl ReasoningEffortPin {
-    pub(super) fn request_for(&self, model: &str) -> Option<&Arc<RequestEffort>> {
-        match self {
-            Self::Request(pin) if pin.model == model => Some(pin),
-            Self::Unset | Self::UseFirstRequest | Self::Active { .. } | Self::Request(_) => None,
+impl SessionState {
+    pub(super) fn completed_effort(&self, model: &str) -> Option<&Arc<RequestEffort>> {
+        self.completed_efforts
+            .iter()
+            .find(|request| request.model == model)
+    }
+
+    fn remember_effort(&mut self, request: Arc<RequestEffort>) {
+        self.completed_efforts
+            .retain(|prior| prior.model != request.model);
+        self.completed_efforts.push(request);
+    }
+
+    pub(super) fn restore_completed_efforts(
+        &mut self,
+        turn: &TurnContext,
+        requests: Vec<Arc<RequestEffort>>,
+    ) {
+        self.completed_efforts.clear();
+        let api = turn.provider.info().wire_api.to_string();
+        for request in requests {
+            if request.provider == turn.config.model_provider_id && request.api == api {
+                // An edit before the first prompt need not have materialized a rollout.
+                if let Some(choice) = &request.request_only {
+                    self.effort_revision = self.effort_revision.max(choice.effort_revision);
+                }
+                self.remember_effort(request);
+            }
         }
+    }
+
+    fn prefix_effort(&self, settings: &ResolvedStepSettings) -> Option<ReasoningEffort> {
+        let model = &settings.model_info;
+        let effort = self.completed_effort(&model.slug)?.effort.clone()?;
+        // A catalog refresh can invalidate the prefix. Only a successful replacement retires it.
+        (model.origin != ModelOrigin::Provider
+            || model.supported_reasoning_levels.is_empty()
+            || model
+                .supported_reasoning_levels
+                .iter()
+                .any(|preset| model.resolve_reasoning_effort(preset.effort.clone()) == effort))
+        .then_some(effort)
     }
 }
 
@@ -50,14 +85,59 @@ impl Session {
             .reasoning_effort_override_enabled(&settings.model_info)
     }
 
-    /// Only an established baseline can be shared.
-    pub(crate) async fn active_reasoning_effort_pin(&self) -> Option<ReasoningEffortPin> {
-        let state = self.state.lock().await;
-        match &state.reasoning_effort_pin {
-            pin @ (ReasoningEffortPin::Active { .. } | ReasoningEffortPin::Request(_)) => {
-                Some(pin.clone())
-            }
-            ReasoningEffortPin::Unset | ReasoningEffortPin::UseFirstRequest => None,
+    /// Persist only changes of request prefix. Streamed output items can precede
+    /// failure; token usage may be absent on success or present on interruption.
+    pub(super) async fn record_completed_effort(
+        &self,
+        turn: &TurnContext,
+        settings: &ResolvedStepSettings,
+        effort: Option<ReasoningEffort>,
+        response_id: &str,
+    ) {
+        let model = &settings.model_info;
+        let request_only = &settings.request_effort;
+        if request_only.is_none()
+            && (!self.request_supports_updates(settings)
+                || Self::effort_for_configuration_update(settings).is_none())
+        {
+            return;
+        }
+        let effort = effort
+            .or_else(|| model.default_reasoning_level.clone())
+            .map(|level| model.resolve_reasoning_effort(level));
+        if self
+            .state
+            .lock()
+            .await
+            .completed_effort(&model.slug)
+            .is_some_and(|prior| prior.effort == effort && &prior.request_only == request_only)
+        {
+            return;
+        }
+        let request = Arc::new(RequestEffort {
+            provider: turn.config.model_provider_id.clone(),
+            api: turn.provider.info().wire_api.to_string(),
+            model: model.slug.clone(),
+            effort,
+            request_only: request_only.clone(),
+        });
+        // Forkable prefix evidence is independent of the parent's usage accounting.
+        if self
+            .persist_rollout_items(&[RolloutItem::EventMsg {
+                event: EventMsg::RawResponseCompleted(RawResponseCompletedEvent {
+                    response_id: response_id.to_owned(),
+                    guardian: None,
+                    token_usage: None,
+                    usage_metadata: None,
+                }),
+                metadata: Some(RolloutEventMetadata {
+                    request_effort: Some(Arc::clone(&request)),
+                    ..Default::default()
+                }),
+            }])
+            .await
+        {
+            self.state.lock().await.remember_effort(request);
         }
     }
 
@@ -65,12 +145,10 @@ impl Session {
     pub(crate) async fn record_reasoning_effort_override(&self, step_context: &StepContext) {
         let settings = &step_context.settings;
         if !self.request_supports_updates(settings) {
-            if let Some(pin) = &settings.request_effort {
-                self.state.lock().await.reasoning_effort_pin =
-                    ReasoningEffortPin::Request(Arc::clone(pin));
-                if let Some(effort) = settings.reasoning_effort() {
-                    self.record_applied_effort(step_context, effort).await;
-                }
+            if settings.request_effort.is_some()
+                && let Some(effort) = settings.reasoning_effort()
+            {
+                self.record_applied_effort(step_context, effort).await;
             }
             return;
         }
@@ -79,47 +157,26 @@ impl Session {
         };
         self.record_applied_effort(step_context, &effort).await;
         let should_skip = {
-            let mut state = self.state.lock().await;
-            if matches!(
-                state.reasoning_effort_pin,
-                ReasoningEffortPin::UseFirstRequest
-            ) {
-                // Compare against the effort the first request will send, unless a trusted
-                // update in the inherited history already overrides it.
-                state
-                    .reasoning_effort_pin
-                    .pin(&settings.model_info.slug, effort.clone());
-            }
-            let latest_override = state
+            let state = self.state.lock().await;
+            let latest = state
                 .history
                 .annotated_items()
                 .iter()
                 .rev()
-                .enumerate()
-                .find_map(|(index, envelope)| {
-                    if !envelope
-                        .metadata
-                        .as_ref()
-                        .is_some_and(|metadata| metadata.harness_authored_configuration)
+                .find_map(|envelope| {
+                    if let ResponseItem::ConfigurationUpdate { reasoning } = envelope.item.as_ref()
+                        && envelope.metadata.as_ref()?.harness_authored_configuration
                     {
-                        return None;
-                    }
-                    match envelope.item.as_ref() {
-                        ResponseItem::ConfigurationUpdate { reasoning } => {
-                            Some((index, &reasoning.effort))
-                        }
-                        _ => None,
+                        Some(&reasoning.effort)
+                    } else {
+                        None
                     }
                 });
-            // Recovery adds no user message. Reuse a matching trusted tail update even
-            // before this runtime establishes its pin, rather than append adjacent updates.
-            latest_override.is_some_and(|(index, established)| index == 0 && established == &effort)
-                || state
-                    .reasoning_effort_pin
-                    .get(&settings.model_info.slug)
-                    .is_some_and(|pinned| {
-                        latest_override.map_or(&pinned, |(_, established)| established) == &effort
-                    })
+            // Inherited updates still apply to this request, even on a new model.
+            latest
+                .cloned()
+                .or_else(|| state.prefix_effort(settings))
+                .is_none_or(|current| current == effort)
         };
         if should_skip {
             return;
@@ -166,10 +223,12 @@ impl Session {
         let baseline = manual
             .as_ref()
             .map_or_else(|| turn.reasoning_effort(), |value| value.0.as_ref());
-        if let Some(pin) = state.reasoning_effort_pin.request_for(&model.slug)
+        if let Some(pin) = state
+            .completed_effort(&model.slug)
+            .and_then(|request| request.request_only.as_ref())
             && pin.effort_revision == state.effort_revision
         {
-            if let Some(effort) = &pin.effort
+            if let Some(effort) = &pin.selected
                 && settings.reasoning_effort() == pin.baseline.as_ref()
                 && settings.effective_reasoning_effort().as_ref() != Some(effort)
                 && manual.is_none()
@@ -183,18 +242,17 @@ impl Session {
             {
                 settings = Arc::new(settings.with_effort(effort));
             }
-            if pin.effort.as_ref() == settings.reasoning_effort()
+            if pin.selected.as_ref() == settings.reasoning_effort()
                 && pin.baseline.as_ref() == baseline
             {
                 Arc::make_mut(&mut settings).request_effort = Some(Arc::clone(pin));
                 return settings;
             }
         }
-        let pin = RequestEffort {
+        let pin = RequestOnlyEffort {
             effort_revision: state.effort_revision,
-            model: settings.model_info.slug.clone(),
             baseline: baseline.cloned(),
-            effort: settings.reasoning_effort().cloned(),
+            selected: settings.reasoning_effort().cloned(),
         };
         Arc::make_mut(&mut settings).request_effort = Some(Arc::new(pin));
         settings
@@ -240,75 +298,38 @@ impl Session {
         settings: &ResolvedStepSettings,
         usage: RequestEffortUsage,
     ) -> Option<ReasoningEffort> {
-        let selected_effort = settings.reasoning_effort().cloned();
-        if !self.request_supports_updates(settings) {
-            let mut state = self.state.lock().await;
+        let selected = settings.reasoning_effort().cloned();
+        if self.request_supports_updates(settings) {
+            let Some(desired) = Self::effort_for_configuration_update(settings) else {
+                return selected;
+            };
+            return self
+                .state
+                .lock()
+                .await
+                .prefix_effort(settings)
+                .or(Some(desired));
+        }
+        if usage == RequestEffortUsage::Compaction {
+            let state = self.state.lock().await;
+            let model = &settings.model_info;
             if state
                 .session_configuration
                 .system1_provider_block_reason()
-                .is_some()
+                .is_none()
+                && let Some(request) = state.completed_effort(&model.slug)
+                && request.request_only.is_some()
+                && request.effort.as_ref().is_none_or(|level| {
+                    model
+                        .supported_reasoning_levels
+                        .iter()
+                        .any(|p| model.resolve_reasoning_effort(p.effort.clone()) == *level)
+                })
             {
-                return selected_effort;
-            }
-            let model = &settings.model_info;
-            let pin = state.reasoning_effort_pin.request_for(&model.slug);
-            if usage == RequestEffortUsage::Compaction {
-                // Omission is itself a cached setting, not a missing pin.
-                return pin
-                    .filter(|pin| {
-                        pin.effort.as_ref().is_none_or(|level| {
-                            model
-                                .supported_reasoning_levels
-                                .iter()
-                                .any(|p| &p.effort == level)
-                        })
-                    })
-                    .map_or(selected_effort, |pin| pin.effort.clone());
-            }
-            // An explicit prewarm can establish the baseline before any turn.
-            if pin.is_none_or(|pin| pin.effort != selected_effort) {
-                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::new(RequestEffort {
-                    effort_revision: state.effort_revision,
-                    model: model.slug.clone(),
-                    baseline: selected_effort.clone(),
-                    effort: selected_effort.clone(),
-                }));
-            }
-            return selected_effort;
-        }
-        let effort = Self::effort_for_configuration_update(settings);
-        let mut state = self.state.lock().await;
-        if let Some(pinned) = state.reasoning_effort_pin.get(&settings.model_info.slug) {
-            let model = &settings.model_info;
-            let disallowed = model.origin == ModelOrigin::Provider
-                && !model.supported_reasoning_levels.is_empty()
-                && !model
-                    .supported_reasoning_levels
-                    .iter()
-                    .any(|preset| model.resolve_reasoning_effort(preset.effort.clone()) == pinned);
-            if disallowed {
-                // Check the step's captured metadata, so a refresh cannot change a running
-                // step. Failed compaction must not mutate the live request baseline.
-                if usage == RequestEffortUsage::Sampling {
-                    state.reasoning_effort_pin = ReasoningEffortPin::Unset;
-                }
-            } else if usage == RequestEffortUsage::Compaction {
-                return Some(pinned);
+                return request.effort.clone();
             }
         }
-        let Some(effort) = effort else {
-            if usage == RequestEffortUsage::Sampling {
-                state.reasoning_effort_pin = ReasoningEffortPin::Unset;
-            }
-            return selected_effort;
-        };
-        Some(match usage {
-            RequestEffortUsage::Sampling => state
-                .reasoning_effort_pin
-                .pin(&settings.model_info.slug, effort),
-            // Failed compaction and fallback-model lookups must not mutate the live pin.
-            RequestEffortUsage::Compaction => effort,
-        })
+        selected
     }
 
     fn effort_for_configuration_update(settings: &ResolvedStepSettings) -> Option<ReasoningEffort> {

@@ -307,11 +307,13 @@ fn keep_forked_rollout_item(item: &RolloutItem, preserve_context_baselines: bool
         // from the parent's durable baseline unless legacy compaction requires rebuilding it.
         RolloutItem::TurnContext(_) | RolloutItem::WorldState(_) => preserve_context_baselines,
         // Child threads inherit model context, not the parent's cumulative usage state.
-        RolloutItem::TokenUsageRecord(_)
-        | RolloutItem::EventMsg {
+        RolloutItem::TokenUsageRecord(_) => false,
+        RolloutItem::EventMsg {
             event: EventMsg::RawResponseCompleted(_),
-            ..
-        } => false,
+            metadata,
+        } => metadata
+            .as_ref()
+            .is_some_and(|meta| meta.request_effort.is_some()),
         RolloutItem::DynamicToolsUpdated { .. }
         | RolloutItem::Compacted(_)
         | RolloutItem::EventMsg { .. }
