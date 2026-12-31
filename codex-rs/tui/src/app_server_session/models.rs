@@ -234,6 +234,16 @@ impl AppServerSession {
         )
     }
 
+    pub(crate) fn invalidate_provider_models(&mut self, provider: &str) {
+        if self
+            .catalog_provider
+            .as_deref()
+            .is_none_or(|id| id == provider)
+        {
+            self.set_available_models(Vec::new());
+        }
+    }
+
     pub(crate) fn set_available_models(&mut self, models: Vec<ModelPreset>) {
         self.default_model = models
             .iter()

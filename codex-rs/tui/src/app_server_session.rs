@@ -1405,6 +1405,9 @@ impl AppServerSession {
         };
         if let codex_app_server_client::AppServerEvent::ServerNotification(notification) = &event {
             match notification.as_ref() {
+                codex_app_server_protocol::ServerNotification::ModelListChanged(change) => {
+                    self.invalidate_provider_models(&change.model_provider);
+                }
                 codex_app_server_protocol::ServerNotification::AccountUpdated(_) => {
                     self.default_model = None;
                     self.available_models.clear();

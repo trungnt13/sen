@@ -315,8 +315,9 @@ impl App {
         // Keep the picker check and model update in one event without recursively polling this
         // large dispatcher on the TUI thread's stack.
         let event = match event {
-            AppEvent::ScopedModelPicker { backend, thread_id, event } => {
+            AppEvent::ScopedModelPicker { backend, thread_id, generation, event } => {
                 if backend != app_server.backend_id()
+                    || generation != self.chat_widget.model_catalog().picker_generation
                     || thread_id != self.chat_widget.thread_id()
                     || self.chat_widget.model_catalog().provider_may_have_changed()
                 {

@@ -55,10 +55,12 @@ impl ChatWidget {
     }
 
     pub(super) fn scope_model_picker_event(&self) -> impl Fn(AppEvent) -> AppEvent + use<> {
+        let generation = self.model_catalog.picker_generation;
         let backend = self.model_catalog.backend;
         let thread_id = self.thread_id;
         move |event| match backend {
             Some(backend) => AppEvent::ScopedModelPicker {
+                generation,
                 backend,
                 thread_id,
                 event: Box::new(event),

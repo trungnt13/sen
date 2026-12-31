@@ -218,6 +218,21 @@ impl ThreadViews {
 }
 
 impl App {
+    pub(super) fn invalidate_provider_models(&mut self, owner: BackendId, provider: &str) {
+        for (address, view) in &mut self.thread_views.views {
+            let widget = &mut view.chat_widget;
+            if widget.model_catalog().backend == Some(owner)
+                && widget.invalidate_provider_models(provider)
+                && *address == self.thread_views.selected
+            {
+                widget.refresh_account_scoped_models();
+            }
+        }
+        if self.thread_views.selected_backend_id() == owner {
+            self.model_catalog = self.chat_widget.model_catalog();
+        }
+    }
+
     pub(super) fn active_thread_id(&self) -> Option<ThreadId> {
         self.thread_views
             .current_key()

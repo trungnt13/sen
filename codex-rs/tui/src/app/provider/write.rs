@@ -142,7 +142,17 @@ impl Write {
 }
 
 impl Completion {
-    pub(super) fn finish(self, app: &mut App, backend: BackendId) {
+    pub(super) fn finish(self, app: &mut App, server: &mut AppServerSession) {
+        let backend = server.backend_id();
+        // A transport or read-back failure can follow a committed endpoint edit.
+        if let Write::Settings(settings) = &self.write
+            && let Some(provider) = settings.0.edited_catalog()
+        {
+            app.invalidate_provider_models(self.backend, provider);
+            if backend == self.backend {
+                server.invalidate_provider_models(provider);
+            }
+        }
         if backend != self.backend {
             return;
         }

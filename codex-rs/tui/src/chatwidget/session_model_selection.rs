@@ -140,6 +140,28 @@ impl ChatWidget {
         )
     }
 
+    pub(crate) fn invalidate_provider_models(&mut self, provider: &str) -> bool {
+        let active = self
+            .model_catalog
+            .provider()
+            .is_none_or(|id| id == provider);
+        let switch = self
+            .switch_catalog()
+            .is_some_and(|id| id.as_deref().is_none_or(|id| id == provider));
+        let catalog = Arc::make_mut(&mut self.model_catalog);
+        catalog.invalidate_provider(provider);
+        if switch {
+            self.switch_models_request_id = None;
+        }
+        if active || switch {
+            catalog.picker_generation = uuid::Uuid::new_v4();
+            self.finish_daybreak_refresh();
+            self.dismiss_stale_model_picker();
+            self.sync_model_commands();
+        }
+        active || switch
+    }
+
     /// Starts one load of the missing list. Clearing account models invalidates it.
     pub(crate) fn request_switch_models(&mut self) -> Option<(uuid::Uuid, Option<String>)> {
         let provider = self.switch_catalog()?;

@@ -69,6 +69,10 @@ impl App {
                 _ => None,
             };
             if let Some(notification) = notification {
+                if let ServerNotification::ModelListChanged(change) = notification {
+                    self.invalidate_provider_models(event.backend_id, &change.model_provider);
+                    return;
+                }
                 self.cancel_stale_tools(event.backend_id, notification);
             }
             let lifecycle_changed = matches!(
