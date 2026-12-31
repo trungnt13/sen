@@ -714,14 +714,6 @@ pub(crate) enum TurnPermissionsOverride {
 )]
 pub(crate) struct UnsupportedLegacyPermissionProfile;
 
-pub(crate) enum ThreadStartChoices<'a> {
-    Launch(&'a StartupLaunchChoices),
-    Session {
-        additional_dirs: &'a [PathBuf],
-        persistent_available: bool,
-    },
-}
-
 /// The environment choice for a new Cloud thread.
 pub(crate) enum CloudThreadStart<'a> {
     Project(Option<&'a std::path::Path>),
@@ -1451,6 +1443,7 @@ impl AppServerSession {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_thread_in_directory(
         &mut self,
         local_settings: &LocalSettings,
@@ -1459,15 +1452,19 @@ impl AppServerSession {
         additional_dirs: &[PathBuf],
         persistent_available: bool,
     ) -> Result<AppServerStartedThread> {
+        let launch = LaunchOverrides::for_session(config, self.thread_params_mode());
+        let mut choices = StartupLaunchChoices::default();
+        choices.model = launch.model;
+        choices.effort = launch.effort;
+        choices.service_tier = launch.service_tier;
+        choices.additional_dirs = additional_dirs.to_vec();
+        choices.persistent_available = persistent_available;
         self.start_thread_with_environment(
             crate::session_start::SessionStartConfig {
                 local_settings,
                 config,
             },
-            ThreadStartChoices::Session {
-                additional_dirs,
-                persistent_available,
-            },
+            &choices,
             /*session_start_source*/ None,
             /*remote_cwd_override*/ None,
             selected_profile,
@@ -1481,7 +1478,7 @@ impl AppServerSession {
     pub(crate) async fn start_thread_with_environment(
         &mut self,
         settings: crate::session_start::SessionStartConfig<'_>,
-        choices: ThreadStartChoices<'_>,
+        choices: &StartupLaunchChoices,
         session_start_source: Option<ThreadStartSource>,
         remote_cwd_override: Option<&std::path::Path>,
         selected_profile: Option<&PermissionProfileSelection>,
@@ -1499,35 +1496,21 @@ impl AppServerSession {
             local_settings,
             config,
         } = settings;
-        let (choices, additions, disable_goals) = match choices {
-            ThreadStartChoices::Launch(choices) => (
-                Some(choices),
-                choices.additional_dirs.as_slice(),
-                choices.persistent_available,
-            ),
-            ThreadStartChoices::Session {
-                additional_dirs,
-                persistent_available,
-            } => (None, additional_dirs, persistent_available),
-        };
-        let mut launch = match choices {
-            Some(choices) => LaunchOverrides::for_launch(
-                &config.config_layer_stack,
-                config.features.get(),
-                self.thread_params_mode(),
-                config.bypass_hook_trust,
-                choices,
-            ),
-            None => LaunchOverrides::for_session(config, self.thread_params_mode()),
-        };
-        if disable_goals {
+        let additions = choices.additional_dirs.as_slice();
+        let mut launch = LaunchOverrides::for_launch(
+            &config.config_layer_stack,
+            config.features.get(),
+            self.thread_params_mode(),
+            config.bypass_hook_trust,
+            choices,
+        );
+        if choices.persistent_available {
             launch.disable_goals();
         }
-        let defaults_unavailable =
-            choices.is_some_and(|choices| choices.server_defaults_unavailable);
+        let defaults_unavailable = choices.server_defaults_unavailable;
         let tier_model = if defaults_unavailable && launch.service_tier.is_none() {
             None
-        } else if choices.is_some_and(|choices| choices.server_model_cleared) {
+        } else if choices.server_model_cleared {
             config.model.as_deref().or_else(|| {
                 self.available_models
                     .iter()
@@ -1535,10 +1518,8 @@ impl AppServerSession {
                     .or_else(|| self.available_models.first())
                     .map(|preset| preset.model.as_str())
             })
-        } else if choices.is_some() {
-            config.model.as_deref()
         } else {
-            config.model.as_deref().or(self.default_model.as_deref())
+            config.model.as_deref()
         };
         if launch.service_tier != Some(None) {
             launch.service_tier = self.request_service_tier(
@@ -1557,12 +1538,11 @@ impl AppServerSession {
             self.thread_params_mode(),
             remote_cwd_override.or(self.remote_cwd_override.as_deref()),
             session_start_source,
-            choices.as_ref().map_or(
-                startup_launch::StartupApprovalsReviewer::Config,
-                |choices| choices.approvals_reviewer,
-            ),
+            choices.approvals_reviewer,
             &startup_launch::StartupApprovalPolicy::ResolvedConfig,
         );
+        params.allow_provider_model_fallback =
+            params.model.is_none() && self.thread_params_mode != ThreadParamsMode::Cloud;
         // Visualization text alone would replace any instructions the server couldn't report.
         if defaults_unavailable && config.developer_instructions.is_none() {
             params.developer_instructions = None;
@@ -3152,6 +3132,8 @@ pub(crate) async fn start_thread_with_request_handle(
         launch_choices.approvals_reviewer,
         &launch_choices.approval_policy,
     );
+    params.allow_provider_model_fallback =
+        params.model.is_none() && thread_params_mode != ThreadParamsMode::Cloud;
     apply_prewarm_reasoning_summary(&mut params, &config, &request_handle);
     let additional_dirs = std::mem::take(&mut launch_choices.additional_dirs);
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {

@@ -1857,6 +1857,10 @@ impl ThreadRequestProcessor {
     ) -> Result<ThreadId, JSONRPCErrorError> {
         let (request_id, local_creation) = request.parts();
         let thread_start_started_at = std::time::Instant::now();
+        let inherited = allow_provider_model_fallback && typesafe_overrides.model.is_none();
+        let explicit_effort = config_overrides
+            .as_ref()
+            .is_some_and(|values| values.contains_key("model_reasoning_effort"));
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
         #[cfg(unix)]
@@ -1961,6 +1965,18 @@ impl ThreadRequestProcessor {
                 .map_err(|err| config_load_error(&err))?;
         }
 
+        if inherited
+            && let Some(default) = crate::model_catalog::ModelCatalog::inherited_model_default(
+                &listener_task_context.thread_manager,
+                &config,
+            )
+            .await
+        {
+            config.model = Some(default.model);
+            if !explicit_effort {
+                config.model_reasoning_effort = Some(default.default_reasoning_effort);
+            }
+        }
         clear_native_desktop_speed(&mut config, app_server_client_name.as_deref());
         // Thread config can include project-local warnings absent at initialization.
         let mut config_warnings = config
@@ -2105,7 +2121,7 @@ impl ThreadRequestProcessor {
         let new_thread = listener_task_context
             .thread_manager
             .start_thread(StartThreadOptions {
-                allow_provider_model_fallback,
+                allow_provider_model_fallback: allow_provider_model_fallback && !inherited,
                 initial_history: match session_start_source
                     .unwrap_or(codex_app_server_protocol::ThreadStartSource::Startup)
                 {

@@ -233,6 +233,67 @@ impl ModelCatalog {
         Ok(models)
     }
 
+    /// Only a complete catalog for this thread's resolved route can disprove a
+    /// saved model. Picker rows can also come from disk or bundled fallback.
+    pub(crate) async fn inherited_model_default(
+        threads: &ThreadManager,
+        config: &Config,
+    ) -> Option<ModelPreset> {
+        let saved = config.model.as_deref()?;
+        if NativeRuntime::for_model(saved).is_some()
+            || config.external_models.provider_for_model(saved).is_some()
+            || config.has_bound_model_catalog(&config.model_provider_id)
+            || (config.model_provider_id == OPENAI_PROVIDER_ID
+                && config.model_provider.base_url.is_some()
+                && config.model_catalog.is_none())
+        {
+            return None;
+        }
+        let manager = threads.models_manager_for_config(config);
+        let current;
+        let inventory = if let Some(catalog) = &config.model_catalog {
+            catalog.models.as_slice()
+        } else {
+            // Only a provider response can establish membership. The picker
+            // also contains bundled models the gateway may not actually serve.
+            let previous = manager.refreshed_model_catalog();
+            if previous
+                .as_ref()
+                .is_some_and(|models| models.iter().any(|m| m.slug == saved))
+            {
+                return None;
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(/*secs*/ 5),
+                manager.list_models(RefreshStrategy::Online, config.http_client_factory()),
+            )
+            .await
+            .ok()?;
+            current = manager.refreshed_model_catalog()?;
+            // Failed refreshes deliberately retain the previous snapshot.
+            if previous
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, &current))
+            {
+                return None;
+            }
+            current.as_ref()
+        };
+        if inventory.iter().any(|model| model.slug == saved) {
+            return None;
+        }
+        manager
+            .build_available_models(inventory.to_vec())
+            .into_iter()
+            .find(|model| {
+                model.is_default
+                    && model.show_in_picker
+                    && !model.model.trim().is_empty()
+                    && config.allows_implicit_model(&model.model)
+                    && config.model_picker_visibility.get(&model.model) != Some(&false)
+            })
+    }
+
     pub(crate) async fn list_models_from_snapshot(
         &self,
         config: Arc<Config>,

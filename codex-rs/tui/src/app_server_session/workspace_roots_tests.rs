@@ -282,7 +282,7 @@ stream_max_retries = 0
                         local_settings: &local_settings,
                         config: &server_config,
                     },
-                    crate::app_server_session::ThreadStartChoices::Launch(&choices),
+                    &choices,
                     /*session_start_source*/ None,
                     /*remote_cwd_override*/ None,
                     Some(&PermissionProfileSelection {
