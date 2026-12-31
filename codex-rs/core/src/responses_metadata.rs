@@ -5,18 +5,14 @@ use std::collections::HashMap;
 use codex_analytics::CompactionImplementation;
 use codex_analytics::CompactionPhase;
 use codex_analytics::CompactionReason;
-use codex_analytics::CompactionStrategy;
 use codex_analytics::CompactionTrigger;
-use codex_protocol::ContextWindowId;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
-use codex_protocol::protocol::ThreadSource;
 use codex_utils_string::to_ascii_json_string;
 use http::HeaderMap as ApiHeaderMap;
 use http::HeaderValue;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::client::X_CODEX_INSTALLATION_ID_HEADER;
 use crate::client::X_CODEX_PARENT_THREAD_ID_HEADER;
@@ -26,7 +22,6 @@ use crate::client::X_OPENAI_SUBAGENT_HEADER;
 use codex_history::ContextTransition;
 use codex_history::ContextTransitionActor;
 use codex_history::ContextTransitionKind;
-use codex_history::HistoryInitialization;
 
 pub(crate) const INSTALLATION_ID_KEY: &str = "installation_id";
 pub(crate) const ORIGINATOR_KEY: &str = "originator";
@@ -69,6 +64,10 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
     "parent_response_id",
     "guardian_credits_requested",
     "guardian_recorded_items",
+    "model",
+    "reasoning_effort",
+    "codex_version",
+    "user_input_requested_during_turn",
     INSTALLATION_ID_KEY,
     X_CODEX_INSTALLATION_ID_HEADER,
     SESSION_ID_KEY,
@@ -112,6 +111,10 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
 const BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS: &[&str] = &[
     WS_STREAM_REQUEST_START_MS_KEY,
     "guardian_recorded_items",
+    "model",
+    "reasoning_effort",
+    "codex_version",
+    "user_input_requested_during_turn",
     WINDOW_NUMBER_KEY,
     FORKED_FROM_ORDINAL_EXCLUSIVE_KEY,
     ANALYTICS_ENABLED_KEY,
@@ -120,17 +123,13 @@ const MAX_EXTRA_METADATA_ENTRIES: usize = 16;
 const MAX_EXTRA_METADATA_KEY_BYTES: usize = 64;
 pub(crate) const MAX_EXTRA_METADATA_VALUE_BYTES: usize = 128;
 
-/// Metadata attached to model requests whose purpose is conversation compaction.
-///
-/// This covers both local and remote compaction requests sent through the `/responses` path. These
-/// fields describe the operation at dispatch time.
-#[derive(Clone, Copy, Debug, Serialize)]
+/// Local compaction decisions used for scheduling and history transitions.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct CompactionTurnMetadata {
     trigger: CompactionTrigger,
     reason: CompactionReason,
     implementation: CompactionImplementation,
     phase: CompactionPhase,
-    strategy: CompactionStrategy,
 }
 
 impl CompactionTurnMetadata {
@@ -145,7 +144,6 @@ impl CompactionTurnMetadata {
             reason,
             implementation,
             phase,
-            strategy: CompactionStrategy::Memento,
         }
     }
 
@@ -183,31 +181,11 @@ impl CompactionTurnMetadata {
 pub(crate) enum CodexResponsesRequestKind {
     Turn,
     Prewarm,
-    Compaction(CompactionTurnMetadata),
+    Compaction,
     Memory,
 }
 
-impl CodexResponsesRequestKind {
-    fn metadata(self) -> (&'static str, Option<CompactionTurnMetadata>) {
-        match self {
-            CodexResponsesRequestKind::Turn => ("turn", None),
-            CodexResponsesRequestKind::Prewarm => ("prewarm", None),
-            CodexResponsesRequestKind::Compaction(metadata) => ("compaction", Some(metadata)),
-            CodexResponsesRequestKind::Memory => ("memory", None),
-        }
-    }
-
-    fn has_thread_identity(self) -> bool {
-        !matches!(self, CodexResponsesRequestKind::Memory)
-    }
-}
-
-/// Caller-owned snapshot of Codex metadata sent to ResponsesAPI.
-///
-/// The full Codex turn metadata blob is transported canonically as
-/// `client_metadata["x-codex-turn-metadata"]`. Flat `client_metadata` keys and direct HTTP/ws
-/// headers are generated compatibility projections of this snapshot, not separate sources of
-/// truth.
+/// Transport routing and explicit request metadata. Tool context is never serialized here.
 #[derive(Clone, Debug)]
 pub struct CodexResponsesMetadata {
     /// Trusted country captured for this request.
@@ -220,29 +198,12 @@ pub struct CodexResponsesMetadata {
     pub(crate) parent_routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
     pub(crate) session_id: String,
     pub(crate) thread_id: String,
-    pub(crate) agent_name: Option<String>,
     pub(crate) turn_id: Option<String>,
     pub(crate) routing_hint: Option<HeaderValue>,
     pub(crate) window_id: String,
-    pub(crate) window_number: Option<u64>,
-    pub(crate) context_window_id: Option<ContextWindowId>,
-    pub(crate) history_initialization: Option<HistoryInitialization>,
     pub(crate) request_kind: Option<CodexResponsesRequestKind>,
-    pub(crate) forked_from_thread_id: Option<ThreadId>,
-    pub(crate) forked_from_ordinal_exclusive: Option<u64>,
     pub(crate) parent_thread_id: Option<ThreadId>,
-    pub(crate) parent_turn_id: Option<String>,
-    pub(crate) root_turn_id: Option<String>,
     pub(crate) subagent_header: Option<String>,
-    pub(crate) subagent_kind: Option<String>,
-    pub(crate) thread_source: Option<ThreadSource>,
-    pub(crate) turn_trigger: Option<String>,
-    pub(crate) sandbox: Option<String>,
-    pub(crate) sandbox_mode: Option<String>,
-    pub(crate) auto_review_enabled: Option<bool>,
-    pub(crate) node_repl_auto_review_required: Option<bool>,
-    pub(crate) node_repl_disabled: Option<bool>,
-    pub(crate) history_ingest_requested: Option<bool>,
     pub(crate) extra: BTreeMap<String, String>,
 }
 
@@ -255,29 +216,12 @@ impl CodexResponsesMetadata {
             guardian_recorded_items: false,
             session_id,
             thread_id,
-            agent_name: None,
             turn_id: None,
             routing_hint: None,
             window_id,
-            window_number: None,
-            context_window_id: None,
-            history_initialization: None,
             request_kind: None,
-            forked_from_thread_id: None,
-            forked_from_ordinal_exclusive: None,
             parent_thread_id: None,
-            parent_turn_id: None,
-            root_turn_id: None,
             subagent_header: None,
-            subagent_kind: None,
-            thread_source: None,
-            turn_trigger: None,
-            sandbox: None,
-            sandbox_mode: None,
-            auto_review_enabled: None,
-            node_repl_auto_review_required: None,
-            node_repl_disabled: None,
-            history_ingest_requested: None,
             extra: BTreeMap::new(),
         }
     }
@@ -287,11 +231,12 @@ impl CodexResponsesMetadata {
     }
 
     pub(crate) fn turn_metadata_json(&self) -> Option<String> {
-        to_ascii_json_string(&self.turn_metadata_payload()).ok()
-    }
-
-    pub(crate) fn turn_metadata_value(&self) -> Option<Value> {
-        serde_json::to_value(self.turn_metadata_payload()).ok()
+        to_ascii_json_string(&CodexTurnMetadataPayload {
+            analytics_enabled: false,
+            guardian_recorded_items: self.guardian_recorded_items.then_some(true),
+            extra: &self.extra,
+        })
+        .ok()
     }
 
     pub(crate) fn client_metadata(&self, originator: &str) -> HashMap<String, String> {
@@ -315,12 +260,6 @@ impl CodexResponsesMetadata {
                 X_CODEX_PARENT_THREAD_ID_HEADER.to_string(),
                 parent_thread_id.to_string(),
             );
-        }
-        if let Some(parent_turn_id) = &self.parent_turn_id {
-            client_metadata.insert(PARENT_TURN_ID_KEY.to_string(), parent_turn_id.clone());
-        }
-        if let Some(root_turn_id) = &self.root_turn_id {
-            client_metadata.insert(ROOT_TURN_ID_KEY.to_string(), root_turn_id.clone());
         }
         if self.has_turn_metadata()
             && let Some(turn_metadata_json) = self.turn_metadata_json()
@@ -353,56 +292,6 @@ impl CodexResponsesMetadata {
             insert_header(&mut headers, X_OPENAI_SUBAGENT_HEADER, subagent_header);
         }
         headers
-    }
-
-    fn turn_metadata_payload(&self) -> CodexTurnMetadataPayload<'_> {
-        let request_kind = self.request_kind;
-        let (request_kind_value, compaction) = request_kind.map_or((None, None), |request_kind| {
-            let (request_kind, compaction) = request_kind.metadata();
-            (Some(request_kind), compaction)
-        });
-        let has_thread_identity =
-            request_kind.is_none_or(CodexResponsesRequestKind::has_thread_identity);
-        let has_request_identity =
-            request_kind.is_some_and(CodexResponsesRequestKind::has_thread_identity);
-        CodexTurnMetadataPayload {
-            guardian_recorded_items: self.guardian_recorded_items.then_some(true),
-            session_id: has_thread_identity.then_some(self.session_id.as_str()),
-            thread_id: has_thread_identity.then_some(self.thread_id.as_str()),
-            agent_name: has_thread_identity
-                .then_some(self.agent_name.as_deref())
-                .flatten(),
-            turn_id: self.turn_id.as_deref(),
-            window_id: has_request_identity.then_some(self.window_id.as_str()),
-            window_number: has_request_identity.then_some(self.window_number).flatten(),
-            context_window_id: self
-                .context_window_id
-                .as_ref()
-                .filter(|_| has_request_identity)
-                .map(ToString::to_string),
-            request_kind: request_kind_value,
-            history_initialization: self.history_initialization,
-            forked_from_thread_id: self.forked_from_thread_id,
-            forked_from_ordinal_exclusive: self.forked_from_ordinal_exclusive,
-            parent_thread_id: self.parent_thread_id,
-            parent_turn_id: self.parent_turn_id.as_deref(),
-            root_turn_id: self.root_turn_id.as_deref(),
-            subagent_kind: self.subagent_kind.as_deref(),
-            thread_source: self.thread_source.as_ref(),
-            turn_trigger: self.turn_trigger.as_deref(),
-            sandbox: self.sandbox.as_deref(),
-            sandbox_mode: self.sandbox_mode.as_deref(),
-            auto_review_enabled: self.auto_review_enabled,
-            node_repl_auto_review_required: self.node_repl_auto_review_required,
-            node_repl_disabled: self.node_repl_disabled,
-            history_ingest_requested: self.history_ingest_requested,
-            analytics_enabled: Some(false),
-            compaction,
-            // Extra metadata enriches the Codex turn metadata blob, not literal top-level
-            // Responses client_metadata. Product metadata is validated while loading config;
-            // app-server metadata has reserved Codex-owned keys filtered when it enters turn state.
-            extra: &self.extra,
-        }
     }
 }
 
@@ -483,60 +372,11 @@ fn valid_extra_metadata_key(key: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct CodexTurnMetadataPayload<'a> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analytics_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     guardian_recorded_items: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_name: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    window_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    window_number: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    context_window_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    request_kind: Option<&'static str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    history_initialization: Option<HistoryInitialization>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    forked_from_thread_id: Option<ThreadId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    forked_from_ordinal_exclusive: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent_thread_id: Option<ThreadId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent_turn_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    root_turn_id: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subagent_kind: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread_source: Option<&'a ThreadSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_trigger: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sandbox: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sandbox_mode: Option<&'a str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    auto_review_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    node_repl_auto_review_required: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    node_repl_disabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    history_ingest_requested: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    analytics_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    compaction: Option<CompactionTurnMetadata>,
     #[serde(flatten)]
     extra: &'a BTreeMap<String, String>,
 }

@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: First request after fork when startup preserves the parent baseline, the fork changes approval policy, and the first forked turn enters plan mode.
 
 ## Window 1
--- request 1 (turn; First Forked Turn Request) --
+-- request 1 (request; First Forked Turn Request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

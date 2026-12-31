@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A side chat rec
 Scenario: A side chat receives the parent turn as reference, adds its own turn, and resumes from disk with the policy and prior answer intact.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=d40b808ff3bc1f26):
         - namespace/functions; hash=d1d69736cf3e0d05
           - custom/exec
@@ -81,7 +81,7 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     [03] </context_window>
 06:message/user:
     Plan a database migration.
--- request 2 (turn) --
+-- request 2 (request) --
 07:message/assistant:
     The migration is scheduled for Thursday.
 08:message/developer:
@@ -112,7 +112,7 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     </context_window>
 11:message/user:
     What is the safest rollback plan?
--- request 3 (turn) --
+-- request 3 (request) --
 12:message/assistant:
     Stage a rollback before migration.
 13:message/user:

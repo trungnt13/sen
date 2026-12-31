@@ -22,10 +22,8 @@ use crate::hook_mcp_executor::CoreHookMcpExecutor;
 use crate::mcp_tool_call::McpToolApprovalContext;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
-use crate::responses_metadata::CompactionTurnMetadata;
 use crate::runtime_auth::RuntimeAuthSlot;
 use crate::state::ActiveTurn;
-use crate::turn_metadata::ExecutionMetadata;
 use codex_attachment_store::AttachmentStore;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_extension_api::ExtensionDataInit;
@@ -34,7 +32,6 @@ use codex_http_client::RouteAwareClientPool;
 use codex_login::auth::AgentIdentityAuthPolicy;
 use codex_model_provider::SharedModelProvider;
 use codex_prompts::render_model_instructions;
-use codex_protocol::ContextWindowId;
 use codex_protocol::SessionId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
@@ -126,7 +123,6 @@ pub(crate) struct Session {
     pub(super) history_initialization: HistoryInitialization,
     /// Raw replay history retained only for temporary root forks, for explicit saving.
     pub(crate) ephemeral_rollout_items: Option<Arc<Mutex<Vec<RolloutItem>>>>,
-    pub(super) forked_from_ordinal_exclusive: Option<u64>,
     pub(super) next_internal_sub_id: AtomicU64,
 }
 
@@ -780,14 +776,11 @@ impl Session {
         step_context: &StepContext,
         request_kind: CodexResponsesRequestKind,
     ) -> CodexResponsesMetadata {
-        let state = self.state.lock().await;
-        let (window_id, window_number, context_window_id) = self.current_window_from_state(&state);
-        drop(state);
+        let window_id = self.current_window_id().await;
         let mut responses_metadata = step_context
             .turn
             .turn_metadata_state
             .to_responses_metadata(window_id, request_kind);
-        ExecutionMetadata::from_settings(&step_context.settings).apply_to(&mut responses_metadata);
         responses_metadata.request_country = step_context.settings.request_country().clone();
         responses_metadata.guardian_recorded_items = self.parent_observer_event_tx.get().is_some();
         if responses_metadata.subagent_header.as_deref()
@@ -801,55 +794,24 @@ impl Session {
         {
             responses_metadata.parent_routing_affinity = parent.routing_affinity.clone();
         }
-        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
+        responses_metadata
     }
 
-    // TODO(CDXENT-454): Build the compaction request and metadata from the captured execution.
-    // Remote compaction currently attaches only finalized tool inventory because the rest of the
-    // request remains turn-backed; local compaction does not have a finalized request inventory.
     pub(crate) async fn compaction_responses_metadata(
         &self,
         step_context: &StepContext,
-        compaction_metadata: CompactionTurnMetadata,
+        window_id: Option<String>,
     ) -> CodexResponsesMetadata {
-        self.compaction_responses_metadata_for_window(
-            step_context,
-            compaction_metadata,
-            self.current_window().await,
-        )
-    }
-
-    pub(crate) fn compaction_responses_metadata_for_window(
-        &self,
-        step_context: &StepContext,
-        compaction_metadata: CompactionTurnMetadata,
-        (window_id, window_number, context_window_id): (String, u64, ContextWindowId),
-    ) -> CodexResponsesMetadata {
-        let turn_context = &step_context.turn;
-        let mut responses_metadata = turn_context.turn_metadata_state.to_responses_metadata(
-            window_id,
-            CodexResponsesRequestKind::Compaction(compaction_metadata),
-        );
-        responses_metadata.request_country = step_context.settings.request_country().clone();
-        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
-    }
-
-    pub(crate) fn with_window_and_fork_metadata(
-        &self,
-        responses_metadata: CodexResponsesMetadata,
-        window_number: u64,
-        context_window_id: ContextWindowId,
-    ) -> CodexResponsesMetadata {
-        CodexResponsesMetadata {
-            history_initialization: Some(self.history_initialization),
-            window_number: Some(window_number),
-            context_window_id: Some(context_window_id),
-            history_ingest_requested: None,
-            forked_from_ordinal_exclusive: self
-                .forked_from_ordinal_exclusive
-                .filter(|_| responses_metadata.forked_from_thread_id.is_some()),
-            ..responses_metadata
-        }
+        let window_id = match window_id {
+            Some(id) => id,
+            None => self.current_window_id().await,
+        };
+        let mut metadata = step_context
+            .turn
+            .turn_metadata_state
+            .to_responses_metadata(window_id, CodexResponsesRequestKind::Compaction);
+        metadata.request_country = step_context.settings.request_country().clone();
+        metadata
     }
 
     #[instrument(name = "session_init", level = "info", skip_all)]
@@ -937,31 +899,6 @@ impl Session {
             .forked_from_thread_id
             .or_else(|| initial_history.forked_from_id());
         session_configuration.forked_from_thread_id = forked_from_id;
-        let forked_from_ordinal_exclusive = match &fork_persistence {
-            ForkPersistence::Referenced { history_base, .. } => {
-                history_base.map(|position| position.end_ordinal_exclusive)
-            }
-            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => match &initial_history {
-                InitialHistory::Resumed(resumed) => {
-                    // Both local and CCA thread stores place the resumed thread's
-                    // canonical SessionMeta first. Never inspect inherited metadata:
-                    // an ancestor's history_base describes a different fork boundary.
-                    resumed.history.first().and_then(|item| match item {
-                        RolloutItem::SessionMeta(meta)
-                            if meta.meta.id == resumed.conversation_id =>
-                        {
-                            codex_rollout::forked_from_ordinal_exclusive(
-                                &meta.meta,
-                                resumed.rollout_path.as_deref(),
-                            )
-                        }
-                        _ => None,
-                    })
-                }
-                InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
-            },
-        }
-        .filter(|_| forked_from_id.is_some());
         let parent_thread_id = session_configuration
             .parent_thread_id
             .or_else(|| initial_history.get_resumed_parent_thread_id());
@@ -2150,7 +2087,6 @@ impl Session {
                     && !session_configuration.session_source.is_non_root_agent()
                     && matches!(&initial_history, InitialHistory::Forked(_)))
                 .then(|| Arc::new(Mutex::new(Vec::new()))),
-                forked_from_ordinal_exclusive,
                 next_internal_sub_id: AtomicU64::new(0),
             });
             let requested_system1 = config.system1.enabled

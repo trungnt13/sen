@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A catalog suppl
 Scenario: A catalog supplies initial guidance. After a restart, the client selects Default, enters Plan, and returns to Default.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     Help with the migration.
 01:message/developer[2]:
@@ -44,15 +44,15 @@ Scenario: A catalog supplies initial guidance. After a restart, the client selec
     [03] </context_window>
 04:message/user:
     Inspect the migration.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/user:
     Check the rollback path too.
--- request 3 (turn) --
+-- request 3 (request) --
 06:message/developer:
     <collaboration_mode>Prepare a plan before editing.</collaboration_mode>
 07:message/user:
     Plan the migration.
--- request 4 (turn) --
+-- request 4 (request) --
 08:message/developer:
     <collaboration_mode>Resume implementation.</collaboration_mode>
 09:message/user:

@@ -2758,7 +2758,7 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
         ));
     }
     response_events.push(responses::ev_completed("resp-1"));
-    let initial_mock = mount_sse_once(&server, responses::sse(response_events)).await;
+    mount_sse_once(&server, responses::sse(response_events)).await;
     let final_mock = mount_sse_once(
         &server,
         responses::sse(vec![
@@ -2897,21 +2897,6 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
             },
         )
         .await?;
-
-    let initial_request = initial_mock.single_request().body_json();
-    let response_metadata: Value = serde_json::from_str(
-        initial_request["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("responses request should include turn metadata"),
-    )?;
-    assert_eq!(
-        response_metadata["node_repl_auto_review_required"],
-        json!(node_repl_auto_review_required),
-    );
-    assert_eq!(
-        response_metadata["node_repl_disabled"],
-        json!(node_repl_disabled)
-    );
 
     let final_request = final_mock.single_request();
     if attachment_owned_permissions {

@@ -5,7 +5,7 @@ expression: "format_labeled_requests_snapshot(\"Second turn changes cwd to a dir
 Scenario: Second turn changes cwd to a directory with different AGENTS.md and refreshes the model-visible instructions.
 
 ## Window 1
--- request 1 (turn; First Request (agents_one)) --
+-- request 1 (request; First Request (agents_one)) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -33,7 +33,7 @@ Scenario: Second turn changes cwd to a directory with different AGENTS.md and re
     [03] </context_window>
 05:message/user:
     first turn in agents_one
--- request 2 (turn; Second Request (agents_two cwd)) --
+-- request 2 (request; Second Request (agents_two cwd)) --
 06:message/assistant:
     turn one complete
 07:message/user[2]:

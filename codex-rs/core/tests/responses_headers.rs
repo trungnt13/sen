@@ -519,28 +519,11 @@ async fn responses_stream_includes_turn_metadata_header() {
         .expect("x-codex-turn-metadata header should be present");
     let initial_parsed: serde_json::Value =
         serde_json::from_str(&initial_header).expect("x-codex-turn-metadata should be valid JSON");
-    let initial_turn_id = initial_parsed
-        .get("turn_id")
-        .and_then(serde_json::Value::as_str)
-        .expect("turn_id should be present")
-        .to_string();
-    assert!(
-        !initial_turn_id.is_empty(),
-        "turn_id should not be empty in x-codex-turn-metadata"
-    );
-    assert!(initial_parsed.get("turn_started_at_unix_ms").is_none());
-    assert_eq!(
-        initial_parsed
-            .get("sandbox")
-            .and_then(serde_json::Value::as_str),
-        Some("none")
-    );
-    assert_eq!(
-        initial_parsed
-            .get("sandbox_mode")
-            .and_then(serde_json::Value::as_str),
-        Some("danger-full-access")
-    );
+    let initial_body = initial_request.body_json();
+    let initial_turn_id = initial_body["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("turn_id should be present");
+    assert!(!initial_turn_id.is_empty());
     let body_metadata: serde_json::Value = serde_json::from_str(
         initial_request.body_json()["client_metadata"]["x-codex-turn-metadata"]
             .as_str()
@@ -548,24 +531,10 @@ async fn responses_stream_includes_turn_metadata_header() {
     )
     .expect("body x-codex-turn-metadata should be valid JSON");
     assert_eq!(
-        (
-            initial_parsed["analytics_enabled"].as_bool(),
-            body_metadata["analytics_enabled"].as_bool(),
-        ),
-        (Some(false), Some(false)),
+        initial_parsed,
+        serde_json::json!({"analytics_enabled": false})
     );
-    assert_eq!(
-        body_metadata
-            .get("sandbox_mode")
-            .and_then(serde_json::Value::as_str),
-        Some("danger-full-access")
-    );
-    assert_eq!(
-        initial_parsed
-            .get("thread_source")
-            .and_then(serde_json::Value::as_str),
-        None
-    );
+    assert_eq!(body_metadata, initial_parsed);
 
     let first_response = responses::sse(vec![
         responses::ev_response_created("resp-2"),
@@ -594,53 +563,19 @@ async fn responses_stream_includes_turn_metadata_header() {
     let requests = request_log.requests();
     assert_eq!(requests.len(), 2, "expected two requests in one turn");
 
-    let first_parsed: serde_json::Value = serde_json::from_str(
-        &requests[0]
-            .header("x-codex-turn-metadata")
-            .expect("first request should include turn metadata"),
-    )
-    .expect("first metadata should be valid json");
-    let second_parsed: serde_json::Value = serde_json::from_str(
-        &requests[1]
-            .header("x-codex-turn-metadata")
-            .expect("second request should include turn metadata"),
-    )
-    .expect("second metadata should be valid json");
-
-    let first_turn_id = first_parsed
-        .get("turn_id")
-        .and_then(serde_json::Value::as_str)
-        .expect("first turn_id should be present");
-    let second_turn_id = second_parsed
-        .get("turn_id")
-        .and_then(serde_json::Value::as_str)
-        .expect("second turn_id should be present");
-    assert_eq!(
-        first_parsed
-            .get("thread_source")
-            .and_then(serde_json::Value::as_str),
-        None
-    );
-    assert_eq!(
-        second_parsed
-            .get("thread_source")
-            .and_then(serde_json::Value::as_str),
-        None
-    );
+    let [first_body, second_body] = [requests[0].body_json(), requests[1].body_json()];
+    let first_turn_id = first_body["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("first turn id");
+    let second_turn_id = second_body["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("second turn id");
     assert_eq!(
         first_turn_id, second_turn_id,
         "requests should share turn_id"
     );
     assert_ne!(
-        second_turn_id,
-        initial_turn_id.as_str(),
+        second_turn_id, initial_turn_id,
         "second turn should have a new turn_id"
-    );
-
-    assert_eq!(
-        second_parsed
-            .get("sandbox")
-            .and_then(serde_json::Value::as_str),
-        Some("none")
     );
 }

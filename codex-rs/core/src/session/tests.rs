@@ -6079,7 +6079,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         services,
         fork_persistence: ForkPersistence::Copied,
         history_initialization: HistoryInitialization::New,
-        forked_from_ordinal_exclusive: None,
         next_internal_sub_id: AtomicU64::new(0),
     };
     let per_turn_config = Session::build_per_turn_config(
@@ -6559,7 +6558,10 @@ async fn resumed_copied_fork_ignores_source_history_base() {
     .expect("resume should succeed");
 
     assert_eq!(session.thread_id(), thread_id);
-    assert_eq!(session.forked_from_ordinal_exclusive, None);
+    assert_eq!(
+        session.thread_config_snapshot().await.forked_from_thread_id,
+        Some(parent_thread_id)
+    );
 }
 
 #[tokio::test]
@@ -8313,7 +8315,6 @@ where
         services,
         fork_persistence: ForkPersistence::Copied,
         history_initialization: HistoryInitialization::New,
-        forked_from_ordinal_exclusive: None,
         next_internal_sub_id: AtomicU64::new(0),
     });
     let per_turn_config = Session::build_per_turn_config(

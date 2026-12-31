@@ -283,16 +283,8 @@ fn assert_codex_client_metadata(
         .expect("missing x-codex-turn-metadata client metadata");
     let turn_metadata = serde_json::from_str::<serde_json::Value>(turn_metadata_str)
         .expect("invalid x-codex-turn-metadata json");
-    assert_eq!(turn_metadata["session_id"].as_str(), Some(session_id));
-    assert_eq!(turn_metadata["thread_id"].as_str(), Some(thread_id));
-    assert_eq!(
-        client_metadata["turn_id"].as_str(),
-        turn_metadata["turn_id"].as_str()
-    );
-    assert_eq!(
-        client_metadata["x-codex-window-id"].as_str(),
-        turn_metadata["window_id"].as_str()
-    );
+    assert_eq!(turn_metadata, json!({"analytics_enabled": false}));
+    assert!(client_metadata["x-codex-window-id"].is_string());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

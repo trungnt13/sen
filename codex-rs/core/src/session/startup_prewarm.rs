@@ -561,15 +561,12 @@ async fn schedule_startup_prewarm_inner(
     } else {
         startup_turn_context.initial_settings.service_tier.clone()
     };
-    // The handshake precedes tool capture; attach the finalized step metadata to the warmup.
-    let (window_id, window_number, context_window_id) = session.current_window().await;
-    let mut handshake_metadata = startup_turn_context
+    let handshake_metadata = startup_turn_context
         .turn_metadata_state
-        .to_responses_metadata(window_id, CodexResponsesRequestKind::Prewarm);
-    crate::turn_metadata::ExecutionMetadata::from_settings(&startup_turn_context.initial_settings)
-        .apply_to(&mut handshake_metadata);
-    let handshake_metadata =
-        session.with_window_and_fork_metadata(handshake_metadata, window_number, context_window_id);
+        .to_responses_metadata(
+            session.current_window_id().await,
+            CodexResponsesRequestKind::Prewarm,
+        );
     // Start the handshake with the expected route while capturing tools.
     let fresh_chatgpt = request.socket_only.is_some();
     let loaded_history = matches!(input, PrewarmInput::History);

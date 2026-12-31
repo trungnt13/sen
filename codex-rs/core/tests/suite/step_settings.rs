@@ -286,25 +286,10 @@ fn request_settings(request: &ResponsesRequest) -> Value {
 }
 
 fn request_turn_id(request: &ResponsesRequest) -> String {
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata");
-    metadata["turn_id"]
+    request.body_json()["client_metadata"]["turn_id"]
         .as_str()
         .expect("request should include turn_id")
         .to_string()
-}
-
-fn request_turn_metadata(request: &ResponsesRequest) -> Value {
-    serde_json::from_str(
-        request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata")
 }
 
 // Dynamic tools return the original payload, so handler truncation cannot hide a recorder bug.
@@ -1887,11 +1872,11 @@ async fn response_metadata_uses_the_captured_step_after_a_turn_update() -> Resul
         response_mock
             .requests()
             .iter()
-            .map(request_turn_metadata)
-            .map(|metadata| {
+            .map(|request| {
+                let body = request.body_json();
                 json!({
-                    "model": metadata["model"],
-                    "reasoning_effort": metadata["reasoning_effort"],
+                    "model": body["model"],
+                    "reasoning_effort": body["reasoning"]["effort"],
                 })
             })
             .collect::<Vec<_>>(),

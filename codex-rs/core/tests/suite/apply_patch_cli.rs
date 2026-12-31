@@ -256,7 +256,7 @@ async fn mxc_config_routes_command_and_patch_to_the_windows_executor() -> Result
         })
     })
     .await?;
-    let exec_response = mount_function_call_agent_response(
+    mount_function_call_agent_response(
         harness.server(),
         "mxc-exec",
         &json!({"cmd": "Write-Output should-not-run"}).to_string(),
@@ -293,15 +293,6 @@ async fn mxc_config_routes_command_and_patch_to_the_windows_executor() -> Result
         patch_output.contains("Failed to write file"),
         "expected apply_patch failure, got: {patch_output:?}"
     );
-    let metadata: serde_json::Value = serde_json::from_str(
-        &exec_response
-            .function_call
-            .single_request()
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata header"),
-    )?;
-    assert_eq!(metadata["sandbox"], "windows_mxc");
-
     Ok(())
 }
 

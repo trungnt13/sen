@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"One approval ch
 Scenario: One approval changes both settings for this turn and later turns in the session.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=d40b808ff3bc1f26):
         - namespace/functions; hash=d1d69736cf3e0d05
           - custom/exec
@@ -41,7 +41,7 @@ Scenario: One approval changes both settings for this turn and later turns in th
     [03] </context_window>
 06:message/user:
     Use high effort and allow eight helpers for this session.
--- request 2 (turn) --
+-- request 2 (request) --
 07:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
     const {supported_reasoning_efforts, ...before} = await tools.codex_settings__list({});
     function sortKeys(value) {
@@ -61,10 +61,10 @@ Scenario: One approval changes both settings for this turn and later turns in th
 09:message/developer:
     <multi_agent_guidance>There are 9 available concurrency slots, meaning that up to 9 agents can be active...o-the-task skill if available.</multi_agent_guidance> [hash=bc145268c806a771]
 10:configuration_update:reasoning={"effort":"high"}
--- request 3 (turn) --
+-- request 3 (request) --
 11:message/user:
     Which settings are active now?
--- request 4 (turn) --
+-- request 4 (request) --
 12:custom_tool_call/exec:const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
 13:custom_tool_call_output:Script completed

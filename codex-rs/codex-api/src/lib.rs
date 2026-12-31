@@ -28,7 +28,6 @@ pub const GEMINI_INTERACTIONS_PATH: &str = "/interactions";
 pub use crate::requests::gemini::is_gemini_thought;
 
 pub use crate::requests::headers::X_CODEX_TURN_METADATA_HEADER;
-pub use crate::requests::headers::build_realtime_thread_headers;
 pub use crate::requests::headers::build_session_headers;
 pub use codex_client::RequestTelemetry;
 pub use codex_client::ReqwestTransport;

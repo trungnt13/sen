@@ -223,22 +223,11 @@ async fn review_op_emits_lifecycle_and_review_output() {
         request.header("x-openai-subagent").as_deref(),
         Some("review")
     );
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("review request turn metadata"),
-    )
-    .expect("review request turn metadata json");
-    assert!(turn_metadata.get("forked_from_thread_id").is_none());
+    let request_body = request.body_json();
     assert_eq!(
-        turn_metadata["parent_thread_id"].as_str(),
+        request_body["client_metadata"]["x-codex-parent-thread-id"].as_str(),
         Some(parent_thread_id.as_str())
     );
-    let request_body = request.body_json();
-    responses::assert_root_turn(&request_body, Some(review_turn_id.as_str()))
-        .expect("review request root turn metadata");
-    responses::assert_parent_turn(&request_body, Some(review_turn_id.as_str()))
-        .expect("review request parent turn metadata");
 
     // Also verify that a user message with the header and a formatted finding
     // was recorded back in the parent session's rollout.
@@ -1040,14 +1029,6 @@ async fn review_uses_custom_review_model_from_config() {
     let body = request.body_json();
     assert_eq!(body["model"].as_str().unwrap(), "custom-review-model");
     assert_eq!(body["reasoning"]["effort"].as_str(), Some("max"));
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("review request turn metadata"),
-    )
-    .expect("review request turn metadata json");
-    assert_eq!(turn_metadata["node_repl_auto_review_required"], true);
-    assert_eq!(turn_metadata["node_repl_disabled"], true);
     assert_eq!(models_mock.requests().len(), 1);
 
     let _codex_home_guard = codex_home;

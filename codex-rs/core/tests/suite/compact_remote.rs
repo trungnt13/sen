@@ -1292,35 +1292,14 @@ async fn remote_compact_v2_reuses_compaction_trigger_for_followups() -> Result<(
         "expected compact request to advertise the remote_compaction_v2 beta feature"
     );
     assert_eq!(compact_request.path(), "/v1/responses");
-    let compact_metadata: Value = serde_json::from_str(
-        &compact_request
-            .header("x-codex-turn-metadata")
-            .expect("v2 compact request should include turn metadata"),
-    )
-    .expect("v2 compact turn metadata should be valid json");
-    assert_eq!(compact_metadata["turn_id"], compact_turn_id);
-    assert_eq!(compact_metadata["root_turn_id"], compact_turn_id);
+    let compact_payload = compact_request.body_json();
     assert_eq!(
-        compact_metadata["request_kind"].as_str(),
-        Some("compaction")
+        compact_payload["client_metadata"]["turn_id"],
+        compact_turn_id
     );
     assert_eq!(
-        compact_metadata["window_id"].as_str(),
+        compact_payload["client_metadata"]["x-codex-window-id"].as_str(),
         compact_request.header("x-codex-window-id").as_deref()
-    );
-    assert_eq!(
-        compact_request.body_json()["client_metadata"]["x-codex-window-id"].as_str(),
-        compact_metadata["window_id"].as_str()
-    );
-    assert_eq!(
-        compact_metadata["compaction"],
-        json!({
-            "trigger": "manual",
-            "reason": "user_requested",
-            "implementation": "responses_compaction_v2",
-            "phase": "standalone_turn",
-            "strategy": "memento",
-        })
     );
     let compact_body = compact_request.body_json().to_string();
     assert!(
@@ -1496,13 +1475,6 @@ async fn remote_compact_v2_retries_failures_with_stream_retry_budget() -> Result
     );
     for compact_request in &response_requests[1..=4] {
         assert_eq!("/v1/responses", compact_request.path());
-        let compact_metadata: Value = serde_json::from_str(
-            &compact_request
-                .header("x-codex-turn-metadata")
-                .expect("v2 compact request should include turn metadata"),
-        )?;
-        assert_eq!(compact_metadata["window_number"].as_u64(), Some(0));
-        assert!(compact_metadata["context_window_id"].as_str().is_some());
         assert!(
             compact_request
                 .body_json()
@@ -1624,14 +1596,6 @@ async fn remote_compact_v2_rewrites_multiple_trailing_function_call_outputs(
             .iter()
             .any(|message| message == "after compact")
     );
-    if automatic {
-        let followup_metadata: Value = serde_json::from_str(
-            &requests[1]
-                .header("x-codex-turn-metadata")
-                .context("follow-up request metadata")?,
-        )?;
-        assert_eq!(followup_metadata["request_kind"], "turn");
-    }
     assert!(compact_request.has_function_call(retained_call_id));
     assert_eq!(
         compact_request

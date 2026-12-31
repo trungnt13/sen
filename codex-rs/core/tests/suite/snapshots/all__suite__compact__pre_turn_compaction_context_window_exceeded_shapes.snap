@@ -5,7 +5,7 @@ expression: "format_labeled_requests_snapshot(\"Pre-turn auto-compaction context
 Scenario: Pre-turn auto-compaction context-window failure: compaction request excludes the incoming user message and the turn errors.
 
 ## Window 1
--- request 1 (compaction; Local Compaction Request (Incoming User Excluded)) --
+-- request 1 (request; Local Compaction Request (Incoming User Excluded)) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

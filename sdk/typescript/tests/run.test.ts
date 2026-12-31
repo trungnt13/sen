@@ -881,10 +881,8 @@ describe("Codex", () => {
       expect(params("thread/start")).toMatchObject([
         { sandbox: "workspace-write", model: json?.model, threadSource: "automated_review" },
       ]);
-      const metadata = JSON.parse(payload!.headers["x-codex-turn-metadata"] as string) as {
-        thread_source?: string;
-      };
-      expect(metadata.thread_source).toBe("automated_review");
+      const metadata = JSON.parse(payload!.headers["x-codex-turn-metadata"] as string);
+      expect(metadata).toEqual({ analytics_enabled: false });
     } finally {
       cleanup();
       restore();

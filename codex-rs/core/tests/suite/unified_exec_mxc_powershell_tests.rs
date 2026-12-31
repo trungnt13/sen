@@ -152,13 +152,5 @@ try {
         std::fs::read_to_string(workdir.join("fallback.txt"))?,
         "mxc-powershell"
     );
-    let metadata: serde_json::Value = serde_json::from_str(
-        &mock
-            .function_call
-            .single_request()
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(metadata["sandbox"], "windows_mxc");
     Ok(())
 }

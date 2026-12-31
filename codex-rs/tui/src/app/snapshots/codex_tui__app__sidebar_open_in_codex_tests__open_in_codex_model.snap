@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"The model opens
 Scenario: The model opens a workspace file and receives a queued result while the calling thread is in the background.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
 
@@ -48,7 +48,7 @@ Scenario: The model opens a workspace file and receives a queued result while th
     [03] </context_window>
 05:message/user:
     Show me line 42 of the plan.
--- request 2 (turn) --
+-- request 2 (request) --
 06:function_call/mcp__codex_tui.open_in_codex:{"target":{"line":42,"path":"PLAN.md","type":"file"}}
 07:function_call_output:Wall time: <DURATION> seconds
     Output:

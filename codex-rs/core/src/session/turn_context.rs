@@ -1133,10 +1133,6 @@ impl Session {
         let permission_profile = environments.permission_profile_or_else(|| {
             per_turn_config.permissions.effective_permission_profile()
         });
-        let auto_review_enabled = crate::guardian::routes_approval_policy_to_guardian(
-            per_turn_config.permissions.approval_policy.value(),
-            per_turn_config.approvals_reviewer,
-        );
         // TODO(anp): Record the Windows sandbox selection for each environment in turn metadata.
         let windows_sandbox_selection = environments
             .resolve_env(/*target*/ None)
@@ -1162,7 +1158,6 @@ impl Session {
             windows_sandbox_selection,
             network.is_some()
                 && Self::managed_network_proxy_active_for_permission_profile(&permission_profile),
-            auto_review_enabled,
             model_info,
         ));
         turn_metadata_state

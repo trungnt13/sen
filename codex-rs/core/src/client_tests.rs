@@ -23,7 +23,6 @@ use codex_api::ApiError;
 use codex_api::ResponseEvent;
 use codex_api::TransportError;
 use codex_features::RuntimeAuthMode;
-use codex_history::HistoryInitialization;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::AuthManager;
@@ -1425,14 +1424,13 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
 
     let thread_id = client.state.thread_id.to_string();
     let expected_window_id = format!("{thread_id}:1");
-    let mut responses_metadata = test_responses_metadata_for_client(
+    let responses_metadata = test_responses_metadata_for_client(
         &client,
         Some("turn-123"),
         expected_window_id.clone(),
         Some(parent_thread_id),
         TestCodexResponsesRequestKind::Turn,
     );
-    responses_metadata.history_initialization = Some(HistoryInitialization::WarmFork);
     let client_metadata =
         client.build_ws_client_metadata(&responses_metadata, /*use_responses_lite*/ false);
     let parent_thread_id = parent_thread_id.to_string();
@@ -1442,27 +1440,21 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
             .expect("turn metadata"),
     )
     .expect("valid turn metadata");
-    assert_eq!(turn_metadata["history_initialization"], "warm_fork");
-    for (client_key, metadata_key, expected) in [
-        ("session_id", "session_id", thread_id.as_str()),
-        ("thread_id", "thread_id", thread_id.as_str()),
-        ("turn_id", "turn_id", "turn-123"),
-        (
-            X_CODEX_WINDOW_ID_HEADER,
-            "window_id",
-            expected_window_id.as_str(),
-        ),
-        (
-            X_CODEX_PARENT_THREAD_ID_HEADER,
-            "parent_thread_id",
-            parent_thread_id.as_str(),
-        ),
+    assert_eq!(
+        turn_metadata,
+        serde_json::json!({"analytics_enabled": false})
+    );
+    for (client_key, expected) in [
+        ("session_id", thread_id.as_str()),
+        ("thread_id", thread_id.as_str()),
+        ("turn_id", "turn-123"),
+        (X_CODEX_WINDOW_ID_HEADER, expected_window_id.as_str()),
+        (X_CODEX_PARENT_THREAD_ID_HEADER, parent_thread_id.as_str()),
     ] {
         assert_eq!(
             client_metadata.get(client_key).map(String::as_str),
             Some(expected)
         );
-        assert_eq!(turn_metadata[metadata_key].as_str(), Some(expected));
     }
     assert_eq!(
         client_metadata

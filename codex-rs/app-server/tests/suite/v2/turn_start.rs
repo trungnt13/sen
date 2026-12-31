@@ -649,9 +649,12 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
                 .as_str()
                 .context("expected x-codex-turn-metadata")?,
         )?;
-        assert_eq!(turn_metadata["turn_trigger"].as_str(), Some("goal"));
-        assert_eq!(turn_metadata["parent_turn_id"], "initiating-turn");
-        assert_eq!(turn_metadata["root_turn_id"], "causal-root");
+        assert_eq!(turn_metadata, json!({"analytics_enabled": false}));
+        let client_metadata = &body["client_metadata"];
+        assert_eq!(client_metadata["thread_id"], thread.id);
+        assert_eq!(client_metadata["turn_id"], active_turn.id);
+        assert!(client_metadata.get("parent_turn_id").is_none());
+        assert!(client_metadata.get("root_turn_id").is_none());
     }
     Ok(())
 }

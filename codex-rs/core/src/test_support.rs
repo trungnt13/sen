@@ -37,7 +37,6 @@ use crate::config::Config;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::subagent_header_value;
-use crate::responses_metadata::subagent_metadata_kind;
 use crate::thread_manager;
 use crate::unified_exec;
 
@@ -263,14 +262,8 @@ pub fn responses_metadata(
         request_kind,
         parent_thread_id,
         subagent_header: subagent_header_value(session_source),
-        subagent_kind: request_kind.and_then(|_| subagent_metadata_kind(session_source)),
         ..CodexResponsesMetadata::new(session_id.to_string(), thread_id.to_string(), window_id)
     }
-}
-
-pub fn with_parent_turn(mut metadata: CodexResponsesMetadata, id: &str) -> CodexResponsesMetadata {
-    metadata.parent_turn_id = Some(id.to_string());
-    metadata
 }
 
 pub fn all_model_presets() -> &'static Vec<ModelPreset> {

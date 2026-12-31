@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (1; hash=4b6e2fd1f53cab96):
         - namespace/functions; hash=84f622fd4b076384
           - custom/exec
@@ -47,7 +47,7 @@ Settings:
     [03] </context_window>
 06:message/user:
     Start with the echo service.
--- request 2 (turn) --
+-- request 2 (request) --
 07:message/developer:
     <mcp_tools>
     MCP tools are unavailable for this request.
@@ -63,7 +63,7 @@ Settings:
 
 ## Window 2 (after request 2: input diverged at item 07)
 Settings: same as window 1
--- request 3 (turn) --
+-- request 3 (request) --
 00:additional_tools/developer (1; hash=4b6e2fd1f53cab96):
         - namespace/functions; hash=84f622fd4b076384
           - custom/exec

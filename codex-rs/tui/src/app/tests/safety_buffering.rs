@@ -354,9 +354,10 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
                 &ContextSnapshotOptions::default().rewrite_known_segments(),
             )
         );
-        let header = requests[1].header("x-codex-turn-metadata").unwrap();
-        let metadata: Value = serde_json::from_str(&header)?;
-        assert_eq!(metadata["turn_trigger"], "safety_recourse_follow_up");
+        assert_eq!(
+            requests[1].body_json()["client_metadata"]["thread_id"],
+            fork_id.to_string()
+        );
     }
     server.shutdown().await?;
     Ok(())

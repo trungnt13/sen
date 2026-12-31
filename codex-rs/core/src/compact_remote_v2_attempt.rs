@@ -229,15 +229,9 @@ pub(super) async fn run_remote_compact_v2_attempt(
         saved_program: turn_context.extension_data.get(),
     });
 
-    let responses_metadata = match captured_window {
-        Some(window) => {
-            sess.compaction_responses_metadata_for_window(step_context, compaction_metadata, window)
-        }
-        None => {
-            sess.compaction_responses_metadata(step_context, compaction_metadata)
-                .await
-        }
-    };
+    let responses_metadata = sess
+        .compaction_responses_metadata(step_context, captured_window.map(|window| window.0))
+        .await;
     let mut audio_retries = 0;
     let mut retried_file = false;
     let RemoteCompactionV2Output {

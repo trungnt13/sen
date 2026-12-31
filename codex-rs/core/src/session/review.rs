@@ -84,10 +84,6 @@ pub(super) async fn spawn_review_thread(
                 .or_else(|| config.service_tier.clone()),
         )
     };
-    let auto_review_enabled = crate::guardian::routes_approval_policy_to_guardian(
-        per_turn_config.permissions.approval_policy.value(),
-        per_turn_config.approvals_reviewer,
-    );
     // The original config may retain a requested tier unsupported by the parent
     // model. Resolve it against the review model and the shared feature gate.
     selected.collaboration_mode.settings.model = model.clone();
@@ -133,7 +129,6 @@ pub(super) async fn spawn_review_thread(
         parent_turn_context
             .network_for(&parent_turn_context.permission_profile())
             .is_some(),
-        auto_review_enabled,
         &model_info,
     ));
 

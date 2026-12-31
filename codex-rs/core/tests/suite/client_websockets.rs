@@ -11,7 +11,6 @@ use codex_core::TurnInputRequest;
 use codex_core::X_CODEX_ROUTING_HINT_HEADER;
 use codex_core::X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER;
 use codex_core::test_support::EmptyUserInstructionsProvider;
-use codex_core::test_support::with_parent_turn;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -602,7 +601,7 @@ async fn responses_websocket_preconnect_reuses_connection_without_replacing_turn
             .expect("turn metadata"),
     )
     .expect("valid turn metadata");
-    assert_eq!(turn_metadata["request_kind"], "turn");
+    assert_eq!(turn_metadata, json!({"analytics_enabled": false}));
 
     server.shutdown().await;
 }
@@ -899,10 +898,7 @@ async fn responses_websocket_request_prewarm_reuses_connection() {
             .expect("warmup turn metadata"),
     )
     .expect("valid warmup turn metadata");
-    assert_eq!(
-        warmup_turn_metadata["request_kind"].as_str(),
-        Some("prewarm")
-    );
+    assert_eq!(warmup_turn_metadata, json!({"analytics_enabled": false}));
     assert_eq!(follow_up["type"].as_str(), Some("response.create"));
     assert_eq!(follow_up["previous_response_id"].as_str(), Some("warm-1"));
     assert_eq!(follow_up["input"], serde_json::json!([]));
@@ -912,7 +908,7 @@ async fn responses_websocket_request_prewarm_reuses_connection() {
             .expect("follow-up turn metadata"),
     )
     .expect("valid follow-up turn metadata");
-    assert_eq!(follow_up_turn_metadata["request_kind"], "turn");
+    assert_eq!(follow_up_turn_metadata, warmup_turn_metadata);
     assert_eq!(
         follow_up["stream_options"]["reasoning_summary_delivery"].as_str(),
         Some("sequential_cutoff")
@@ -942,7 +938,7 @@ async fn responses_websocket_request_prewarm_uses_caller_supplied_metadata() {
     let harness = websocket_harness_with_options(&server, /*runtime_metrics_enabled*/ true).await;
     let mut client_session = harness.client.new_session();
     let prompt = prompt_with_input(vec![message_item("hello")]);
-    let responses_metadata = turn_metadata(&harness, /*turn_id*/ None);
+    let responses_metadata = turn_metadata(&harness, Some("warmup-turn"));
     client_session
         .prewarm_websocket(
             &prompt,
@@ -967,7 +963,8 @@ async fn responses_websocket_request_prewarm_uses_caller_supplied_metadata() {
             .expect("warmup turn metadata"),
     )
     .expect("valid warmup turn metadata");
-    assert_eq!(warmup_turn_metadata["request_kind"].as_str(), Some("turn"));
+    assert_eq!(warmup_turn_metadata, json!({"analytics_enabled": false}));
+    assert_eq!(warmup["client_metadata"]["turn_id"], "warmup-turn");
 
     server.shutdown().await;
 }
@@ -2267,10 +2264,8 @@ async fn responses_websocket_forwards_turn_metadata_on_initial_and_incremental_c
         prior_assistant_output,
         message_item("second"),
     ]);
-    let first_responses_metadata =
-        with_parent_turn(turn_metadata(&harness, Some("turn-123")), "parent-turn-123");
-    let second_responses_metadata =
-        with_parent_turn(turn_metadata(&harness, Some("turn-456")), "parent-turn-456");
+    let first_responses_metadata = turn_metadata(&harness, Some("turn-123"));
+    let second_responses_metadata = turn_metadata(&harness, Some("turn-456"));
 
     stream_until_complete_with_metadata(
         &mut client_session,
@@ -2310,20 +2305,12 @@ async fn responses_websocket_forwards_turn_metadata_on_initial_and_incremental_c
     )
     .expect("second metadata should be valid json");
 
-    assert_eq!(first_metadata["turn_id"].as_str(), Some("turn-123"));
-    assert_eq!(second_metadata["turn_id"].as_str(), Some("turn-456"));
-    core_test_support::responses::assert_parent_turn(&first, Some("parent-turn-123"))
-        .expect("initial WebSocket parent-turn metadata");
-    core_test_support::responses::assert_parent_turn(&second, Some("parent-turn-456"))
-        .expect("incremental WebSocket parent-turn metadata");
-    assert_eq!(
-        first["client_metadata"]["turn_id"].as_str(),
-        first_metadata["turn_id"].as_str()
-    );
-    assert_eq!(
-        second["client_metadata"]["turn_id"].as_str(),
-        second_metadata["turn_id"].as_str()
-    );
+    assert_eq!(first_metadata, json!({"analytics_enabled": false}));
+    assert_eq!(second_metadata, first_metadata);
+    assert_eq!(first["client_metadata"]["turn_id"], "turn-123");
+    assert_eq!(second["client_metadata"]["turn_id"], "turn-456");
+    assert!(first["client_metadata"].get("parent_turn_id").is_none());
+    assert!(second["client_metadata"].get("parent_turn_id").is_none());
 
     server.shutdown().await;
 }
@@ -2365,11 +2352,8 @@ async fn responses_websocket_sends_canonical_turn_metadata() {
             .expect("turn metadata"),
     )
     .expect("valid turn metadata");
-    assert_eq!(turn_metadata["turn_id"].as_str(), Some("turn-123"));
-    assert_eq!(
-        body["client_metadata"]["turn_id"].as_str(),
-        turn_metadata["turn_id"].as_str()
-    );
+    assert_eq!(turn_metadata, json!({"analytics_enabled": false}));
+    assert_eq!(body["client_metadata"]["turn_id"], "turn-123");
 
     server.shutdown().await;
 }

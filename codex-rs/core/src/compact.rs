@@ -310,7 +310,7 @@ async fn run_compact_task_inner_impl(
             ..Default::default()
         };
         let responses_metadata = sess
-            .compaction_responses_metadata(&step_context, compaction_metadata)
+            .compaction_responses_metadata(&step_context, /*window_id*/ None)
             .await;
         let mut prompt = Arc::new(prompt);
         loop {

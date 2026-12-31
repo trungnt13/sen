@@ -7,16 +7,12 @@ use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
-use crate::responses_metadata::AGENT_NAME_KEY;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
-use crate::responses_metadata::PARENT_TURN_ID_KEY;
-use crate::responses_metadata::ROOT_TURN_ID_KEY;
 use crate::responses_metadata::filter_extra_metadata;
 use crate::responses_metadata::subagent_header_value;
 use crate::responses_metadata::subagent_metadata_kind;
 use crate::sandbox_tags::SandboxTags;
-use crate::sandbox_tags::record_policy_metadata;
 use crate::session::step_settings::ResolvedStepSettings;
 use codex_file_system::WindowsSandboxSelection;
 use codex_protocol::AgentPath;
@@ -29,18 +25,17 @@ use codex_protocol::protocol::ThreadSource;
 use codex_protocol::turn_input::ResponsesApiClientMetadataUpdate;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
-const MODEL_KEY: &str = "model";
-const CODEX_VERSION_KEY: &str = "codex_version";
-const REASONING_EFFORT_KEY: &str = "reasoning_effort";
 const USER_INPUT_REQUESTED_DURING_TURN_KEY: &str = "user_input_requested_during_turn";
 
 fn is_targeted_continuation(value: &str) -> bool {
     serde_json::from_str::<Value>(value).is_ok_and(|value| value.get("review_target").is_some())
 }
 
-/// Captured execution settings shared by Responses and MCP metadata.
+/// Captured execution settings for tools and hooks, not model requests.
+#[derive(serde::Serialize)]
 pub(crate) struct ExecutionMetadata<'a> {
     pub(crate) model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_effort: Option<ReasoningEffortConfig>,
     pub(crate) node_repl_disabled: bool,
     pub(crate) auto_review_enabled: bool,
@@ -60,26 +55,29 @@ impl<'a> ExecutionMetadata<'a> {
             node_repl_auto_review_required: settings.model_info.computer_use_review_required(),
         }
     }
+}
 
-    pub(crate) fn apply_to(&self, metadata: &mut CodexResponsesMetadata) {
-        metadata.auto_review_enabled = Some(self.auto_review_enabled);
-        metadata.node_repl_auto_review_required = Some(self.node_repl_auto_review_required);
-        metadata.node_repl_disabled = Some(self.node_repl_disabled);
-        metadata
-            .extra
-            .insert(MODEL_KEY.to_string(), self.model.to_string());
-        match &self.reasoning_effort {
-            Some(reasoning_effort) => {
-                metadata.extra.insert(
-                    REASONING_EFFORT_KEY.to_string(),
-                    reasoning_effort.to_string(),
-                );
-            }
-            None => {
-                metadata.extra.remove(REASONING_EFFORT_KEY);
-            }
-        }
-    }
+#[derive(serde::Serialize)]
+struct ToolMetadata<'a> {
+    session_id: &'a str,
+    thread_id: &'a str,
+    turn_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forked_from_thread_id: Option<ThreadId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_thread_id: Option<ThreadId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subagent_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_source: Option<&'a ThreadSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_trigger: Option<&'a str>,
+    #[serde(flatten)]
+    sandbox: SandboxTags,
+    #[serde(flatten)]
+    execution: ExecutionMetadata<'a>,
+    analytics_enabled: bool,
+    codex_version: &'static str,
 }
 
 pub fn detached_memory_responses_metadata(
@@ -87,30 +85,19 @@ pub fn detached_memory_responses_metadata(
     thread_id: String,
     window_id: String,
     session_source: &SessionSource,
-    cwd: &AbsolutePathBuf,
-    permission_profile: &PermissionProfile,
-    sandbox: Option<&str>,
 ) -> CodexResponsesMetadata {
-    let turn_id = uuid::Uuid::now_v7().to_string();
-    let mut metadata = CodexResponsesMetadata {
-        turn_id: Some(turn_id.clone()),
-        root_turn_id: Some(turn_id),
+    CodexResponsesMetadata {
+        turn_id: Some(uuid::Uuid::now_v7().to_string()),
         request_kind: Some(CodexResponsesRequestKind::Memory),
-        thread_source: Some(ThreadSource::MemoryConsolidation),
-        turn_trigger: Some("memory_consolidation".to_owned()),
         subagent_header: subagent_header_value(session_source),
-        sandbox: sandbox.map(ToString::to_string),
         ..CodexResponsesMetadata::new(session_id, thread_id, window_id)
-    };
-    record_policy_metadata(permission_profile, cwd.as_path(), &mut metadata);
-    metadata
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct TurnMetadataState {
     session_id: String,
     thread_id: String,
-    agent_name: String,
     forked_from_thread_id: Option<ThreadId>,
     parent_thread_id: Option<ThreadId>,
     parent_turn_id: OnceLock<String>,
@@ -125,9 +112,6 @@ pub(crate) struct TurnMetadataState {
     // TODO(anp): Derive this cached tag from TurnEnvironment::sandbox_context
     // so metadata reflects the selected environment's backend.
     pub(crate) sandbox_tags: SandboxTags,
-    auto_review_enabled: bool,
-    node_repl_auto_review_required: bool,
-    node_repl_disabled: bool,
     responses_api_metadata: RwLock<BTreeMap<String, String>>,
     responsesapi_client_metadata: RwLock<BTreeMap<String, String>>,
     user_input_requested_during_turn: AtomicBool,
@@ -147,7 +131,6 @@ impl TurnMetadataState {
         permission_profile: &PermissionProfile,
         windows_sandbox_selection: impl Into<WindowsSandboxSelection>,
         enforce_managed_network: bool,
-        auto_review_enabled: bool,
         model_info: &ModelInfo,
     ) -> Self {
         let sandbox_tags = SandboxTags::new(
@@ -156,14 +139,9 @@ impl TurnMetadataState {
             windows_sandbox_selection.into(),
             enforce_managed_network,
         );
-        let agent_name = session_source
-            .get_agent_path()
-            .unwrap_or_else(AgentPath::root)
-            .to_string();
         Self {
             session_id,
             thread_id,
-            agent_name,
             forked_from_thread_id,
             parent_thread_id,
             parent_turn_id: OnceLock::new(),
@@ -176,9 +154,6 @@ impl TurnMetadataState {
             turn_id,
             turn_model: model_info.slug.clone(),
             sandbox_tags,
-            auto_review_enabled,
-            node_repl_auto_review_required: model_info.computer_use_review_required(),
-            node_repl_disabled: model_info.node_repl_disabled,
             responses_api_metadata: RwLock::new(BTreeMap::new()),
             responsesapi_client_metadata: RwLock::new(BTreeMap::new()),
             user_input_requested_during_turn: AtomicBool::new(false),
@@ -189,42 +164,65 @@ impl TurnMetadataState {
         &self,
         execution: ExecutionMetadata<'_>,
     ) -> Option<serde_json::Value> {
-        self.current_meta_value_for_tool_request(self.mcp_metadata_template(), execution)
+        let mut extra = self.client_metadata();
+        for key in self
+            .responses_api_metadata
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+        {
+            extra.remove(key);
+        }
+        self.current_meta_value_for_tool_request(extra, self.forked_from_thread_id, execution)
     }
 
     pub(crate) fn current_meta_value_for_extension_request(
         &self,
         execution: ExecutionMetadata<'_>,
-    ) -> Option<serde_json::Value> {
-        // Native extensions need configured Responses metadata for request attribution,
-        // which the MCP template omits for external servers.
-        self.current_meta_value_for_tool_request(self.responses_metadata_template(), execution)
+    ) -> Option<Value> {
+        // Native extensions also receive configured metadata, unlike external MCP servers.
+        self.current_meta_value_for_tool_request(
+            self.request_metadata(),
+            self.forked_from_thread_id
+                .filter(|_| self.parent_thread_id.is_none()),
+            execution,
+        )
     }
 
     fn current_meta_value_for_tool_request(
         &self,
-        mut responses_metadata: CodexResponsesMetadata,
+        mut extra: BTreeMap<String, String>,
+        forked_from_thread_id: Option<ThreadId>,
         execution: ExecutionMetadata<'_>,
-    ) -> Option<serde_json::Value> {
-        if responses_metadata
-            .extra
+    ) -> Option<Value> {
+        // A review target is for Responses admission, not external tools or hooks.
+        if extra
             .get("misalignment_override")
             .is_some_and(|value| is_targeted_continuation(value))
         {
-            // A review target is for Responses admission, not external tools or hooks.
-            responses_metadata.extra.remove("misalignment_override");
+            extra.remove("misalignment_override");
         }
-        execution.apply_to(&mut responses_metadata);
-        let Value::Object(mut metadata) = responses_metadata.turn_metadata_value()? else {
+        let Value::Object(mut metadata) = serde_json::to_value(ToolMetadata {
+            session_id: &self.session_id,
+            thread_id: &self.thread_id,
+            turn_id: &self.turn_id,
+            forked_from_thread_id,
+            parent_thread_id: self.parent_thread_id,
+            subagent_kind: self.subagent_kind.as_deref(),
+            thread_source: self.thread_source.as_ref(),
+            turn_trigger: self.turn_trigger.get().map(String::as_str),
+            sandbox: self.sandbox_tags,
+            execution,
+            analytics_enabled: false,
+            codex_version: env!("CARGO_PKG_VERSION"),
+        })
+        .ok()?
+        else {
             return None;
         };
-        metadata.remove(AGENT_NAME_KEY);
-        metadata.remove(PARENT_TURN_ID_KEY);
-        metadata.remove(ROOT_TURN_ID_KEY);
-        metadata.insert(
-            CODEX_VERSION_KEY.to_string(),
-            Value::String(env!("CARGO_PKG_VERSION").to_string()),
-        );
+        for (key, value) in extra {
+            metadata.entry(key).or_insert(Value::String(value));
+        }
         if self
             .user_input_requested_during_turn
             .load(Ordering::Relaxed)
@@ -233,8 +231,6 @@ impl TurnMetadataState {
                 USER_INPUT_REQUESTED_DURING_TURN_KEY.to_string(),
                 Value::Bool(true),
             );
-        } else {
-            metadata.remove(USER_INPUT_REQUESTED_DURING_TURN_KEY);
         }
         Some(Value::Object(metadata))
     }
@@ -244,21 +240,33 @@ impl TurnMetadataState {
         window_id: String,
         request_kind: CodexResponsesRequestKind,
     ) -> CodexResponsesMetadata {
-        let mut metadata = self.responses_metadata_template();
-        if matches!(request_kind, CodexResponsesRequestKind::Compaction(_))
-            && metadata
-                .extra
+        let mut extra = self.request_metadata();
+        if matches!(request_kind, CodexResponsesRequestKind::Compaction)
+            && extra
                 .get("misalignment_override")
                 .is_some_and(|value| is_targeted_continuation(value))
         {
-            // Target-based intent belongs to the pending turn, not compaction. Preserve the
-            // legacy timestamp path until servers can admit pre-turn compaction separately.
-            metadata.extra.remove("misalignment_override");
+            // Reviewed intent belongs to the pending turn, not pre-turn compaction.
+            extra.remove("misalignment_override");
         }
+        let parent_response_id =
+            if self.subagent_header.as_deref() == Some(crate::guardian::GUARDIAN_REVIEWER_NAME) {
+                extra.remove("parent_response_id")
+            } else {
+                None
+            };
         CodexResponsesMetadata {
-            window_id,
+            parent_response_id,
+            turn_id: Some(self.turn_id.clone()),
             request_kind: Some(request_kind),
-            ..metadata
+            parent_thread_id: self.parent_thread_id,
+            subagent_header: self.subagent_header.clone(),
+            extra,
+            ..CodexResponsesMetadata::new(
+                self.session_id.clone(),
+                self.thread_id.clone(),
+                window_id,
+            )
         }
     }
 
@@ -371,66 +379,22 @@ impl TurnMetadataState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = metadata;
     }
 
-    fn responses_metadata_template(&self) -> CodexResponsesMetadata {
-        let mut metadata = self.mcp_metadata_template();
-        if metadata.parent_thread_id.is_some() {
-            metadata.forked_from_thread_id = None;
-        }
-        metadata.extra.extend(
+    fn client_metadata(&self) -> BTreeMap<String, String> {
+        self.responsesapi_client_metadata
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn request_metadata(&self) -> BTreeMap<String, String> {
+        let mut extra = self.client_metadata();
+        extra.extend(
             self.responses_api_metadata
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         );
-        metadata
-    }
-
-    fn mcp_metadata_template(&self) -> CodexResponsesMetadata {
-        let mut extra = self
-            .responsesapi_client_metadata
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        // Extract Guardian's internal parent before filtering configured metadata keys.
-        // Ordinary app-server client metadata stays in `extra`.
-        let parent_response_id =
-            if self.subagent_header.as_deref() == Some(crate::guardian::GUARDIAN_REVIEWER_NAME) {
-                extra.remove("parent_response_id")
-            } else {
-                None
-            };
-        for key in self
-            .responses_api_metadata
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-        {
-            extra.remove(key);
-        }
-        let mut metadata = CodexResponsesMetadata {
-            parent_response_id,
-            turn_id: Some(self.turn_id.clone()),
-            agent_name: Some(self.agent_name.clone()),
-            forked_from_thread_id: self.forked_from_thread_id,
-            parent_thread_id: self.parent_thread_id,
-            parent_turn_id: self.parent_turn_id.get().cloned(),
-            root_turn_id: self.root_turn_id(),
-            subagent_header: self.subagent_header.clone(),
-            subagent_kind: self.subagent_kind.clone(),
-            thread_source: self.thread_source.clone(),
-            turn_trigger: self.turn_trigger.get().cloned(),
-            auto_review_enabled: Some(self.auto_review_enabled),
-            node_repl_auto_review_required: Some(self.node_repl_auto_review_required),
-            node_repl_disabled: Some(self.node_repl_disabled),
-            extra,
-            ..CodexResponsesMetadata::new(
-                self.session_id.clone(),
-                self.thread_id.clone(),
-                String::new(),
-            )
-        };
-        self.sandbox_tags.record_metadata(&mut metadata);
-        metadata
+        extra
     }
 }
 #[cfg(test)]

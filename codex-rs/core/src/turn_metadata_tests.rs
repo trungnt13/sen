@@ -5,9 +5,7 @@ use crate::responses_metadata::AUTO_REVIEW_ENABLED_KEY;
 use crate::responses_metadata::CONTEXT_WINDOW_ID_KEY;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
-use crate::responses_metadata::CompactionTurnMetadata;
 use crate::responses_metadata::FORKED_FROM_ORDINAL_EXCLUSIVE_KEY;
-use crate::responses_metadata::INSTALLATION_ID_KEY;
 use crate::responses_metadata::LEGACY_CODE_MODE_TOOL_NAMES_KEY;
 use crate::responses_metadata::NODE_REPL_AUTO_REVIEW_REQUIRED_KEY;
 use crate::responses_metadata::NODE_REPL_DISABLED_KEY;
@@ -22,10 +20,6 @@ use crate::responses_metadata::validate_extra_metadata;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::update_turn_settings_for_test;
-use codex_analytics::CompactionImplementation;
-use codex_analytics::CompactionPhase;
-use codex_analytics::CompactionReason;
-use codex_analytics::CompactionTrigger;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::AgentPath;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -66,100 +60,24 @@ fn test_turn_responses_metadata_json(state: &TurnMetadataState, window_id: &str)
         .expect("turn metadata json")
 }
 
-fn test_compaction_responses_metadata_json(
-    state: &TurnMetadataState,
-    window_id: &str,
-    compaction: CompactionTurnMetadata,
-) -> String {
-    state
-        .to_responses_metadata(
-            window_id.to_string(),
-            CodexResponsesRequestKind::Compaction(compaction),
-        )
-        .turn_metadata_json()
-        .expect("turn metadata json")
-}
-
 fn test_turn_metadata_header(state: &TurnMetadataState) -> String {
-    state
-        .responses_metadata_template()
-        .turn_metadata_json()
-        .expect("header")
+    test_turn_responses_metadata_json(state, "window-a")
 }
 
 #[test]
-fn detached_memory_responses_metadata_starts_an_independent_root_turn() {
-    let temp_dir = TempDir::new().expect("temp dir");
-    let cwd = temp_dir.path().abs();
-
+fn detached_memory_responses_metadata_starts_an_independent_turn() {
     let metadata = detached_memory_responses_metadata(
         String::new(),
         String::new(),
         String::new(),
         &SessionSource::Unknown,
-        &cwd,
-        &PermissionProfile::read_only(),
-        Some("none"),
     );
-    let header = metadata.turn_metadata_json().expect("header");
-    assert!(header.is_ascii());
-    assert!(!header.contains("東京"));
-    let parsed: Value = serde_json::from_str(&header).expect("valid json");
-    assert_eq!(parsed["request_kind"].as_str(), Some("memory"));
-    assert_eq!(
-        parsed["thread_source"].as_str(),
-        Some("memory_consolidation")
-    );
-    assert_eq!(parsed[SANDBOX_MODE_KEY].as_str(), Some("read-only"));
-    assert!(parsed.get("session_id").is_none());
-    assert!(parsed.get("thread_id").is_none());
-    assert!(parsed.get("forked_from_thread_id").is_none());
-    let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
-    uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
-    assert_eq!(parsed[ROOT_TURN_ID_KEY], parsed["turn_id"]);
     let client_metadata = metadata.client_metadata("test");
+    uuid::Uuid::parse_str(&client_metadata["turn_id"]).expect("memory turn ID is a UUID");
+    let header = metadata.turn_metadata_json().expect("header");
     assert_eq!(
-        client_metadata.get("turn_id").map(String::as_str),
-        Some(turn_id)
-    );
-    assert_eq!(
-        client_metadata.get(ROOT_TURN_ID_KEY).map(String::as_str),
-        Some(turn_id)
-    );
-    assert!(parsed.get(WINDOW_ID_KEY).is_none());
-}
-
-#[test]
-fn detached_memory_responses_metadata_omits_empty_workspace_metadata() {
-    let temp_dir = TempDir::new().expect("temp dir");
-    let cwd = temp_dir.path().abs();
-
-    let header = detached_memory_responses_metadata(
-        String::new(),
-        String::new(),
-        String::new(),
-        &SessionSource::Unknown,
-        &cwd,
-        &PermissionProfile::read_only(),
-        /*sandbox*/ None,
-    )
-    .turn_metadata_json()
-    .expect("detached memory should emit its request kind");
-    let parsed: Value = serde_json::from_str(&header).expect("valid json");
-    let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
-    uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
-
-    assert_eq!(
-        parsed,
-        serde_json::json!({
-            "turn_id": turn_id,
-            "root_turn_id": turn_id,
-            "request_kind": "memory",
-            "sandbox_mode": "read-only",
-            "thread_source": "memory_consolidation",
-            "turn_trigger": "memory_consolidation",
-            "analytics_enabled": false,
-        })
+        serde_json::from_str::<Value>(&header).unwrap(),
+        serde_json::json!({"analytics_enabled": false})
     );
 }
 
@@ -181,12 +99,12 @@ fn turn_metadata_state_includes_sandbox_metadata() {
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ true,
         &model_info_from_slug("gpt-5.4"),
     );
 
-    let header = test_turn_metadata_header(&state);
-    let json: Value = serde_json::from_str(&header).expect("json");
+    let json = state
+        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+        .expect("extension metadata");
     let sandbox_name = json.get("sandbox").and_then(Value::as_str);
     let sandbox_mode = json.get(SANDBOX_MODE_KEY).and_then(Value::as_str);
     let auto_review_enabled = json.get(AUTO_REVIEW_ENABLED_KEY).and_then(Value::as_bool);
@@ -202,7 +120,6 @@ fn turn_metadata_state_includes_sandbox_metadata() {
     assert_eq!(auto_review_enabled, Some(true));
     assert_eq!(session_id, Some("session-a"));
     assert_eq!(thread_id, Some("thread-a"));
-    assert_eq!(json["agent_name"].as_str(), Some("/root"));
     assert!(json.get("forked_from_thread_id").is_none());
     assert!(json.get("parent_thread_id").is_none());
     assert!(json.get("subagent_kind").is_none());
@@ -229,12 +146,12 @@ fn turn_metadata_state_includes_root_fork_lineage() {
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
 
-    let header = test_turn_metadata_header(&state);
-    let json: Value = serde_json::from_str(&header).expect("json");
+    let json = state
+        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+        .expect("extension metadata");
 
     assert_eq!(
         json["forked_from_thread_id"].as_str(),
@@ -270,12 +187,12 @@ fn turn_metadata_state_includes_thread_spawn_subagent_parent_without_fork() {
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
 
-    let header = test_turn_metadata_header(&state);
-    let json: Value = serde_json::from_str(&header).expect("json");
+    let json = state
+        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+        .expect("extension metadata");
 
     assert!(json.get("forked_from_thread_id").is_none());
     assert_eq!(
@@ -283,7 +200,6 @@ fn turn_metadata_state_includes_thread_spawn_subagent_parent_without_fork() {
         Some("22222222-2222-4222-8222-222222222222")
     );
     assert_eq!(json["subagent_kind"].as_str(), Some("thread_spawn"));
-    assert_eq!(json["agent_name"].as_str(), Some("/root/worker"));
 }
 
 #[test]
@@ -312,12 +228,12 @@ fn turn_metadata_state_omits_fork_lineage_for_context_inheriting_subagent() {
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
 
-    let header = test_turn_metadata_header(&state);
-    let json: Value = serde_json::from_str(&header).expect("json");
+    let json = state
+        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+        .expect("extension metadata");
 
     assert!(json.get("forked_from_thread_id").is_none());
     assert!(json.get(FORKED_FROM_ORDINAL_EXCLUSIVE_KEY).is_none());
@@ -326,9 +242,6 @@ fn turn_metadata_state_omits_fork_lineage_for_context_inheriting_subagent() {
         Some("33333333-3333-4333-8333-333333333333")
     );
     assert_eq!(json["subagent_kind"].as_str(), Some("thread_spawn"));
-    // V1 subagents have no canonical agent path and are intentionally unsupported by
-    // agent-name-addressed history and notes; their metadata falls back to the root agent.
-    assert_eq!(json["agent_name"].as_str(), Some("/root"));
 
     let mcp_metadata = state
         .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
@@ -364,12 +277,12 @@ fn turn_metadata_state_includes_known_parent_for_non_thread_spawn_subagents_with
             &permission_profile,
             WindowsSandboxLevel::Disabled,
             /*enforce_managed_network*/ false,
-            /*auto_review_enabled*/ false,
             &model_info_from_slug("gpt-5.4"),
         );
 
-        let header = test_turn_metadata_header(&state);
-        let json: Value = serde_json::from_str(&header).expect("json");
+        let json = state
+            .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+            .expect("extension metadata");
 
         assert!(json.get("forked_from_thread_id").is_none());
         assert_eq!(
@@ -377,7 +290,6 @@ fn turn_metadata_state_includes_known_parent_for_non_thread_spawn_subagents_with
             Some("44444444-4444-4444-8444-444444444444")
         );
         assert_eq!(json["subagent_kind"].as_str(), Some(subagent_kind));
-        assert_eq!(json["agent_name"].as_str(), Some("/root"));
     }
 }
 
@@ -399,13 +311,11 @@ fn turn_metadata_state_includes_model_and_reasoning_effort_only_in_request_meta(
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
 
     let header = test_turn_metadata_header(&state);
     let header_json: Value = serde_json::from_str(&header).expect("json");
-    assert_eq!(header_json["agent_name"].as_str(), Some("/root"));
     assert!(header_json.get("model").is_none());
     assert!(header_json.get("reasoning_effort").is_none());
 
@@ -443,7 +353,7 @@ fn turn_metadata_state_includes_model_and_reasoning_effort_only_in_request_meta(
 }
 
 #[tokio::test]
-async fn execution_metadata_applies_captured_settings_to_responses_metadata() {
+async fn execution_metadata_applies_captured_settings_to_tools() {
     let (_session, mut turn) = make_session_and_context().await;
     let config = Arc::make_mut(&mut turn.config);
     config.approvals_reviewer = codex_protocol::config_types::ApprovalsReviewer::AutoReview;
@@ -457,12 +367,13 @@ async fn execution_metadata_applies_captured_settings_to_responses_metadata() {
     });
     let step_context = StepContext::for_test(Arc::new(turn));
 
-    let mut metadata = step_context
+    let metadata = step_context
         .turn
         .turn_metadata_state
-        .to_responses_metadata("window-a".to_string(), CodexResponsesRequestKind::Turn);
-    ExecutionMetadata::from_settings(&step_context.settings).apply_to(&mut metadata);
-    let metadata = metadata.turn_metadata_value().expect("turn metadata");
+        .current_meta_value_for_mcp_request(ExecutionMetadata::from_settings(
+            &step_context.settings,
+        ))
+        .expect("tool metadata");
 
     assert_eq!(metadata["model"], "captured-step-model");
     assert_eq!(metadata[AUTO_REVIEW_ENABLED_KEY], true);
@@ -549,7 +460,6 @@ fn turn_metadata_state_marks_user_input_requested_during_turn_only_for_mcp_reque
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
 
@@ -644,7 +554,6 @@ fn turn_metadata_state_ignores_client_reserved_metadata_before_start() {
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
     let client_metadata = HashMap::from([
@@ -703,13 +612,7 @@ fn turn_metadata_state_ignores_client_reserved_metadata_before_start() {
     assert!(json.get(ROOT_TURN_ID_KEY).is_none());
     assert!(json.get("subagent_kind").is_none());
     assert!(json.get("history_initialization").is_none());
-    assert_eq!(json[SANDBOX_MODE_KEY].as_str(), Some("read-only"));
-    assert_eq!(json[AUTO_REVIEW_ENABLED_KEY].as_bool(), Some(false));
-    assert_eq!(
-        json[NODE_REPL_AUTO_REVIEW_REQUIRED_KEY].as_bool(),
-        Some(false)
-    );
-    assert_eq!(json[NODE_REPL_DISABLED_KEY].as_bool(), Some(false));
+    assert_eq!(json, serde_json::json!({"analytics_enabled": false}));
 }
 
 #[test]
@@ -740,7 +643,6 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
     state.set_responses_api_metadata(BTreeMap::from([
@@ -843,59 +745,8 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
     assert_eq!(json["origin"].as_str(), Some("東京"));
     assert_eq!(json["workspace_kind"].as_str(), Some("projectless"));
     assert_eq!(json["codex_security_surface"].as_str(), Some("sdk"));
-    assert_eq!(json["model"].as_str(), Some("client-supplied"));
-    assert_eq!(json["reasoning_effort"].as_str(), Some("client-supplied"));
-    assert_eq!(json["session_id"].as_str(), Some("session-a"));
-    assert_eq!(json["thread_id"].as_str(), Some("thread-a"));
-    assert!(json.get(LEGACY_CODE_MODE_TOOL_NAMES_KEY).is_none());
-    assert_eq!(json["agent_name"].as_str(), Some("/root"));
-    assert!(json.get(TOOL_NAMESPACES_INFO_KEY).is_none());
-    assert!(json.get(INSTALLATION_ID_KEY).is_none());
-    assert!(json.get("x-codex-installation-id").is_none());
-    assert!(json.get("x-codex-parent-thread-id").is_none());
-    assert!(json.get("x-openai-subagent").is_none());
-    assert!(json.get("forked_from_thread_id").is_none());
-    assert!(json.get(FORKED_FROM_ORDINAL_EXCLUSIVE_KEY).is_none());
-    assert_eq!(
-        json["parent_thread_id"].as_str(),
-        Some("55555555-5555-4555-8555-555555555555")
-    );
-    assert_eq!(json["parent_turn_id"].as_str(), Some("parent-turn-a"));
-    assert_eq!(json[ROOT_TURN_ID_KEY].as_str(), Some("root-turn-a"));
-    assert_eq!(json["subagent_kind"].as_str(), Some("thread_spawn"));
-    assert_eq!(json["thread_source"].as_str(), Some("automation"));
-    assert_eq!(json[TURN_TRIGGER_KEY].as_str(), Some("goal"));
-    assert_eq!(json["turn_id"].as_str(), Some("turn-a"));
-    assert!(json.get("request_kind").is_none());
-    assert!(json.get(WINDOW_ID_KEY).is_none());
-    assert!(json.get(WINDOW_NUMBER_KEY).is_none());
-    assert!(json.get(CONTEXT_WINDOW_ID_KEY).is_none());
-    assert!(json.get("turn_started_at_unix_ms").is_none());
-
-    let model_request_header = test_turn_responses_metadata_json(&state, "thread-a:1");
-    let model_request_json: Value =
-        serde_json::from_str(&model_request_header).expect("model request json");
-    assert_eq!(model_request_json["request_kind"].as_str(), Some("turn"));
-    assert_eq!(
-        model_request_json["workspace_kind"].as_str(),
-        Some("projectless")
-    );
-    assert_eq!(
-        model_request_json[ROOT_TURN_ID_KEY].as_str(),
-        Some("root-turn-a")
-    );
-    assert_eq!(
-        model_request_json["thread_source"].as_str(),
-        Some("automation")
-    );
-    assert_eq!(
-        model_request_json["codex_security_surface"].as_str(),
-        Some("sdk")
-    );
-    assert_eq!(
-        model_request_json[WINDOW_ID_KEY].as_str(),
-        Some("thread-a:1")
-    );
+    assert_eq!(json["source"], " Configured_Source ");
+    assert_eq!(json.as_object().unwrap().len(), 6);
 
     let compatibility_headers =
         test_turn_responses_metadata(&state, "thread-a:1").compatibility_headers();
@@ -940,12 +791,12 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
     assert_eq!(extension_meta["model"], "gpt-5.4");
     assert!(extension_meta.get(TOOL_NAMESPACES_INFO_KEY).is_none());
     assert_eq!(state.current_turn_trigger(), Some("goal".to_string()));
-    assert_eq!(model_request_json["source"], " Configured_Source ");
+    assert_eq!(compatibility_metadata, json);
 }
 
 #[test_case::test_case(r#"{"review_target":"RB._~:-opaque"}"#, None; "target")]
 #[test_case::test_case(r#"{"timestamp":1750000000}"#, Some(r#"{"timestamp":1750000000}"#); "legacy_timestamp")]
-fn turn_metadata_state_overlays_compaction_only_on_compaction_requests(
+fn turn_metadata_state_scopes_review_intent_to_regular_requests(
     continuation: &str,
     compaction_override: Option<&str>,
 ) {
@@ -964,7 +815,6 @@ fn turn_metadata_state_overlays_compaction_only_on_compaction_requests(
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     );
     state.set_responses_api_metadata(BTreeMap::from([
@@ -998,41 +848,23 @@ fn turn_metadata_state_overlays_compaction_only_on_compaction_requests(
         compaction_override
     );
 
-    let compact_header = test_compaction_responses_metadata_json(
-        &state,
-        "thread-a:2",
-        CompactionTurnMetadata::new(
-            CompactionTrigger::Auto,
-            CompactionReason::ContextLimit,
-            CompactionImplementation::ResponsesCompactionV2,
-            CompactionPhase::MidTurn,
-        ),
-    );
+    let compact_header = state
+        .to_responses_metadata(
+            "thread-a:2".to_string(),
+            CodexResponsesRequestKind::Compaction,
+        )
+        .turn_metadata_json()
+        .expect("compaction metadata");
     let compact_json: Value = serde_json::from_str(&compact_header).expect("json");
-    assert_eq!(compact_json["request_kind"].as_str(), Some("compaction"));
-    assert_eq!(compact_json["turn_id"].as_str(), Some("turn-a"));
-    assert_eq!(compact_json[WINDOW_ID_KEY].as_str(), Some("thread-a:2"));
     assert_eq!(compact_json["codex_security_surface"].as_str(), Some("sdk"));
     assert_eq!(
         compact_json["misalignment_override"].as_str(),
         compaction_override
     );
-    assert_eq!(
-        compact_json["compaction"],
-        serde_json::json!({
-            "trigger": "auto",
-            "reason": "context_limit",
-            "implementation": "responses_compaction_v2",
-            "phase": "mid_turn",
-            "strategy": "memento",
-        })
-    );
-
+    assert!(compact_json.get("compaction").is_none());
     let regular_header = test_turn_responses_metadata_json(&state, "thread-a:3");
     let regular_json: Value = serde_json::from_str(&regular_header).expect("json");
     assert_eq!(regular_json["misalignment_override"], continuation);
-    assert_eq!(regular_json["request_kind"].as_str(), Some("turn"));
-    assert_eq!(regular_json[WINDOW_ID_KEY].as_str(), Some("thread-a:3"));
     assert_eq!(regular_json["codex_security_surface"].as_str(), Some("sdk"));
     assert!(regular_json.get("compaction").is_none());
 }

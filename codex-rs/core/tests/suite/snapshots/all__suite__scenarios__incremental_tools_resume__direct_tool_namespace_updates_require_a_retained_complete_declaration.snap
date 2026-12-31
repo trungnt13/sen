@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"An unchanged di
 Scenario: An unchanged direct namespace returns by name after resume. Changed, partial and post-compaction returns require full declarations.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (4; hash=938d20a904be85f0):
         - namespace/functions; hash=358b57fa166117f5
           - function/exec_command
@@ -56,7 +56,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     [03] </context_window>
 06:message/user:
     Connect the library.
--- request 2 (turn) --
+-- request 2 (request) --
 07:message/developer:
     <tools>
     Removed direct tool namespaces (disabled, don't search):
@@ -64,12 +64,12 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     </tools>
 08:message/user:
     Disconnect the library.
--- request 3 (turn) --
+-- request 3 (request) --
 09:message/user:
     <ENVIRONMENT_CONTEXT>
 10:message/user:
     Continue without the library.
--- request 4 (turn) --
+-- request 4 (request) --
 11:message/developer:
     <tools>
     Restored direct tool namespaces (call directly again):
@@ -77,7 +77,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     </tools>
 12:message/user:
     Reconnect the same library.
--- request 5 (turn) --
+-- request 5 (request) --
 13:message/developer:
     <tools>
     Removed direct tool namespaces (disabled, don't search):
@@ -85,7 +85,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     </tools>
 14:message/user:
     Disconnect again.
--- request 6 (turn) --
+-- request 6 (request) --
 15:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 16:additional_tools/developer (1; hash=225bc381dfe0f738):
@@ -94,7 +94,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
           - function/title
 17:message/user:
     Connect with updated instructions.
--- request 7 (turn) --
+-- request 7 (request) --
 18:message/developer:
     <tools>
     Removed direct tool namespaces (disabled, don't search):
@@ -102,7 +102,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     </tools>
 19:message/user:
     Disconnect the library.
--- request 8 (turn) --
+-- request 8 (request) --
 20:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 21:additional_tools/developer (1; hash=cc9c01ded6d6802c):
@@ -110,7 +110,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
           - function/title
 22:message/user:
     Reconnect with titles only.
--- request 9 (turn) --
+-- request 9 (request) --
 23:message/developer:
     <tools>
     Removed direct tool namespaces (disabled, don't search):
@@ -118,11 +118,11 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
     </tools>
 24:message/user:
     Disconnect before compacting.
--- request 10 (compaction) --
+-- request 10 (request) --
 25:compaction_trigger
 
 ## Window 2 (after request 10: input diverged at item 00)
--- request 11 (turn) --
+-- request 11 (request) --
 00:additional_tools/developer (3; hash=2854369b2f04a311):
         - namespace/functions; hash=358b57fa166117f5
           - function/exec_command
@@ -190,7 +190,7 @@ Scenario: An unchanged direct namespace returns by name after resume. Changed, p
 15:compaction:encrypted=true; chars=17; hash=6c10f5e81c1f8e16
 16:message/user:
     Continue in the new window.
--- request 12 (turn) --
+-- request 12 (request) --
 17:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 18:additional_tools/developer (1; hash=cc9c01ded6d6802c):

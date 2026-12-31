@@ -605,8 +605,10 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
         request.headers["authorization"].to_str()?,
         "Bearer server-only-test-key"
     );
-    let metadata: Value = serde_json::from_str(request.headers["x-codex-turn-metadata"].to_str()?)?;
-    assert_eq!(metadata["turn_trigger"], "queue");
+    assert_eq!(
+        request.body_json::<Value>()?["client_metadata"]["thread_id"],
+        thread_id
+    );
 
     for args in [
         vec!["exec", "--remote", &endpoint, "--json", "new task"],

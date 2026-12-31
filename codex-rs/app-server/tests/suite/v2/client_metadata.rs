@@ -85,7 +85,7 @@ async fn turn_start_forwards_client_metadata_to_responses_request_v2() -> Result
                 text_elements: Vec::new(),
             }],
             turn_trigger: Some("user".to_string()),
-            responsesapi_client_metadata: Some(client_metadata.clone()),
+            responsesapi_client_metadata: Some(client_metadata),
             ..Default::default()
         })
         .await?;
@@ -114,37 +114,33 @@ async fn turn_start_forwards_client_metadata_to_responses_request_v2() -> Result
             .as_str()
             .expect("turn metadata"),
     );
+    assert_eq!(body_turn_metadata, metadata);
     assert_eq!(
-        (
-            metadata["parent_response_id"].as_str(),
-            body_turn_metadata["parent_response_id"].as_str(),
-            body["client_metadata"].get("parent_response_id"),
-        ),
-        (Some("client-correlation"), Some("client-correlation"), None),
+        metadata,
+        json!({
+            "analytics_enabled": false,
+            "fiber_run_id": "fiber-start-123",
+            "origin": "gaas",
+        })
     );
-    assert_eq!(metadata["fiber_run_id"].as_str(), Some("fiber-start-123"));
-    assert_eq!(metadata["origin"].as_str(), Some("gaas"));
-    assert_eq!(metadata["thread_source"].as_str(), Some("automation"));
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
-    assert!(metadata.get("installation_id").is_some());
-    assert!(metadata.get("session_id").is_some());
-    assert_eq!(
-        metadata["window_id"].as_str(),
-        request.header("x-codex-window-id").as_deref()
-    );
-    assert_eq!(metadata["window_number"].as_u64(), Some(0));
+    let client_metadata = &body["client_metadata"];
+    assert!(client_metadata.get("parent_response_id").is_none());
+    assert_eq!(client_metadata["turn_id"], turn.id);
     assert!(
-        metadata["context_window_id"]
+        client_metadata["session_id"]
             .as_str()
-            .is_some_and(|window_id| uuid::Uuid::parse_str(window_id).is_ok())
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert_eq!(
+        client_metadata["x-codex-window-id"].as_str(),
+        request.header("x-codex-window-id").as_deref()
     );
 
     Ok(())
 }
 
 #[tokio::test]
-async fn turn_start_sends_fork_lineage_in_turn_metadata_for_thread_fork_v2() -> Result<()> {
+async fn turn_start_preserves_fork_identity_without_sending_fork_metadata_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -208,18 +204,19 @@ async fn turn_start_sends_fork_lineage_in_turn_metadata_for_thread_fork_v2() -> 
         .map(parse_json_header)
         .expect("x-codex-turn-metadata header should be present");
     assert_eq!(
-        metadata["forked_from_thread_id"].as_str(),
+        thread.forked_from_id.as_deref(),
         Some(source_thread_id.as_str())
     );
-    assert!(metadata.get("forked_from_ordinal_exclusive").is_none());
-    assert_eq!(metadata["thread_id"].as_str(), Some(thread.id.as_str()));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
+    assert_eq!(metadata, json!({"analytics_enabled": false}));
+    let body = request.body_json();
+    assert_eq!(body["client_metadata"]["thread_id"], thread.id);
+    assert_eq!(body["client_metadata"]["turn_id"], turn.id);
 
     Ok(())
 }
 
 #[tokio::test]
-async fn review_start_sends_parent_lineage_in_turn_metadata_for_thread_fork_v2() -> Result<()> {
+async fn review_start_sends_parent_thread_identity_for_thread_fork_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let review_payload = serde_json::json!({
@@ -293,12 +290,14 @@ async fn review_start_sends_parent_lineage_in_turn_metadata_for_thread_fork_v2()
         request.header("x-openai-subagent").as_deref(),
         Some("review")
     );
-    assert!(metadata.get("forked_from_thread_id").is_none());
+    assert_eq!(metadata, json!({"analytics_enabled": false}));
     assert_eq!(
-        metadata["parent_thread_id"].as_str(),
+        request.header("x-codex-parent-thread-id").as_deref(),
         Some(review_thread_id.as_str())
     );
-    let review_request_thread_id = metadata["thread_id"]
+    let body = request.body_json();
+    let client_metadata = &body["client_metadata"];
+    let review_request_thread_id = client_metadata["thread_id"]
         .as_str()
         .expect("review request thread_id should be present");
     assert!(review_request_thread_id != review_thread_id.as_str());
@@ -309,7 +308,7 @@ async fn review_start_sends_parent_lineage_in_turn_metadata_for_thread_fork_v2()
             .and_then(|window_id| window_id.split_once(':').map(|(thread_id, _)| thread_id)),
         Some(review_request_thread_id)
     );
-    assert!(metadata["turn_id"].as_str().is_some());
+    assert!(client_metadata["turn_id"].as_str().is_some());
 
     Ok(())
 }
@@ -472,32 +471,30 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             .to_string()
             .contains("Honor explicit requests to browse")
     );
-    let metadata = [child_first, child_next].map(|request| {
+    let turn_ids = [child_first, child_next].map(|request| {
         let body = request.body_json();
         let metadata = parse_json_header(
             body["client_metadata"]["x-codex-turn-metadata"]
                 .as_str()
                 .expect("canonical turn metadata"),
         );
-        assert_eq!(metadata["thread_id"], body["client_metadata"]["thread_id"]);
-        assert_eq!(metadata["turn_id"], body["client_metadata"]["turn_id"]);
-        assert_ne!(metadata["thread_id"], json!(thread.id));
-        assert_ne!(metadata["turn_id"], json!(turn.id));
-        assert_ne!(metadata["thread_id"], json!("spoofed-thread"));
-        assert_ne!(metadata["turn_id"], json!("spoofed-turn"));
-        metadata
+        assert_eq!(
+            metadata,
+            json!({"analytics_enabled": false, "cost_center": "before"})
+        );
+        let client_metadata = &body["client_metadata"];
+        assert_ne!(client_metadata["thread_id"], json!(thread.id));
+        assert_ne!(client_metadata["turn_id"], json!(turn.id));
+        assert_ne!(client_metadata["thread_id"], json!("spoofed-thread"));
+        assert_ne!(client_metadata["turn_id"], json!("spoofed-turn"));
+        assert_eq!(client_metadata["x-codex-parent-thread-id"], thread.id);
+        assert!(client_metadata.get("parent_turn_id").is_none());
+        client_metadata["turn_id"]
+            .as_str()
+            .expect("child turn ID")
+            .to_owned()
     });
-    assert_eq!(
-        metadata.each_ref().map(|metadata| (
-            metadata["cost_center"].as_str(),
-            metadata["misalignment_override"].as_str(),
-            metadata["parent_response_id"].as_str(),
-            metadata["mcp_request_meta"].as_str(),
-        )),
-        [(Some("before"), None, None, None); 2],
-    );
-    assert_eq!(metadata[0]["turn_id"], metadata[1]["turn_id"]);
-    assert_eq!(metadata[0]["parent_turn_id"], json!(turn.id));
+    assert_eq!(turn_ids[0], turn_ids[1]);
     Ok(())
 }
 
@@ -591,26 +588,23 @@ async fn turn_start_forwards_client_metadata_to_responses_websocket_request_body
         .map(parse_json_header)
         .expect("websocket x-codex-turn-metadata client metadata should be present");
     assert_eq!(
-        (
-            metadata["parent_response_id"].as_str(),
-            request["client_metadata"].get("parent_response_id"),
-        ),
-        (Some("client-correlation"), None),
+        metadata,
+        json!({
+            "analytics_enabled": false,
+            "fiber_run_id": "fiber-start-123",
+            "origin": "gaas",
+        })
     );
-    assert_eq!(metadata["fiber_run_id"].as_str(), Some("fiber-start-123"));
-    assert_eq!(metadata["origin"].as_str(), Some("gaas"));
-    assert_eq!(metadata["thread_source"].as_str(), Some("automation"));
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
-    assert!(metadata.get("session_id").is_some());
+    let client_metadata = &request["client_metadata"];
+    assert!(client_metadata.get("parent_response_id").is_none());
+    assert_eq!(client_metadata["turn_id"], turn.id);
     assert_eq!(
-        metadata["window_id"].as_str(),
-        request["client_metadata"]["x-codex-window-id"].as_str()
+        client_metadata["session_id"],
+        warmup["client_metadata"]["session_id"]
     );
-    assert!(
-        metadata["context_window_id"]
-            .as_str()
-            .is_some_and(|window_id| uuid::Uuid::parse_str(window_id).is_ok())
+    assert_eq!(
+        client_metadata["x-codex-window-id"],
+        warmup["client_metadata"]["x-codex-window-id"]
     );
 
     websocket_server.shutdown().await;

@@ -109,8 +109,7 @@ async fn idle_response_items_include_pending_mailbox_in_first_request() -> anyho
 
     let request = response.single_request();
     let request_body = request.body_json();
-    responses::assert_root_turn(&request_body, Some(&turn_id))?;
-    responses::assert_parent_turn(&request_body, /*expected*/ None)?;
+    assert_eq!(request_body["client_metadata"]["turn_id"], turn_id);
     let user_messages = request.message_input_texts("user");
     assert!(
         user_messages
@@ -163,7 +162,7 @@ async fn standalone_tool_output_starts_instruction_turn() -> anyhow::Result<()> 
     wait_for_turn_complete(test.codex.as_ref()).await;
 
     let request = response.single_request();
-    responses::assert_root_turn(&request.body_json(), Some(&turn_id))?;
+    assert_eq!(request.body_json()["client_metadata"]["turn_id"], turn_id);
     let output = &request.inputs_of_type("function_call_output")[0];
     assert_eq!(output["name"], expected_output["name"]);
     assert_eq!(output["namespace"], expected_output["namespace"]);
@@ -237,10 +236,7 @@ async fn assert_idle_user_input_reaches_the_first_model_request(
 
     let request = response.single_request();
     let request_body = request.body_json();
-    let turn_id = request_body["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("idle user turn id");
-    responses::assert_root_turn(&request_body, Some(turn_id))?;
+    assert!(request_body["client_metadata"]["turn_id"].is_string());
     assert!(
         request
             .message_input_texts("user")
@@ -668,30 +664,11 @@ async fn queue_only_agent_mail_wakes_root_with_previous_turn_context(
             .len(),
         1
     );
-    let metadata = captured
-        .iter()
-        .skip(1)
-        .map(|request| {
-            serde_json::from_str::<Value>(
-                &request.header("x-codex-turn-metadata").expect("metadata"),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let root = parent.map_or(turn_id.as_str(), |_| "original-root");
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|value| (
-                value["turn_trigger"].as_str(),
-                value["parent_turn_id"].as_str(),
-                value["root_turn_id"].as_str(),
-            ))
-            .collect::<Vec<_>>(),
-        vec![(trigger, parent, Some(root)); 2],
-    );
-    assert_ne!(metadata[0]["turn_id"], metadata[1]["turn_id"]);
-    // Live wake keeps the existing execution-setting behavior. Attribution after
-    // reload must use the automatic turn, not the earlier human context baseline.
+    let automatic = captured[1].body_json();
+    let wake = captured[2].body_json();
+    assert_eq!(automatic["client_metadata"]["turn_id"], turn_id);
+    assert_ne!(wake["client_metadata"]["turn_id"], turn_id);
+    // Live wake keeps the existing execution-setting behavior.
     if !reload {
         assert_eq!(
             captured
@@ -746,20 +723,7 @@ async fn queue_only_agent_mail_wakes_root_with_previous_turn_context(
         })
         .await?;
     wait_for_turn_complete(&test.codex).await;
-    let followup: Value = serde_json::from_str(
-        &followup
-            .single_request()
-            .header("x-codex-turn-metadata")
-            .expect("metadata"),
-    )?;
-    assert_eq!(
-        (
-            followup["turn_trigger"].as_str(),
-            followup["parent_turn_id"].as_str(),
-            followup["root_turn_id"].as_str(),
-        ),
-        (Some("composer"), Some("new-parent"), Some("new-root")),
-    );
+    assert!(followup.single_request().body_json()["client_metadata"]["turn_id"].is_string());
     Ok(())
 }
 
@@ -1703,11 +1667,11 @@ async fn injected_response_item_reopens_turn_after_final_answer() {
     let first_turn_id = first["client_metadata"]["turn_id"]
         .as_str()
         .expect("first request should include its turn ID");
-    responses::assert_root_turn(&first, Some(first_turn_id))
-        .expect("initial root should be trusted");
     let second: Value = from_slice(&requests[1]).expect("parse second request");
-    responses::assert_root_turn(&second, Some(first_turn_id))
-        .expect("external injection should preserve the active turn root");
+    assert_eq!(
+        second["client_metadata"]["turn_id"].as_str(),
+        Some(first_turn_id)
+    );
     assert!(
         !message_input_texts(&second, "user")
             .iter()
