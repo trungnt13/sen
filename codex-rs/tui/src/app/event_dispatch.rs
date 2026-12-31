@@ -2821,7 +2821,7 @@ impl App {
                 let catalog = self.chat_widget.model_catalog();
                 if !Arc::ptr_eq(&self.model_catalog, &catalog) {
                     self.model_catalog = catalog;
-                    if self.model_catalog.is_default_provider() {
+                    if self.model_catalog.is_default_provider() && !self.model_catalog.provider_may_have_changed() {
                         app_server.set_available_models(self.model_catalog.try_list_models()?);
                     }
                     self.sync_active_thread_service_tier_to_cached_session().await;

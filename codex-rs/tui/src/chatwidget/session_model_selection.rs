@@ -155,8 +155,13 @@ impl ChatWidget {
         }
         if active || switch {
             catalog.picker_generation = uuid::Uuid::new_v4();
-            self.finish_daybreak_refresh();
-            self.dismiss_stale_model_picker();
+            // The replacement fetch owns any pending input hold. Keep the parent
+            // picker and its selection, but discard actions built from old rows.
+            self.model_popup_request_id = None;
+            while self
+                .bottom_pane
+                .dismiss_view_by_id(super::model_popups::MODEL_OPTIONS_VIEW_ID)
+            {}
             self.sync_model_commands();
         }
         active || switch

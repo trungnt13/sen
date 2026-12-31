@@ -80,6 +80,10 @@ impl ChatWidget {
         if self.cloud_picker_selection.take().is_some() {
             self.sync_model_commands();
         }
+        self.dismiss_model_views();
+    }
+
+    pub(crate) fn dismiss_model_views(&mut self) {
         let had_popup = !self.no_modal_or_popup_active();
         for id in [
             PERSISTENT_MODEL_VIEW_ID,
@@ -129,7 +133,12 @@ impl ChatWidget {
     }
 
     pub(crate) fn refresh_account_scoped_models(&mut self) {
-        if self.model_catalog.provider_may_have_changed() {
+        // A changed default invalidates unscoped discovery, not a running
+        // thread's explicit provider. Picker writes remain blocked separately.
+        if self.model_catalog.provider().is_none() && self.model_catalog.provider_may_have_changed()
+        {
+            self.finish_daybreak_refresh();
+            self.dismiss_stale_model_picker();
             return;
         }
         if self.daybreak_uses_api_key_auth() {
@@ -170,8 +179,12 @@ impl ChatWidget {
             return false;
         }
         self.model_popup_request_id = None;
-        let updated =
-            !self.model_catalog.provider_may_have_changed() && self.apply_model_list(result);
+        let updated = (self.model_catalog.provider().is_some()
+            || !self.model_catalog.provider_may_have_changed())
+            && self.apply_model_list(result);
+        if !updated && self.model_catalog.models().is_empty() {
+            self.refresh_open_model_picker();
+        }
         // A failed or empty discovery keeps automatic treatment. Only the current
         // request can release input, after its forwarding policy has been applied.
         self.finish_daybreak_refresh();
