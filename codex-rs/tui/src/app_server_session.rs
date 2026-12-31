@@ -1524,7 +1524,13 @@ impl AppServerSession {
             launch.disable_goals();
         }
         let defaults_unavailable = choices.server_defaults_unavailable;
-        let tier_model = if defaults_unavailable && launch.service_tier.is_none() {
+        // A different provider can offer the same slug with different tier defaults.
+        let tier_model = if self
+            .catalog_provider
+            .as_ref()
+            .is_some_and(|id| id != &config.model_provider_id)
+            || (defaults_unavailable && launch.service_tier.is_none())
+        {
             None
         } else if choices.server_model_cleared {
             config.model.as_deref().or_else(|| {
