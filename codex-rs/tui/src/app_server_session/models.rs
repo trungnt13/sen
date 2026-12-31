@@ -19,6 +19,7 @@ use codex_models_manager::ExternalModels;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::ModelPreset;
+use futures::FutureExt;
 use serde::Deserialize;
 use serde_json::Map;
 use serde_json::Value;
@@ -241,10 +242,27 @@ impl AppServerSession {
             .is_none_or(|id| id == provider)
         {
             self.set_available_models(Vec::new());
+            // The picker may be showing a different provider. Refresh the known
+            // bootstrap provider independently, without making /new wait for it.
+            if let Some(provider) = self.catalog_provider.clone() {
+                let (request, refresh) = list(
+                    self.thread_params_mode,
+                    self.request_handle(),
+                    self.next_request_id(),
+                    Some(provider),
+                    ModelQuery::Refresh,
+                    Some(Duration::from_secs(/*secs*/ 10)),
+                )
+                .remote_handle();
+                tokio::spawn(request);
+                self.catalog_refresh = Some(refresh);
+            }
         }
     }
 
     pub(crate) fn set_available_models(&mut self, models: Vec<ModelPreset>) {
+        // Drop the older reply on another edit, account change or picker update.
+        self.catalog_refresh = None;
         self.default_model = models
             .iter()
             .find(|model| model.is_default)

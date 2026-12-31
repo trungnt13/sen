@@ -512,6 +512,7 @@ pub(crate) struct AppServerSession {
     catalog_provider: Option<String>,
     // Compare fresh launches to the config that supplied the cached catalog, even after /new.
     catalog_override: Option<Arc<codex_protocol::openai_models::ModelsResponse>>,
+    catalog_refresh: Option<RemoteHandle<Result<Vec<ModelPreset>, TypedRequestError>>>,
     prefetched_model_list: Option<RemoteHandle<Result<models::StartupModels>>>,
     daybreak_api_key_compat: Arc<tokio::sync::Semaphore>,
     managed_new_thread_defaults: Option<NewThreadModelDefaults>,
@@ -824,6 +825,7 @@ impl AppServerSession {
             available_models: Vec::new(),
             catalog_provider: None,
             catalog_override: None,
+            catalog_refresh: None,
             prefetched_model_list: None,
             daybreak_api_key_compat: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             managed_new_thread_defaults: None,
@@ -1382,7 +1384,22 @@ impl AppServerSession {
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
         let event = loop {
-            let mut event = self.connection_owner.as_mut()?.next_event().await?;
+            let connection = self.connection_owner.as_mut()?;
+            let mut event = if let Some(refresh) = &mut self.catalog_refresh {
+                tokio::select! {
+                    event = connection.next_event() => event?,
+                    result = refresh => {
+                        self.catalog_refresh = None;
+                        match result {
+                            Ok(models) => self.set_available_models(models),
+                            Err(error) => tracing::warn!(%error, "failed to refresh new-chat models"),
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                connection.next_event().await?
+            };
             if let AppServerEvent::ServerNotification(notification) = &mut event
                 && let ServerNotification::AgentMessageDelta(delta) = notification.as_mut()
             {
@@ -1401,8 +1418,7 @@ impl AppServerSession {
                     self.invalidate_provider_models(&change.model_provider);
                 }
                 codex_app_server_protocol::ServerNotification::AccountUpdated(_) => {
-                    self.default_model = None;
-                    self.available_models.clear();
+                    self.set_available_models(Vec::new());
                 }
                 codex_app_server_protocol::ServerNotification::ThreadReadStateChanged(change) => {
                     if let Ok(id) = ThreadId::from_string(&change.thread_id) {

@@ -14,7 +14,7 @@ Last incorporated commit: `cfbdbdcc4a6308425c91e70d30fca332f1bdd530`, 2026-12-28
 
 The baseline identifies the last full sync. The live catalog can differ from the bundled catalog. A catalog entry does not prove that inference is available.
 
-An endpoint edit invalidates that provider’s TUI picker rows and pending replies, including the list of other destinations in a bound chat. Existing threads keep their routes. For fresh TUI chats, the server resolves the destination before replacing an inherited model. Only a configured catalog or a successful provider refresh can establish absence. Cached and bundled rows alone cannot. Keep explicit model and effort choices independent, and never write the fallback to user settings.
+An endpoint edit invalidates that provider’s TUI picker rows and pending replies, including the list of other destinations in a bound chat. Refresh the bootstrap provider’s metadata in the background even when another provider is active. Never wait for this refresh on `/new`. Existing threads keep their routes. For fresh TUI chats, the server resolves the destination before replacing an inherited model. Only a configured catalog or a successful provider refresh can establish absence. Cached and bundled rows alone cannot. Keep explicit model and effort choices independent, and never write the fallback to user settings.
 
 ### Shared config compatibility
 
