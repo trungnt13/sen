@@ -4882,6 +4882,16 @@ impl ThreadRequestProcessor {
             })?;
             typesafe_overrides.approval_policy = Some(approval_policy);
         }
+        let owned_selection = thread_history.saved_model_route();
+        if mobile_http_selection(
+            app_server_client_name.as_deref(),
+            typesafe_overrides.model.as_deref(),
+        ) && owned_selection
+            .is_some_and(|(model, _)| codex_protocol::openai_models::is_native_runtime_model(model))
+        {
+            typesafe_overrides.model = None;
+            typesafe_overrides.service_tier = None;
+        }
         let has_explicit_model_resume_override =
             has_model_resume_override(request_overrides.as_ref(), &typesafe_overrides);
         let persisted_model_settings = latest_persisted_model_settings(&thread_history);
@@ -4912,7 +4922,6 @@ impl ThreadRequestProcessor {
             )
             .await;
 
-        let owned_selection = thread_history.saved_model_route();
         if let Some((model, _)) = owned_selection {
             if typesafe_overrides.model.is_none() && !has_override("model") {
                 typesafe_overrides.model = Some(model.to_owned());
