@@ -300,15 +300,17 @@ impl Session {
     ) -> Option<ReasoningEffort> {
         let selected = settings.reasoning_effort().cloned();
         if self.request_supports_updates(settings) {
-            let Some(desired) = Self::effort_for_configuration_update(settings) else {
+            let desired = Self::effort_for_configuration_update(settings);
+            if desired.is_none() && usage == RequestEffortUsage::Sampling {
                 return selected;
-            };
+            }
             return self
                 .state
                 .lock()
                 .await
                 .prefix_effort(settings)
-                .or(Some(desired));
+                .or(desired)
+                .or(selected);
         }
         if usage == RequestEffortUsage::Compaction {
             let state = self.state.lock().await;
