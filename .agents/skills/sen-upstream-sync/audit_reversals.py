@@ -85,7 +85,15 @@ def changes(*args: str, context: int = 0):
     opened: dict[str, int | None] = {"-": None, "+": None}
     options = ("--no-ext-diff", "--no-renames", f"--unified={context}")
     prefixes = ("--src-prefix=a/", "--dst-prefix=b/")
-    for raw in git(*args, *options, *prefixes).split("\n"):
+    # Whole-file patches are large, so read them as a stream.
+    patch = subprocess.Popen(
+        ["git", *args, *options, *prefixes],
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
+    for raw in patch.stdout:
+        raw = raw.removesuffix("\n")
         if raw.startswith("\x01"):
             commit, title = raw[1:].split(" ", 1)
             in_hunk = False
@@ -121,6 +129,8 @@ def changes(*args: str, context: int = 0):
             if raw[0] != " " and not NOISE.match(line):
                 if asserts or len(line) >= SHORT:
                     yield commit, title, path, raw[0], line, at, asserts
+    if patch.wait():
+        raise SystemExit(f"git {args[0]} failed")
 
 
 def renames(before: str, after: str) -> dict[str, str]:
