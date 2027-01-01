@@ -268,8 +268,13 @@ impl Session {
                         .get_or_insert_with(|| selected.collaboration_mode.reasoning_effort());
                     selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
                     self.invalidate_system1();
+                    turn.extension_data
+                        .remove::<crate::session::EffortDirective>();
                     turn.reset_system1_stability();
-                    turn.set_system1_baseline(settings.reasoning_effort().cloned());
+                    turn.extension_data
+                        .insert(crate::session::system1::System1Baseline(
+                            settings.reasoning_effort().cloned(),
+                        ));
                     turn.next_step_settings.store(Arc::new(settings));
                     let after = notify.then(|| Self::build_effective_session_config(config));
                     drop(state);

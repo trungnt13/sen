@@ -202,6 +202,7 @@ pub struct ExecDefinitions {
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CodeModeExecPragma {
+    effort: Option<String>,
     #[serde(default)]
     yield_time_ms: Option<u64>,
     #[serde(default)]
@@ -210,6 +211,7 @@ struct CodeModeExecPragma {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParsedExecSource {
+    pub effort: Option<String>,
     pub code: String,
     pub yield_time_ms: Option<u64>,
     pub max_output_tokens: Option<usize>,
@@ -223,6 +225,7 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
     }
 
     let mut args = ParsedExecSource {
+        effort: None,
         code: input.to_string(),
         yield_time_ms: None,
         max_output_tokens: None,
@@ -245,36 +248,33 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
     let directive = pragma.trim();
     if directive.is_empty() {
         return Err(
-            "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`"
+            "exec pragma must be a JSON object with supported fields `yield_time_ms`, `max_output_tokens` and `effort`"
                 .to_string(),
         );
     }
 
     let value: serde_json::Value = serde_json::from_str(directive).map_err(|err| {
         format!(
-            "exec pragma must be valid JSON with supported fields `yield_time_ms` and `max_output_tokens`: {err}"
+            "exec pragma must be valid JSON with supported fields `yield_time_ms`, `max_output_tokens` and `effort`: {err}"
         )
     })?;
     let object = value.as_object().ok_or_else(|| {
-        "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`"
+        "exec pragma must be a JSON object with supported fields `yield_time_ms`, `max_output_tokens` and `effort`"
             .to_string()
     })?;
     for key in object.keys() {
         match key.as_str() {
-            "yield_time_ms" | "max_output_tokens" => {}
+            "yield_time_ms" | "max_output_tokens" | "effort" => {}
             _ => {
                 return Err(format!(
-                    "exec pragma only supports `yield_time_ms` and `max_output_tokens`; got `{key}`"
+                    "exec pragma only supports `yield_time_ms`, `max_output_tokens` and `effort`; got `{key}`"
                 ));
             }
         }
     }
 
-    let pragma: CodeModeExecPragma = serde_json::from_value(value).map_err(|err| {
-        format!(
-            "exec pragma fields `yield_time_ms` and `max_output_tokens` must be non-negative safe integers: {err}"
-        )
-    })?;
+    let pragma: CodeModeExecPragma =
+        serde_json::from_value(value).map_err(|err| format!("invalid exec pragma field: {err}"))?;
     if pragma
         .yield_time_ms
         .is_some_and(|yield_time_ms| yield_time_ms > MAX_JS_SAFE_INTEGER)
@@ -294,6 +294,7 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
     }
 
     args.code = rest.to_string();
+    args.effort = pragma.effort;
     args.yield_time_ms = pragma.yield_time_ms;
     args.max_output_tokens = pragma.max_output_tokens;
     Ok(args)
@@ -834,6 +835,7 @@ mod tests {
         assert_eq!(
             parse_exec_source("text('hi')").unwrap(),
             ParsedExecSource {
+                effort: None,
                 code: "text('hi')".to_string(),
                 yield_time_ms: None,
                 max_output_tokens: None,
@@ -846,6 +848,7 @@ mod tests {
         assert_eq!(
             parse_exec_source("// @exec: {\"yield_time_ms\": 10}\ntext('hi')").unwrap(),
             ParsedExecSource {
+                effort: None,
                 code: "text('hi')".to_string(),
                 yield_time_ms: Some(10),
                 max_output_tokens: None,

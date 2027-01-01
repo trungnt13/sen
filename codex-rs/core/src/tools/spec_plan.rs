@@ -31,7 +31,6 @@ use crate::tools::handlers::SendMessageToUserAsyncHandler;
 use crate::tools::handlers::SleepHandler;
 use crate::tools::handlers::TestSyncHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
-use crate::tools::handlers::UpdateReasoningEffort;
 use crate::tools::handlers::ViewImageHandler;
 use crate::tools::handlers::WaitForEnvironmentHandler;
 use crate::tools::handlers::WriteStdinHandler;
@@ -118,7 +117,6 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
-    effort_choices: Option<&'a crate::session::EffortChoices>,
     tool_policy: &'a codex_extension_api::ToolPolicy,
     can_defer_tools: bool,
     turn_context: &'a TurnContext,
@@ -218,9 +216,7 @@ pub(crate) fn build_tool_router(
             DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
             DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
         });
-    let effort_choices = step_store.get::<crate::session::EffortChoices>();
     let context = CoreToolPlanContext {
-        effort_choices: effort_choices.as_deref(),
         tool_policy: &tool_policy,
         can_defer_tools,
         turn_context,
@@ -287,6 +283,9 @@ pub(crate) fn build_tool_router(
         registry,
         hosted_specs,
         &session.services.tool_search_handler_cache,
+        step_store
+            .get::<crate::session::EffortDirective>()
+            .as_deref(),
     )?;
     if crate::skills::pathless_host_skills_enabled(turn_context, model_info)
         && router.exposes_tool(&ToolName::namespaced("skills", "read"))
@@ -480,7 +479,6 @@ pub(crate) fn build_core_tool_registry(
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
-        effort_choices: None,
         tool_policy: &Default::default(),
         can_defer_tools: tool_search_enabled(turn_context, model_info, &registry),
         turn_context,
@@ -551,6 +549,7 @@ pub(crate) fn finalize_tool_router(
     mut registry: ToolRegistry,
     mut hosted_specs: Vec<ToolSpec>,
     tool_search_handler_cache: &ToolSearchHandlerCache,
+    directive: Option<&crate::session::EffortDirective>,
 ) -> CodexResult<ToolRouter> {
     let model_messages = ResolvedModelMessages::from_model(model_info);
     model_messages
@@ -738,6 +737,7 @@ pub(crate) fn finalize_tool_router(
         &mut registry,
         &indirect_prefixes,
         &discovery_hints,
+        directive,
     );
     assemble_tool_router(
         turn_context,
@@ -1309,6 +1309,7 @@ fn register_code_mode_executors(
     registry: &mut ToolRegistry,
     indirect_prefixes: &IndirectNamespacePrefixes<'_>,
     discovery_hints: &[&str],
+    directive: Option<&crate::session::EffortDirective>,
 ) -> (
     BTreeMap<String, ToolName>,
     Option<Arc<codex_code_mode::ExecDefinitions>>,
@@ -1476,7 +1477,7 @@ fn register_code_mode_executors(
         }
     });
     let default_output_tokens = super::code_mode::default_output_tokens(turn_context, model_info);
-    let (exec_description, exec_definitions) =
+    let (mut exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             default_output_tokens,
             &enabled_tools,
@@ -1491,6 +1492,16 @@ fn register_code_mode_executors(
             schema_options.composition,
             model_messages.code_mode().or(compact.as_ref()),
         );
+    if let Some(directive) = directive {
+        let levels = directive
+            .choices
+            .iter()
+            .map(|e| e.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        exec_description.push_str(&format!(r#"
+Optional first line: // @exec: {{"effort":"LEVEL"}} ({levels}). Choose for your next response only when you can anticipate its difficulty better than the automatic selector. Use lower effort for routine work, higher for difficult decisions. Combine with useful work; never send a cell just to change effort."#));
+    }
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
         create_code_mode_tool(exec_description),
@@ -1624,17 +1635,6 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     add_shell_tools(context, registry);
     add_mcp_resource_tools(context, registry);
     add_core_utility_tools(context, registry, id_only_context);
-    let mode = effective_tool_mode(context.turn_context, context.model_info);
-    let name = ToolName::plain(UpdateReasoningEffort::NAME);
-    if let Some(choices) = context.effort_choices
-        && exec_enabled(mode, registry)
-        && !is_excluded_from_code_mode(context.turn_context, &name)
-    {
-        registry.add_with_exposure(
-            UpdateReasoningEffort::new(choices),
-            ToolExposure::CodeModeOnly,
-        );
-    }
     add_collaboration_tools(context, registry);
 }
 

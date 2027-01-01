@@ -181,15 +181,20 @@ pub(super) async fn update(
     if let Some(task) = active_turn.as_ref().and_then(|active| active.task()) {
         if updates_effort || updates_model {
             task.turn_context.reset_system1_stability();
+            task.turn_context
+                .extension_data
+                .remove::<crate::session::EffortDirective>();
         }
         if updates_effort {
-            task.turn_context.set_system1_baseline(
-                commit
-                    .configuration
-                    .step_settings
-                    .collaboration_mode
-                    .reasoning_effort(),
-            );
+            task.turn_context
+                .extension_data
+                .insert(super::system1::System1Baseline(
+                    commit
+                        .configuration
+                        .step_settings
+                        .collaboration_mode
+                        .reasoning_effort(),
+                ));
         }
     }
     // A registered running task retains its lineage so it can be recovered after a daemon

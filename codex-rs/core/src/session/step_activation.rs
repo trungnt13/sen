@@ -437,12 +437,18 @@ impl Session {
         // waking waiting work. The next step cannot read either until we release this lock.
         if let Some(settings) = updated_settings {
             if manual_model || updates_system1_baseline {
+                task.turn_context
+                    .extension_data
+                    .remove::<crate::session::EffortDirective>();
                 task.turn_context.reset_system1_stability();
                 self.invalidate_system1();
             }
             if updates_system1_baseline {
                 task.turn_context
-                    .set_system1_baseline(settings.reasoning_effort().cloned());
+                    .extension_data
+                    .insert(super::system1::System1Baseline(
+                        settings.reasoning_effort().cloned(),
+                    ));
             }
             if settings.model_info.slug
                 != task.turn_context.next_step_settings.load().model_info.slug

@@ -48,10 +48,9 @@ pub(super) mod recorder;
 #[path = "system1_tier.rs"]
 mod tier;
 use tier::Tier;
-
-#[path = "system1_minimum.rs"]
-mod minimum;
-pub(crate) use minimum::EffortChoices;
+#[path = "system1_directive.rs"]
+mod directive;
+pub(crate) use directive::EffortDirective;
 
 const ORDINARY_EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
@@ -555,6 +554,10 @@ impl Session {
         turn: &TurnContext,
         effort: Option<ReasoningEffort>,
     ) {
+        // Consume only at sampling, not speculative preparation or transport retry.
+        if let Some(directive) = turn.extension_data.get::<EffortDirective>() {
+            directive.clear();
+        }
         turn.extension_data.insert(System1ModelStepStarted(effort));
         if let Some(cadence) = turn.extension_data.get::<StdMutex<System1Cadence>>() {
             let mut cadence = cadence
@@ -698,6 +701,14 @@ impl Session {
         }
         let model = &turn.next_step_settings.load().model_info;
         self.record_step(turn, Some(trigger), model, /*effort*/ None);
+        if !pending_input.is_empty() {
+            turn.extension_data.remove::<EffortDirective>();
+        } else if let Some(directive) = turn.extension_data.get::<EffortDirective>()
+            && let Some(effort) = directive.pending(mode.revision)
+        {
+            turn.skip_decision("skip_model_directive");
+            return Some(effort);
+        }
         let started = Instant::now();
         let deadline = started + Duration::from_millis(config.decision_timeout_ms);
         let mut _probe = None;

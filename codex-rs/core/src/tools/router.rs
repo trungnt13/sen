@@ -142,6 +142,7 @@ impl ToolRouter {
             registry,
             hosted_specs,
             tool_search_handler_cache,
+            /*directive*/ None,
         )
         .expect("test tool registry should not contain duplicate tools")
     }
