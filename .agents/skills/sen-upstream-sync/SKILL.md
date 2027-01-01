@@ -47,9 +47,9 @@ Run [audit_reversals.py](audit_reversals.py) on the merge commit before you subm
 .agents/skills/sen-upstream-sync/audit_reversals.py <merge-commit>
 ```
 
-It lists upstream commits whose source and assertion changes were both undone, including in hunks that Git merged automatically. Findings that an open #464 item already covers take one line. Closed items are shown again.
+It lists upstream commits whose source and assertion changes were both undone, including in hunks that Git merged automatically. Findings that an open #464 item already covers take one line. Closed items are shown again. A "possible move" note means most dropped lines also appear in another file; check that file before you dismiss the finding.
 
-Each match is a review prompt, not proof of a defect. For each one, name the missing fix, the equivalent SEN implementation or the deliberate exclusion. Track missing fixes in #464. The tool compares lines, so it cannot see a fix that was dropped while its checks stayed, or that had no checks. Those commits appear only as hashes at the end.
+Each match is a review prompt, not proof of a defect. For each one, name the missing fix, the equivalent SEN implementation or the deliberate exclusion. Track missing fixes in #464. The tool compares lines, so it cannot see a fix that was dropped while its checks stayed, or that had no checks. Those commits appear only as hashes at the end. `--limit` caps each section and prints how many were omitted.
 
 ## Deferred upstream improvements
 
