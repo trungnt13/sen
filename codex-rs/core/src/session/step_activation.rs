@@ -442,10 +442,7 @@ impl Session {
             }
             if updates_system1_baseline {
                 task.turn_context
-                    .extension_data
-                    .insert(super::system1::System1Baseline(
-                        settings.reasoning_effort().cloned(),
-                    ));
+                    .set_system1_baseline(settings.reasoning_effort().cloned());
             }
             if settings.model_info.slug
                 != task.turn_context.next_step_settings.load().model_info.slug

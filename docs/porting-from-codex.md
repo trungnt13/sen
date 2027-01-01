@@ -272,6 +272,14 @@ Built-in profiles do not need a profile table:
 - First use fixes the profile, protocol, endpoint, image permission and model for the session, even if credential lookup fails. SEN can retry missing credential lookup. An initialized client keeps its credentials. There is no automatic failover or adapter retry.
 - The default endpoint is the official endpoint of the protocol. A custom endpoint receives credentials and bounded conversation evidence. SEN uses the full URL as supplied. It requires HTTPS except on loopback. URLs cannot contain credentials or fragments. Validation rejects blank URLs. Client construction rejects malformed destinations. SEN reads only the selected environment variable, not main-model authentication. It does not log keys, endpoints, evidence or attachments.
 
+### Model-requested minimum
+
+With System1 on, eligible models get `tools.update_reasoning_effort({effort})` inside Code Mode, only on routes with mid-conversation updates. The next step uses the higher of the selection and this minimum. The selector can go above the minimum, not below it.
+
+- SEN raises only the captured step and never stores the raised value as the selection. A release then returns to the selector's choice. A selector failure restores the baseline but keeps the minimum.
+- The lowest offered level releases the minimum. A manual effort change or the end of the turn also releases it. Each request resets adaptive spacing.
+- The tool never offers Max. Its description stays fixed when effort changes, so the cached prefix does not change. Turning System1 on or off changes the tool list.
+
 ### Effort selection
 
 Execution, history and selector input use the executing model ID. Shared policy uses the ID without its runtime prefix and, if present, its `claude-` prefix.

@@ -49,6 +49,10 @@ pub(super) mod recorder;
 mod tier;
 use tier::Tier;
 
+#[path = "system1_minimum.rs"]
+mod minimum;
+pub(crate) use minimum::EffortChoices;
+
 const ORDINARY_EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
     ReasoningEffort::Minimal,

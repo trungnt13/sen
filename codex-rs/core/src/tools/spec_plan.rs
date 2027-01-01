@@ -31,6 +31,7 @@ use crate::tools::handlers::SendMessageToUserAsyncHandler;
 use crate::tools::handlers::SleepHandler;
 use crate::tools::handlers::TestSyncHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
+use crate::tools::handlers::UpdateReasoningEffort;
 use crate::tools::handlers::ViewImageHandler;
 use crate::tools::handlers::WaitForEnvironmentHandler;
 use crate::tools::handlers::WriteStdinHandler;
@@ -117,6 +118,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
+    effort_choices: Option<&'a crate::session::EffortChoices>,
     tool_policy: &'a codex_extension_api::ToolPolicy,
     can_defer_tools: bool,
     turn_context: &'a TurnContext,
@@ -216,7 +218,9 @@ pub(crate) fn build_tool_router(
             DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
             DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
         });
+    let effort_choices = step_store.get::<crate::session::EffortChoices>();
     let context = CoreToolPlanContext {
+        effort_choices: effort_choices.as_deref(),
         tool_policy: &tool_policy,
         can_defer_tools,
         turn_context,
@@ -476,6 +480,7 @@ pub(crate) fn build_core_tool_registry(
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
+        effort_choices: None,
         tool_policy: &Default::default(),
         can_defer_tools: tool_search_enabled(turn_context, model_info, &registry),
         turn_context,
@@ -1619,6 +1624,17 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     add_shell_tools(context, registry);
     add_mcp_resource_tools(context, registry);
     add_core_utility_tools(context, registry, id_only_context);
+    let mode = effective_tool_mode(context.turn_context, context.model_info);
+    let name = ToolName::plain(UpdateReasoningEffort::NAME);
+    if let Some(choices) = context.effort_choices
+        && exec_enabled(mode, registry)
+        && !is_excluded_from_code_mode(context.turn_context, &name)
+    {
+        registry.add_with_exposure(
+            UpdateReasoningEffort::new(choices),
+            ToolExposure::CodeModeOnly,
+        );
+    }
     add_collaboration_tools(context, registry);
 }
 
