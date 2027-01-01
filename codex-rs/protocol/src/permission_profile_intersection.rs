@@ -121,7 +121,7 @@ pub fn intersect_effective_permission_profiles(
             .filter(|entry| entry.path == tmpdir)
             .collect::<Vec<_>>()
     });
-    let common_temp = match (temp_entries[0].as_slice(), temp_entries[1].as_slice()) {
+    let mut common_temp = match (temp_entries[0].as_slice(), temp_entries[1].as_slice()) {
         ([left], [right])
             if [left, right]
                 .into_iter()
@@ -141,12 +141,15 @@ pub fn intersect_effective_permission_profiles(
             ));
         }
     };
-    // Keep the roots from before :tmpdir is set aside: it can hold protected metadata.
-    let metadata_roots = [&mut authority_policy, &mut requested_policy].map(|policy| {
-        protect_linked_gitdirs(policy, cwd);
-        let roots = policy.get_writable_roots_with_cwd(cwd);
+    // Commands bind :tmpdir at launch, so its current location must not affect the result.
+    let may_hold_metadata = [&mut authority_policy, &mut requested_policy].map(|policy| {
+        let entries = policy.entries.len();
         policy.entries.retain(|entry| entry.path != tmpdir);
-        roots
+        let has_temp = policy.entries.len() != entries;
+        if !protect_linked_gitdirs(policy, common_temp.is_some(), cwd) {
+            common_temp = None;
+        }
+        has_temp
     });
 
     let authority_denies = ReadDenyMatcher::try_new_for_local_paths(&authority_policy, cwd)
@@ -160,7 +163,7 @@ pub fn intersect_effective_permission_profiles(
     let mut paths = Vec::new();
     let mut denies = Vec::new();
     let mut glob_depth: Option<Option<usize>> = None;
-    for ((policy, _), metadata_roots) in sources.into_iter().zip(&metadata_roots) {
+    for ((policy, _), temp_may_hold_metadata) in sources.into_iter().zip(may_hold_metadata) {
         let writable_roots = policy.get_writable_roots_with_cwd(cwd);
         for entry in &policy.entries {
             if entry.access == FileSystemAccessMode::Deny && !denies.contains(entry) {
@@ -180,7 +183,7 @@ pub fn intersect_effective_permission_profiles(
             };
             if entry.skips_missing_path()
                 && (entry.access != FileSystemAccessMode::Read
-                    || !is_root_metadata(metadata_roots, &path))
+                    || !temp_may_hold_metadata && !is_root_metadata(&writable_roots, &path))
             {
                 return Err(PermissionIntersectionError::UnsupportedPath(
                     "non-metadata optional permissions".to_string(),
@@ -261,24 +264,26 @@ pub fn intersect_effective_permission_profiles(
         }
     }
     if let Some(temp) = common_temp {
+        // Any optional restriction could matter once a command binds :tmpdir.
         intersection.entries.push(temp);
-    }
-    // The next intersection rejects optional restrictions unrelated to a writable root,
-    // so drop those that no longer change access.
-    let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
-    for entry in intersection.entries.clone() {
-        let Some(path) = entry_path(&entry, cwd)?
-            .filter(|path| entry.skips_missing_path() && !is_root_metadata(&writable_roots, path))
-        else {
-            continue;
-        };
-        let mut without = intersection.clone();
-        without.entries.retain(|other| *other != entry);
-        let [before, after] = [&intersection, &without].map(|policy| {
-            effective_access(policy, intersection_denies.as_ref(), path.as_path(), cwd)
-        });
-        if before == after {
-            intersection = without;
+    } else {
+        // The next intersection rejects optional restrictions unrelated to a writable
+        // root, so drop those that do not change access.
+        let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
+        for entry in intersection.entries.clone() {
+            let Some(path) = entry_path(&entry, cwd)?.filter(|path| {
+                entry.skips_missing_path() && !is_root_metadata(&writable_roots, path)
+            }) else {
+                continue;
+            };
+            let mut without = intersection.clone();
+            without.entries.retain(|other| *other != entry);
+            let [before, after] = [&intersection, &without].map(|policy| {
+                effective_access(policy, intersection_denies.as_ref(), path.as_path(), cwd)
+            });
+            if before == after {
+                intersection = without;
+            }
         }
     }
     Ok(PermissionProfile::from_runtime_permissions(
@@ -385,16 +390,27 @@ fn is_root_metadata(writable_roots: &[WritableRoot], path: &AbsolutePathBuf) -> 
 ///
 /// The entries stay optional: the repository chooses these paths, so launchers must
 /// not trust them as read-only when they select host-side helpers.
-fn protect_linked_gitdirs(policy: &mut FileSystemSandboxPolicy, cwd: &Path) {
+///
+/// A shared :tmpdir grant may cover any of these directories at launch. Returns false
+/// if one would then be writable because the policy cannot restrict it here.
+fn protect_linked_gitdirs(
+    policy: &mut FileSystemSandboxPolicy,
+    shares_temp: bool,
+    cwd: &Path,
+) -> bool {
+    let mut protected = true;
     for root in policy.get_writable_roots_with_cwd(cwd) {
         let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
         else {
             continue;
         };
         let path = FileSystemPath::from(gitdir.clone());
-        // Only remove write access. A pointer must never add read access.
+        if policy.entries.iter().any(|entry| entry.path == path) {
+            continue;
+        }
+        // A pointer must never add read access, only remove write access.
         if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
-            && !policy.entries.iter().any(|entry| entry.path == path)
+            || shares_temp && policy.can_read_local_path_with_cwd(gitdir.as_path(), cwd)
         {
             policy
                 .entries
@@ -402,8 +418,11 @@ fn protect_linked_gitdirs(policy: &mut FileSystemSandboxPolicy, cwd: &Path) {
                     path,
                     FileSystemAccessMode::Read,
                 ));
+        } else if shares_temp {
+            protected = false;
         }
     }
+    protected
 }
 
 fn entry_path(

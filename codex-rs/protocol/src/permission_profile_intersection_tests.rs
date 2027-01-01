@@ -564,46 +564,99 @@ fn unneeded_gitdir_restrictions_are_not_saved() {
     );
 }
 
-/// :tmpdir covers these fixtures when the environment names the temporary directory.
+/// Resolves access once a command binds :tmpdir, which can differ from this process.
+fn access_with_tmpdir(
+    profile: &PermissionProfile,
+    path: &AbsolutePathBuf,
+    cwd: &AbsolutePathBuf,
+    tmpdir: Option<&AbsolutePathBuf>,
+) -> FileSystemAccessMode {
+    let cwd = PathUri::from_abs_path(cwd);
+    let temporary_directories: Vec<_> = tmpdir.map(PathUri::from_abs_path).into_iter().collect();
+    let context = FileSystemSandboxPolicyContext {
+        cwd: &cwd,
+        workspace_roots: std::slice::from_ref(&cwd),
+        user_home_dir: None,
+        temporary_directories: Some(&temporary_directories),
+    };
+    profile
+        .file_system_sandbox_policy()
+        .resolve_access(&PathUri::from_abs_path(path), &context)
+}
+
 #[test]
-fn gitdir_in_tmpdir_stays_read_only() {
+fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
     let repository = LinkedRepository::new("../git-data");
+    let root = &repository.root;
+    // Outside the workspace, so only :tmpdir can make it writable.
     let outside = TempDir::new().expect("outside directory");
     let outside = canonical(&outside);
+    let gitdir = outside.join("git-data");
+    std::fs::create_dir(gitdir.as_path()).expect("git directory");
     std::fs::write(
         repository.nested.join(".git").as_path(),
-        format!("gitdir: {}", outside.as_path().display()),
+        format!("gitdir: {}", gitdir.as_path().display()),
     )
     .expect("git pointer");
-    let profile = |writable: &[&str], extra: &[FileSystemSandboxEntry]| {
-        let entries = writable
-            .iter()
-            .map(|path| entry(repository.root.join(path).as_path(), Write))
-            .chain([special(Tmpdir, Write)])
-            .chain(extra.iter().cloned());
-        rooted(&repository.root, Write, entries)
+    let profile = |read_root: bool, writable: &[&str], extra: &[FileSystemSandboxEntry]| {
+        let mut entries = vec![entry(root.as_path(), Write), special(Tmpdir, Write)];
+        entries.extend(read_root.then(root_read));
+        entries.extend(
+            writable
+                .iter()
+                .map(|path| entry(root.join(path).as_path(), Write)),
+        );
+        entries.extend(extra.iter().cloned());
+        managed(entries)
     };
-    let reduced = profile(&[], &[]);
-    let saved_mask = skipped(outside.clone().into(), Read);
-    let exact_deny = entry(outside.as_path(), Deny);
-    for (authority, requested) in [
-        (&reduced, &profile(&["nested"], &[])),
-        (&reduced, &profile(&["nested"], &[saved_mask])),
-        (&profile(&[], &[exact_deny]), &profile(&["nested"], &[])),
+    let reduced = profile(true, &[], &[]);
+    let saved_mask = skipped(gitdir.clone().into(), Read);
+    let exact_deny = entry(gitdir.as_path(), Deny);
+    for (authority, requested, expected) in [
+        (&reduced, profile(true, &["nested"], &[]), Read),
+        (&reduced, profile(true, &["nested"], &[saved_mask]), Read),
+        (
+            &profile(true, &[], &[exact_deny]),
+            profile(true, &["nested"], &[]),
+            Deny,
+        ),
     ] {
-        let once = intersection(authority, requested, &repository.root);
-        let twice = intersection(authority, &once, &repository.root);
+        let once = intersection(authority, &requested, root);
+        let twice = intersection(authority, &once, root);
         for profile in [once, twice] {
-            let policy = profile.file_system_sandbox_policy();
-            assert!(policy.entries.contains(&special(Tmpdir, Write)));
             assert_eq!(
-                [&outside, &repository.root].map(|path| {
-                    policy.can_write_local_path_with_cwd(path.as_path(), repository.root.as_path())
-                }),
-                [false, true]
+                [None, Some(&outside)]
+                    .map(|tmpdir| access_with_tmpdir(&profile, &gitdir, root, tmpdir)),
+                [expected, expected]
+            );
+            // The temporary directory itself stays usable.
+            assert_eq!(
+                access_with_tmpdir(&profile, &outside.join("file"), root, Some(&outside)),
+                Write
             );
         }
     }
+
+    // Without read access there is no mask to add, so the shared grant is withheld.
+    let unreadable = intersection(
+        &profile(false, &[], &[]),
+        &profile(false, &["nested"], &[]),
+        root,
+    );
+    assert_eq!(
+        access_with_tmpdir(&unreadable, &gitdir, root, Some(&outside)),
+        Deny
+    );
+
+    // A grant that only one profile has must not become a lasting read.
+    let read = entry(gitdir.as_path(), Read);
+    let mut worker = profile(false, &["nested"], &[read]).file_system_sandbox_policy();
+    worker
+        .entries
+        .retain(|entry| entry.path != special(Tmpdir, Write).path);
+    let worker = PermissionProfile::from_runtime_permissions(&worker, Restricted);
+    let kept = intersection(&profile(false, &["nested"], &[]), &worker, root);
+    assert_eq!(access_with_tmpdir(&kept, &gitdir, root, None), Deny);
 }
 
 #[test]
