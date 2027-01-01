@@ -47,7 +47,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     let loaded = next_provider_event(&mut events).await;
@@ -58,7 +58,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
         items: vec![back()],
         ..Default::default()
     });
-    handle(&mut app, &mut tui, &server, loaded);
+    handle(&mut app, &mut tui, &mut server, loaded);
     assert!(app.chat_widget.active_view_is("test_overlay"));
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     assert!(app.chat_widget.active_view_is(LIST_VIEW));
@@ -66,7 +66,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(matches!(app.overlay, Some(Overlay::Static(_))));
@@ -83,12 +83,12 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     let (view, load) = loading();
     app.chat_widget.show_selection_view(view);
-    handle(&mut app, &mut tui, &server, load);
+    handle(&mut app, &mut tui, &mut server, load);
     let stale = next_provider_event(&mut events).await;
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     let (view, _load) = loading();
     app.chat_widget.show_selection_view(view);
-    handle(&mut app, &mut tui, &server, stale);
+    handle(&mut app, &mut tui, &mut server, stale);
     assert!(app.chat_widget.active_view_is(LOADING_VIEW));
     server.shutdown().await?;
     Ok(())
@@ -98,7 +98,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
 async fn provider_views_show_reported_endpoints_and_ids_outside_the_catalog() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut tui = make_test_tui()?;
-    let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let provider = ModelProviderSummary {
         id: "openai".into(),
         name: "OpenAI".into(),
@@ -135,7 +135,7 @@ async fn provider_views_show_reported_endpoints_and_ids_outside_the_catalog() ->
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     let Some(Overlay::Static(pager)) = &mut app.overlay else {
@@ -162,18 +162,18 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
         app.config.codex_home.join("config.toml"),
         r#"model_providers.gateway = { name = "Example Gateway", base_url = "http://127.0.0.1:9/v1" }"#,
     )?;
-    let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
     session.model_provider_id = "test-provider".into();
     let original = session.model_provider_id.clone();
     app.configure_test_session_quiet(session);
     let (view, load) = loading();
     app.chat_widget.show_selection_view(view);
-    handle(&mut app, &mut tui, &server, load);
+    handle(&mut app, &mut tui, &mut server, load);
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
 
@@ -184,7 +184,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     app.reconnect.offline = false;
@@ -192,7 +192,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
         handle(
             &mut app,
             &mut tui,
-            &server,
+            &mut server,
             next_provider_event(&mut events).await,
         );
     }
@@ -205,7 +205,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     // The spawned RPC cannot run until this current-thread test yields.
@@ -236,20 +236,20 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(app.chat_widget.model_picker_unavailable().is_some());
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(app.chat_widget.active_view_is("test_overlay"));
@@ -268,14 +268,14 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     let cell = std::iter::from_fn(|| events.try_recv().ok())
@@ -321,7 +321,7 @@ async fn only_ambiguous_write_failures_invalidate_the_model_catalog() {
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let (client, mut commands, _server_events) = CloudClient::channel(/*capacity*/ 1);
         let backend = BackendId::new();
-        let server = AppServerSession::new(
+        let mut server = AppServerSession::new(
             backend,
             AppServerClient::Cloud(client),
             crate::app_server_session::ThreadParamsMode::Remote,
@@ -351,7 +351,12 @@ async fn only_ambiguous_write_failures_invalidate_the_model_catalog() {
         let written = next_provider_event(&mut events).await;
         assert!(matches!(written, Event::Written(_)));
         if upgrade {
-            handle(&mut app, &mut make_test_tui().unwrap(), &server, written);
+            handle(
+                &mut app,
+                &mut make_test_tui().unwrap(),
+                &mut server,
+                written,
+            );
             assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
                 matches!(event, AppEvent::InsertHistoryCell(cell) if cell.display_lines(/*width*/ 120)[0].to_string().contains("Update the connected app server to change the default model provider."))
             }));
@@ -390,14 +395,14 @@ fn unsupported_list_method_explains_server_compatibility() {
 async fn list_opened_before_first_attachment_shows_the_attached_provider() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut tui = make_test_tui()?;
-    let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let (view, event) = loading();
     app.chat_widget.show_selection_view(view);
-    handle(&mut app, &mut tui, &server, event);
+    handle(&mut app, &mut tui, &mut server, event);
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(
@@ -412,13 +417,13 @@ async fn list_opened_before_first_attachment_shows_the_attached_provider() -> Re
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(render_bottom_popup(&app.chat_widget, /*width*/ 100).contains("Current chat: ollama"));
@@ -437,11 +442,11 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let (view, load) = loading();
     app.chat_widget.show_selection_view(view);
-    handle(&mut app, &mut tui, &server, load);
+    handle(&mut app, &mut tui, &mut server, load);
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     // Open the existing gateway's scrollable details and enter its editor.
@@ -451,7 +456,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     let Some(Overlay::Static(pager)) = &mut app.overlay else {
@@ -465,7 +470,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     assert!(app.chat_widget.active_view_is(editor::VIEW_ID));
@@ -477,7 +482,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     handle(
         &mut app,
         &mut tui,
-        &server,
+        &mut server,
         next_provider_event(&mut events).await,
     );
     let chat = &mut app.chat_widget;
@@ -507,7 +512,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
         handle(
             &mut app,
             &mut tui,
-            &server,
+            &mut server,
             next_provider_event(&mut events).await,
         );
     }

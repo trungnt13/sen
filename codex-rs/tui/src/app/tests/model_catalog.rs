@@ -43,6 +43,7 @@ async fn queued_model_choice_expires_when_the_default_provider_changes() -> Resu
     for (origin, switched) in [(thread_id, true), (ThreadId::new(), false)] {
         *app.model_catalog.provider_write.lock().await = switched;
         let queued = AppEvent::ScopedModelPicker {
+            generation: app.chat_widget.model_catalog().picker_generation,
             backend: server.backend_id(),
             thread_id: Some(origin),
             event: Box::new(AppEvent::SelectSessionModel {

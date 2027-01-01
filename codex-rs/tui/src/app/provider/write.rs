@@ -142,15 +142,29 @@ impl Write {
 }
 
 impl Completion {
-    pub(super) fn finish(self, app: &mut App, backend: BackendId) {
+    pub(super) fn finish(self, app: &mut App, server: &mut AppServerSession) {
+        let backend = server.backend_id();
+        // A transport or read-back failure can follow a committed endpoint edit.
+        if let Write::Settings(settings) = &self.write
+            && let Some(provider) = settings.0.edited_catalog()
+        {
+            app.invalidate_provider_models(self.backend, provider);
+            if backend == self.backend {
+                server.invalidate_provider_models(provider);
+            }
+        }
         if backend != self.backend {
             return;
         }
         app.chat_widget.sync_model_commands();
         let present = matches!(self.dismissed.has_changed(), Ok(false));
         if app.model_catalog.provider_may_have_changed() {
-            app.chat_widget.finish_daybreak_refresh();
-            app.chat_widget.dismiss_stale_model_picker();
+            if app.model_catalog.provider().is_some() {
+                app.chat_widget.dismiss_model_views();
+            } else {
+                app.chat_widget.finish_daybreak_refresh();
+                app.chat_widget.dismiss_stale_model_picker();
+            }
         }
         match self.result {
             Ok(notice) => {

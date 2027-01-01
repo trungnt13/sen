@@ -25,6 +25,14 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    pub(in crate::app::provider) fn edited_catalog(&self) -> Option<&str> {
+        let provider = self.provider.as_ref()?;
+        self.changes
+            .keys()
+            .any(|field| *field != Field::Name)
+            .then_some(&provider.id)
+    }
+
     pub(crate) fn new(
         provider: Option<ModelProviderSummary>,
         catalog: &[ModelProviderSummary],

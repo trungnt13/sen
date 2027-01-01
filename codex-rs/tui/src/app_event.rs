@@ -1636,6 +1636,7 @@ pub(crate) enum AppEvent {
 
     /// A queued action may only change the chat on the backend that displayed the picker.
     ScopedModelPicker {
+        generation: uuid::Uuid,
         backend: crate::backend_id::BackendId,
         thread_id: Option<ThreadId>,
         event: Box<AppEvent>,

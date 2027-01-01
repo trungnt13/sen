@@ -581,36 +581,45 @@ impl App {
                 )
                 .await
         } else {
-            let choices = &mut Default::default();
-            let prefs = destination_defaults.as_ref();
-            self.stage_new_model(app_server, &mut config, choices, &local_settings, prefs);
-            let destination_defaults =
-                destination_defaults.map(|d| (d.config.model_provider, d.config.model));
-            // Evaluate the actual destination after applying managed model defaults.
-            let destination_allows_persistent =
-                destination_defaults.is_some_and(|(default_provider, default_model)| {
-                    let provider = app_server.explicit_model_provider(&config);
-                    app_server.persistent_available_for_new_chat(
-                        &config,
-                        provider
-                            .as_deref()
-                            .or(default_provider.as_deref())
-                            .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID),
-                        config.model.as_deref().or(default_model.as_deref()),
-                        Some(&self.model_catalog),
-                    )
-                });
+            let tier = config.service_tier.clone();
+            let mut choices = match self.new_session_execution(
+                &mut config,
+                app_server,
+                &local_settings,
+                destination_defaults.as_ref(),
+                /*selected_model*/ None,
+            ) {
+                Ok(choices) => choices,
+                Err(error) => {
+                    return self
+                        .working_directory_error(format!("Cannot read defaults: {error:#}"));
+                }
+            };
+            // The reviewer may come from the resumed session, not a config layer.
+            choices.apply_configured_reviewer(
+                &config.config_layer_stack,
+                Some(config.approvals_reviewer),
+            );
+            if !is_new_worktree {
+                config.service_tier.clone_from(&tier);
+                choices.service_tier = tier.map(Some);
+            }
+            choices.persistent_available &= self.chat_widget.persistent_mode_available()
+                && !self.chat_widget.waiting_for_luna_reserve();
             app_server
-                .start_thread_in_directory(
-                    &local_settings,
-                    &config,
+                .start_thread_with_environment(
+                    crate::session_start::SessionStartConfig {
+                        local_settings: &local_settings,
+                        config: &config,
+                    },
+                    &choices,
+                    /*session_start_source*/ None,
+                    /*remote_cwd_override*/ None,
                     selected_profile.as_ref(),
-                    &self.harness_overrides.additional_writable_roots,
-                    destination_allows_persistent
-                        && self.chat_widget.persistent_mode_available()
-                        && !self.chat_widget.waiting_for_luna_reserve(),
+                    crate::app_server_session::CloudThreadStart::Project(None),
                 )
                 .await
+                .map(|(started, _)| started)
         };
         let mut transitioned = match transitioned {
             Ok(value) => value,

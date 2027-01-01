@@ -11,9 +11,13 @@ use crate::session::step_context::StepContext;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
+use codex_context_fragments::set_annotated_content;
+use codex_context_fragments::to_annotated_content;
+use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
@@ -23,6 +27,8 @@ use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_OPEN_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
 
 const AGENT_LINE: &str = "Agent name: ";
+const WINDOW_KIND: &str = "token_budget.context_window";
+const PREVIOUS_WINDOW_LINE: &str = "Previous context window id: ";
 const CURRENT_WINDOW_LINE: &str = "Current context window id: ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +60,80 @@ impl TokenBudgetContext {
         })
     }
 
+    /// Only audio checkpoints reuse the old prompt in a new window. Keep note
+    /// attribution intact and never promote saved tool text to developer input.
+    pub(crate) fn refresh_after_audio(
+        items: &mut Vec<ResponseItemEnvelope>,
+        step: &StepContext,
+        ids: AutoCompactWindowIds,
+    ) {
+        let mut window = Self::for_step(step, ids);
+        let mut hints = Vec::new();
+        items.retain_mut(|item| match &**item {
+            ResponseItem::Message { role, .. }
+                if role == "developer"
+                    && item
+                        .internal_chat_message_metadata_passthrough()
+                        .and_then(|meta| meta.content_item_kinds.as_ref())
+                        .is_some_and(|kinds| kinds.iter().any(|kind| kind.0 == WINDOW_KIND)) =>
+            {
+                let mut parts = to_annotated_content(item).expect("message");
+                parts.retain(|part| part.kind().0 != WINDOW_KIND);
+                if parts.is_empty() {
+                    return false;
+                }
+                set_annotated_content(item, parts);
+                true
+            }
+            ResponseItem::FunctionCallOutput {
+                call_id: None,
+                namespace: Some(namespace),
+                name: Some(name),
+                output,
+                ..
+            } if namespace == "agent" && name == "thread_hint" => {
+                let Some(text) = output
+                    .text_content()
+                    .filter(|text| Self::matches_legacy_fragment("tool", text))
+                else {
+                    return true;
+                };
+                // The tool form flattens the header and note fragments into one string.
+                let Some(tail) = text.splitn(4, '\n').nth(3) else {
+                    return false;
+                };
+                let notes = if tail.starts_with(PREVIOUS_WINDOW_LINE) {
+                    tail.split_once('\n').map_or("", |(_, notes)| notes)
+                } else {
+                    tail
+                };
+                if notes.is_empty() {
+                    return false;
+                }
+                if let Some(window) = &mut window {
+                    window.as_tool_output = true;
+                    hints.push(AnnotatedContent::text(
+                        notes,
+                        ContentItemKind("notes.thread_hint".into()),
+                        ContentItemMetadata::tool(None),
+                    ));
+                    return false;
+                }
+                let saved = FunctionCallOutputPayload::from_text(notes.to_owned());
+                if let ResponseItem::FunctionCallOutput { output, .. } = &mut **item {
+                    *output = saved;
+                }
+                true
+            }
+            _ => true,
+        });
+        if let Some(window) = window {
+            let mut hint = window.render_with_hints(hints);
+            hint.set_turn_id_if_missing(&step.turn.sub_id);
+            items.push(ResponseItemEnvelope::new(hint));
+        }
+    }
+
     fn description(&self) -> String {
         let first_window_id = &self.ids.first_window_id;
         let window_id = &self.ids.window_id;
@@ -63,7 +143,7 @@ impl TokenBudgetContext {
             format!("{CURRENT_WINDOW_LINE}{window_id}"),
         ];
         if let Some(previous_window_id) = &self.ids.previous_window_id {
-            lines.push(format!("Previous context window id: {previous_window_id}"));
+            lines.push(format!("{PREVIOUS_WINDOW_LINE}{previous_window_id}"));
         }
         lines.join("\n")
     }
@@ -103,7 +183,7 @@ impl TokenBudgetContext {
 
 impl ContextualUserFragment for TokenBudgetContext {
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind("token_budget.context_window".to_string())
+        ContentItemKind(WINDOW_KIND.to_string())
     }
 
     fn role(&self) -> &'static str {

@@ -140,6 +140,41 @@ impl ChatWidget {
         )
     }
 
+    pub(crate) fn invalidate_provider_models(&mut self, provider: &str) -> bool {
+        let active = self
+            .model_catalog
+            .provider()
+            .is_none_or(|id| id == provider);
+        let switch = self
+            .switch_catalog()
+            .is_some_and(|id| id.as_deref().is_none_or(|id| id == provider));
+        let catalog = Arc::make_mut(&mut self.model_catalog);
+        catalog.invalidate_provider(provider);
+        if switch {
+            self.switch_models_request_id = None;
+        }
+        if active || switch {
+            catalog.picker_generation = uuid::Uuid::new_v4();
+            // The replacement fetch owns any pending input hold. Keep the parent
+            // picker and its selection, but discard actions built from old rows.
+            self.model_popup_request_id = None;
+            let had_popup = !self.no_modal_or_popup_active();
+            while self
+                .bottom_pane
+                .dismiss_view_by_id(super::model_popups::MODEL_OPTIONS_VIEW_ID)
+            {}
+            // Retained rows need actions for the new generation even if discovery fails.
+            if self.model_picker_presets().next().is_some() {
+                self.refresh_open_model_picker();
+            }
+            if had_popup && self.no_modal_or_popup_active() {
+                self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
+            }
+            self.sync_model_commands();
+        }
+        active || switch
+    }
+
     /// Starts one load of the missing list. Clearing account models invalidates it.
     pub(crate) fn request_switch_models(&mut self) -> Option<(uuid::Uuid, Option<String>)> {
         let provider = self.switch_catalog()?;

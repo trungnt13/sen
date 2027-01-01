@@ -542,6 +542,13 @@ impl App {
                 }
                 return;
             }
+            ServerNotification::ModelListChanged(change) => {
+                self.invalidate_provider_models(
+                    app_server_client.backend_id(),
+                    &change.model_provider,
+                );
+                return;
+            }
             ServerNotification::AccountUpdated(notification) => {
                 let owner = app_server_client.backend_id();
                 self.cancel_agents_overview_refresh(owner);
