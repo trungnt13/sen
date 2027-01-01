@@ -1357,7 +1357,6 @@ dependencies = [
  "codex-http-client",
  "codex-protocol",
  "codex-utils-rustls-provider",
- "codex-utils-string",
  "codex-websocket-client",
  "eventsource-stream",
  "futures",

@@ -103,8 +103,8 @@ fn turn_metadata_state_includes_sandbox_metadata() {
     );
 
     let json = state
-        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-        .expect("extension metadata");
+        .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
+        .expect("MCP metadata");
     let sandbox_name = json.get("sandbox").and_then(Value::as_str);
     let sandbox_mode = json.get(SANDBOX_MODE_KEY).and_then(Value::as_str);
     let auto_review_enabled = json.get(AUTO_REVIEW_ENABLED_KEY).and_then(Value::as_bool);
@@ -150,8 +150,8 @@ fn turn_metadata_state_includes_root_fork_lineage() {
     );
 
     let json = state
-        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-        .expect("extension metadata");
+        .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
+        .expect("MCP metadata");
 
     assert_eq!(
         json["forked_from_thread_id"].as_str(),
@@ -191,8 +191,8 @@ fn turn_metadata_state_includes_thread_spawn_subagent_parent_without_fork() {
     );
 
     let json = state
-        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-        .expect("extension metadata");
+        .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
+        .expect("MCP metadata");
 
     assert!(json.get("forked_from_thread_id").is_none());
     assert_eq!(
@@ -203,7 +203,7 @@ fn turn_metadata_state_includes_thread_spawn_subagent_parent_without_fork() {
 }
 
 #[test]
-fn turn_metadata_state_omits_fork_lineage_for_context_inheriting_subagent() {
+fn extension_request_metadata_omits_context_inheriting_subagent_lineage() {
     let temp_dir = TempDir::new().expect("temp dir");
     let cwd = temp_dir.path().abs();
     let permission_profile = PermissionProfile::read_only();
@@ -231,17 +231,11 @@ fn turn_metadata_state_omits_fork_lineage_for_context_inheriting_subagent() {
         &model_info_from_slug("gpt-5.4"),
     );
 
-    let json = state
-        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-        .expect("extension metadata");
-
-    assert!(json.get("forked_from_thread_id").is_none());
-    assert!(json.get(FORKED_FROM_ORDINAL_EXCLUSIVE_KEY).is_none());
+    let extension_metadata = state.extension_request_metadata_json().expect("metadata");
     assert_eq!(
-        json["parent_thread_id"].as_str(),
-        Some("33333333-3333-4333-8333-333333333333")
+        serde_json::from_str::<Value>(&extension_metadata).expect("JSON"),
+        serde_json::json!({"analytics_enabled": false})
     );
-    assert_eq!(json["subagent_kind"].as_str(), Some("thread_spawn"));
 
     let mcp_metadata = state
         .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
@@ -281,8 +275,8 @@ fn turn_metadata_state_includes_known_parent_for_non_thread_spawn_subagents_with
         );
 
         let json = state
-            .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-            .expect("extension metadata");
+            .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
+            .expect("MCP metadata");
 
         assert!(json.get("forked_from_thread_id").is_none());
         assert_eq!(
@@ -782,14 +776,11 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
     assert!(meta.get(WINDOW_ID_KEY).is_none());
     assert!(meta.get("codex_security_surface").is_none());
     assert_eq!(meta[ANALYTICS_ENABLED_KEY].as_bool(), Some(false));
-    let extension_meta = state
-        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
-        .expect("extension metadata should be present");
-    assert_eq!(extension_meta["codex_security_surface"], "sdk");
-    assert_eq!(extension_meta["source"], " Configured_Source ");
-    assert_eq!(extension_meta[TURN_TRIGGER_KEY], "goal");
-    assert_eq!(extension_meta["model"], "gpt-5.4");
-    assert!(extension_meta.get(TOOL_NAMESPACES_INFO_KEY).is_none());
+    let extension_meta = state.extension_request_metadata_json().expect("metadata");
+    assert_eq!(
+        serde_json::from_str::<Value>(&extension_meta).expect("JSON"),
+        json
+    );
     assert_eq!(state.current_turn_trigger(), Some("goal".to_string()));
     assert_eq!(compatibility_metadata, json);
 }

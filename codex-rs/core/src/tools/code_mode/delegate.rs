@@ -424,10 +424,29 @@ impl CodeModeDispatchBroker {
                             continue;
                         };
                         let host = Arc::clone(&host);
+                        let dispatch_gates = Arc::clone(&dispatch_gates);
                         let span = dispatch_trace.span.clone();
                         tasks.spawn(async move {
-                            let invocation = span
-                                .in_scope(|| {
+                            let invocation = {
+                                let gates = dispatch_gates
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if cancellation_token.is_cancelled() {
+                                    dispatch_trace.interruption =
+                                        Some(DispatchInterruption::Cancelled);
+                                    return;
+                                }
+                                if gates
+                                    .get(&cell_id)
+                                    .and_then(CellDispatchGate::ready)
+                                    .is_none()
+                                {
+                                    dispatch_trace.interruption =
+                                        Some(DispatchInterruption::CellClosed);
+                                    return;
+                                }
+                                // Submit while holding the same gate used by revocation and closure.
+                                span.in_scope(|| {
                                     dispatch_trace.interruption = None;
                                     host.submit_tool(
                                         invocation,
@@ -436,7 +455,8 @@ impl CodeModeDispatchBroker {
                                         cancellation_token.clone(),
                                     )
                                 })
-                                .instrument(span);
+                            }
+                            .instrument(span);
                             tokio::pin!(invocation);
                             let response = tokio::select! {
                                 biased;

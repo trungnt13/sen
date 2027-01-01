@@ -3100,18 +3100,21 @@ impl ToolExecutor for SettingsEcho {
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
-            *self.history.lock().expect("history lock") = Some(call.conversation_history);
             let metadata: Value = serde_json::from_str(
-                call.codex_turn_metadata
-                    .as_deref()
+                call.model_request_turn_metadata()
                     .expect("extension metadata"),
             )
             .expect("metadata JSON");
+            *self.history.lock().expect("history lock") = Some(call.conversation_history);
+            let effort = call
+                .codex_turn_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.reasoning_effort.as_ref());
             Ok(Box::new(JsonToolOutput::new(json!({
                 "model": call.model,
                 "sampling_model": self.sampling_model.lock().expect("sampling model lock").clone(),
-                "metadata_model": metadata["model"],
-                "effort": metadata["reasoning_effort"],
+                "request_metadata": metadata,
+                "effort": effort,
                 "output_bytes": call.truncation_policy.byte_budget(),
             }))) as Box<dyn ToolOutput>)
         })
@@ -3183,7 +3186,7 @@ async fn captured_step_settings_and_history_reach_extensions(
         json!({
             "model": MODEL_B,
             "sampling_model": MODEL_B,
-            "metadata_model": MODEL_B,
+            "request_metadata": {"analytics_enabled": false},
             "effort": "high",
             "output_bytes": 512,
         })

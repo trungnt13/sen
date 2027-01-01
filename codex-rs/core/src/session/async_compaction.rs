@@ -124,7 +124,7 @@ pub(super) async fn maybe_start(
             base_instructions,
             turn_state,
             auth_owner,
-            sess.current_window_from_state(&state),
+            sess.current_window_id_from_state(&state),
         );
         let tasks = state.async_compaction.tasks.clone();
         let shutdown_cancellation = state.async_compaction.shutdown_cancellation.clone();

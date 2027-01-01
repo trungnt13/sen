@@ -249,8 +249,12 @@ impl GoalToolExecutor {
                 )
                 .await;
         }
-        self.metrics
-            .record_tool_created(invocation.codex_turn_metadata.as_deref());
+        self.metrics.record_tool_created(
+            invocation
+                .codex_turn_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.reasoning_effort.as_ref()),
+        );
         let goal = protocol_goal_from_state(goal);
         self.emit_goal_updated_from_tool_call(&invocation, turn_id, goal.clone());
         goal_response(Some(goal), CompletionBudgetReport::Omit)

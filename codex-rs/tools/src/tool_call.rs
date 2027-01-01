@@ -5,6 +5,7 @@ use codex_attachment_store::AttachmentStore;
 use codex_extension_items::ExtensionItem;
 use codex_file_system::EnvironmentAccess;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::with_serialization_allowance;
@@ -172,12 +173,20 @@ pub enum ToolCallSource {
 }
 
 #[derive(Clone)]
+pub struct ToolCallTurnMetadata {
+    /// Effective reasoning effort of the step that invoked the tool, for local use only.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Minimal turn metadata for standalone model endpoints, not MCP or hooks.
+    pub model_request_header: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct ToolCall<'call> {
     pub turn_id: String,
     pub call_id: String,
     pub tool_name: ToolName,
     pub model: String,
-    pub codex_turn_metadata: Option<String>,
+    pub codex_turn_metadata: Option<ToolCallTurnMetadata>,
     pub truncation_policy: TruncationPolicy,
     pub source: ToolCallSource,
     pub conversation_history: ConversationHistory,
@@ -212,6 +221,12 @@ impl std::fmt::Debug for ToolCall<'_> {
 }
 
 impl ToolCall<'_> {
+    pub fn model_request_turn_metadata(&self) -> Option<&str> {
+        self.codex_turn_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.model_request_header.as_deref())
+    }
+
     /// Returns the response-content budget, bounded by the tool's own size limit.
     ///
     /// Direct calls use the host's effective text-output allowance. Code Mode receives

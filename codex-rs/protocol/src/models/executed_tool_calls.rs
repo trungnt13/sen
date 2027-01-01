@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use codex_utils_string::serialized_json_bytes;
-use codex_utils_string::to_json_string_bounded;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -13,14 +12,11 @@ use uuid::Uuid;
 
 use super::InternalChatMessageMetadataPassthrough;
 use super::ResponseItem;
-use crate::mcp::CallToolResult;
 
 /// Maximum distinct result sources retained for one tool invocation.
 const MAX_TOOL_RESULT_SOURCES: usize = 32;
 /// Maximum UTF-8 bytes for each source's `type` and `id` separately, not the source list.
 pub const MAX_TOOL_RESULT_SOURCE_FIELD_BYTES: usize = 128;
-const MAX_TOOL_RESULT_BYTES: usize = 1024 * 1024;
-const MAX_TOOL_RESULT_DEPTH: usize = 64;
 const RESOURCE_ACCESS_METADATA_KEY: &str = "openai/resource_access";
 const EXECUTED_TOOL_CALL_METADATA_FIELD_BYTES: usize = b"\"executed_tool_calls\":".len();
 const INTERNAL_CHAT_MESSAGE_METADATA_PASSTHROUGH_FIELD_BYTES: usize =
@@ -568,94 +564,6 @@ impl ToolResultMetadata {
     /// Whether the captured snapshot contains metadata or an omission marker.
     pub fn is_some(&self) -> bool {
         self.value().is_some()
-    }
-}
-
-/// Projected successful Apps result, kept separately from the ordinary tool output and history.
-#[derive(derive_more::Debug)]
-#[debug("ToolResultBody([redacted])")]
-pub struct ToolResultBody {
-    json: Box<str>,
-    nested_call_id_json: Option<Box<str>>,
-}
-
-impl ToolResultBody {
-    /// Projects only plaintext and structured content that fits the receiver's limits.
-    pub fn from_mcp_result(result: &CallToolResult) -> Option<Self> {
-        #[derive(Serialize)]
-        #[serde(tag = "type", rename = "text")]
-        struct Text<'a> {
-            text: &'a str,
-        }
-        #[derive(Serialize)]
-        struct Body<'a> {
-            content: Vec<Text<'a>>,
-            #[serde(rename = "structuredContent", skip_serializing_if = "Option::is_none")]
-            structured: Option<&'a serde_json::Value>,
-        }
-
-        // Even empty text blocks cost this many bytes. Bound the borrowed views before collecting.
-        if !result.success()
-            || result.content.len() > MAX_TOOL_RESULT_BYTES / br#"{"type":"text","text":""}"#.len()
-        {
-            return None;
-        }
-        let mut content = Vec::with_capacity(result.content.len());
-        for block in &result.content {
-            if block["type"] != "text" || block["_meta"]["codex/encryptedContent"] == true {
-                return None;
-            }
-            let text = block["text"]
-                .as_str()
-                .filter(|text| text.len() <= MAX_TOOL_RESULT_BYTES)?;
-            content.push(Text { text });
-        }
-        let structured = result.structured_content.as_ref();
-        if structured
-            .is_some_and(|v| !v.is_object() || !within_tool_result_depth(v, MAX_TOOL_RESULT_DEPTH))
-        {
-            return None;
-        }
-        let body = Body {
-            content,
-            structured,
-        };
-        let json = to_json_string_bounded(&body, MAX_TOOL_RESULT_BYTES).ok()?;
-        Some(Self {
-            json: json.into_boxed_str(),
-            nested_call_id_json: None,
-        })
-    }
-
-    /// Keep the execution ID with the private body so both fit or are omitted together.
-    pub fn set_nested_call_id(&mut self, call_id: &str) {
-        let id = Value::String(call_id.to_owned()).to_string();
-        self.nested_call_id_json = Some(id.into_boxed_str());
-    }
-
-    pub fn nested_call_id_json(&self) -> Option<&str> {
-        self.nested_call_id_json.as_deref()
-    }
-
-    pub fn compact_bytes(&self) -> usize {
-        self.json.len() + self.nested_call_id_json().map_or(0, str::len)
-    }
-
-    pub fn as_json(&self) -> &str {
-        &self.json
-    }
-}
-
-// The receiver counts the body at depth zero and structuredContent at depth one.
-fn within_tool_result_depth(value: &Value, remaining: usize) -> bool {
-    let Some(remaining) = remaining.checked_sub(1) else {
-        return false;
-    };
-    let child_fits = |child| within_tool_result_depth(child, remaining);
-    match value {
-        Value::Array(items) => items.iter().all(child_fits),
-        Value::Object(fields) => fields.values().all(child_fits),
-        _ => true,
     }
 }
 

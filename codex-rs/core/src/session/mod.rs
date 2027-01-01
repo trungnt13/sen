@@ -6914,25 +6914,20 @@ impl Session {
     }
 
     pub(crate) async fn current_window_id(&self) -> String {
-        self.current_window().await.0
+        let state = self.state.lock().await;
+        self.current_window_id_from_state(&state)
+    }
+
+    fn current_window_id_from_state(&self, state: &SessionState) -> String {
+        format!("{}:{}", self.thread_id, state.auto_compact_window_number())
     }
 
     pub(crate) async fn current_window(&self) -> (String, u64, ContextWindowId) {
         let state = self.state.lock().await;
-        self.current_window_from_state(&state)
-    }
-
-    pub(crate) fn current_window_from_state(
-        &self,
-        state: &SessionState,
-    ) -> (String, u64, ContextWindowId) {
-        let thread_id = self.thread_id;
-        let window_number = state.auto_compact_window_number();
-        let context_window_id = state.auto_compact_window_ids().window_id.clone();
         (
-            format!("{thread_id}:{window_number}"),
-            window_number,
-            context_window_id,
+            self.current_window_id_from_state(&state),
+            state.auto_compact_window_number(),
+            state.auto_compact_window_ids().window_id.clone(),
         )
     }
 

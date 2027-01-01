@@ -571,7 +571,6 @@ async fn dynamic_only_policy_keeps_the_client_handler_when_names_collide() {
     update_config(&mut turn, |config| {
         config.update_plan_enabled = true;
         config.tool_registry.error_on_tool_collisions = true;
-        config.tool_registry.turn_metadata_includes_tool_info = true;
     });
     set_features(&mut turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
     update_turn_settings_for_test(&mut turn, |settings| {
@@ -1655,75 +1654,6 @@ async fn candidate_model_plan_leaves_selected_model_and_tools_unchanged() {
 }
 
 #[tokio::test]
-async fn strict_namespace_ownership_requires_tool_namespace_inventory_opt_in() {
-    for (enabled, second_exposure) in [
-        (false, ToolExposure::Direct),
-        (true, ToolExposure::Direct),
-        (true, ToolExposure::Hidden),
-    ] {
-        let (_session, mut turn) = make_session_and_context().await;
-        update_config(&mut turn, |config| {
-            config.tool_registry.error_on_tool_collisions = true;
-            config.tool_registry.turn_metadata_includes_tool_info = enabled;
-        });
-        update_turn_settings_for_test(&mut turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).use_responses_lite = true;
-        });
-        let step_context = StepContext::for_test(Arc::new(turn));
-        let mut registry = build_core_tool_registry(
-            step_context.turn.as_ref(),
-            step_context.turn.model_info(),
-            &step_context.environments,
-            step_context.mcp.as_ref(),
-            /*tool_suggest_candidates*/ None,
-            /*wait_for_environment_tool_config*/ None,
-        );
-        let runtimes = [
-            ("first", "lookup", ToolExposure::Direct),
-            ("second", "list", second_exposure),
-        ]
-        .into_iter()
-        .map(|(server_name, tool_name, exposure)| {
-            let mut tool = mcp_tool(server_name, "shared", tool_name);
-            tool.namespace_description = Some("Shared tools.".to_string());
-            RegisteredTool {
-                runtime: Arc::new(McpHandler::new(tool).expect("MCP tool spec should build")),
-                exposure,
-                native_review: Default::default(),
-                is_trusted: false,
-                model_spec: None,
-            }
-        })
-        .collect();
-        let hosted_specs = append_source_tools(
-            step_context.turn.as_ref(),
-            step_context.turn.model_info(),
-            &mut registry,
-            runtimes,
-            Vec::new(),
-            &[],
-        );
-        let result = super::finalize_tool_router(
-            step_context.turn.as_ref(),
-            step_context.turn.model_info(),
-            registry,
-            hosted_specs,
-            &Default::default(),
-        );
-
-        if enabled && second_exposure != ToolExposure::Hidden {
-            let error = result.err().expect("mixed namespace ownership should fail");
-            assert!(matches!(
-                error.details(),
-                CodexErrorDetails::ToolCollision(name) if name == "shared"
-            ));
-        } else {
-            assert!(result.is_ok(), "existing strict behavior should not change");
-        }
-    }
-}
-
-#[tokio::test]
 async fn unified_tool_runtimes_preserve_source_order_and_collision_priority() {
     let plan = probe_with(
         |turn| {
@@ -1972,7 +1902,7 @@ async fn strict_tool_collisions_reject_external_and_synthetic_duplicates() {
 
 #[tokio::test]
 async fn strict_tool_collisions_allow_multiple_tools_in_one_namespace() {
-    let mut undocumented_tool = mcp_tool("shared", "shared", "undocumented");
+    let mut undocumented_tool = mcp_tool("other", "shared", "undocumented");
     undocumented_tool.namespace_description = None;
     let plan = probe_with(
         |turn| {

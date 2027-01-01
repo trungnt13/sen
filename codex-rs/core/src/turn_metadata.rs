@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
+use crate::responses_metadata::encode_turn_metadata;
 use crate::responses_metadata::filter_extra_metadata;
 use crate::responses_metadata::subagent_header_value;
 use crate::responses_metadata::subagent_metadata_kind;
@@ -31,7 +32,17 @@ fn is_targeted_continuation(value: &str) -> bool {
     serde_json::from_str::<Value>(value).is_ok_and(|value| value.get("review_target").is_some())
 }
 
-/// Captured execution settings for tools and hooks, not model requests.
+fn remove_targeted_continuation(extra: &mut BTreeMap<String, String>) {
+    // A review target is for Responses admission, not other requests.
+    if extra
+        .get("misalignment_override")
+        .is_some_and(|value| is_targeted_continuation(value))
+    {
+        extra.remove("misalignment_override");
+    }
+}
+
+/// Captured execution settings for MCP tools and hooks, not model requests.
 #[derive(serde::Serialize)]
 pub(crate) struct ExecutionMetadata<'a> {
     pub(crate) model: &'a str,
@@ -173,40 +184,12 @@ impl TurnMetadataState {
         {
             extra.remove(key);
         }
-        self.current_meta_value_for_tool_request(extra, self.forked_from_thread_id, execution)
-    }
-
-    pub(crate) fn current_meta_value_for_extension_request(
-        &self,
-        execution: ExecutionMetadata<'_>,
-    ) -> Option<Value> {
-        // Native extensions also receive configured metadata, unlike external MCP servers.
-        self.current_meta_value_for_tool_request(
-            self.request_metadata(),
-            self.forked_from_thread_id
-                .filter(|_| self.parent_thread_id.is_none()),
-            execution,
-        )
-    }
-
-    fn current_meta_value_for_tool_request(
-        &self,
-        mut extra: BTreeMap<String, String>,
-        forked_from_thread_id: Option<ThreadId>,
-        execution: ExecutionMetadata<'_>,
-    ) -> Option<Value> {
-        // A review target is for Responses admission, not external tools or hooks.
-        if extra
-            .get("misalignment_override")
-            .is_some_and(|value| is_targeted_continuation(value))
-        {
-            extra.remove("misalignment_override");
-        }
+        remove_targeted_continuation(&mut extra);
         let Value::Object(mut metadata) = serde_json::to_value(ToolMetadata {
             session_id: &self.session_id,
             thread_id: &self.thread_id,
             turn_id: &self.turn_id,
-            forked_from_thread_id,
+            forked_from_thread_id: self.forked_from_thread_id,
             parent_thread_id: self.parent_thread_id,
             subagent_kind: self.subagent_kind.as_deref(),
             thread_source: self.thread_source.as_ref(),
@@ -233,6 +216,12 @@ impl TurnMetadataState {
             );
         }
         Some(Value::Object(metadata))
+    }
+
+    pub(crate) fn extension_request_metadata_json(&self) -> Option<String> {
+        let mut extra = self.request_metadata();
+        remove_targeted_continuation(&mut extra);
+        encode_turn_metadata(&extra, /*guardian_recorded_items*/ false)
     }
 
     pub(crate) fn to_responses_metadata(

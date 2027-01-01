@@ -666,21 +666,12 @@ async fn assert_standalone_web_search_round_trips_output(
         .context("x-codex-turn-metadata should be valid ASCII")?;
     let turn_metadata: Value = serde_json::from_str(turn_metadata_header)
         .context("x-codex-turn-metadata should be valid JSON")?;
-    let mcp_request_meta = turn_metadata["mcp_request_meta"]
-        .as_str()
-        .context("mcp_request_meta should be a JSON string")?;
-    let mcp_request_meta: Value = serde_json::from_str(mcp_request_meta)
-        .context("mcp_request_meta should contain valid JSON")?;
-    let search_context = mcp_request_meta["openai/search_context"]
-        .as_str()
-        .context("openai/search_context should be a JSON string")?;
-    let search_context: Value = serde_json::from_str(search_context)
-        .context("openai/search_context should contain valid JSON")?;
     assert_eq!(
-        search_context
-            .pointer("/telemetry_attributes/model_id")
-            .and_then(Value::as_str),
-        Some(expected_model_id)
+        turn_metadata,
+        json!({
+            "analytics_enabled": false,
+            "mcp_request_meta": client_metadata["mcp_request_meta"],
+        })
     );
 
     assert_eq!(

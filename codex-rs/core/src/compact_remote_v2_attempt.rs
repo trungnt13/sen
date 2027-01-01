@@ -64,7 +64,7 @@ pub(crate) struct BackgroundCompactionCandidate {
 pub(crate) struct BackgroundCompactionInput {
     prefix: CompactionPrefix,
     turn_state: Option<String>,
-    window: (String, u64, codex_protocol::ContextWindowId),
+    window_id: String,
     base_instructions: BaseInstructions,
     input: Vec<Arc<ResponseItem>>,
     metadata: Vec<Option<CodexHarnessMetadata>>,
@@ -120,7 +120,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
             let trace_input_history = compaction_trace
                 .is_enabled()
                 .then(|| history.raw_items().cloned().collect());
-            let (mut input, metadata): (Vec<_>, Vec<_>) = history
+            let (input, metadata): (Vec<_>, Vec<_>) = history
                 .for_prompt_annotated(
                     &model_info.input_modalities,
                     sess.services.image_store.as_ref(),
@@ -129,7 +129,6 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .into_iter()
                 .map(|envelope| (envelope.item, envelope.metadata))
                 .unzip();
-            crate::tools::clear_recorded_tool_calls(&mut input);
             let client_session = client_session.unwrap_or_else(|| {
                 owned_client_session.insert(sess.services.inference().client.new_session())
             });
@@ -152,7 +151,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
             input.input,
             input.metadata,
             CompactionRequestTransport::Background(input.turn_state, input.prefix.auth_owner),
-            Some(input.window),
+            Some(input.window_id),
         ),
     };
     let mut unavailable =
@@ -230,7 +229,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
     });
 
     let responses_metadata = sess
-        .compaction_responses_metadata(step_context, captured_window.map(|window| window.0))
+        .compaction_responses_metadata(step_context, captured_window)
         .await;
     let mut audio_retries = 0;
     let mut retried_file = false;
@@ -344,7 +343,7 @@ pub(crate) async fn capture_background_input(
     base_instructions: BaseInstructions,
     turn_state: Option<String>,
     auth_owner: Option<AuthOwner>,
-    window: (String, u64, codex_protocol::ContextWindowId),
+    window_id: String,
 ) -> BackgroundCompactionInput {
     let base_instructions =
         if step_context.supports_incremental_tools() && snapshot.has_tool_declarations() {
@@ -368,16 +367,15 @@ pub(crate) async fn capture_background_input(
     );
     snapshot.normalize_history(&step_context.settings.model_info.input_modalities);
     snapshot.project_file_audio_for_prompt();
-    let (mut input, metadata): (Vec<_>, Vec<_>) = snapshot
+    let (input, metadata): (Vec<_>, Vec<_>) = snapshot
         .into_annotated_items()
         .into_iter()
         .map(|envelope| (envelope.item, envelope.metadata))
         .unzip();
-    crate::tools::clear_recorded_tool_calls(&mut input);
     BackgroundCompactionInput {
         prefix,
         turn_state,
-        window,
+        window_id,
         base_instructions,
         input,
         metadata,

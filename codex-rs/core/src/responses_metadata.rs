@@ -231,12 +231,7 @@ impl CodexResponsesMetadata {
     }
 
     pub(crate) fn turn_metadata_json(&self) -> Option<String> {
-        to_ascii_json_string(&CodexTurnMetadataPayload {
-            analytics_enabled: false,
-            guardian_recorded_items: self.guardian_recorded_items.then_some(true),
-            extra: &self.extra,
-        })
-        .ok()
+        encode_turn_metadata(&self.extra, self.guardian_recorded_items)
     }
 
     pub(crate) fn client_metadata(&self, originator: &str) -> HashMap<String, String> {
@@ -370,6 +365,18 @@ fn valid_extra_metadata_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
+pub(crate) fn encode_turn_metadata(
+    extra: &BTreeMap<String, String>,
+    guardian_recorded_items: bool,
+) -> Option<String> {
+    to_ascii_json_string(&CodexTurnMetadataPayload {
+        analytics_enabled: false,
+        guardian_recorded_items: guardian_recorded_items.then_some(true),
+        extra,
+    })
+    .ok()
 }
 
 #[derive(Serialize)]
