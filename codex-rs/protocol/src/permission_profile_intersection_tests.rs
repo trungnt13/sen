@@ -13,6 +13,7 @@ use crate::permissions::FileSystemAccessMode::Deny;
 use crate::permissions::FileSystemAccessMode::Read;
 use crate::permissions::FileSystemAccessMode::Write;
 use crate::permissions::FileSystemPath;
+use crate::permissions::FileSystemPolicyProjection;
 use crate::permissions::FileSystemSandboxEntry;
 use crate::permissions::FileSystemSandboxPolicy;
 use crate::permissions::FileSystemSandboxPolicyContext;
@@ -354,45 +355,198 @@ fn canonical_grants_cannot_escape_through_readable_or_writable_symlinks() {
     );
 }
 
+/// A writable workspace containing a nested repository whose .git file names another directory.
+struct LinkedRepository {
+    _temp: TempDir,
+    root: AbsolutePathBuf,
+    nested: AbsolutePathBuf,
+}
+
+impl LinkedRepository {
+    fn new(gitdir: &str) -> Self {
+        let temp = TempDir::new().expect("workspace");
+        let root = canonical(&temp);
+        let nested = root.join("nested");
+        for name in [".agents", ".aws", ".codex", "git-data/hooks"] {
+            std::fs::create_dir_all(nested.join(name).as_path()).expect("nested directory");
+        }
+        std::fs::create_dir_all(root.join("git-data/hooks").as_path()).expect("git directory");
+        std::fs::write(nested.join(".git").as_path(), format!("gitdir: {gitdir}"))
+            .expect("git pointer");
+        Self {
+            _temp: temp,
+            root,
+            nested,
+        }
+    }
+
+    fn grant(&self, writable: &[&str]) -> PermissionProfile {
+        let entries = writable
+            .iter()
+            .map(|path| entry(self.root.join(path).as_path(), Write));
+        rooted(&self.root, Write, entries)
+    }
+
+    /// Returns the writable paths, checking that argument order does not matter.
+    fn writable<'a>(
+        &self,
+        left: &PermissionProfile,
+        right: &PermissionProfile,
+        paths: &[&'a str],
+    ) -> Vec<&'a str> {
+        let [forward, backward] = [(left, right), (right, left)].map(|(left, right)| {
+            let policy = intersection(left, right, &self.root).file_system_sandbox_policy();
+            paths
+                .iter()
+                .copied()
+                .filter(|path| {
+                    let path = self.root.join(path);
+                    policy.can_write_local_path_with_cwd(path.as_path(), self.root.as_path())
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(forward, backward);
+        forward
+    }
+}
+
 #[test]
 fn linked_gitdir_stays_read_only_unless_both_profiles_grant_it() {
-    let temp = TempDir::new().expect("workspace");
-    let root = canonical(&temp);
-    let nested = root.join("nested");
-    let gitdir = root.join("git-data");
-    for directory in [&nested, &gitdir] {
-        std::fs::create_dir(directory.as_path()).expect("create directory");
-    }
-    for name in [".agents", ".aws", ".codex"] {
-        std::fs::create_dir(nested.join(name).as_path()).expect("create metadata directory");
-    }
-    std::fs::write(nested.join(".git").as_path(), "gitdir: ../git-data").expect("git pointer");
-    let gitdir_grant = || entry(gitdir.as_path(), Write);
-    let reduced = || rooted(&root, Write, []);
-    let can_write = |left: &PermissionProfile, right: &PermissionProfile| {
-        let policy = intersection(left, right, &root).file_system_sandbox_policy();
-        [&gitdir, &nested.join("sibling")]
-            .map(|path| policy.can_write_local_path_with_cwd(path.as_path(), root.as_path()))
-    };
+    let paths = [
+        "sibling",
+        "nested/sibling",
+        "git-data/config",
+        "git-data/hooks/pre-commit",
+    ];
+    let siblings = &paths[..2];
+    let repository = LinkedRepository::new("../git-data");
+    let reduced = repository.grant(&[]);
+    let protected = repository.grant(&["nested"]);
+    assert_eq!(repository.writable(&reduced, &protected, &paths), siblings);
+    let once = intersection(&reduced, &protected, &repository.root);
+    assert_eq!(repository.writable(&reduced, &once, &paths), siblings);
 
-    let protected = rooted(&root, Write, [entry(nested.as_path(), Write)]);
-    assert_eq!(can_write(&reduced(), &protected), [false, true]);
-    let once = intersection(&reduced(), &protected, &root);
-    assert_eq!(can_write(&reduced(), &once), [false, true]);
-
-    let granted = rooted(
-        &root,
-        Write,
-        [entry(nested.as_path(), Write), gitdir_grant()],
+    // One profile cannot reopen what the other protects, even below the git directory.
+    for grant in ["git-data", "git-data/hooks"] {
+        let granted = repository.grant(&[grant]);
+        assert_eq!(repository.writable(&granted, &protected, &paths), siblings);
+    }
+    let granted = repository.grant(&["nested", "git-data"]);
+    assert_eq!(repository.writable(&reduced, &granted, &paths), paths);
+    let hooks = repository.grant(&["nested", "git-data/hooks"]);
+    assert_eq!(
+        repository.writable(&granted, &hooks, &paths),
+        [siblings, &["git-data/hooks/pre-commit"]].concat()
     );
-    assert_eq!(can_write(&granted, &protected), [false, true]);
-    assert_eq!(can_write(&reduced(), &granted), [true, true]);
 
     // A pointer that names no git directory protects nothing beyond itself.
     for pointer in ["not a pointer", "gitdir: ../missing"] {
-        std::fs::write(nested.join(".git").as_path(), pointer).expect("git pointer");
-        assert_eq!(can_write(&reduced(), &protected), [true, true]);
+        std::fs::write(repository.nested.join(".git").as_path(), pointer).expect("git pointer");
+        assert_eq!(repository.writable(&reduced, &protected, &paths), paths);
     }
+}
+
+#[test]
+fn linked_gitdir_inside_a_dropped_root_stays_read_only() {
+    let repository = LinkedRepository::new("git-data");
+    let paths = ["nested/sibling", "nested/git-data/config"];
+    assert_eq!(
+        repository.writable(
+            &repository.grant(&[]),
+            &repository.grant(&["nested"]),
+            &paths
+        ),
+        ["nested/sibling"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_gitdir_protects_its_physical_target() {
+    let outside = TempDir::new().expect("outside directory");
+    for inside in [true, false] {
+        let repository = LinkedRepository::new("../git-data");
+        let link = if inside {
+            repository.root.join("link-git")
+        } else {
+            canonical(&outside).join("link-git")
+        };
+        std::os::unix::fs::symlink(repository.root.join("git-data").as_path(), link.as_path())
+            .expect("link git directory");
+        std::fs::write(
+            repository.nested.join(".git").as_path(),
+            format!("gitdir: {}", link.as_path().display()),
+        )
+        .expect("git pointer");
+        let paths = ["sibling", "git-data/config"];
+        let reduced = repository.grant(&[]);
+        let protected = repository.grant(&["nested"]);
+        assert_eq!(
+            repository.writable(&reduced, &protected, &paths),
+            ["sibling"]
+        );
+        let once = intersection(&reduced, &protected, &repository.root);
+        assert_eq!(repository.writable(&reduced, &once, &paths), ["sibling"]);
+        let granted = repository.grant(&["nested", "git-data"]);
+        assert_eq!(repository.writable(&granted, &granted, &paths), paths);
+        assert_eq!(repository.writable(&reduced, &granted, &paths), paths);
+    }
+}
+
+#[test]
+fn reduced_profile_survives_a_removed_gitdir_without_trusting_its_helpers() {
+    let repository = LinkedRepository::new("../git-data");
+    let gitdir = repository.root.join("git-data");
+    let reduced = repository.grant(&[]);
+    let once = intersection(&reduced, &repository.grant(&["nested"]), &repository.root);
+    // Only launch-time write masks may depend on a path the repository chose.
+    let trusted = once
+        .file_system_sandbox_policy()
+        .resolve_for_enforcement(
+            repository.root.as_path(),
+            FileSystemPolicyProjection::PreSandboxExecutable,
+        )
+        .expect("resolve helper permissions");
+    assert!(
+        trusted
+            .writable_roots
+            .iter()
+            .any(|root| root.is_path_writable(gitdir.as_path()))
+    );
+
+    std::fs::remove_dir_all(gitdir.as_path()).expect("remove git directory");
+    assert_eq!(
+        repository.writable(&reduced, &once, &["sibling"]),
+        ["sibling"]
+    );
+}
+
+#[test]
+fn linked_gitdir_never_grants_read_access() {
+    let repository = LinkedRepository::new("../git-data");
+    let outside = TempDir::new().expect("outside directory");
+    let outside = canonical(&outside);
+    std::fs::write(
+        repository.nested.join(".git").as_path(),
+        format!("gitdir: {}", outside.as_path().display()),
+    )
+    .expect("git pointer");
+    let profile = |extra| {
+        managed(
+            [
+                vec![
+                    entry(repository.root.as_path(), Write),
+                    entry(repository.nested.as_path(), Write),
+                ],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let extra = vec![entry(repository.root.join("git-data").as_path(), Read)];
+    let policy = intersection(&profile(Vec::new()), &profile(extra), &repository.root)
+        .file_system_sandbox_policy();
+    assert!(!policy.can_read_local_path_with_cwd(outside.as_path(), repository.root.as_path()));
 }
 
 #[cfg(target_os = "macos")]

@@ -1711,12 +1711,7 @@ impl FileSystemSandboxPolicy {
                 .iter()
                 .filter(|entry| entry.access.can_write())
                 .filter_map(|entry| {
-                    let dot_git = projection
-                        .resolve_writable_path(entry.path.clone())
-                        .join(PROTECTED_METADATA_GIT_PATH_NAME);
-                    is_git_pointer_file(&dot_git)
-                        .then(|| resolve_gitdir_from_file(&dot_git))
-                        .flatten()
+                    linked_gitdir(&projection.resolve_writable_path(entry.path.clone()))
                 })
                 .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
                 .map(|path| ResolvedFileSystemEntry {
@@ -2573,12 +2568,7 @@ pub(crate) fn default_read_only_subpaths_for_writable_root(
     let top_level_git_is_dir = top_level_git.as_path().is_dir();
     let should_protect_top_level = top_level_git_is_dir || top_level_git_is_file;
     if should_protect_top_level {
-        if top_level_git_is_file
-            && is_git_pointer_file(&top_level_git)
-            && let Some(gitdir) = resolve_gitdir_from_file(&top_level_git)
-        {
-            subpaths.push(gitdir);
-        }
+        subpaths.extend(linked_gitdir(writable_root));
         subpaths.push(top_level_git);
     }
 
@@ -2881,6 +2871,14 @@ fn protected_metadata_names_need_direct_runtime_enforcement(
                         .any(|subpath| subpath == &metadata_path)
                 })
         })
+}
+
+/// Returns the git directory named by a worktree or submodule .git file.
+pub(crate) fn linked_gitdir(root: &AbsolutePathBuf) -> Option<AbsolutePathBuf> {
+    let dot_git = root.join(PROTECTED_METADATA_GIT_PATH_NAME);
+    is_git_pointer_file(&dot_git)
+        .then(|| resolve_gitdir_from_file(&dot_git))
+        .flatten()
 }
 
 fn is_git_pointer_file(path: &AbsolutePathBuf) -> bool {

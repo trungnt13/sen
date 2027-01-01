@@ -15,6 +15,7 @@ use crate::permissions::NetworkSandboxPolicy;
 use crate::permissions::PROTECTED_METADATA_PATH_NAMES;
 use crate::permissions::ReadDenyMatcher;
 use crate::permissions::default_read_only_subpaths_for_writable_root;
+use crate::permissions::linked_gitdir;
 use crate::permissions::project_roots_glob_pattern;
 
 /// A policy cannot be intersected without weakening either input.
@@ -141,6 +142,7 @@ pub fn intersect_effective_permission_profiles(
     };
     for policy in [&mut authority_policy, &mut requested_policy] {
         policy.entries.retain(|entry| entry.path != tmpdir);
+        protect_linked_gitdirs(policy, cwd);
     }
 
     let authority_denies = ReadDenyMatcher::try_new_for_local_paths(&authority_policy, cwd)
@@ -152,9 +154,6 @@ pub fn intersect_effective_permission_profiles(
         (&requested_policy, requested_denies.as_ref()),
     ];
     let mut paths = Vec::new();
-    // Linked git directories can sit outside the root that protects them, so the
-    // restriction must survive even if the intersection drops that root.
-    let mut metadata_targets = Vec::new();
     let mut denies = Vec::new();
     let mut glob_depth: Option<Option<usize>> = None;
     for (policy, _) in sources {
@@ -203,12 +202,6 @@ pub fn intersect_effective_permission_profiles(
                     .iter()
                     .map(|name| root.root.join(name)),
             );
-            metadata_targets.extend(
-                root.read_only_subpaths
-                    .iter()
-                    .filter(|path| !path.as_path().starts_with(root.root.as_path()))
-                    .cloned(),
-            );
             paths.extend(root.read_only_subpaths);
         }
     }
@@ -229,10 +222,7 @@ pub fn intersect_effective_permission_profiles(
     for path in paths {
         let [left, right] =
             sources.map(|(policy, denies)| effective_access(policy, denies, path.as_path(), cwd));
-        let mut access = intersect_access(left, right);
-        if metadata_targets.contains(&path) {
-            access = intersect_access(access, FileSystemAccessMode::Read);
-        }
+        let access = intersect_access(left, right);
         let current = effective_access(
             &intersection,
             intersection_denies.as_ref(),
@@ -360,6 +350,32 @@ fn normalize_policy(
         }
     }
     Ok(())
+}
+
+/// Makes the git directories named by writable roots' .git files explicit, so the
+/// restriction survives an intersection that drops the root.
+///
+/// The entries stay optional: the repository chooses these paths, so launchers must
+/// not trust them as read-only when they select host-side helpers.
+fn protect_linked_gitdirs(policy: &mut FileSystemSandboxPolicy, cwd: &Path) {
+    for root in policy.get_writable_roots_with_cwd(cwd) {
+        let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
+        else {
+            continue;
+        };
+        let path = FileSystemPath::from(gitdir.clone());
+        // Only remove write access. A pointer must never add read access.
+        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
+            && !policy.entries.iter().any(|entry| entry.path == path)
+        {
+            policy
+                .entries
+                .push(FileSystemSandboxEntry::skip_missing_path(
+                    path,
+                    FileSystemAccessMode::Read,
+                ));
+        }
+    }
 }
 
 fn entry_path(
