@@ -43,8 +43,6 @@ use codex_thread_store::ThreadStoreError;
 use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
-use core_test_support::responses::assert_parent_turn;
-use core_test_support::responses::assert_root_turn;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
@@ -86,7 +84,6 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 use super::compact::summary_test_codex;
-use super::direct_tool_metadata::tool_call_metadata;
 
 #[path = "code_mode_agent_message_tests.rs"]
 mod code_mode_agent_message_tests;
@@ -428,25 +425,13 @@ async fn spawned_child_receives_forked_parent_context(
     let child_request = wait_for_child_request(&child_request_log).await?;
     assert!(child_request.body_contains_text(TURN_0_FORK_PROMPT));
     let child_body = child_request.body_json();
-    let child_metadata: serde_json::Value = serde_json::from_str(
-        child_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("child turn metadata"),
-    )?;
     assert_eq!(
-        (
-            &child_metadata["thread_source"],
-            &child_metadata["turn_trigger"]
-        ),
-        (&json!("subagent"), &json!("composer")),
+        child_body["client_metadata"]["x-codex-parent-thread-id"],
+        parent_body["client_metadata"]["thread_id"]
     );
     let original_parent_turn_id = parent_body["client_metadata"]["turn_id"]
         .as_str()
         .expect("legacy spawn parent turn id");
-    assert_parent_turn(&parent_body, /*expected*/ None)?;
-    assert_parent_turn(&child_body, Some(original_parent_turn_id))?;
-    assert_root_turn(&parent_body, Some(original_parent_turn_id))?;
-    assert_root_turn(&child_body, Some(original_parent_turn_id))?;
     assert_eq!(
         (
             child_body["model"].clone(),
@@ -532,16 +517,10 @@ async fn spawned_child_receives_forked_parent_context(
     assert_ne!(followup_parent_turn_id, original_parent_turn_id);
     let metadata = &reused_child_body["client_metadata"];
     assert_eq!(metadata["thread_id"], json!(child_thread_id));
-    assert_parent_turn(&followup_parent_body, /*expected*/ None)?;
-    assert_parent_turn(&reused_child_body, Some(followup_parent_turn_id))?;
-    assert_root_turn(&followup_parent_body, Some(followup_parent_turn_id))?;
-    assert_root_turn(&reused_child_body, Some(followup_parent_turn_id))?;
-    let reused_metadata: Value = serde_json::from_str(
-        reused_child_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("reused child turn metadata"),
-    )?;
-    assert_eq!(reused_metadata["turn_trigger"], "automation_cron_scheduled");
+    assert_eq!(
+        metadata["x-codex-parent-thread-id"],
+        followup_parent_body["client_metadata"]["thread_id"]
+    );
     Ok(())
 }
 
@@ -778,16 +757,6 @@ async fn grandchild_full_fork_preserves_context_baseline(
                 AgentStatus::Completed(Some("done".to_string()))
             );
         }
-        let metadata: Value = serde_json::from_str(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("descendant turn metadata"),
-        )?;
-        assert_eq!(metadata["agent_name"], agent_name);
-        assert_eq!(
-            (&metadata["thread_source"], &metadata["turn_trigger"]),
-            (&json!("subagent"), &json!("automation_heartbeat_scheduled")),
-        );
         descendant_requests.push(request);
     }
     let context_counts = [
@@ -1589,12 +1558,6 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable V2 spawn");
-            if plaintext {
-                config
-                    .features
-                    .enable(Feature::ExecutedToolCallMetadata)
-                    .expect("enable tool-call metadata");
-            }
         });
     let test = builder.build(&server).await?;
     let root_thread_id = test.session_configured.thread_id;
@@ -1711,16 +1674,6 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
             }),
             "plaintext function-call metadata should survive replay"
         );
-        assert_eq!(
-            tool_call_metadata(parent_request.function_call_output(SPAWN_CALL_ID)),
-            json!({
-                "executed_tool_calls": [{
-                    "name": "agents__spawn_agent",
-                    "arguments": serde_json::from_str::<Value>(&spawn_args)?,
-                }],
-                "tool_calls_complete": true,
-            }),
-        );
     }
 
     let child_thread_id = test
@@ -1789,7 +1742,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         "task_name": "worker",
         "fork_turns": "all",
     }))?;
-    mount_sse_once_match(
+    let parent_request = mount_sse_once_match(
         &server,
         |req: &wiremock::Request| body_contains(req, TURN_1_PROMPT),
         sse(vec![
@@ -1818,13 +1771,8 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
             request_has_input_type(req, "agent_message")
                 && decoded_body(req)
                     .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-                    .and_then(|body| {
-                        body["client_metadata"]["x-codex-turn-metadata"]
-                            .as_str()
-                            .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
-                    })
-                    .is_some_and(|metadata| {
-                        metadata.get("parent_turn_id").is_some_and(Value::is_string)
+                    .is_some_and(|body| {
+                        body["client_metadata"]["x-codex-parent-thread-id"].is_string()
                     })
         },
         sse_response(sse(child_events)).set_delay(Duration::from_secs(1)),
@@ -1914,14 +1862,10 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     test.submit_turn(TURN_1_PROMPT).await?;
     let child_body = wait_for_child_request(&child_request).await?.body_json();
     let expected_completed_activity = if matches!(scenario, CompletionScenario::Completed) {
-        let child_turn_metadata: Value = serde_json::from_str(
-            child_body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("child turn metadata"),
-        )?;
-        let parent_turn_id = child_turn_metadata["parent_turn_id"]
+        let parent_body = parent_request.single_request().body_json();
+        let parent_turn_id = parent_body["client_metadata"]["turn_id"]
             .as_str()
-            .expect("child parent turn ID")
+            .expect("parent turn ID")
             .to_string();
         let child_turn_id = child_body["client_metadata"]["turn_id"]
             .as_str()
@@ -2308,12 +2252,6 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         body["client_metadata"]["thread_id"],
         json!(worker_thread_id)
     );
-    let metadata: Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("worker turn metadata"),
-    )?;
-    assert_eq!(metadata["turn_trigger"], "composer");
     let mut worker_followup_turn_id = body["client_metadata"]["turn_id"]
         .as_str()
         .expect("worker follow-up turn ID")
@@ -2362,7 +2300,10 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
             })
             .await;
         let request = wake_request.single_request();
-        assert_parent_turn(&request.body_json(), Some(&requester_turn_id))?;
+        assert_eq!(
+            request.body_json()["client_metadata"]["turn_id"],
+            worker_followup_turn_id
+        );
     }
     let completed = timeout(
         Duration::from_secs(5),

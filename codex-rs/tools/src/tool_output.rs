@@ -7,7 +7,6 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
-use codex_protocol::models::ToolResultMetadata;
 use serde_json::Value as JsonValue;
 
 use crate::ToolPayload;
@@ -75,11 +74,6 @@ pub trait ToolOutput: Send {
     fn into_code_mode_result(self: Box<Self>, payload: &ToolPayload) -> CodeModeToolResult {
         self.code_mode_result(payload)
     }
-
-    /// Returns the host-observed result fields for executed-tool passthrough.
-    fn tool_result_metadata(&self) -> ToolResultMetadata {
-        ToolResultMetadata::default()
-    }
 }
 
 impl<T> ToolOutput for Box<T>
@@ -136,10 +130,6 @@ where
 
     fn into_code_mode_result(self: Box<Self>, payload: &ToolPayload) -> CodeModeToolResult {
         (*self).into_code_mode_result(payload)
-    }
-
-    fn tool_result_metadata(&self) -> ToolResultMetadata {
-        (**self).tool_result_metadata()
     }
 }
 

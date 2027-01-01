@@ -817,24 +817,16 @@ async fn thread_resume_with_empty_path_uses_running_thread_id() -> Result<()> {
     })
     .await?;
     let requests = responses::received_responses_requests(&server).await;
-    let initialization = requests
-        .iter()
-        .map(|request| {
-            let body = request.body_json();
-            let metadata: serde_json::Value = serde_json::from_str(
-                body["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("turn metadata"),
-            )
-            .expect("valid turn metadata");
-            metadata["history_initialization"].clone()
-        })
-        .collect::<Vec<_>>();
-    // Rejoining the live runtime must not relabel it as reconstructed history.
-    assert_eq!(
-        serde_json::Value::Array(initialization),
-        json!(["new", "new"])
-    );
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(
+            request.body_json()["client_metadata"]["thread_id"],
+            thread.id
+        );
+    }
+    let follow_up = requests[1].message_input_texts("user");
+    assert!(follow_up.iter().any(|text| text == "materialize rollout"));
+    assert!(follow_up.iter().any(|text| text == "after warm resume"));
 
     timeout(DEFAULT_READ_TIMEOUT, mcp.shutdown_gracefully()).await??;
     mock_responses_config(&server.uri())
@@ -4053,15 +4045,10 @@ enable_request_compression = false
         reopened_original_request["client_metadata"]["turn_id"].as_str(),
         Some(original_turn.turn.id.as_str())
     );
-    responses::assert_root_turn(
-        &reopened_original_request,
-        Some(original_turn.turn.id.as_str()),
-    )?;
     let intervening_request = serde_json::from_slice::<serde_json::Value>(&requests[3])?;
     let intervening_turn_id = intervening_request["client_metadata"]["turn_id"]
         .as_str()
         .expect("intervening user turn ID");
-    responses::assert_root_turn(&intervening_request, Some(intervening_turn_id))?;
     let first_continuation = serde_json::from_slice::<serde_json::Value>(&requests[4])?;
     let created = serde_json::from_slice::<serde_json::Value>(&requests[1])?;
     let objective = created["input"]
@@ -4098,30 +4085,23 @@ enable_request_compression = false
         .as_str()
         .expect("first continuation turn ID");
     let second_continuation = serde_json::from_slice::<serde_json::Value>(&requests[5])?;
-    for (request, parent_turn_id) in [
-        (&first_continuation, intervening_turn_id),
-        (&second_continuation, first_continuation_turn_id),
-    ] {
-        responses::assert_root_turn(request, Some(original_turn.turn.id.as_str()))?;
-        responses::assert_parent_turn(request, Some(parent_turn_id))?;
-    }
+    assert_ne!(first_continuation_turn_id, intervening_turn_id);
     let edited_turn_id = second_continuation["client_metadata"]["turn_id"]
         .as_str()
         .expect("second continuation turn ID");
+
+    assert_ne!(edited_turn_id, first_continuation_turn_id);
 
     let reopened_request = serde_json::from_slice::<serde_json::Value>(&requests[6])?;
     assert_eq!(
         reopened_request["client_metadata"]["turn_id"].as_str(),
         Some(edited_turn_id)
     );
-    responses::assert_root_turn(&reopened_request, Some(original_turn.turn.id.as_str()))?;
     let continuation_request = serde_json::from_slice::<serde_json::Value>(&requests[7])?;
     let continuation_turn_id = continuation_request["client_metadata"]["turn_id"]
         .as_str()
         .expect("independent continuation turn ID");
     assert_ne!(continuation_turn_id, edited_turn_id);
-    responses::assert_root_turn(&continuation_request, Some(continuation_turn_id))?;
-    responses::assert_parent_turn(&continuation_request, /*expected*/ None)?;
 
     server.shutdown().await;
     Ok(())
@@ -6505,13 +6485,14 @@ async fn thread_resume_supports_history_and_overrides() -> Result<()> {
     })
     .await?;
     let requests = responses::received_responses_requests(&server).await;
-    let body = requests.last().expect("resumed model request").body_json();
-    let metadata: serde_json::Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(metadata["history_initialization"], "supplied_history");
+    let request = requests.last().expect("resumed model request");
+    let user_text = request.message_input_texts("user");
+    assert!(user_text.iter().any(|text| text == history_text));
+    assert!(
+        user_text
+            .iter()
+            .any(|text| text == "after supplied history")
+    );
 
     Ok(())
 }

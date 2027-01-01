@@ -93,9 +93,8 @@ async fn interrupt_reply_waits_for_the_requested_turn(
     let thread_id = test.session_configured.thread_id;
     gates.parent.set(thread_id.to_string()).unwrap();
     let connection_id = ConnectionId(1);
-    let analytics = AnalyticsEventsClient::disabled();
     let (tx, mut rx) = tokio::sync::mpsc::channel(crate::CHANNEL_CAPACITY);
-    let outgoing = Arc::new(OutgoingMessageSender::new(tx, analytics.clone()));
+    let outgoing = Arc::new(OutgoingMessageSender::new(tx));
     let watcher = SkillsWatcher::new(
         test.thread_manager.skills_service(),
         &test.config.codex_home,
@@ -105,14 +104,12 @@ async fn interrupt_reply_waits_for_the_requested_turn(
         test.thread_manager.clone(),
         test.thread_store.clone(),
         outgoing.clone(),
-        analytics,
         Arc::new(test.config.clone()),
         ConfigManager::without_managed_config_for_tests(test.config.codex_home.to_path_buf()),
         Default::default(),
         ThreadStateManager::new(),
         ThreadWatchManager::new(),
         watcher.clone(),
-        /*turn_cost_worker*/ None,
     );
     let request_id = |id| ConnectionRequestId {
         connection_id,

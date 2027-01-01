@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A Code Mode scr
 Scenario: A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=92ded1d8bf860f59):
         - namespace/functions; hash=af3ac3ee101d959e
           - custom/exec
@@ -38,7 +38,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     [03] </context_window>
 06:message/user:
     Start the command and print only its output.
--- request 2 (turn) --
+-- request 2 (request) --
 07:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
@@ -48,12 +48,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 09:message/developer:
     <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
--- request 3 (turn) --
+-- request 3 (request) --
 10:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (2; hash=92ded1d8bf860f59):
         - namespace/functions; hash=af3ac3ee101d959e
           - custom/exec
@@ -111,11 +111,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <current_agent role="root" model="no-command-polling"/>
 15:message/user:
     Check the command while polling is unavailable.
--- request 5 (compaction) --
+-- request 5 (request) --
 16:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
--- request 6 (turn) --
+-- request 6 (request) --
 00:additional_tools/developer (2; hash=d5aa0147b9a1fb54):
         - namespace/functions; hash=1e89fd881e7545f5
           - custom/exec
@@ -172,15 +172,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <current_agent role="root" model="gpt-6-astra"/>
 14:message/user:
     Check the command after compaction with polling restored.
--- request 7 (turn) --
+-- request 7 (request) --
 15:message/developer:
     <command_sessions>exited; poll to collect 1000</command_sessions>
 16:message/user:
     Check the command after it exits.
--- request 8 (turn) --
+-- request 8 (request) --
 17:message/user:
     Collect the final command result.
--- request 9 (turn) --
+-- request 9 (request) --
 18:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: "", reason: "Collect the final command ...output: result.output, exit_code: result.exit_code}); [hash=5d701d99e2dc221d]
 19:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
@@ -188,10 +188,10 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
      | {"output":"finished","exit_code":7}
 20:message/developer:
     <command_sessions>none</command_sessions>
--- request 10 (turn) --
+-- request 10 (request) --
 21:message/user:
     Start another command before restarting.
--- request 11 (turn) --
+-- request 11 (request) --
 22:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-second-command ]; do sleep 0.02; don...inished; exit 7", login: false, yield_time_ms: 250}); [hash=f914f064e7e2bfce]
     text(result.output);
@@ -201,7 +201,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 24:message/developer:
     <command_sessions>running 1001 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=4f0d7291d0e3b72c]
--- request 12 (turn) --
+-- request 12 (request) --
 25:message/developer:
     <command_sessions>none</command_sessions>
 26:message/user:

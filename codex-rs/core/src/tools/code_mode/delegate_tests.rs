@@ -132,10 +132,7 @@ async fn detached_code_mode_callback_keeps_thread_id_on_dispatch_span() -> anyho
         &Default::default(),
     ));
     let step = StepContext::for_test(Arc::clone(&turn)).with_tool_router_for_test(router);
-    let broker = Arc::new(CodeModeDispatchBroker::new(
-        session.thread_id,
-        /*executed_tool_calls*/ Default::default(),
-    ));
+    let broker = Arc::new(CodeModeDispatchBroker::new(session.thread_id));
     let cell_id = CellId::new("audit-cell".to_string());
     let _starting = broker.mark_cell_ready_for_dispatch(&cell_id, /*originating_call*/ None);
     let records = DispatchRecords::default();
@@ -206,10 +203,7 @@ async fn dropped_tool_callbacks_release_the_origin_before_dispatch() {
     let (session, turn) = make_session_and_context().await;
     let session = Arc::new(session);
     let turn = Arc::new(turn);
-    let broker = Arc::new(CodeModeDispatchBroker::new(
-        session.thread_id,
-        /*executed_tool_calls*/ Default::default(),
-    ));
+    let broker = Arc::new(CodeModeDispatchBroker::new(session.thread_id));
     let delegate = CodeModeCellDelegate {
         broker: Arc::clone(&broker),
         step_context: StepContext::for_test(Arc::clone(&turn)),

@@ -579,48 +579,6 @@ async fn forwards_exact_urls_and_caches_clients_by_resolved_route() {
 }
 
 #[tokio::test]
-async fn private_body_is_sent_without_following_the_redirect() {
-    let (address, server) = spawn_response_server(vec![
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /redirected\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-            .to_string(),
-        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
-    ]);
-    let pool = RouteAwareClientPool::new(
-        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-        ClientRouteClass::Other,
-    )
-    .with_route_aware_redirects();
-    let url = reqwest::Url::parse(&format!("http://{address}/mcp")).expect("valid URL");
-    let mut initialize = crate::request_draft::RequestDraft::new(Method::POST, url.clone())
-        .expect("valid request URL");
-    *initialize.request.body_mut() = Some("private-initialize".into());
-    initialize.private_body = true;
-    let response = pool
-        .send_with_resolver(initialize, |_| async { Ok(OutboundProxyRoute::Direct) })
-        .await
-        .expect("private request should receive the redirect response");
-    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
-    assert_eq!(response.text().await.unwrap(), "ok");
-
-    let mut tool_request = reqwest::Request::new(Method::POST, url);
-    *tool_request.body_mut() = Some("mcp-tool-call".into());
-    let response = pool
-        .send_with_resolver(tool_request, |_| async { Ok(OutboundProxyRoute::Direct) })
-        .await
-        .expect("later requests should succeed");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "ok");
-    let requests = server.join().expect("response server should finish");
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.starts_with("POST /mcp HTTP/1.1\r\n"))
-    );
-    assert!(requests[0].ends_with("\r\n\r\nprivate-initialize"));
-    assert!(requests[1].ends_with("\r\n\r\nmcp-tool-call"));
-}
-
-#[tokio::test]
 async fn route_aware_redirects_reselect_routes_for_each_hop_under_transport_default() {
     let (address, server) = spawn_response_server(vec![
         "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

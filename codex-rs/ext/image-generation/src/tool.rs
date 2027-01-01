@@ -307,15 +307,19 @@ impl ImageGenerationTool {
                 }),
             ))
             .await;
+        let model_request_metadata = call
+            .codex_turn_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.model_request_header.as_deref());
         let result = match request {
             ImageRequest::Generate(request) => {
                 self.backend
-                    .generate(request, &call.turn_id, call.codex_turn_metadata.as_deref())
+                    .generate(request, &call.turn_id, model_request_metadata)
                     .await
             }
             ImageRequest::Edit(request) => {
                 self.backend
-                    .edit(request, &call.turn_id, call.codex_turn_metadata.as_deref())
+                    .edit(request, &call.turn_id, model_request_metadata)
                     .await
             }
         }

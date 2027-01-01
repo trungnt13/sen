@@ -357,7 +357,6 @@ fn build_tool_call_resolves_mcp_resource_namespace_after_model_switch() -> anyho
             ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
             &[],
         );
         let call = router

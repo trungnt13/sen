@@ -338,9 +338,6 @@ pub(super) async fn run_main_inner(
     })
     .await
     .map_err(std::io::Error::other)??;
-    // Snapshot the backend size sampled during init, before any viewport changes or resizes.
-    let initial_terminal_size = initialized_terminal.terminal.last_known_screen_size;
-    let terminal_size_tags = crate::terminal_size_telemetry::tags(initial_terminal_size);
     let startup_presentation::StartupPresentation {
         bootstrap_config,
         mut screen,
@@ -531,7 +528,6 @@ pub(super) async fn run_main_inner(
                 let result =
                     codex_app_server_daemon::start_with_features_classified(&Default::default())
                         .await;
-                daemon_telemetry::record_start(&config, &result).await;
                 match result.map_err(|err| err.error) {
                     Ok(output) => Ok(Some(output)),
                     #[cfg(windows)]
@@ -607,7 +603,6 @@ pub(super) async fn run_main_inner(
 
     remove_legacy_tui_log_file(local_settings.codex_home.as_path());
 
-    let otel_originator = originator().value;
     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         codex_app_server_client::build_otel_provider(
             &config,
@@ -640,103 +635,6 @@ pub(super) async fn run_main_inner(
             None
         }
     };
-    let metrics = otel
-        .as_ref()
-        .and_then(codex_otel::OtelProvider::metrics)
-        .cloned();
-    let statusline_metrics = crate::statusline_metrics::StatuslineMetrics::new(
-        &config,
-        metrics.clone(),
-        &otel_originator,
-    );
-    if let Some(metrics) = &metrics {
-        let _ = codex_otel::record_process_start_once(metrics, otel_originator.as_str());
-        let telemetry =
-            codex_rollout::sqlite_telemetry_recorder(metrics.clone(), otel_originator.as_str());
-        let _ = codex_state::install_process_db_telemetry(telemetry);
-    }
-    let selection_reason = match (&app_server_target, daemon_exclusion) {
-        (AppServerTarget::Remote { .. }, _) => "explicit_remote",
-        (AppServerTarget::Cloud, _) => "cloud",
-        _ if cli.agents_overview => "agents",
-        _ if elevated_warning.is_some() => "elevated_windows",
-        (_, Some("--no-daemon")) => "explicit_no_daemon",
-        (_, Some(_)) => "incompatible_option",
-        _ if auto_start_daemon => "auto_start",
-        (AppServerTarget::LocalDaemon { .. }, _) => "existing_daemon",
-        (AppServerTarget::Embedded, None) => "auto_start_disabled",
-    };
-    let daemon_settings = if metrics.is_some() {
-        codex_app_server_daemon::telemetry::settings_tags(&config.codex_home)
-            .await
-            .to_vec()
-    } else {
-        Vec::new()
-    };
-    let mut launch_tags = daemon_settings.to_vec();
-    launch_tags.extend(terminal_size_tags);
-    launch_tags.extend([
-        ("daemon_selection_reason", selection_reason),
-        (
-            "daemon_auto_start",
-            if config.features.enabled(Feature::DaemonAutoStart) {
-                "enabled"
-            } else {
-                "disabled"
-            },
-        ),
-    ]);
-    let selected_local_daemon = matches!(app_server_target, AppServerTarget::LocalDaemon { .. });
-    let launch_telemetry = move |app_server_mode| {
-        let Some(metrics) = metrics else {
-            return Vec::new();
-        };
-        let (terminal_name, multiplexer) = crate::terminal_capabilities::telemetry_labels();
-        launch_tags.extend([
-            ("app_server_mode", app_server_mode),
-            ("terminal_name", terminal_name),
-            ("multiplexer", multiplexer),
-        ]);
-        let _ = metrics.counter("codex.tui.start", /*inc*/ 1, &launch_tags);
-        if app_server_mode == "in_process" {
-            let reason = match daemon_exclusion {
-                _ if elevated_warning.is_some() => "windows_elevated",
-                Some("--no-daemon") => "explicit_no_daemon",
-                Some("--profile") => "profile",
-                Some(
-                    daemon_startup::OSS_ENDPOINT_EXCLUSION
-                    | daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION,
-                ) => "oss",
-                Some("--strict-config") => "strict_config",
-                Some("--dangerously-bypass-hook-trust") => "bypass_hook_trust",
-                Some("workload identity") => "workload_identity",
-                Some("executor selection (CODEX_EXEC_SERVER_URL)") => "exec_server_url",
-                Some("custom configuration loader") => "custom_config_loader",
-                Some(daemon_startup::CONFIG_OVERRIDE_EXCLUSION) => "config_override",
-                Some(daemon_startup::GATEWAY_SIGN_IN_EXCLUSION) => "gateway_sign_in",
-                Some(daemon_startup::WSL_DRVFS_EXCLUSION) => "wsl_drvfs",
-                Some("this Windows launcher") => {
-                    codex_app_server_daemon::telemetry::WINDOWS_DETACH_RESTRICTED
-                }
-                Some("daemon feature settings") => "daemon_compatibility",
-                None if selection_reason == "auto_start_disabled" => {
-                    "auto_start_disabled_no_daemon"
-                }
-                None if selected_local_daemon => "daemon_connection_failed",
-                None if selection_reason == "agents" => "agents_no_daemon_discovered",
-                Some(_) | None => "unclassified",
-            };
-            let _ = metrics.counter(
-                "codex.tui.embedded_start",
-                /*inc*/ 1,
-                &[("reason", reason)],
-            );
-        }
-        launch_tags.retain(|(key, _)| !matches!(*key, "terminal_columns" | "terminal_rows"));
-        launch_tags
-    };
-    let launch_telemetry = daemon_telemetry::Launch(Some(launch_telemetry));
-
     set_default_client_residency_requirement(config.enforce_residency.value());
 
     // Resume verifies the actual roots returned by the server, including read-only ones.
@@ -755,7 +653,6 @@ pub(super) async fn run_main_inner(
             if let Some(worktree) = managed_worktree.as_ref() {
                 worktree.report_startup_failure();
             }
-            drop(launch_telemetry);
             if let Some(otel) = otel {
                 let _ = otel
                     .shutdown_with_timeout(INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT)
@@ -776,7 +673,6 @@ pub(super) async fn run_main_inner(
             if let Some(worktree) = managed_worktree.as_ref() {
                 worktree.report_startup_failure();
             }
-            drop(launch_telemetry);
             if let Some(otel) = otel {
                 let _ = otel
                     .shutdown_with_timeout(INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT)
@@ -872,7 +768,6 @@ pub(super) async fn run_main_inner(
         remote_cwd_override,
         config,
         local_settings,
-        statusline_metrics,
         overrides,
         cli_kv_overrides,
         cloud_config_bundle,
@@ -883,7 +778,6 @@ pub(super) async fn run_main_inner(
         managed_worktree.clone(),
         daemon_startup_warning,
         managed_daemon,
-        launch_telemetry,
         startup_draft,
     ))
     .await
@@ -891,26 +785,6 @@ pub(super) async fn run_main_inner(
 
     if let Some(worktree) = managed_worktree.as_ref() {
         worktree.report_startup_failure();
-    }
-
-    // The TUI owns this request's consent. The child is silent; installation remains unconfirmed.
-    if let Ok(exit) = &app_result
-        && let Some(UpdateAction::Daemon(source)) = exit.update_action
-        && let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics)
-    {
-        let mut tags = daemon_settings.to_vec();
-        tags.extend([
-            ("initiation_source", "tui_handoff"),
-            (
-                "update_target",
-                match source {
-                    DaemonUpdateSource::PublicStable => "public_stable",
-                    DaemonUpdateSource::ThisCli => "this_cli",
-                },
-            ),
-            ("outcome", "handoff_requested"),
-        ]);
-        let _ = metrics.counter("codex.daemon.update", /*inc*/ 1, &tags);
     }
 
     if let Some(otel) = otel

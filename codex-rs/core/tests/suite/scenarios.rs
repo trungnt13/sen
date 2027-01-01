@@ -2100,17 +2100,6 @@ async fn async_compaction_reuses_pending_work(
             );
         }
     }
-    if manual && !succeeds {
-        let foreground = &requests[requests.len() - 2];
-        let metadata: serde_json::Value = serde_json::from_str(
-            foreground["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("manual foreground metadata"),
-        )?;
-        assert_eq!(metadata["compaction"]["trigger"], "manual");
-        assert_eq!(metadata["compaction"]["reason"], "user_requested");
-        assert_eq!(metadata["compaction"]["phase"], "standalone_turn");
-    }
     let continuation = &requests.last().expect("continuation")["input"];
     // An empty suffix and a foreground fallback must leave no framing behind.
     if manual || !succeeds {

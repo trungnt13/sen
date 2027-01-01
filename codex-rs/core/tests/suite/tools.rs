@@ -52,7 +52,6 @@ use test_case::test_case;
 use wiremock::ResponseTemplate;
 
 use super::compact::summary_test_codex;
-use super::direct_tool_metadata::tool_call_metadata;
 
 fn tool_names(body: &Value) -> Vec<String> {
     body.get("tools")
@@ -385,9 +384,6 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
 
     let server = start_mock_server().await;
     let mut builder = test_codex().with_direct_tools();
-    builder = builder.with_config(|config| {
-        let _ = config.features.enable(Feature::ExecutedToolCallMetadata);
-    });
     let test = builder.build(&server).await?;
 
     let call_id = "custom-namespaced";
@@ -456,11 +452,7 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
                 "internal_chat_message_metadata_passthrough": {
                     "turn_id": turn_id,
                     "create_time": output_create_time,
-                    "executed_tool_calls": [{
-                        "name": format!("{namespace}__{tool_name}"),
-                        "arguments": input,
-                    }],
-                    "tool_calls_complete": true,
+
                 },
             }),
         )
@@ -497,22 +489,12 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
     .await?;
     let escaped_request = escaped_mock.single_request();
     assert_eq!(
-        tool_call_metadata(escaped_request.custom_tool_call_output(call_id)),
-        json!({
-            "executed_tool_calls": [{
-                "name": format!("{namespace}__{tool_name}"),
-                "arguments": input,
-            }],
-            "tool_calls_complete": true,
-        }),
-    );
-    let expected_escaped_calls = json!([{
-        "name": format!("{namespace}__{tool_name}"),
-        "arguments": escaped_input,
-    }]);
-    assert_eq!(
-        tool_call_metadata(escaped_request.custom_tool_call_output(escaped_call_id)),
-        json!({"executed_tool_calls": expected_escaped_calls, "tool_calls_complete": true}),
+        escaped_request
+            .inputs_of_type("custom_tool_call")
+            .iter()
+            .find(|item| item["call_id"] == escaped_call_id)
+            .expect("replayed escaped custom call")["input"],
+        escaped_input,
     );
 
     let direct_exec_call_id = "custom-direct-exec";
@@ -546,30 +528,11 @@ async fn namespaced_custom_tool_call_preserves_namespace_through_dispatch_and_re
     .await?;
 
     let direct_exec_request = direct_exec_mock.single_request();
-    assert_eq!(
-        tool_call_metadata(direct_exec_request.custom_tool_call_output(call_id)),
-        tool_call_metadata(escaped_request.custom_tool_call_output(call_id)),
-    );
-    assert_eq!(
-        tool_call_metadata(direct_exec_request.custom_tool_call_output(escaped_call_id)),
-        tool_call_metadata(escaped_request.custom_tool_call_output(escaped_call_id)),
-    );
     let direct_exec_output = direct_exec_request.custom_tool_call_output(direct_exec_call_id);
     assert_eq!(
         direct_exec_output["output"],
         json!("unsupported custom tool call: exec"),
     );
-    assert_eq!(
-        tool_call_metadata(direct_exec_output),
-        json!({
-            "executed_tool_calls": [{
-                "name": codex_code_mode::PUBLIC_TOOL_NAME,
-                "arguments": input,
-            }],
-            "tool_calls_complete": true,
-        }),
-    );
-
     Ok(())
 }
 

@@ -37,7 +37,6 @@ use crate::config::Config;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::subagent_header_value;
-use crate::responses_metadata::subagent_metadata_kind;
 use crate::thread_manager;
 use crate::unified_exec;
 
@@ -91,28 +90,6 @@ pub async fn environment_windows_sandbox_types(
                 environment.config().windows_sandbox_type,
             )
         })
-        .collect()
-}
-
-/// Reattaches request-only observations to a completed turn's history for capture assertions.
-/// Tests inspect this separately from the destination-filtered HTTP/WS request.
-pub async fn history_with_tool_call_metadata(
-    thread: &crate::CodexThread,
-) -> Vec<codex_protocol::models::ResponseItem> {
-    let history = thread.conversation_history_snapshot().await;
-    let mut items = history
-        .items()
-        .cloned()
-        .map(std::sync::Arc::new)
-        .collect::<Vec<_>>();
-    thread
-        .session
-        .services
-        .executed_tool_calls
-        .attach_to_prompt(&mut items, &mut Default::default());
-    items
-        .into_iter()
-        .map(std::sync::Arc::unwrap_or_clone)
         .collect()
 }
 
@@ -266,9 +243,7 @@ pub enum TestCodexResponsesRequestKind {
     WebsocketConnection,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn responses_metadata(
-    installation_id: &str,
     session_id: &str,
     thread_id: &str,
     turn_id: Option<&str>,
@@ -287,19 +262,8 @@ pub fn responses_metadata(
         request_kind,
         parent_thread_id,
         subagent_header: subagent_header_value(session_source),
-        subagent_kind: request_kind.and_then(|_| subagent_metadata_kind(session_source)),
-        ..CodexResponsesMetadata::new(
-            installation_id.to_string(),
-            session_id.to_string(),
-            thread_id.to_string(),
-            window_id,
-        )
+        ..CodexResponsesMetadata::new(session_id.to_string(), thread_id.to_string(), window_id)
     }
-}
-
-pub fn with_parent_turn(mut metadata: CodexResponsesMetadata, id: &str) -> CodexResponsesMetadata {
-    metadata.parent_turn_id = Some(id.to_string());
-    metadata
 }
 
 pub fn all_model_presets() -> &'static Vec<ModelPreset> {

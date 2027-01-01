@@ -123,6 +123,9 @@ pub(crate) struct ContextManager {
     review_budgeting: ContextBudgeting,
     /// Host facts independent of the model window; snapshots share immutable state.
     retained_context: Arc<RetainedContext>,
+    /// Runtime-only Guardian evidence, independent of yielded cells and the model window.
+    pub(crate) guardian_handoffs:
+        Option<Arc<std::collections::VecDeque<(codex_protocol::AgentPath, u64)>>>,
     /// File IDs rejected by Responses. Retained history stays append-only; only
     /// request projections omit these references.
     rejected_audio_file_ids: Arc<BTreeSet<String>>,
@@ -408,6 +411,7 @@ impl ContextManager {
             review_history: None,
             review_budgeting: ContextBudgeting::Fixed,
             retained_context: Arc::new(RetainedContext::new(retention)),
+            guardian_handoffs: None,
             rejected_audio_file_ids: Arc::default(),
             file_audio_durations: Arc::default(),
             guardian_review_mode: GuardianContextMode::ThreadOwned,
@@ -1079,6 +1083,7 @@ impl ContextManager {
         self.restored_through_sequence = self
             .restored_through_sequence
             .min(self.sampling.last_sequence);
+        self.guardian_handoffs = None;
         self.retained_context = Arc::new(self.retained_context.empty_with_same_limits());
         self.user_message_revision = self.user_message_revision.saturating_add(1);
         if let Some(review_history) = &mut self.review_history {

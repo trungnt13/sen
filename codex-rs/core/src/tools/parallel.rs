@@ -148,9 +148,6 @@ impl ToolCallRuntime {
             .config
             .features
             .enabled(codex_features::Feature::FileBackedToolAudio);
-        let recorder = self.session.services.executed_tool_calls.clone();
-        let context_ids = self.session.context_ids.clone();
-        let recorded_call = recorder.prepare_direct_call(&call, &source, &self.step_context);
         let step_context = Arc::clone(&self.step_context);
         let call_state = Arc::new(ToolCallState::default());
         let future = self.handle_tool_call_with_source(
@@ -161,27 +158,13 @@ impl ToolCallRuntime {
             Arc::clone(&call_state),
         );
         async move {
-            let result = future.await;
-            let mut recorded_call =
-                recorded_call.filter(|(_, recording)| recording.strong_count() > 0);
-            let mut response = match result {
-                Ok(result) => {
-                    if let Some((call, _)) = recorded_call.as_mut() {
-                        call.set_tool_result_metadata(result.result.tool_result_metadata());
-                    }
-                    result.into_response(file_backed_tool_audio)
-                }
-                Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
-                Err(other) => {
-                    ResponseItemEnvelope::new(Self::failure_response(error_call, other).into())
-                }
-            };
-            recorder.attach_direct_call_to_output(
-                Arc::make_mut(&mut response.item),
-                recorded_call,
-                &context_ids,
-            );
-            Ok(response)
+            match future.await {
+                Ok(result) => Ok(result.into_response(file_backed_tool_audio)),
+                Err(FunctionCallError::Fatal(message)) => Err(CodexErr::Fatal(message)),
+                Err(other) => Ok(ResponseItemEnvelope::new(
+                    Self::failure_response(error_call, other).into(),
+                )),
+            }
         }
     }
 
@@ -204,10 +187,6 @@ impl ToolCallRuntime {
         }
         let message_admission =
             super::user_messaging::admit_code_mode_send(&self.session, &source, &call.tool_name);
-        self.session
-            .services
-            .executed_tool_calls
-            .record_tool_call(&call, &source, &step_context);
         let router = &step_context.tool_router;
         let supports_parallel = router.tool_supports_parallel(&call);
         let registered_tool = router.registered_tool(&call.tool_name);
@@ -905,7 +884,6 @@ mod tests {
             ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
             &[],
         ));
         let step_context = step_context.with_tool_router_for_test(router);
@@ -1124,7 +1102,6 @@ mod tests {
             ToolMode::Direct,
             BTreeMap::new(),
             /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
             &[],
         ));
         let step_context = step_context.with_tool_router_for_test(router);

@@ -588,14 +588,12 @@ struct InitialHistoryReplayBuffer {
 
 pub(crate) struct App {
     statusline_picker: Option<statusline_picker::StatuslinePicker>,
-    statusline_metrics: crate::statusline_metrics::StatuslineMetrics,
     provider_writes: HashMap<crate::backend_id::BackendId, crate::model_catalog::ProviderWrite>,
     feature_write_lock: Arc<tokio::sync::Mutex<()>>,
     config_notification_test_generation: u64,
     config_notification_test_pending: Option<u64>,
     model_catalog: Arc<ModelCatalog>,
     pub(crate) session_telemetry: SessionTelemetry,
-    terminal_size_tags: crate::terminal_size_telemetry::LaunchTags,
     pub(crate) app_event_tx: AppEventSender,
     backend_event_generations: HashMap<crate::backend_id::BackendId, uuid::Uuid>,
     backend_registry: backend_registry::BackendRegistry,

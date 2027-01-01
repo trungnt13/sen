@@ -1,7 +1,6 @@
 use crate::context::UserGoalUpdate;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::Prompt;
 use crate::client::ModelClientSession;
@@ -30,16 +29,11 @@ use crate::session::RequestEffortUsage;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn::get_last_assistant_message_from_turn;
-use crate::session::turn_context::TurnContext;
 use crate::state::AutoCompactWindowIds;
-use codex_analytics::CodexCompactionEvent;
 use codex_analytics::CompactionImplementation;
 use codex_analytics::CompactionPhase;
 use codex_analytics::CompactionReason;
-use codex_analytics::CompactionStatus;
-use codex_analytics::CompactionStrategy;
 use codex_analytics::CompactionTrigger;
-use codex_analytics::now_unix_seconds;
 use codex_async_utils::OrCancelExt;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::RenderedFragment;
@@ -192,18 +186,7 @@ async fn run_compact_task_inner(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<bool> {
     let turn_context = Arc::clone(&step_context.turn);
-    let trigger = compaction_metadata.trigger();
-    let reason = compaction_metadata.reason();
     let phase = compaction_metadata.phase();
-    let attempt = CompactionAnalyticsAttempt::begin(
-        sess.as_ref(),
-        turn_context.as_ref(),
-        trigger,
-        reason,
-        CompactionImplementation::Responses,
-        phase,
-    )
-    .await;
     let result = run_compact_task_inner_impl(
         Arc::clone(&sess),
         step_context,
@@ -212,17 +195,7 @@ async fn run_compact_task_inner(
         compaction_metadata,
     )
     .await;
-    let status = compaction_status_from_result(&result);
-    let codex_error = result.as_ref().err();
-    attempt
-        .track(
-            sess.as_ref(),
-            status,
-            codex_error,
-            CompactionAnalyticsDetails::default(),
-        )
-        .await;
-    // Keep an installed checkpoint and its analytics. An inline stop hands control
+    // Keep an installed checkpoint. An inline stop hands control
     // back to the root if the deadline permits its final answer.
     let result = sess.finish_compaction(&turn_context, phase, result.map(|_| true));
     if let Err(err) = &result
@@ -230,7 +203,6 @@ async fn run_compact_task_inner(
         && !matches!(err.details(), CodexErrorDetails::Interrupted)
         && !crate::tasks::ends_turn_as_interrupted(err)
     {
-        sess.track_turn_codex_error(turn_context.as_ref(), err);
         // Pre-turn failures are reported after preserving the incoming prompt.
         if !matches!(phase, CompactionPhase::PreTurn) {
             let event = EventMsg::Error(terminal_error_event(err, /*message_prefix*/ None));
@@ -316,9 +288,7 @@ async fn run_compact_task_inner_impl(
             .into_iter()
             .map(|entry| (entry.item, entry.metadata))
             .unzip();
-        sess.services
-            .executed_tool_calls
-            .attach_to_compaction_prompt(&mut turn_input);
+        crate::tools::clear_recorded_tool_calls(&mut turn_input);
         let turn_input_len = turn_input.len();
         let base_instructions = if turn_input
             .iter()
@@ -340,7 +310,7 @@ async fn run_compact_task_inner_impl(
             ..Default::default()
         };
         let responses_metadata = sess
-            .compaction_responses_metadata(&step_context, compaction_metadata)
+            .compaction_responses_metadata(&step_context, /*window_id*/ None)
             .await;
         let mut prompt = Arc::new(prompt);
         loop {
@@ -517,115 +487,6 @@ async fn run_compact_task_inner_impl(
     )
     .await;
     Ok(summary_suffix)
-}
-
-pub(crate) struct CompactionAnalyticsAttempt {
-    thread_id: String,
-    turn_id: String,
-    trigger: CompactionTrigger,
-    reason: CompactionReason,
-    implementation: CompactionImplementation,
-    phase: CompactionPhase,
-    active_context_tokens_before: i64,
-    started_at: u64,
-    start_instant: Instant,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct CompactionAnalyticsDetails {
-    pub(crate) active_context_tokens_before: Option<i64>,
-    pub(crate) retained_image_count: Option<usize>,
-    pub(crate) compaction_summary_tokens: Option<i64>,
-    pub(crate) cached_input_tokens: Option<i64>,
-    pub(crate) cache_write_input_tokens: Option<i64>,
-}
-
-impl CompactionAnalyticsAttempt {
-    pub(crate) async fn begin(
-        sess: &Session,
-        turn_context: &TurnContext,
-        trigger: CompactionTrigger,
-        reason: CompactionReason,
-        implementation: CompactionImplementation,
-        phase: CompactionPhase,
-    ) -> Self {
-        let active_context_tokens_before = sess.get_total_token_usage().await;
-        Self {
-            thread_id: sess.thread_id.to_string(),
-            turn_id: turn_context.sub_id.clone(),
-            trigger,
-            reason,
-            implementation,
-            phase,
-            active_context_tokens_before,
-            started_at: now_unix_seconds(),
-            start_instant: Instant::now(),
-        }
-    }
-
-    pub(crate) async fn track(
-        self,
-        sess: &Session,
-        status: CompactionStatus,
-        codex_error: Option<&CodexErr>,
-        details: CompactionAnalyticsDetails,
-    ) {
-        let CompactionAnalyticsDetails {
-            active_context_tokens_before,
-            retained_image_count,
-            compaction_summary_tokens,
-            cached_input_tokens,
-            cache_write_input_tokens,
-        } = details;
-        let active_context_tokens_before =
-            active_context_tokens_before.unwrap_or(self.active_context_tokens_before);
-        let active_context_tokens_after = sess.get_total_token_usage().await;
-        sess.services
-            .analytics_events_client
-            .track_compaction(CodexCompactionEvent {
-                thread_id: self.thread_id,
-                turn_id: self.turn_id,
-                trigger: self.trigger,
-                reason: self.reason,
-                implementation: self.implementation,
-                phase: self.phase,
-                strategy: CompactionStrategy::Memento,
-                status,
-                codex_error_kind: codex_error.map(Into::into),
-                codex_error_http_status_code: codex_error
-                    .and_then(CodexErr::http_status_code_value),
-                usage_limit_window_minutes: codex_error.and_then(|error| match error.details() {
-                    CodexErrorDetails::UsageLimitReached(error) => error.limit_window_minutes,
-                    _ => None,
-                }),
-                active_context_tokens_before,
-                active_context_tokens_after,
-                retained_image_count,
-                compaction_summary_tokens,
-                cached_input_tokens,
-                cache_write_input_tokens,
-                started_at: self.started_at,
-                completed_at: now_unix_seconds(),
-                duration_ms: Some(
-                    u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX),
-                ),
-            });
-    }
-}
-
-pub(crate) fn compaction_status_from_result<T>(result: &CodexResult<T>) -> CompactionStatus {
-    match result {
-        Ok(_) => CompactionStatus::Completed,
-        Err(err)
-            if matches!(
-                err.details(),
-                CodexErrorDetails::Interrupted | CodexErrorDetails::SessionBudgetExceeded
-            ) || crate::tasks::ends_turn_as_interrupted(err) =>
-        {
-            CompactionStatus::Interrupted
-        }
-        Err(_) => CompactionStatus::Failed,
-    }
 }
 
 pub fn content_items_to_text(content: &[ContentItem]) -> Option<String> {

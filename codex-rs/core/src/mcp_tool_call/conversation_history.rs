@@ -176,8 +176,6 @@ impl ToolExecutor for HistoryTool {
                 Ok(Box::new(McpToolOutput {
                     result,
                     output_mode: mcp_output_mode(&config.features),
-                    result_metadata_capture_allowed: false,
-                    result_capture: Default::default(),
                     wall_time: started.elapsed(),
                     original_image_detail_supported: false,
                     truncation_policy,

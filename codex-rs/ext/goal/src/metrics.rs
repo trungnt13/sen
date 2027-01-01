@@ -12,12 +12,6 @@ use codex_otel::GOAL_USAGE_LIMITED_METRIC;
 use codex_otel::MetricsClient;
 use codex_protocol::ThreadId;
 use codex_protocol::openai_models::ReasoningEffort;
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct ToolMetadata {
-    reasoning_effort: Option<ReasoningEffort>,
-}
 
 #[derive(Clone, Default)]
 pub(crate) struct GoalMetrics {
@@ -29,15 +23,10 @@ impl GoalMetrics {
         Self { metrics_client }
     }
 
-    pub(crate) fn record_tool_created(&self, metadata: Option<&str>) {
-        let Some(client) = &self.metrics_client else {
-            return;
-        };
-        // The invoking step's settings can differ from the thread's current selection.
-        let effort = metadata
-            .and_then(|metadata| serde_json::from_str::<ToolMetadata>(metadata).ok())
-            .and_then(|metadata| metadata.reasoning_effort);
-        Self::record_created(client, effort);
+    pub(crate) fn record_tool_created(&self, effort: Option<&ReasoningEffort>) {
+        if let Some(client) = &self.metrics_client {
+            Self::record_created(client, effort);
+        }
     }
 
     pub(crate) async fn record_external_created(
@@ -64,11 +53,11 @@ impl GoalMetrics {
         } else {
             None
         };
-        Self::record_created(client, effort);
+        Self::record_created(client, effort.as_ref());
     }
 
-    fn record_created(client: &MetricsClient, effort: Option<ReasoningEffort>) {
-        let label = match &effort {
+    fn record_created(client: &MetricsClient, effort: Option<&ReasoningEffort>) {
+        let label = match effort {
             Some(ReasoningEffort::Custom(_)) => "custom",
             Some(effort) => effort.as_str(),
             None => "unknown",

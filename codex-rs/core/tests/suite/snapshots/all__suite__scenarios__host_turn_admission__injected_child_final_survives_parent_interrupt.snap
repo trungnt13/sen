@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"An acknowledged
 Scenario: An acknowledged child final queued during parent sampling survives interruption and appears once in the next request.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -30,7 +30,7 @@ Scenario: An acknowledged child final queued during parent sampling survives int
     [03] </context_window>
 05:message/user:
     Start work.
--- request 2 (turn) --
+-- request 2 (request) --
 06:agent_message
 07:message/user:
     Continue work.

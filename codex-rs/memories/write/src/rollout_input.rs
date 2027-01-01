@@ -343,6 +343,7 @@ pub(crate) fn sanitize_response_item_for_memories(item: &ResponseItem) -> Option
 
     let mut item = item.clone();
     item.clear_encrypted_content();
+    item.clear_executed_tool_calls();
     match &mut item {
         ResponseItem::Message {
             role,

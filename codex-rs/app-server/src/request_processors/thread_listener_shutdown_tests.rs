@@ -15,7 +15,6 @@ use crate::thread_state::PendingNetworkApproval;
 use crate::thread_state::resolve_server_request_on_thread_listener;
 use anyhow::Context;
 use anyhow::Result;
-use codex_analytics::AnalyticsEventsClient;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadResumeParams;
@@ -49,10 +48,7 @@ pub(super) async fn test_processor(
     let config_manager =
         ConfigManager::without_managed_config_for_tests(config.codex_home.to_path_buf());
     let (outgoing_tx, outgoing_rx) = mpsc::channel(/*buffer*/ 16);
-    let outgoing = Arc::new(OutgoingMessageSender::new(
-        outgoing_tx,
-        AnalyticsEventsClient::disabled(),
-    ));
+    let outgoing = Arc::new(OutgoingMessageSender::new(outgoing_tx));
     let thread_state_manager = ThreadStateManager::new();
     let thread_watch_manager = ThreadWatchManager::new_with_outgoing(outgoing.clone());
     let skills_watcher = SkillsWatcher::new(
@@ -85,7 +81,6 @@ pub(super) async fn test_processor(
         /*state_db*/ None,
         /*log_db*/ None,
         skills_watcher,
-        /*turn_cost_worker*/ None,
         Vec::new(),
         Arc::new(SampleResponseRegistry::default()),
     );
@@ -784,14 +779,12 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
         test.thread_manager.clone(),
         test.thread_store.clone(),
         processor.outgoing.clone(),
-        AnalyticsEventsClient::disabled(),
         processor.config.clone(),
         processor.config_manager.clone(),
         processor.pending_thread_unloads.clone(),
         processor.thread_state_manager.clone(),
         processor.thread_watch_manager.clone(),
         processor.skills_watcher.clone(),
-        /*turn_cost_worker*/ None,
     );
     let request_id = |id| ConnectionRequestId {
         connection_id,

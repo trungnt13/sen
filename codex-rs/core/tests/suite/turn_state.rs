@@ -15,7 +15,6 @@ use core_test_support::responses::start_websocket_server_with_headers;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -189,21 +188,20 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
         Some("ts-2")
     );
 
-    let parse_turn_id = |header: Option<String>| {
-        let value = header?;
-        let parsed: Value = serde_json::from_str(&value).ok()?;
-        parsed
-            .get("turn_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-
-    let first_turn_id = parse_turn_id(requests[0].header("x-codex-turn-metadata"))
-        .expect("first request should include turn metadata turn_id");
-    let second_turn_id = parse_turn_id(requests[1].header("x-codex-turn-metadata"))
-        .expect("follow-up request should include turn metadata turn_id");
-    let third_turn_id = parse_turn_id(requests[2].header("x-codex-turn-metadata"))
-        .expect("new turn request should include turn metadata turn_id");
+    let [first, second, third] = [
+        requests[0].body_json(),
+        requests[1].body_json(),
+        requests[2].body_json(),
+    ];
+    let first_turn_id = first["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("first turn id");
+    let second_turn_id = second["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("continuing turn id");
+    let third_turn_id = third["client_metadata"]["turn_id"]
+        .as_str()
+        .expect("next turn id");
 
     assert_eq!(first_turn_id, second_turn_id);
     assert_ne!(second_turn_id, third_turn_id);
@@ -279,49 +277,15 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
             .collect::<Vec<_>>(),
         vec![json!(null), json!(null), json!("ts-1"), json!(null)]
     );
-    let turn_metadata = bodies
-        .iter()
-        .map(|body| {
-            serde_json::from_str::<Value>(
-                body["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("websocket request should include turn metadata"),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        turn_metadata
-            .iter()
-            .map(|metadata| metadata["request_kind"].clone())
-            .collect::<Vec<_>>(),
-        vec![
-            json!("prewarm"),
-            json!("turn"),
-            json!("turn"),
-            json!("turn"),
-        ]
-    );
     assert_eq!(bodies[0]["generate"], json!(false));
     assert!(bodies[1..].iter().all(|body| body["generate"].is_null()));
-    assert_eq!(
-        turn_metadata
-            .iter()
-            .map(|metadata| metadata["sandbox_mode"].clone())
-            .collect::<Vec<_>>(),
-        vec![
-            json!("read-only"),
-            json!("danger-full-access"),
-            json!("danger-full-access"),
-            json!("danger-full-access"),
-        ]
-    );
-    let first_turn_id = turn_metadata[1]["turn_id"]
+    let first_turn_id = bodies[1]["client_metadata"]["turn_id"]
         .as_str()
         .expect("first turn should include turn_id");
-    let follow_up_turn_id = turn_metadata[2]["turn_id"]
+    let follow_up_turn_id = bodies[2]["client_metadata"]["turn_id"]
         .as_str()
         .expect("same-turn follow-up should include turn_id");
-    let next_turn_id = turn_metadata[3]["turn_id"]
+    let next_turn_id = bodies[3]["client_metadata"]["turn_id"]
         .as_str()
         .expect("next turn should include turn_id");
     assert_eq!(first_turn_id, follow_up_turn_id);

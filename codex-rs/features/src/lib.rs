@@ -155,9 +155,9 @@ pub enum Feature {
     UntrustedAsToolOutput,
     /// Defer eligible additional context entries to a turn-scoped getter.
     AdditionalContextGetter,
-    /// Record model-attempted tool calls in internal Responses metadata.
+    /// Removed compatibility flag for recording model-attempted tool calls.
     ExecutedToolCallMetadata,
-    /// Record executed tool calls and attach eligible connector results to their metadata.
+    /// Removed compatibility flag for attaching connector results to executed tool calls.
     ConnectorToolResultPassthrough,
     /// Enable JavaScript code mode backed by the standalone host process.
     CodeMode,
@@ -1487,13 +1487,13 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::ExecutedToolCallMetadata,
         key: "executed_tool_call_metadata",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
         id: Feature::ConnectorToolResultPassthrough,
         key: "connector_tool_result_passthrough",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -1667,7 +1667,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::McpRefreshReasonTelemetry,
         key: "mcp_refresh_reason_telemetry",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {

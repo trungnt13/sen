@@ -207,7 +207,7 @@ impl Session {
         }
         let (turn, _injection) = self.history_injection_context().await?;
         // The parent already prepared the images and their dimension notices.
-        self.record_prepared_conversation_items(&turn, turn.model_info(), items, Vec::new())
+        self.record_prepared_conversation_items(&turn, turn.model_info(), items)
             .await;
         self.flush_rollout().await?;
         Ok(())
@@ -372,16 +372,11 @@ impl Session {
         if crate::external_runtime::is_native_model(&model_info.slug) {
             items.iter_mut().for_each(defer_injected_mail);
         }
-        let (annotated_items, image_preparations) = self
+        let items = self
             .prepare_conversation_items_for_history(turn_context, model_info, items)
             .await;
-        self.record_prepared_conversation_items(
-            turn_context,
-            model_info,
-            annotated_items,
-            image_preparations,
-        )
-        .await
+        self.record_prepared_conversation_items(turn_context, model_info, items)
+            .await
     }
 
     pub(crate) async fn record_input_item(
@@ -400,14 +395,13 @@ impl Session {
             self.try_ensure_rollout_materialized(PersistContext::Standard)
                 .await?;
         }
-        let (items, images) = self
+        let items = self
             .prepare_conversation_items_for_history(turn, model_info, vec![item])
             .await;
         self.record_prepared_items(
             turn,
             model_info,
             items,
-            images,
             sealed_chunk.then_some(DurableRecord::RealtimeChunk),
             Some(origin),
         )

@@ -475,18 +475,6 @@ async fn mcp_result_processing_precedes_completion(
         .with_config(move |config| {
             if matches!(mode, McpCallMode::CodeMode) {
                 let _ = config.features.enable(Feature::CodeMode);
-            } else {
-                config.model_provider.include_internal_metadata = true;
-                config.model_provider.requires_openai_auth = true;
-                let passthrough = Feature::ConnectorToolResultPassthrough;
-                config
-                    .features
-                    .enable(passthrough)
-                    .expect("enable connector result passthrough");
-                config
-                    .features
-                    .enable(Feature::ExecutedToolCallMetadata)
-                    .expect("enable tool-call metadata");
             }
         })
         .build_with_auto_env(&server)
@@ -564,14 +552,6 @@ async fn mcp_result_processing_precedes_completion(
         McpCallMode::Direct => request.function_call_output(call_id),
         McpCallMode::CodeMode => request.custom_tool_call_output(call_id),
     };
-    if matches!(mode, McpCallMode::Direct) {
-        let call = &output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0];
-        assert!(
-            call.get("tool_result").is_none(),
-            "custom Responses destination"
-        );
-        assert_eq!(call["tool_result_metadata"], json!(expected_result.meta));
-    }
     let output = output["output"].to_string();
     assert!(
         output.contains(

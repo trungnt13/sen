@@ -233,15 +233,7 @@ async fn exec_resume_last_appends_to_existing_file() -> anyhow::Result<()> {
     assert_eq!(requests.len(), 2);
     for request in &requests {
         let body = request.body_json();
-        let metadata: Value = serde_json::from_str(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .context("canonical turn metadata")?,
-        )?;
-        assert_eq!(
-            (&metadata["thread_id"], &metadata["turn_trigger"]),
-            (&meta["payload"]["id"], &serde_json::json!("exec"))
-        );
+        assert_eq!(body["client_metadata"]["thread_id"], meta["payload"]["id"]);
     }
     let body = requests[1].body_json();
     assert_eq!(body["reasoning"]["effort"], "high");

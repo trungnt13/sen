@@ -3412,7 +3412,6 @@ async fn pre_sampling_compact_falls_back_after_previous_model_invalid_request_on
         .with_config(move |config| {
             config.model_provider_id = provider_id.to_owned();
             config.model_provider = model_provider;
-            config.tool_registry.turn_metadata_includes_tool_info = true;
             set_test_compact_prompt(config);
         });
     let test = builder
@@ -3460,25 +3459,6 @@ async fn pre_sampling_compact_falls_back_after_previous_model_invalid_request_on
     );
     assert_eq!(requests[2].body_json()["model"].as_str(), Some(next_model));
     assert_eq!(requests[3].body_json()["model"].as_str(), Some(next_model));
-
-    // Preparing the non-Lite fallback must not clear the previous model's inventory
-    // before its compaction attempt is sent.
-    let [first_metadata, compact_metadata] = [&requests[0], &requests[1]].map(|request| {
-        serde_json::from_str::<Value>(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("request should include turn metadata"),
-        )
-        .expect("turn metadata should be valid JSON")
-    });
-    let inventory = first_metadata["tool_namespaces_info"]
-        .as_object()
-        .expect("Responses Lite request should include tool inventory");
-    assert!(!inventory.is_empty());
-    assert_eq!(
-        compact_metadata["tool_namespaces_info"],
-        first_metadata["tool_namespaces_info"],
-    );
 }
 
 /// Only a recoverable compaction error can replay on the same or a different model.
@@ -5132,57 +5112,17 @@ async fn manual_compact_twice_preserves_latest_user_messages() {
         contains_user_text(&requests[1], first_user_message),
         "first compact request should include history before compaction"
     );
-    let compact_metadata: Value = serde_json::from_str(
-        &requests[1]
-            .header("x-codex-turn-metadata")
-            .expect("local compact request should include turn metadata"),
-    )
-    .expect("local compact turn metadata should be valid json");
-    assert_eq!(
-        compact_metadata["request_kind"].as_str(),
-        Some("compaction")
-    );
-    assert_eq!(
-        compact_metadata["window_id"].as_str(),
-        requests[1].header("x-codex-window-id").as_deref()
-    );
-    assert_eq!(
-        compact_metadata["compaction"],
-        json!({
-            "trigger": "manual",
-            "reason": "user_requested",
-            "implementation": "responses",
-            "phase": "standalone_turn",
-            "strategy": "memento",
-        })
-    );
-
     assert!(
         contains_user_text(&requests[2], second_user_message),
         "second turn request missing second user message"
     );
-    let next_turn_metadata: Value = serde_json::from_str(
-        &requests[2]
-            .header("x-codex-turn-metadata")
-            .expect("next regular request should include turn metadata"),
-    )
-    .expect("next regular turn metadata should be valid json");
-    assert_eq!(
-        next_turn_metadata["request_kind"].as_str(),
-        Some("turn"),
-        "regular requests after compaction should remain turn requests"
-    );
-    assert_eq!(
-        next_turn_metadata["window_id"].as_str(),
-        requests[2].header("x-codex-window-id").as_deref()
-    );
     assert_ne!(
-        compact_metadata["window_id"], next_turn_metadata["window_id"],
-        "the next request should use the new compacted context window"
-    );
-    assert!(
-        next_turn_metadata.get("compaction").is_none(),
-        "regular requests after compaction should not be marked as compact requests"
+        requests[1]
+            .header("x-codex-window-id")
+            .expect("compact window"),
+        requests[2]
+            .header("x-codex-window-id")
+            .expect("next window")
     );
     assert!(
         contains_user_text(&requests[2], first_user_message),

@@ -1428,7 +1428,7 @@ pub struct ToolRegistryConfig {
     pub notes: NotesToolConfig,
     /// Fail the turn when multiple tools share the same effective name.
     pub error_on_tool_collisions: bool,
-    /// Include authoritative tool information in per-turn request metadata.
+    /// With strict collision checks, reject mixed namespace owners on Responses Lite. SEN never sends a tool inventory.
     pub turn_metadata_includes_tool_info: bool,
 }
 

@@ -44,7 +44,7 @@ Settings:
     - function/release: Check release.; args=[]; hash=4c6f91a1a21d2a65
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=e214d4db1bc49e89
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -74,7 +74,7 @@ Settings: relative to window 1
   tools (12; hash=8a67ddb6386b828a):
     - removed function/release
     + function/deployment: Check deployment.; args=[]; hash=2e9a71e9a20e43ad
--- request 2 (turn) --
+-- request 2 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -100,10 +100,10 @@ Settings: relative to window 1
     Check the release and deployment.
 05:function_call/release:{}
 06:function_call_output:Release ready.
--- request 3 (turn) --
+-- request 3 (request) --
 07:function_call/deployment:{}
 08:function_call_output:Deployment ready.
--- request 4 (turn) --
+-- request 4 (request) --
 09:message/assistant:
     Both checks passed.
 10:message/user:
@@ -113,7 +113,7 @@ Settings: relative to window 1
 Settings: relative to window 2
   tools (11; hash=9f41547830a7cbc8):
     - removed function/deployment
--- request 5 (turn) --
+-- request 5 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

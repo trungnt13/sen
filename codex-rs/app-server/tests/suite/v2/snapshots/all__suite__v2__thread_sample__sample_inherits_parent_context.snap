@@ -16,7 +16,7 @@ Settings:
   stream: true
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (6; hash=902ed5be0da30d90):
         - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command
@@ -91,7 +91,7 @@ Settings:
     <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
     Initial turn
--- request 2 (turn) --
+-- request 2 (request) --
 08:reasoning:summary=Check the release.:encrypted=true
 09:message/assistant:
     Done
@@ -101,7 +101,7 @@ Settings:
 
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
--- request 3 (turn) --
+-- request 3 (request) --
 00:additional_tools/developer (6; hash=902ed5be0da30d90):
         - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command
@@ -185,7 +185,7 @@ Settings: same as window 1
 
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (6; hash=902ed5be0da30d90):
         - namespace/functions; hash=e22076aacad87fc8
           - function/exec_command

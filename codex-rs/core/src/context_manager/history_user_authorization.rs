@@ -29,6 +29,19 @@ pub(super) enum RetainedMessageSource {
 }
 
 impl ContextManager {
+    pub(crate) fn record_guardian_handoff(&mut self, recipient: &codex_protocol::AgentPath) {
+        const MAX_HANDOFFS: usize = 256;
+        let Some(boundary) = self.retained_context.last_local_order() else {
+            return;
+        };
+        let handoffs = Arc::make_mut(self.guardian_handoffs.get_or_insert_default());
+        if handoffs.len() == MAX_HANDOFFS {
+            handoffs.pop_front();
+        }
+        handoffs.push_back((recipient.clone(), boundary));
+        self.guardian_review_context_revision = super::next_guardian_review_context_revision();
+    }
+
     pub(super) fn has_legacy_user_messages(&self) -> bool {
         ReconciledRetainedContext::new(Some(&self.retained_context), std::iter::empty())
             .unmatched_user_messages(self.legacy_user_messages())

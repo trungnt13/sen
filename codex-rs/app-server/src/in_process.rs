@@ -49,7 +49,6 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
-use crate::analytics_utils::analytics_events_client_from_config;
 use crate::config_manager::ConfigManager;
 use crate::error_code::OVERLOADED_ERROR_CODE;
 use crate::error_code::internal_error;
@@ -69,7 +68,6 @@ use crate::transport::MCP_INPUT_SLOTS;
 use crate::transport::OutboundConnectionState;
 use crate::transport::route_outgoing_envelope;
 pub use bootstrap::EmbeddedNetworkPolicy;
-use codex_analytics::AppServerRpcTransport;
 use codex_app_server_protocol::AgentMessageDelivery;
 use codex_app_server_protocol::ClientNotification;
 use codex_app_server_protocol::ClientRequest;
@@ -112,8 +110,8 @@ mod storage;
 
 const IN_PROCESS_CONNECTION_ID: ConnectionId = ConnectionId(0);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-// Covers both bounded runtime drains plus the analytics client's 25-second best-effort flush.
-const SHUTDOWN_ACK_TIMEOUT: Duration = Duration::from_secs(35);
+// Covers both bounded runtime drains.
+const SHUTDOWN_ACK_TIMEOUT: Duration = Duration::from_secs(11);
 /// Default bounded channel capacity for in-process runtime queues.
 pub const DEFAULT_IN_PROCESS_CHANNEL_CAPACITY: usize = CHANNEL_CAPACITY;
 
@@ -599,19 +597,6 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
         .features
         .enabled(codex_features::Feature::RuntimeAgentInstances)
         .then(codex_runtime_agent_instance::RuntimeAuthSlot::default);
-    let statsig = args
-        .config
-        .start_statsig(
-            match &args.session_source {
-                SessionSource::Cli => codex_core::statsig::StatsigSurface::Cli,
-                SessionSource::Exec => codex_core::statsig::StatsigSurface::Exec,
-                _ => codex_core::statsig::StatsigSurface::AppServer,
-            },
-            codex_core::statsig::HostIdentity::ServingAccount {
-                auth: Arc::clone(&auth_manager),
-            },
-        )
-        .await;
     let (client_tx, mut client_rx) = mpsc::channel::<InProcessClientMessage>(channel_capacity);
     let (event_tx, event_rx) = mpsc::channel::<InProcessServerEvent>(channel_capacity);
     let thread_permissions_reader = ThreadPermissionsReader::default();
@@ -619,17 +604,10 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
 
     let runtime_handle = tokio::spawn(async move {
         let (outgoing_tx, outgoing_rx) = mpsc::channel::<OutgoingEnvelope>(channel_capacity);
-        let analytics_events_client = analytics_events_client_from_config(
-            Arc::clone(&auth_manager),
-            args.config.as_ref(),
-            runtime_auth_slot.clone(),
-        );
-        let analytics_events_flush_client = analytics_events_client.clone();
         // A client can be waiting for process/kill while nobody is polling next_event.
         let (process_reply_tx, mut process_reply_rx) = mpsc::channel(channel_capacity);
         let outgoing_message_sender = Arc::new(
-            OutgoingMessageSender::new(outgoing_tx, analytics_events_client.clone())
-                .with_process_reply_sender(process_reply_tx),
+            OutgoingMessageSender::new(outgoing_tx).with_process_reply_sender(process_reply_tx),
         );
 
         let log_write_warning = crate::log_write_warning::LogWriteWarningReporter::new(
@@ -669,7 +647,6 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             let processor = Arc::new(MessageProcessor::new(MessageProcessorArgs {
                 cloud_skill_provider: None,
                 outgoing: Arc::clone(&processor_outgoing),
-                analytics_events_client,
                 arg0_paths: args.arg0_paths,
                 config: args.config,
                 startup_cwd,
@@ -688,7 +665,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                 runtime_auth_slot,
                 installation_id,
                 code_mode_session_provider: None,
-                rpc_transport: AppServerRpcTransport::InProcess,
+                stdio_transport: false,
                 remote_control_handle: None,
                 plugin_startup_tasks: Some(PluginStartupConfig::Current),
             }));
@@ -991,9 +968,6 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             let _ = outbound_handle.await;
         }
 
-        analytics_events_flush_client.flush().await;
-        codex_core::statsig::StatsigRuntime::finish(statsig).await;
-
         if let Some(done_tx) = shutdown_ack {
             let _ = done_tx.send(());
         }
@@ -1033,8 +1007,6 @@ mod tests {
     use futures::FutureExt;
     use pretty_assertions::assert_eq;
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
     async fn build_test_config(codex_home: &Path) -> Config {
@@ -1241,36 +1213,6 @@ mod tests {
             .expect("outbound router should not wait for its retained sender")
             .expect("outbound router should complete successfully");
         assert!(retained_outgoing_tx.is_closed());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn in_process_shutdown_waits_for_analytics_flush_budget() {
-        let (client_tx, mut client_rx) = mpsc::channel(/*buffer*/ 1);
-        let (_event_tx, event_rx) = mpsc::channel(/*buffer*/ 1);
-        let completed = Arc::new(AtomicBool::new(false));
-        let runtime_completed = Arc::clone(&completed);
-        let runtime_handle = tokio::spawn(async move {
-            let done_tx = match client_rx.recv().await {
-                Some(InProcessClientMessage::Shutdown { done_tx }) => done_tx,
-                _ => panic!("expected in-process shutdown request"),
-            };
-            tokio::time::sleep(SHUTDOWN_TIMEOUT + SHUTDOWN_TIMEOUT + Duration::from_secs(24)).await;
-            runtime_completed.store(true, Ordering::Release);
-            let _ = done_tx.send(());
-        });
-        let client = InProcessClientHandle {
-            client: InProcessClientSender { client_tx },
-            thread_permissions_reader: ThreadPermissionsReader::default(),
-            event_rx,
-            runtime_handle,
-            _test_codex_home: None,
-        };
-
-        client
-            .shutdown()
-            .await
-            .expect("in-process runtime should shutdown cleanly");
-        assert!(completed.load(Ordering::Acquire));
     }
 
     #[test]

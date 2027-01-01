@@ -6,7 +6,6 @@ use crate::app_server_session::ThreadParamsMode;
 use crate::bottom_pane::StatusLineFocus;
 use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
 use crate::chatwidget::tests::render_bottom_popup;
-use crate::statusline_metrics::tests::Collector;
 use codex_app_server_client::AppServerClient;
 use codex_app_server_client::CloudClient;
 use codex_app_server_client::CloudCommand;
@@ -138,23 +137,15 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         token,
         step: ReadStep::Finished(server.backend_id(), Ok(UiTree(root))),
     };
-    let collector = Collector::new();
-    let mut app_config = chat.config.clone();
-    let metrics = collector.metrics(&mut app_config);
-    chat.handle_statusline_read(
-        finish(token, Some(UiNode::String("Ready".into()))),
-        &server,
-        &metrics,
-        &app_config,
-    )
-    .await;
+    chat.handle_statusline_read(finish(token, Some(UiNode::String("Ready".into()))), &server)
+        .await;
     chat.refresh_status_line();
     let ready = footer(&chat).unwrap();
     insta::assert_snapshot!(format!("{initializing}\n{ready}"), @"
     Initializing status line…
     Ready
     ");
-    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
+    chat.handle_statusline_read(finish(token, /*root*/ None), &server)
         .await;
     chat.refresh_status_line();
     assert_eq!(footer(&chat).as_deref(), Some(""));
@@ -169,7 +160,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.read_only_history = false;
     chat.refresh_status_line();
     let [resumed] = read_events(&mut rx).try_into().unwrap();
-    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
+    chat.handle_statusline_read(finish(token, /*root*/ None), &server)
         .await;
     assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
     let token = resumed.token;
@@ -184,8 +175,6 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.handle_statusline_read(
         finish(token, Some(UiNode::String("old workspace".into()))),
         &server,
-        &metrics,
-        &app_config,
     )
     .await;
     let [replacement] = read_events(&mut rx).try_into().unwrap();
@@ -196,8 +185,6 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
             Some(UiNode::String("Ready while parked".into())),
         ),
         &server,
-        &metrics,
-        &app_config,
     )
     .await;
     let previous = chat.statusline_read.as_ref().unwrap().cancel.clone();
@@ -219,21 +206,15 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.handle_statusline_read(
         finish(token, Some(UiNode::String("retired".into()))),
         &server,
-        &metrics,
-        &app_config,
     )
     .await;
     assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
-    assert!(collector.snapshot().is_empty());
 }
 
 type Reply = oneshot::Sender<std::io::Result<RequestResult>>;
 const URI: &str = "ui://fixture/status";
 
 struct Reader {
-    collector: Collector,
-    app_config: Config,
-    metrics: StatuslineMetrics,
     chat: ChatWidget,
     owner: AppServerSession,
     events: UnboundedReceiver<AppEvent>,
@@ -257,13 +238,7 @@ impl Reader {
                 tool: "line".into(),
             })));
         chat.refresh_status_line();
-        let collector = Collector::new();
-        let mut app_config = chat.config.clone();
-        let metrics = collector.metrics(&mut app_config);
         let mut reader = Self {
-            collector,
-            app_config,
-            metrics,
             chat,
             owner,
             events,
@@ -274,9 +249,7 @@ impl Reader {
     }
 
     async fn handle(&mut self, event: StatuslineReadEvent) {
-        self.chat
-            .handle_statusline_read(event, &self.owner, &self.metrics, &self.app_config)
-            .await;
+        self.chat.handle_statusline_read(event, &self.owner).await;
     }
 
     async fn dispatch(&mut self) {
@@ -405,7 +378,6 @@ async fn statusline_debounces_changed_input_and_refreshes_unchanged_input() {
     advance(/*millis*/ 1).await;
     let _third = reader.read(URI).await;
     assert_eq!(started.elapsed(), read_latency + REFRESH_INTERVAL);
-    assert_eq!(reader.collector.snapshot(), ["provider_started 1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -427,10 +399,6 @@ async fn statusline_invalid_content_stops_immediately() {
     reader.chat.refresh_status_line();
     advance(/*millis*/ 60_000).await;
     reader.assert_idle();
-    assert_eq!(
-        reader.collector.snapshot(),
-        ["provider_failed kind=error 1", "provider_started 1"]
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -485,7 +453,6 @@ async fn statusline_retries_server_errors_with_the_latest_input() {
     respond(second, r#""recovered""#);
     reader.dispatch().await;
     assert_eq!(footer(&reader.chat).as_deref(), Some("recovered"));
-    assert_eq!(reader.collector.snapshot(), ["provider_started 1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -598,10 +565,6 @@ async fn statusline_timeouts_retry_after_late_replies_during_backoff() {
     reader.chat.refresh_status_line();
     advance(/*millis*/ 60_000).await;
     reader.assert_idle();
-    assert_eq!(
-        reader.collector.snapshot(),
-        ["provider_failed kind=timeout 1", "provider_started 1"]
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -624,10 +587,6 @@ async fn statusline_startup_timeout_stops_before_the_first_read() {
     reader.chat.refresh_status_line();
     advance(/*millis*/ 60_000).await;
     reader.assert_idle();
-    assert_eq!(
-        reader.collector.snapshot(),
-        ["provider_failed kind=timeout 1", "provider_started 1"]
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -712,7 +671,6 @@ async fn statusline_changing_provider_or_reconnecting_discards_the_previous_read
         );
         held = next;
     }
-    assert_eq!(reader.collector.snapshot(), ["provider_started 3"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -743,8 +701,4 @@ async fn statusline_explicit_reselection_restarts_a_failed_reader() {
     respond(reader.read(URI).await, r#""restored""#);
     reader.dispatch().await;
     assert_eq!(footer(&reader.chat).as_deref(), Some("restored"));
-    assert_eq!(
-        reader.collector.snapshot(),
-        ["provider_failed kind=error 1", "provider_started 2"]
-    );
 }

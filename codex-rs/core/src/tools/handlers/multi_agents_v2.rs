@@ -4,6 +4,7 @@ use crate::agent::AgentStatus;
 use crate::agent::agent_resolver::resolve_agent_target;
 use crate::agent::types::AgentMessage;
 use crate::function_tool::FunctionCallError;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
@@ -12,6 +13,9 @@ use crate::tools::handlers::multi_agents_common::*;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_features::Feature;
+use codex_protocol::AgentPath;
+use codex_protocol::SessionId;
 use codex_protocol::items::CollabAgentTool;
 use codex_protocol::items::CollabAgentToolCallItem;
 use codex_protocol::items::CollabAgentToolCallStatus;
@@ -38,6 +42,24 @@ mod message_tool;
 mod send_message;
 mod spawn;
 pub(crate) mod wait;
+
+async fn record_guardian_handoff(
+    session: &crate::session::session::Session,
+    turn: &crate::session::turn_context::TurnContext,
+    source: &ToolCallSource,
+    recipient: &AgentPath,
+) {
+    if matches!(source, ToolCallSource::CodeMode { .. })
+        && turn
+            .config
+            .features
+            .enabled(Feature::GuardianRootHandoffContext)
+        && session.session_id() == SessionId::from(session.thread_id)
+        && !recipient.is_root()
+    {
+        session.record_guardian_handoff(recipient).await;
+    }
+}
 
 pub(crate) async fn emit_sub_agent_activity(
     session: &crate::session::session::Session,

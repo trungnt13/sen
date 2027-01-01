@@ -1,7 +1,6 @@
 //! Captures configuration-derived sandbox labels and writes them to diagnostics.
 //! Labels never inspect the filesystem and must not be used for authorization.
 
-use crate::responses_metadata::CodexResponsesMetadata;
 use codex_file_system::WindowsSandboxSelection;
 use codex_protocol::models::PermissionProfile;
 use codex_sandboxing::SandboxType;
@@ -11,9 +10,10 @@ use std::path::Path;
 
 /// Diagnostic labels captured with a turn's permission configuration.
 /// These labels must never be used to authorize filesystem access.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(crate) struct SandboxTags {
     sandbox: &'static str,
+    #[serde(rename = "sandbox_mode")]
     policy: &'static str,
 }
 
@@ -38,21 +38,6 @@ impl SandboxTags {
     pub(crate) fn append_metric_tags(&self, tags: &mut Vec<(&str, &str)>) {
         tags.extend([("sandbox", self.sandbox), ("sandbox_policy", self.policy)]);
     }
-
-    /// Records the same captured labels in model and MCP request metadata.
-    pub(crate) fn record_metadata(&self, metadata: &mut CodexResponsesMetadata) {
-        metadata.sandbox = Some(self.sandbox.to_string());
-        metadata.sandbox_mode = Some(self.policy.to_string());
-    }
-}
-
-/// Records policy metadata for detached requests without selecting a sandbox backend.
-pub(crate) fn record_policy_metadata(
-    profile: &PermissionProfile,
-    cwd: &Path,
-    metadata: &mut CodexResponsesMetadata,
-) {
-    metadata.sandbox_mode = Some(permission_profile_policy_tag(profile, cwd).to_string());
 }
 
 fn permission_profile_sandbox_tag(

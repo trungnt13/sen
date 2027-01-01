@@ -42,7 +42,6 @@ use crate::original_image_detail::sanitize_original_image_detail as sanitize_ima
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
-use crate::tools::ExecutedToolCalls;
 use crate::tools::call_trace;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
@@ -131,9 +130,8 @@ impl CodeModeService {
         thread_id: ThreadId,
         session_provider: Arc<dyn CodeModeSessionProvider>,
         config: &CodeModeConfig,
-        executed_tool_calls: ExecutedToolCalls,
     ) -> Self {
-        let dispatch_broker = Arc::new(CodeModeDispatchBroker::new(thread_id, executed_tool_calls));
+        let dispatch_broker = Arc::new(CodeModeDispatchBroker::new(thread_id));
         let availability = session_provider.availability();
         Self {
             session: OnceCell::new(),
@@ -839,7 +837,6 @@ mod tests {
             ToolMode::CodeModeOnly,
             BTreeMap::new(),
             /*exec_definitions*/ None,
-            /*tool_namespaces_info*/ None,
             &[],
         ));
         let step_context = step_context.with_tool_router_for_test(router);

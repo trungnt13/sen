@@ -1180,21 +1180,7 @@ async fn recover_turn_if_idle_preserves_id_and_resumes_plan_mode() {
     .await;
 
     let request = response_mock.single_request();
-    let turn_metadata: Value = serde_json::from_str(
-        request
-            .header("x-codex-turn-metadata")
-            .as_deref()
-            .expect("recovered turn should include turn metadata"),
-    )
-    .expect("recovered turn metadata should be valid JSON");
-    assert_eq!(
-        (
-            turn_metadata.get("turn_trigger"),
-            turn_metadata.get("parent_turn_id"),
-            turn_metadata["root_turn_id"].as_str(),
-        ),
-        (None, None, Some(turn_id))
-    );
+    assert_eq!(request.body_json()["client_metadata"]["turn_id"], turn_id);
     let user_input_groups = request.message_input_text_groups("user");
     assert_eq!(user_input_groups.len(), 1);
     assert_eq!(user_input_groups[0].len(), 1);
@@ -1433,21 +1419,11 @@ async fn recovery_preserves_durable_turn_attribution(
             response.wait_for_request(/*index*/ 0),
         )
         .await?;
-        let metadata: Value = serde_json::from_str(
-            &request
-                .header("x-codex-turn-metadata")
-                .expect("turn metadata"),
-        )?;
-        assert_eq!(metadata.get("client_turn_id"), None);
+        let body = request.body_json();
+        assert!(body["client_metadata"].get("client_turn_id").is_none());
         assert_eq!(
-            (
-                metadata["turn_id"].as_str(),
-                metadata["turn_trigger"].as_str(),
-                metadata["parent_turn_id"].as_str(),
-                metadata["root_turn_id"].as_str(),
-            ),
-            (Some(turn_id.as_str()), trigger, parent, Some(root)),
-            "recovery attempt {attempt}",
+            body["client_metadata"]["turn_id"], turn_id,
+            "recovery attempt {attempt}"
         );
     }
     test.codex.submit(Op::Interrupt).await?;
@@ -1499,18 +1475,9 @@ async fn recovery_preserves_durable_turn_attribution(
     })
     .await;
     let request = response.single_request();
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )?;
     assert_eq!(
-        (
-            metadata["turn_trigger"].as_str(),
-            metadata.get("parent_turn_id"),
-            metadata["root_turn_id"].as_str()
-        ),
-        (Some("composer"), None, Some(next_turn_id.as_str())),
+        request.body_json()["client_metadata"]["turn_id"],
+        next_turn_id
     );
     Ok(())
 }
@@ -1615,13 +1582,6 @@ async fn continue_turn_if_idle_starts_new_turn_with_internal_input() {
             .iter()
             .any(|item| item["name"] == "recovery_info" && item["output"] == "active tab")
     );
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )
-    .unwrap();
-    assert_eq!(metadata["root_turn_id"], "originating-turn");
     let body = request.body_json();
     assert_eq!(body["text"]["format"]["schema"], schema);
     assert_eq!(body["service_tier"], "priority");

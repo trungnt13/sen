@@ -405,18 +405,7 @@ async fn thread_revert_preserves_fork_cutoff_after_cold_resume() -> Result<()> {
             .find(|request| request.url.path().ends_with("/responses"))
             .expect("resumed model request")
             .body_json::<Value>()?;
-        let metadata: Value = serde_json::from_str(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("turn metadata"),
-        )?;
-        assert_eq!(
-            (
-                metadata["forked_from_thread_id"].as_str(),
-                metadata["forked_from_ordinal_exclusive"].as_u64()
-            ),
-            (Some(parent.id.as_str()), Some(expected_cutoff))
-        );
+        assert_eq!(body["client_metadata"]["thread_id"], child.id);
     }
     Ok(())
 }

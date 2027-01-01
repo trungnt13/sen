@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Repeated conten
 Scenario: Repeated content-filter blocks append catalog guidance and retain delivered output.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -31,14 +31,14 @@ Scenario: Repeated content-filter blocks append catalog guidance and retain deli
     [03] </context_window>
 05:message/user:
     Help me with this topic.
--- request 2 (turn) --
+-- request 2 (request) --
 06:message/assistant:
     I can help with this topic.
 07:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.
     </content_filter_guidance>
--- request 3 (turn) --
+-- request 3 (request) --
 08:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.

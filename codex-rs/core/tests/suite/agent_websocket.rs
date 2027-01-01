@@ -756,20 +756,6 @@ async fn websocket_model_switch_to_responses_lite_omits_top_level_tools() -> Res
 
     assert_eq!(non_lite_turn["model"].as_str(), Some("gpt-5.2"));
     assert_eq!(lite_turn["model"].as_str(), Some("gpt-5.4"));
-    for (request, auto_review_required, disabled) in
-        [(&non_lite_turn, true, false), (&lite_turn, false, true)]
-    {
-        let metadata: Value = serde_json::from_str(
-            request["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("websocket request should include turn metadata"),
-        )?;
-        assert_eq!(
-            metadata["node_repl_auto_review_required"],
-            auto_review_required
-        );
-        assert_eq!(metadata["node_repl_disabled"], disabled);
-    }
     assert!(
         non_lite_turn
             .get("tools")
@@ -898,7 +884,6 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
         .with_model("gpt-5.2")
         .with_config(move |config| {
             config.update_plan_enabled = update_plan_enabled;
-            config.analytics_enabled = Some(false);
             if incremental_tools {
                 config
                     .features
@@ -952,12 +937,7 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
             .as_str()
             .expect("warmup turn metadata"),
     )?;
-    assert_eq!(warmup_metadata["request_kind"].as_str(), Some("prewarm"));
     assert_eq!(warmup_metadata["analytics_enabled"].as_bool(), Some(false));
-    assert_eq!(
-        warmup_metadata["window_id"].as_str(),
-        warmup["client_metadata"]["x-codex-window-id"].as_str()
-    );
     assert_eq!(
         turn["tools"]
             .as_array()
@@ -971,17 +951,15 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
             .as_str()
             .expect("turn metadata"),
     )?;
-    assert_eq!(turn_metadata["request_kind"].as_str(), Some("turn"));
     assert_eq!(turn_metadata["analytics_enabled"].as_bool(), Some(false));
-    assert_eq!(warmup_metadata["window_number"].as_u64(), Some(0));
+    assert_eq!(warmup_metadata, json!({"analytics_enabled": false}));
+    assert_eq!(turn_metadata, warmup_metadata);
+    let warmup_window = warmup["client_metadata"]["x-codex-window-id"]
+        .as_str()
+        .expect("warmup window");
     assert_eq!(
-        warmup_metadata["window_number"],
-        turn_metadata["window_number"]
-    );
-    assert!(warmup_metadata["context_window_id"].is_string());
-    assert_eq!(
-        warmup_metadata["context_window_id"],
-        turn_metadata["context_window_id"]
+        turn["client_metadata"]["x-codex-window-id"].as_str(),
+        Some(warmup_window)
     );
 
     server.shutdown().await;

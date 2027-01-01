@@ -1,7 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::future::Future;
 use std::path::Path;
 use std::path::PathBuf;
@@ -26,14 +23,7 @@ pub struct GitWorktreeStatus {
 type GitStatusFuture = BoxFuture<'static, Option<GitWorktreeStatus>>;
 type GitStatusRuns = Mutex<HashMap<PathBuf, WeakShared<GitStatusFuture>>>;
 
-const MAX_PROBE_DIRECTORIES: usize = 4;
-
 fn git_status_runs() -> &'static GitStatusRuns {
-    static RUNS: OnceLock<GitStatusRuns> = OnceLock::new();
-    RUNS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn change_probe_runs() -> &'static GitStatusRuns {
     static RUNS: OnceLock<GitStatusRuns> = OnceLock::new();
     RUNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -76,70 +66,6 @@ pub async fn get_worktree_status_in_repo(
         parse_worktree_status(&output.stdout)
     })
     .await
-}
-
-/// Returns a positive change observation from a few recently modified root
-/// directories. A clean, failed, or incomplete probe cannot establish that the
-/// complete worktree is clean and returns `None`.
-pub async fn probe_worktree_changes(
-    cwd: &Path,
-    repo_root: &Path,
-) -> Option<(PathBuf, GitWorktreeStatus)> {
-    let root = repo_root.to_path_buf();
-    let probe_root = root.clone();
-    let cwd = cwd.to_path_buf();
-    // Relative Git environment paths can resolve differently in sibling cwds.
-    let status = share_git_run(change_probe_runs(), cwd.clone(), move || async move {
-        run_change_probe(&cwd, &probe_root).await
-    })
-    .await?;
-    Some((root, status))
-}
-
-async fn run_change_probe(cwd: &Path, root: &Path) -> Option<GitWorktreeStatus> {
-    let mut entries = tokio::fs::read_dir(root).await.ok()?;
-    let mut recent = BinaryHeap::new();
-    while let Some(entry) = entries.next_entry().await.ok()? {
-        if entry.file_name() == ".git" || !entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        if let Ok(metadata) = entry.metadata().await
-            && let Ok(modified) = metadata.modified()
-        {
-            recent.push(Reverse((modified, entry.file_name())));
-            if recent.len() > MAX_PROBE_DIRECTORIES {
-                recent.pop();
-            }
-        }
-    }
-    if recent.is_empty() {
-        return None;
-    }
-
-    let mut args: Vec<OsString> = [
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--no-ahead-behind",
-        "--ignore-submodules=dirty",
-        "--",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
-    args.extend(recent.into_iter().map(|Reverse((_, name))| {
-        let mut pathspec = OsString::from(":(top,literal)");
-        pathspec.push(name);
-        pathspec
-    }));
-
-    let git = Path::new("git");
-    let fsmonitor = detect_local_fsmonitor_override(git, cwd).await;
-    let output = run_git_command_with_timeout_from(git, &args, cwd, fsmonitor).await?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_worktree_status(&output.stdout).filter(|status| status.has_changes)
 }
 
 fn parse_worktree_status(output: &[u8]) -> Option<GitWorktreeStatus> {
@@ -185,18 +111,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Option<GitWorktreeStatus>> + Send + 'static,
 {
-    share_git_run(git_status_runs(), key, run).await
-}
-
-async fn share_git_run<F, Fut>(
-    runs: &'static GitStatusRuns,
-    key: PathBuf,
-    run: F,
-) -> Option<GitWorktreeStatus>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Option<GitWorktreeStatus>> + Send + 'static,
-{
+    let runs = git_status_runs();
     let result = {
         let mut runs = runs
             .lock()

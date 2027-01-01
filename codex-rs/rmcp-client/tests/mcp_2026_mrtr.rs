@@ -133,6 +133,7 @@ async fn create_client_with_hook(
         codex_rmcp_client::StreamableHttpRedirectMode::Legacy,
         codex_rmcp_client::McpOAuthRefreshMode::Legacy,
         hook,
+        std::sync::Weak::new(),
     )
     .await?;
 

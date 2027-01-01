@@ -1,10 +1,5 @@
 use super::*;
 use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
-use crate::tools::context::ToolCallSource;
-use crate::tools::context::ToolPayload;
-use crate::tools::router::ToolCall;
-use codex_code_mode::CellId;
-use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_login::CodexAuth;
@@ -17,19 +12,15 @@ use codex_protocol::models::ExecutedToolCall;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
-use codex_tools::ToolName;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use test_case::test_case;
 
-#[test_case(true; "metadata enabled")]
-#[test_case(false; "metadata disabled after capture")]
 #[tokio::test]
-async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
-    metadata_enabled: bool,
-) -> anyhow::Result<()> {
+async fn local_compaction_retries_preserve_instructions_and_strip_legacy_tool_calls()
+-> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let provider = ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
@@ -41,10 +32,6 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
             config.compact_prompt = Some("Summarize the conversation.".to_string());
             config.model_provider = provider;
             config.model_provider.supports_websockets = false;
-            config
-                .features
-                .enable(Feature::ExecutedToolCallMetadata)
-                .expect("enable tool-call metadata");
         },
     )
     .await;
@@ -92,33 +79,19 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
         output.mark_tool_calls_complete();
         items.push(output);
     }
-    let cell = CellId::new("local-compaction-cell".to_string());
-    let nested_call = ExecutedToolCall::new("nested_tool".to_string(), json!({}));
-    let recorder = &session.services.executed_tool_calls;
-    recorder.start_cell(&cell, "exec");
-    recorder.record_tool_call(
-        &ToolCall {
-            tool_name: ToolName::plain("nested_tool"),
-            call_id: "nested".into(),
-            payload: ToolPayload::Function {
-                arguments: "{}".to_string(),
-            },
-            encrypted_function_args: None,
-            native_call: None,
-        },
-        &ToolCallSource::CodeMode {
-            cell_id: cell.as_str().to_string(),
-            runtime_tool_call_id: "nested".to_string(),
-        },
-        &StepContext::for_test(Arc::clone(&turn)),
-    );
-    recorder.finish_cell_recording(&cell);
     items.push(serde_json::from_value(json!({
         "type": "custom_tool_call", "call_id": "exec", "name": "exec", "input": "",
     }))?);
-    items.push(serde_json::from_value(json!({
+    let mut code_mode_output: ResponseItem = serde_json::from_value(json!({
         "type": "custom_tool_call_output", "call_id": "exec", "output": "done",
-    }))?);
+    }))?;
+    code_mode_output.append_executed_tool_calls(vec![ExecutedToolCall::new(
+        "nested_tool".to_string(),
+        json!({}),
+    )]);
+    code_mode_output.set_tool_call_cell_id("exec");
+    code_mode_output.mark_tool_calls_complete();
+    items.push(code_mode_output);
     session
         .record_conversation_items(&turn, turn.model_info(), &items)
         .await;
@@ -128,11 +101,7 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
         .find(|item| matches!(item, ResponseItem::CustomToolCallOutput { .. }))
         .expect("Code Mode output recorded")
         .clone();
-    if metadata_enabled {
-        expected_code_mode_output.append_executed_tool_calls(vec![nested_call]);
-        expected_code_mode_output.set_tool_call_cell_id("exec");
-        expected_code_mode_output.mark_tool_calls_complete();
-    }
+    expected_code_mode_output.clear_executed_tool_calls();
     let outputs = live_history
         .raw_items()
         .filter_map(|item| match item {
@@ -152,13 +121,6 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
     // Compaction does not rebudget source records as a normal inference request.
     // Passthrough bytes are also excluded from model token estimates.
     assert!(metadata_bytes > 2 * 1024 * 1024);
-
-    if !metadata_enabled {
-        let current_config = session.get_config().await;
-        let mut config = current_config.as_ref().clone();
-        config.features.disable(Feature::ExecutedToolCallMetadata)?;
-        let _ = session.refresh_runtime_config(current_config, config).await;
-    }
 
     let failed = responses::sse_failed("failed", "context_length_exceeded", "Context too long");
     let mock = responses::mount_sse_sequence(
@@ -205,13 +167,11 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
         );
     }
     for mut output in outputs {
-        if !metadata_enabled {
-            let metadata = output["internal_chat_message_metadata_passthrough"]
-                .as_object_mut()
-                .expect("source metadata");
-            metadata.remove("executed_tool_calls");
-            metadata.remove("tool_calls_complete");
-        }
+        let metadata = output["internal_chat_message_metadata_passthrough"]
+            .as_object_mut()
+            .expect("source metadata");
+        metadata.remove("executed_tool_calls");
+        metadata.remove("tool_calls_complete");
         let call_id = output["call_id"].as_str().expect("source call id");
         for request in &requests {
             let compact_output = request.function_call_output(call_id);

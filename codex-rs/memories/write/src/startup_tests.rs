@@ -655,7 +655,6 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
             &test.config,
             codex_core::Prompt::default(),
             &request_context,
-            tokio::task::JoinSet::new(),
         )
         .await?;
     let request = wait_for_single_request(&stage_one).await;
@@ -672,32 +671,12 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
     )
     .expect("client metadata json");
     assert_eq!(client_metadata, metadata);
-    assert_eq!(metadata["request_kind"].as_str(), Some("memory"));
-    assert_eq!(
-        metadata["turn_trigger"].as_str(),
-        Some("memory_consolidation")
-    );
-    assert_eq!(
-        metadata["thread_source"].as_str(),
-        Some("memory_consolidation")
-    );
-    assert_eq!(metadata["sandbox_mode"].as_str(), Some("workspace-write"));
-    assert!(metadata.get("session_id").is_none());
-    assert!(metadata.get("thread_id").is_none());
-    let turn_id = metadata["turn_id"].as_str().expect("memory turn ID");
-    uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
-    assert_eq!(metadata["root_turn_id"], metadata["turn_id"]);
+    assert_eq!(metadata, serde_json::json!({"analytics_enabled": false}));
     let request_body = request.body_json();
-    assert_eq!(
-        request_body["client_metadata"]["turn_id"],
-        metadata["turn_id"]
-    );
-    assert_eq!(
-        request_body["client_metadata"]["root_turn_id"],
-        metadata["root_turn_id"]
-    );
-    assert!(metadata.get("window_id").is_none());
-    assert!(metadata.get("workspaces").is_none());
+    let client_metadata = &request_body["client_metadata"];
+    let turn_id = client_metadata["turn_id"].as_str().expect("memory turn ID");
+    uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
+    assert!(client_metadata.get("root_turn_id").is_none());
 
     shutdown_test_codex(&test).await?;
     Ok(())
@@ -1089,7 +1068,10 @@ async fn run_memory_phase_two_model_request_test(
             .as_str()
             .expect("consolidation turn metadata"),
     )?;
-    assert_eq!(turn_metadata["turn_trigger"], "memory_consolidation");
+    assert_eq!(
+        turn_metadata,
+        serde_json::json!({"analytics_enabled": false})
+    );
     let consolidation_thread_id = ThreadId::from_string(
         request.body_json()["client_metadata"]["thread_id"]
             .as_str()

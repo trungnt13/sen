@@ -47,6 +47,17 @@ fn runtime_provider(
     )
 }
 
+async fn execute_scoped_request(
+    client: &Client,
+    url: &str,
+    selectors: &HeaderMap,
+) -> Result<(), RequestError> {
+    let headers = client.headers_with(selectors.clone()).await?;
+    let request = client.request(Method::POST, url).headers(headers);
+    client.exec_request_detailed(request, "POST", url).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn account_runtime_auth_signs_each_request_and_strips_credentials_on_redirect() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
@@ -70,10 +81,8 @@ async fn account_runtime_auth_signs_each_request_and_strips_credentials_on_redir
             .expect(2)
             .mount(&destination)
             .await;
-        Mock::given(path("/turn-costs"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
-            )
+        Mock::given(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)
             .mount(&server)
             .await;
@@ -123,17 +132,15 @@ async fn account_runtime_auth_signs_each_request_and_strips_credentials_on_redir
                 HeaderValue::from_static("stale"),
             ),
         ]);
-        client
-            .query_api_key_turn_costs_at(
-                &format!("{}/turn-costs", server.uri()),
-                &[],
-                &stale_headers,
-            )
-            .await
-            .unwrap();
+        execute_scoped_request(
+            &client,
+            &format!("{}/request", server.uri()),
+            &stale_headers,
+        )
+        .await
+        .unwrap();
         assert!(
-            client
-                .query_api_key_turn_costs_at(&destination.uri(), &[], &stale_headers)
+            execute_scoped_request(&client, &destination.uri(), &stale_headers)
                 .await
                 .is_err()
         );
@@ -144,11 +151,11 @@ async fn account_runtime_auth_signs_each_request_and_strips_credentials_on_redir
             assert!(!request.headers.contains_key("x-openai-agent-assertion"));
         }
         let requests = server.received_requests().await.unwrap();
-        let cost_request = requests
+        let scoped_request = requests
             .iter()
-            .find(|request| request.url.path() == "/turn-costs")
+            .find(|request| request.url.path() == "/request")
             .unwrap();
-        assert_eq!(cost_request.headers["openai-organization"], "org-b");
+        assert_eq!(scoped_request.headers["openai-organization"], "org-b");
         let proofs: Vec<_> = requests
             .iter()
             .filter(|r| r.url.path() != "/register")
@@ -201,10 +208,8 @@ async fn client_registers_in_requested_organization_when_default_is_denied() {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/turn-costs"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
-            )
+            .and(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)
             .mount(&server)
             .await;
@@ -249,13 +254,12 @@ async fn client_registers_in_requested_organization_when_default_is_denied() {
         )
         .await
         .unwrap();
-        client
-            .query_api_key_turn_costs_at(&format!("{}/turn-costs", server.uri()), &[], &headers)
+        execute_scoped_request(&client, &format!("{}/request", server.uri()), &headers)
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].url.path(), "/turn-costs");
+        assert_eq!(requests[1].url.path(), "/request");
         assert_eq!(requests[1].headers["openai-organization"], "org-b");
         let authorization = requests[1].headers["authorization"].to_str().unwrap();
         match mode {
@@ -384,10 +388,8 @@ async fn unsupported_openai_backend_rejects_runtime_auth_before_registration() {
 async fn custom_backend_keeps_its_credential_without_registering_a_runtime() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         let server = MockServer::start().await;
-        Mock::given(path("/turn-costs"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
-            )
+        Mock::given(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)
             .mount(&server)
             .await;
@@ -406,14 +408,13 @@ async fn custom_backend_keeps_its_credential_without_registering_a_runtime() {
         )
         .await
         .unwrap();
-        client
-            .query_api_key_turn_costs_at(
-                &format!("{}/turn-costs", server.uri()),
-                &[],
-                &HeaderMap::new(),
-            )
-            .await
-            .unwrap();
+        execute_scoped_request(
+            &client,
+            &format!("{}/request", server.uri()),
+            &HeaderMap::new(),
+        )
+        .await
+        .unwrap();
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(
@@ -434,8 +435,8 @@ async fn reusable_runtime_client_keeps_the_selected_accounts_transport_policy() 
             "actor": {"kind": "platform", "user_id": "user-a", "organization_id": "org-a", "project_id": null},
         })))
         .expect(1).mount(&server).await;
-    Mock::given(path("/turn-costs"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})))
+    Mock::given(path("/request"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
         .expect(2)
         .mount(&server)
         .await;
@@ -478,16 +479,14 @@ async fn reusable_runtime_client_keeps_the_selected_accounts_transport_policy() 
     )
     .await
     .unwrap();
-    let url = format!("{}/turn-costs", server.uri());
-    client
-        .query_api_key_turn_costs_at(&url, &[], &HeaderMap::new())
+    let url = format!("{}/request", server.uri());
+    execute_scoped_request(&client, &url, &HeaderMap::new())
         .await
         .unwrap();
 
     policy.invalidate();
     assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
-    let error = client
-        .query_api_key_turn_costs_at(&url, &[], &HeaderMap::new())
+    let error = execute_scoped_request(&client, &url, &HeaderMap::new())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -505,8 +504,7 @@ async fn reusable_runtime_client_keeps_the_selected_accounts_transport_policy() 
     )
     .await
     .unwrap();
-    fresh
-        .query_api_key_turn_costs_at(&url, &[], &HeaderMap::new())
+    execute_scoped_request(&fresh, &url, &HeaderMap::new())
         .await
         .unwrap();
 
@@ -521,8 +519,7 @@ async fn reusable_runtime_client_keeps_the_selected_accounts_transport_policy() 
         HeaderName::from_static("openai-organization"),
         HeaderValue::from_static("org-b"),
     )]);
-    let error = fresh
-        .query_api_key_turn_costs_at(&url, &[], &selectors)
+    let error = execute_scoped_request(&fresh, &url, &selectors)
         .await
         .unwrap_err();
     assert!(

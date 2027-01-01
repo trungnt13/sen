@@ -46,12 +46,9 @@ fn body_contains(request: &wiremock::Request, text: &str) -> bool {
         .is_ok_and(|body| body.to_string().contains(text))
 }
 
-fn is_agent_request(request: &wiremock::Request, agent_name: &str) -> bool {
-    request
-        .headers
-        .get("x-codex-turn-metadata")
-        .and_then(|value| serde_json::from_slice::<serde_json::Value>(value.as_bytes()).ok())
-        .is_some_and(|metadata| metadata["agent_name"] == agent_name)
+fn is_worker_request(request: &wiremock::Request) -> bool {
+    serde_json::from_slice::<serde_json::Value>(&request.body)
+        .is_ok_and(|body| body["client_metadata"]["x-codex-parent-thread-id"].is_string())
 }
 
 fn has_function_call_output(request: &wiremock::Request, call_id: &str) -> bool {
@@ -165,7 +162,7 @@ async fn v2_child_cannot_spawn_another_worker() -> Result<()> {
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
-            body_contains(request, FIRST_TASK) && is_agent_request(request, "/root/first")
+            body_contains(request, FIRST_TASK) && is_worker_request(request)
         },
         sse(vec![
             ev_response_created("first-worker-response"),
@@ -192,7 +189,7 @@ async fn v2_child_cannot_spawn_another_worker() -> Result<()> {
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
-            has_function_call_output(request, "first-call") && is_agent_request(request, "/root")
+            has_function_call_output(request, "first-call") && !is_worker_request(request)
         },
         sse(vec![
             ev_response_created("first-followup-response"),

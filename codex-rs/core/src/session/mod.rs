@@ -74,11 +74,7 @@ use anyhow::Context;
 use async_channel::Receiver;
 use async_channel::Sender;
 use chrono::Local;
-use codex_analytics::AnalyticsEventsClient;
-use codex_analytics::ImagePreparationFact;
-use codex_analytics::ImagePreparationMetadata;
 use codex_analytics::IncompleteReason;
-use codex_analytics::TurnCodexErrorFact;
 use codex_async_utils::OrCancelExt;
 use codex_attachment_store::AttachmentStore;
 use codex_attachment_store::InlineAttachmentStore;
@@ -213,7 +209,6 @@ use codex_thread_store::ThreadStoreCreatePreparation;
 use codex_thread_store::ThreadStoreResumePreparation;
 use codex_utils_audio::prepare_response_items as prepare_audio_response_items;
 use codex_utils_audio::prepare_shared_response_item as prepare_shared_audio_response_item;
-use codex_utils_git_discovery::GitRootDiscovery;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
@@ -527,12 +522,6 @@ pub(crate) struct SessionIo {
 
 pub(crate) type SessionLoopTermination = Shared<BoxFuture<'static, ()>>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GitEnrichmentPolicy {
-    Fresh,
-    Skip,
-}
-
 /// Controls which fork history belongs in the newly created thread's own rollout.
 pub(crate) enum ForkPersistence {
     Copied,
@@ -599,7 +588,6 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) auth_manager: Arc<AuthManager>,
     pub(crate) runtime_auth: RuntimeAuthSlot,
     pub(crate) models_manager: SharedModelsManager,
-    pub(crate) git_root_discovery: Arc<GitRootDiscovery>,
     pub(crate) environment_manager: Arc<EnvironmentManager>,
     pub(crate) skills_service: Arc<HostSkillsService>,
     pub(crate) plugins_manager: Arc<PluginsManager>,
@@ -636,13 +624,11 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) turn_extension_init: ExtensionDataInit,
     pub(crate) client_mcp_extensions: ClientMcpExtensions,
     pub(crate) reserved_thread_id: Option<ThreadId>,
-    pub(crate) analytics_events_client: Option<AnalyticsEventsClient>,
     pub(crate) image_store: Arc<dyn AttachmentStore>,
     pub(crate) thread_store: Arc<dyn ThreadStore>,
     pub(crate) attestation_provider: Option<Arc<dyn AttestationProvider>>,
     pub(crate) external_time_provider: Option<Arc<dyn TimeProvider>>,
     pub(crate) inherited_multi_agent_version: Option<MultiAgentVersion>,
-    pub(crate) git_enrichment_policy: GitEnrichmentPolicy,
     pub(crate) windows_sandbox_proxy_settings_mode:
         codex_sandboxing::WindowsSandboxProxySettingsMode,
 }
@@ -1130,7 +1116,6 @@ impl Session {
             auth_manager,
             runtime_auth,
             models_manager,
-            git_root_discovery,
             environment_manager,
             skills_service,
             plugins_manager,
@@ -1163,13 +1148,11 @@ impl Session {
             turn_extension_init,
             client_mcp_extensions,
             reserved_thread_id,
-            analytics_events_client,
             image_store,
             thread_store,
             attestation_provider,
             external_time_provider,
             inherited_multi_agent_version,
-            git_enrichment_policy,
             windows_sandbox_proxy_settings_mode,
         } = args;
         let (tx_sub, rx_sub) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
@@ -1762,7 +1745,6 @@ impl Session {
             auth_manager.clone(),
             runtime_auth,
             models_manager.clone(),
-            git_root_discovery,
             model_info,
             exec_policy,
             tx_event.clone(),
@@ -1783,7 +1765,6 @@ impl Session {
             environment_manager,
             inherited_environments,
             inherited_model_id_mapping,
-            analytics_events_client,
             image_store,
             thread_store,
             create_preparation,
@@ -1792,7 +1773,6 @@ impl Session {
             attestation_provider,
             external_time_provider,
             multi_agent_version,
-            git_enrichment_policy,
             windows_sandbox_proxy_settings_mode,
         ))
         .await
@@ -2341,13 +2321,6 @@ impl Session {
         state.get_total_token_usage()
     }
 
-    pub(crate) async fn estimated_tokens_since_last_usage(&self) -> i64 {
-        let state = self.state.lock().await;
-        state
-            .history
-            .estimated_tokens_since_last_usage(/*use_file_image_dimensions*/ false)
-    }
-
     pub(crate) async fn total_token_usage(&self) -> Option<TokenUsage> {
         let state = self.state.lock().await;
         state.token_info().map(|info| info.total_token_usage)
@@ -2785,7 +2758,7 @@ impl Session {
         // Skip resize notices here so replay doesn't add messages to the conversation.
         // Bound replay future size now that image preparation can await storage.
         if !crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
-            let _ = Box::pin(prepare_image_response_items(
+            Box::pin(prepare_image_response_items(
                 &self.thread_id.to_string(),
                 turn_context.config.ephemeral,
                 &mut history,
@@ -3554,17 +3527,6 @@ impl Session {
                 }
             }
         }
-    }
-
-    /// Record a terminal CodexErr before the app-server completion notification is reduced.
-    pub(crate) fn track_turn_codex_error(&self, turn_context: &TurnContext, error: &CodexErr) {
-        self.services
-            .analytics_events_client
-            .track_turn_codex_error(TurnCodexErrorFact::from_codex_err(
-                self.thread_id.to_string(),
-                turn_context.sub_id.clone(),
-                error,
-            ));
     }
 
     /// Returns the reviewer pool installed by the Guardian extension.
@@ -4966,7 +4928,7 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut items: Vec<ResponseItemEnvelope>,
-    ) -> (Vec<ResponseItemEnvelope>, Vec<ImagePreparationMetadata>) {
+    ) -> Vec<ResponseItemEnvelope> {
         let image_mode = ImagePreparationMode::for_model(&turn_context.config.features, model_info);
         let resize_notices = if turn_context
             .config
@@ -4980,9 +4942,7 @@ impl Session {
         // Keep nested image-upload futures out of every caller's future frame.
         // Native input is normalized before admission. Keep its bytes inline: OpenAI
         // preparation can replace low-detail images or upload them as file references.
-        let image_preparations = if crate::external_runtime::is_native_model(&model_info.slug) {
-            Vec::new()
-        } else {
+        if !crate::external_runtime::is_native_model(&model_info.slug) {
             Box::pin(prepare_image_response_items(
                 &self.thread_id.to_string(),
                 turn_context.config.ephemeral,
@@ -4991,8 +4951,8 @@ impl Session {
                 resize_notices,
                 self.services.image_store.as_ref(),
             ))
-            .await
-        };
+            .await;
+        }
         let file_backed = turn_context
             .config
             .features
@@ -5024,7 +4984,7 @@ impl Session {
             Self::stamp_response_item_for_history(item, &turn_context.sub_id);
             self.assign_missing_response_item_id(item);
         }
-        (items, image_preparations)
+        items
     }
 
     pub(crate) fn assign_missing_response_item_id(&self, item: &mut ResponseItem) {
@@ -5084,14 +5044,12 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         items: Vec<ResponseItemEnvelope>,
-        image_preparations: Vec<ImagePreparationMetadata>,
     ) -> u64 {
         // Ordinary history persistence retains its existing best-effort behavior.
         self.record_prepared_items(
             turn_context,
             model_info,
             items,
-            image_preparations,
             /*durable*/ None,
             /*origin*/ None,
         )
@@ -5108,7 +5066,6 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut items: Vec<ResponseItemEnvelope>,
-        image_preparations: Vec<ImagePreparationMetadata>,
         durable: Option<DurableRecord<'_>>,
         origin: Option<InputOrigin>,
     ) -> std::io::Result<u64> {
@@ -5258,14 +5215,6 @@ impl Session {
             .filter_map(|item| item.metadata.as_ref()?.history_sequence)
             .max()
             .unwrap_or_default();
-        for image in image_preparations {
-            self.services
-                .analytics_events_client
-                .track_image_preparation(ImagePreparationFact {
-                    turn_id: turn_context.sub_id.clone(),
-                    metadata: image,
-                });
-        }
         if let Some((prepared, guard)) = pending_handoff {
             self.finish_realtime_handoff(prepared, &items[0], guard)
                 .await;
@@ -6052,7 +6001,7 @@ impl Session {
             return None;
         }
         let response_item = Self::inter_agent_history_item(&communication, &turn_context.config);
-        let (mut prepared, _) = self
+        let mut prepared = self
             .prepare_conversation_items_for_history(
                 turn_context,
                 model_info,
@@ -6936,6 +6885,19 @@ impl Session {
         true
     }
 
+    pub(crate) async fn record_guardian_handoff(&self, recipient: &codex_protocol::AgentPath) {
+        self.state
+            .lock()
+            .await
+            .history
+            .record_guardian_handoff(recipient);
+        self.services
+            .thread_extension_data
+            .get_or_init(crate::context::GuardianReviewEvidence::default)
+            .changes
+            .notify();
+    }
+
     pub(crate) async fn clone_history(&self) -> ContextManager {
         let state = self.state.lock().await;
         state.clone_history()
@@ -6954,25 +6916,20 @@ impl Session {
     }
 
     pub(crate) async fn current_window_id(&self) -> String {
-        self.current_window().await.0
+        let state = self.state.lock().await;
+        self.current_window_id_from_state(&state)
+    }
+
+    fn current_window_id_from_state(&self, state: &SessionState) -> String {
+        format!("{}:{}", self.thread_id, state.auto_compact_window_number())
     }
 
     pub(crate) async fn current_window(&self) -> (String, u64, ContextWindowId) {
         let state = self.state.lock().await;
-        self.current_window_from_state(&state)
-    }
-
-    pub(crate) fn current_window_from_state(
-        &self,
-        state: &SessionState,
-    ) -> (String, u64, ContextWindowId) {
-        let thread_id = self.thread_id;
-        let window_number = state.auto_compact_window_number();
-        let context_window_id = state.auto_compact_window_ids().window_id.clone();
         (
-            format!("{thread_id}:{window_number}"),
-            window_number,
-            context_window_id,
+            self.current_window_id_from_state(&state),
+            state.auto_compact_window_number(),
+            state.auto_compact_window_ids().window_id.clone(),
         )
     }
 
@@ -7817,7 +7774,7 @@ impl Session {
                 codex_history::HEARTBEAT_CONTENT_KIND.to_owned(),
             )]);
         }
-        let (mut prepared_items, image_preparations) = self
+        let mut prepared_items = self
             .prepare_conversation_items_for_history(
                 turn_context,
                 model_info,
@@ -7858,7 +7815,6 @@ impl Session {
                     turn_context,
                     model_info,
                     prepared_items,
-                    image_preparations,
                     realtime.as_ref().map(DurableRecord::RealtimeHandoff),
                     (!input.is_empty())
                         .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
@@ -7872,11 +7828,6 @@ impl Session {
                 self.reject_realtime_handoff(prepared.id).await;
             }
             return Err(error);
-        }
-        if metadata.origin.is_user() {
-            self.services
-                .analytics_events_client
-                .track_accepted_user_input(&turn_context.sub_id, metadata.used_dictation);
         }
         // Existing clients use this accepted input item to identify delegated turns.
         // The realtime receipt adds provenance without changing that live contract.

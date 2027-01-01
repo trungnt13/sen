@@ -2,11 +2,10 @@
 //! History position approximates dispatch order; absent calls leave the existing context unchanged.
 //! User inputs bypass relevance filtering; only assistant context is narrowed.
 
-use codex_history::ResponseItemEnvelope;
+use crate::context_manager::ContextManager;
 use codex_history::RetainedContextOrder;
+use codex_history::RetainedInputSource;
 use codex_protocol::AgentPath;
-use codex_protocol::ToolName;
-use codex_protocol::models::ExecutedToolCallArguments;
 use codex_protocol::models::ResponseItem;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -15,36 +14,24 @@ pub(super) struct RootHandoff {
     boundary: RetainedContextOrder,
 }
 
-pub(super) fn handoffs(
-    history: &[ResponseItemEnvelope],
-    tool_namespace: Option<&str>,
-) -> Vec<RootHandoff> {
-    let configured_handoff_names = ["spawn_agent", "send_message", "followup_task"].map(|name| {
-        (
-            codex_tools::code_mode_name_for_tool_name(&ToolName::new(
-                tool_namespace.map(str::to_owned),
-                name,
-            )),
-            name,
-        )
-    });
+pub(super) fn handoffs(history: &ContextManager, tool_namespace: Option<&str>) -> Vec<RootHandoff> {
     let mut handoffs = Vec::new();
+    if let Some(nested) = &history.guardian_handoffs {
+        handoffs.extend(nested.iter().map(|(recipient, order)| RootHandoff {
+            recipient: recipient.clone(),
+            boundary: RetainedContextOrder::Local(*order),
+        }));
+    }
     let mut preceding_order = None;
-    for envelope in history {
-        if let Some(order) = envelope.metadata.as_ref().and_then(|metadata| {
-            (!metadata.inherited_user_message)
-                .then_some(metadata.user_input_order)
-                .flatten()
-        }) {
+    for envelope in history.annotated_items() {
+        let metadata = envelope.metadata.as_ref();
+        if let Some(order) = RetainedInputSource::from(metadata).acceptance_order() {
             preceding_order = Some(RetainedContextOrder::Local(order));
         }
         let Some(boundary) = preceding_order else {
             continue;
         };
-        if let Some(handoff) = envelope
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.guardian_mcp_handoff.as_ref())
+        if let Some(handoff) = metadata.and_then(|metadata| metadata.guardian_mcp_handoff.as_ref())
         {
             if let Some(recipient) = &handoff.recipient {
                 handoffs.push(RootHandoff {
@@ -72,26 +59,6 @@ pub(super) fn handoffs(
                 recipient,
                 boundary,
             });
-        }
-        // Only recorded nested invocations are evidence; never infer sends by parsing JavaScript.
-        if let Some(metadata) = envelope.item.executed_tool_call_metadata() {
-            for call in metadata.executed_tool_calls.iter().flatten() {
-                let ExecutedToolCallArguments::Raw(args) = call.arguments() else {
-                    continue;
-                };
-                let name = configured_handoff_names
-                    .iter()
-                    .find_map(|(recorded_name, name)| {
-                        (recorded_name == &call.name).then_some(*name)
-                    })
-                    .unwrap_or(&call.name);
-                if let Some(recipient) = recipient(name, args) {
-                    handoffs.push(RootHandoff {
-                        recipient,
-                        boundary,
-                    });
-                }
-            }
         }
     }
     handoffs

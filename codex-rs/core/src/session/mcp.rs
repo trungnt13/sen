@@ -522,11 +522,6 @@ impl Session {
 
     fn finish_mcp_refresh(&self, mut refresh: McpRefreshInvalidationGuard<'_>) {
         refresh.mark_published();
-        if self.enabled(Feature::McpRefreshReasonTelemetry) {
-            self.services
-                .analytics_events_client
-                .track_mcp_runtime_refresh(refresh.analytics_event(self.thread_id));
-        }
     }
 
     #[tracing::instrument(

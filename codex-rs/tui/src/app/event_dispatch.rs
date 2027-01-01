@@ -708,7 +708,7 @@ impl App {
             }
             AppEvent::StatuslinePicker { scan, updates } => self.finish_statusline_discovery(scan, updates, app_server),
             AppEvent::StatuslineRead(event) => {
-                self.thread_views.current_mut().chat_widget.handle_statusline_read(event, app_server, &self.statusline_metrics, &self.config).await;
+                self.thread_views.current_mut().chat_widget.handle_statusline_read(event, app_server).await;
             }
             AppEvent::TaskToolsAvailable { backend_id, thread_id } => {
                 if backend_id == app_server.backend_id() {

@@ -286,25 +286,10 @@ fn request_settings(request: &ResponsesRequest) -> Value {
 }
 
 fn request_turn_id(request: &ResponsesRequest) -> String {
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata");
-    metadata["turn_id"]
+    request.body_json()["client_metadata"]["turn_id"]
         .as_str()
         .expect("request should include turn_id")
         .to_string()
-}
-
-fn request_turn_metadata(request: &ResponsesRequest) -> Value {
-    serde_json::from_str(
-        request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata")
 }
 
 // Dynamic tools return the original payload, so handler truncation cannot hide a recorder bug.
@@ -1615,7 +1600,6 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             for feature in [Feature::ShellTool, Feature::UnifiedExec] {
                 config.features.enable(feature).expect("enable shell tools");
             }
-            config.tool_registry.turn_metadata_includes_tool_info = true;
             for model in &mut config.model_catalog.as_mut().expect("models").models {
                 model.use_responses_lite = true;
                 model.shell_type = if model.slug == MODEL_B {
@@ -1701,27 +1685,6 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             vec!["apply_patch"],
             vec!["exec_command", "write_stdin"]
         ],
-    );
-    let metadata = requests
-        .iter()
-        .map(|request| {
-            serde_json::from_str::<Value>(
-                request["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("request metadata"),
-            )
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|metadata| {
-                metadata["tool_namespaces_info"]["functions"]["functions"]
-                    .get("apply_patch")
-                    .is_some()
-            })
-            .collect::<Vec<_>>(),
-        vec![false, true, false],
     );
     assert!(
         requests[2]["input"]
@@ -1909,11 +1872,11 @@ async fn response_metadata_uses_the_captured_step_after_a_turn_update() -> Resul
         response_mock
             .requests()
             .iter()
-            .map(request_turn_metadata)
-            .map(|metadata| {
+            .map(|request| {
+                let body = request.body_json();
                 json!({
-                    "model": metadata["model"],
-                    "reasoning_effort": metadata["reasoning_effort"],
+                    "model": body["model"],
+                    "reasoning_effort": body["reasoning"]["effort"],
                 })
             })
             .collect::<Vec<_>>(),
@@ -3137,18 +3100,21 @@ impl ToolExecutor for SettingsEcho {
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
-            *self.history.lock().expect("history lock") = Some(call.conversation_history);
             let metadata: Value = serde_json::from_str(
-                call.codex_turn_metadata
-                    .as_deref()
+                call.model_request_turn_metadata()
                     .expect("extension metadata"),
             )
             .expect("metadata JSON");
+            *self.history.lock().expect("history lock") = Some(call.conversation_history);
+            let effort = call
+                .codex_turn_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.reasoning_effort.as_ref());
             Ok(Box::new(JsonToolOutput::new(json!({
                 "model": call.model,
                 "sampling_model": self.sampling_model.lock().expect("sampling model lock").clone(),
-                "metadata_model": metadata["model"],
-                "effort": metadata["reasoning_effort"],
+                "request_metadata": metadata,
+                "effort": effort,
                 "output_bytes": call.truncation_policy.byte_budget(),
             }))) as Box<dyn ToolOutput>)
         })
@@ -3220,7 +3186,7 @@ async fn captured_step_settings_and_history_reach_extensions(
         json!({
             "model": MODEL_B,
             "sampling_model": MODEL_B,
-            "metadata_model": MODEL_B,
+            "request_metadata": {"analytics_enabled": false},
             "effort": "high",
             "output_bytes": 512,
         })

@@ -6,7 +6,6 @@ use crate::app::tests::make_test_app_with_channels;
 use crate::app::tests::test_thread_session;
 use crate::app_server_session::ThreadParamsMode;
 use crate::chatwidget::tests::render_bottom_popup;
-use crate::statusline_metrics::tests::Collector;
 use crate::statusline_provider::test_support::advertised;
 use crate::tui::test_support::make_test_tui;
 use codex_app_server_client::AppServerClient;
@@ -146,8 +145,6 @@ async fn statusline_picker_disconnect_leaves_the_item_editor_open() -> anyhow::R
 #[tokio::test(start_paused = true)]
 async fn discovery_batch_keeps_the_highlight() -> anyhow::Result<()> {
     let (mut app, owner, _commands, _events) = picker().await?;
-    let collector = Collector::new();
-    app.statusline_metrics = collector.metrics(&mut app.config);
     let calendar = advertised("work", "calendar", "ui://work/day");
     app.local_settings.tui.status_line_provider =
         Some(Box::new(StatusLineSelection::Mcp((&calendar.id).into())));
@@ -185,7 +182,6 @@ async fn discovery_batch_keeps_the_highlight() -> anyhow::Result<()> {
         &owner,
     );
     insta::assert_snapshot!(render_bottom_popup(&app.chat_widget, /*width*/ 67));
-    assert_eq!(collector.snapshot(), ["picker_opened 1"]);
 
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     app.chat_widget.pause_unavailable_thread();
@@ -207,13 +203,6 @@ async fn discovery_batch_keeps_the_highlight() -> anyhow::Result<()> {
         app.local_settings.tui.status_line_provider.as_deref(),
         Some(&StatusLineSelection::Builtin(BuiltinStatusLine::Default))
     );
-    assert_eq!(
-        collector.snapshot(),
-        [
-            "picker_opened 1",
-            "provider_changed change=returned_to_default 1"
-        ]
-    );
     Ok(())
 }
 
@@ -221,24 +210,13 @@ async fn discovery_batch_keeps_the_highlight() -> anyhow::Result<()> {
 async fn discovery_only_starts_a_reader_on_explicit_selection() -> anyhow::Result<()> {
     let (mut app, mut owner, _requests, mut events) = picker().await?;
     let mut tui = make_test_tui()?;
-    let collector = Collector::new();
-    app.statusline_metrics = collector.metrics(&mut app.config);
     let thread = ThreadId::new();
     let cwd = app.config.cwd.to_path_buf();
     app.configure_test_session(test_thread_session(thread, cwd));
     app.chat_widget.statusline_feature_enabled = true;
     let provider = advertised("work", "calendar", "ui://work/day");
 
-    for (uri, expected) in [
-        (
-            "ui://work/day",
-            &[
-                "provider_changed change=enabled_custom 1",
-                "provider_started 1",
-            ][..],
-        ),
-        ("ui://work/replacement", &["provider_started 1"][..]),
-    ] {
+    for uri in ["ui://work/day", "ui://work/replacement"] {
         app.open_statusline_picker(&owner);
         let scan = app.statusline_picker.as_ref().unwrap().id;
         let found = advertised("work", "calendar", uri);
@@ -248,7 +226,6 @@ async fn discovery_only_starts_a_reader_on_explicit_selection() -> anyhow::Resul
             !std::iter::from_fn(|| events.try_recv().ok())
                 .any(|event| matches!(event, AppEvent::StatuslineRead(_)))
         );
-        assert_eq!(collector.snapshot(), ["picker_opened 1"]);
         app.choose_statusline_provider(
             scan,
             Some(provider.id.clone()),
@@ -262,7 +239,6 @@ async fn discovery_only_starts_a_reader_on_explicit_selection() -> anyhow::Resul
         crate::boxed_future!(app.handle_event(&mut tui, &mut owner, read))
             .await
             .unwrap();
-        assert_eq!(collector.snapshot(), expected);
     }
     Ok(())
 }

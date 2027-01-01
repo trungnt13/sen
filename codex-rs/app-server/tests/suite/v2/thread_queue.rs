@@ -515,13 +515,12 @@ async fn idle_queue_dispatch_preserves_client_id() -> Result<()> {
         .to_str()
         .context("queued turn metadata header is not valid ASCII")?;
     let metadata: Value = serde_json::from_str(metadata_header)?;
-    assert_eq!(metadata["client_type"], "ios_app");
-    assert_eq!(metadata["thread_id"].as_str(), Some(thread_id.as_str()));
     assert_eq!(
-        metadata["turn_id"].as_str(),
-        Some(completed.turn.id.as_str())
+        metadata,
+        json!({"analytics_enabled": false, "client_type": "ios_app"})
     );
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("queue"));
+    assert_eq!(body["client_metadata"]["thread_id"], thread_id);
+    assert_eq!(body["client_metadata"]["turn_id"], completed.turn.id);
     Ok(())
 }
 
@@ -978,11 +977,10 @@ async fn queue_start_without_id_starts_the_head_when_idle(
             request.body_json().get("access_programs").cloned(),
             program.map(|program| json!({"cyber": program}))
         );
-        let metadata_header = request
-            .header("x-codex-turn-metadata")
-            .context("queued model request is missing its x-codex-turn-metadata header")?;
-        let metadata: Value = serde_json::from_str(&metadata_header)?;
-        assert_eq!(metadata["turn_trigger"].as_str(), Some("queue"));
+        assert_eq!(
+            request.body_json()["client_metadata"]["thread_id"],
+            thread_id
+        );
     }
     Ok(())
 }

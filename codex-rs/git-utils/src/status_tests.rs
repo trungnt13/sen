@@ -10,13 +10,10 @@ use tempfile::TempDir;
 
 use super::GitWorktreeStatus;
 use super::canonical_worktree_root;
-use super::change_probe_runs;
 use super::get_has_changes_in_repo;
 use super::get_worktree_status_in_repo;
 use super::git_status_runs;
 use super::parse_worktree_status;
-use super::probe_worktree_changes;
-use super::share_git_run;
 use super::share_git_status_run;
 use crate::GitSha;
 
@@ -205,92 +202,6 @@ async fn status_reports_the_commit_for_clean_and_dirty_worktrees() {
             .success()
     );
     assert_eq!(get_worktree_status_in_repo(root, root).await, None);
-}
-
-#[tokio::test]
-async fn change_probe_only_returns_git_verified_positive_status() {
-    let repository = TempDir::new().expect("create repository");
-    let root = repository.path();
-    crate::ensure_git_baseline_repository(root)
-        .await
-        .expect("create initial commit");
-    let cwd = root.join("nested");
-    std::fs::create_dir(&cwd).expect("create nested cwd");
-    let head = crate::get_head_commit_hash(root).await.expect("read HEAD");
-    assert_eq!(probe_worktree_changes(&cwd, root).await, None);
-
-    // The pathspec must treat names containing Git pathspec syntax literally.
-    let candidate = root.join("[recent]");
-    std::fs::create_dir(&candidate).expect("create candidate directory");
-    std::fs::write(candidate.join("leaf"), "new file").expect("create untracked leaf");
-    assert_eq!(
-        probe_worktree_changes(&cwd, root).await,
-        Some((
-            root.to_path_buf(),
-            GitWorktreeStatus {
-                head_commit_hash: Some(head),
-                has_changes: true,
-            }
-        ))
-    );
-
-    assert!(
-        std::process::Command::new("git")
-            .args(["config", "status.showUntrackedFiles", "no"])
-            .current_dir(root)
-            .status()
-            .expect("configure hidden untracked files")
-            .success()
-    );
-    assert_eq!(probe_worktree_changes(&cwd, root).await, None);
-}
-
-#[tokio::test]
-async fn concurrent_change_probes_share_one_scan() {
-    let repository = TempDir::new().expect("create repository");
-    let key = repository.path().to_path_buf();
-    let scans = AtomicUsize::new(0);
-    let (release, gate) = tokio::sync::oneshot::channel();
-    let first = share_git_run(change_probe_runs(), key.clone(), || async move {
-        gate.await.ok()?;
-        DIRTY_STATUS
-    });
-    futures::pin_mut!(first);
-    assert!(futures::poll!(&mut first).is_pending());
-    let second = share_git_run(change_probe_runs(), key, || {
-        scans.fetch_add(1, Ordering::Relaxed);
-        async { CLEAN_STATUS }
-    });
-    futures::pin_mut!(second);
-    assert!(futures::poll!(&mut second).is_pending());
-    release.send(()).expect("release shared probe");
-    assert_eq!(tokio::join!(first, second), (DIRTY_STATUS, DIRTY_STATUS));
-    assert_eq!(scans.load(Ordering::Relaxed), 0);
-}
-
-#[tokio::test]
-async fn change_probes_do_not_share_sibling_cwds_or_full_status() {
-    let repository = TempDir::new().expect("create repository");
-    let root = repository.path().to_path_buf();
-    let nested = root.join("nested");
-    let (first, second, full) = tokio::join!(
-        share_git_run(change_probe_runs(), root.clone(), || async {
-            tokio::task::yield_now().await;
-            CLEAN_STATUS
-        }),
-        share_git_run(change_probe_runs(), nested, || async {
-            tokio::task::yield_now().await;
-            DIRTY_STATUS
-        }),
-        share_git_status_run(root, || async {
-            tokio::task::yield_now().await;
-            DIRTY_STATUS
-        }),
-    );
-    assert_eq!(
-        (first, second, full),
-        (CLEAN_STATUS, DIRTY_STATUS, DIRTY_STATUS)
-    );
 }
 
 #[test]

@@ -11,10 +11,7 @@ use test_case::test_case;
 async fn queued_notifications_follow_auth_owner_changes(owner_generation: u64) {
     for login in [false, true] {
         let (tx, mut rx) = mpsc::channel(/*buffer*/ 1);
-        let outgoing = OutgoingMessageSender::new(
-            tx.clone(),
-            codex_analytics::AnalyticsEventsClient::disabled(),
-        );
+        let outgoing = OutgoingMessageSender::new(tx.clone());
         let (changes, auth_changes) = watch::channel(AuthChangeState::default());
         let updated = AccountUpdatedNotification {
             reason: None,

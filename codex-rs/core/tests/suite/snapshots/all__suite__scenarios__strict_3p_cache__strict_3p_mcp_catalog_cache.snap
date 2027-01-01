@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn; turn 1: no MCP server registered) --
+-- request 1 (request; turn 1: no MCP server registered) --
 00:additional_tools/developer (2; hash=<INITIAL_BUILD_HASH>):
         - namespace/functions; hash=<INITIAL_BUILD_HASH>
           - custom/exec
@@ -48,7 +48,7 @@ Settings:
     [03] </context_window>
 06:message/user:
     List and call the tools provided by the environment MCP server.
--- request 2 (turn; turn 1: exec discovery and call results) --
+-- request 2 (request; turn 1: exec discovery and call results) --
 07:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
@@ -60,7 +60,7 @@ Settings:
     Wall time <DURATION> seconds
     Output:
      | []
--- request 3 (turn; turn 2: register MCP with lookup; omit-all, direct-only and excluded) --
+-- request 3 (request; turn 2: register MCP with lookup; omit-all, direct-only and excluded) --
 09:message/developer:
     <tools>
     Added deferred tool namespaces:
@@ -68,7 +68,7 @@ Settings:
     </tools>
 10:message/user:
     List and call the tools provided by the environment MCP server.
--- request 4 (turn; turn 2: exec discovery and call results) --
+-- request 4 (request; turn 2: exec discovery and call results) --
 11:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
@@ -80,10 +80,10 @@ Settings:
     Wall time <DURATION> seconds
     Output:
      | [{"name":"mcp__environment__lookup","result":"called lookup for  at  with "}]
--- request 5 (turn; turn 3: same MCP name, new endpoint; replace lookup with resolve and search) --
+-- request 5 (request; turn 3: same MCP name, new endpoint; replace lookup with resolve and search) --
 13:message/user:
     List and call the tools provided by the environment MCP server.
--- request 6 (turn; turn 3: exec discovery and call results) --
+-- request 6 (request; turn 3: exec discovery and call results) --
 14:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {
@@ -95,7 +95,7 @@ Settings:
     Wall time <DURATION> seconds
     Output:
      | [{"name":"mcp__environment__resolve","result":"called resolve for  at  with "},{"name":"mcp__environment__search","result":"called search for  at  with "}]
--- request 7 (turn; turn 4: remove MCP server from config) --
+-- request 7 (request; turn 4: remove MCP server from config) --
 16:message/developer:
     <tools>
     Removed deferred tool namespaces:
@@ -103,7 +103,7 @@ Settings:
     </tools>
 17:message/user:
     List and call the tools provided by the environment MCP server.
--- request 8 (turn; turn 4: exec discovery and call results) --
+-- request 8 (request; turn 4: exec discovery and call results) --
 18:custom_tool_call/exec:const available = ALL_TOOLS.filter(t => t.name.startsWith("mcp__environment__")).sort((a, b) => a.name.localeCompare(b.name));
     const results = [];
     for (const t of available) {

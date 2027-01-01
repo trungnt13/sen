@@ -60,7 +60,7 @@ use crate::state::SkillsThreadState;
 use crate::step_state::SkillsStepState;
 use crate::telemetry::SkillTelemetry;
 use crate::telemetry::SkillTurnMetrics;
-use crate::tools::SkillAnalytics;
+use crate::tools::SkillMetrics;
 use crate::tools::SkillToolAuthority;
 use crate::tools::skill_tools;
 use crate::warnings::bounded_warnings;
@@ -452,7 +452,7 @@ where
             }
 
             let mut injected_host_skill_prompts = InjectedHostSkillPrompts::default();
-            let analytics = SkillAnalytics::from_stores(session_store, thread_store, turn_store);
+            let skill_metrics = SkillMetrics::from_stores(session_store, turn_store);
             for (entry, source) in &selected_entries {
                 match self
                     .read_main_prompt(
@@ -501,10 +501,8 @@ where
                         fragments.push(Box::new(fragment));
                         if source.authority.kind == SkillSourceKind::Host {
                             injected_host_skill_prompts.insert_path(source.main_prompt.as_str());
-                        } else if let Some(analytics) = analytics.as_ref()
-                            && let Some(model_info) = thread_store.get::<ModelInfo>()
-                        {
-                            analytics.track_skill_invocation(
+                        } else if let Some(model_info) = thread_store.get::<ModelInfo>() {
+                            skill_metrics.record_skill_invocation(
                                 entry,
                                 source,
                                 model_info.slug.clone(),

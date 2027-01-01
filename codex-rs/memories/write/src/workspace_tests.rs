@@ -88,6 +88,7 @@ async fn memory_storage_size_counts_nested_files_but_not_git_or_symlinks() -> an
             .map(|(_, content)| content.len() as u64)
             .sum::<u64>(),
     );
+    Ok(())
 }
 
 #[tokio::test]

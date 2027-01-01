@@ -22,11 +22,8 @@ use crate::hook_mcp_executor::CoreHookMcpExecutor;
 use crate::mcp_tool_call::McpToolApprovalContext;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
-use crate::responses_metadata::CompactionTurnMetadata;
 use crate::runtime_auth::RuntimeAuthSlot;
 use crate::state::ActiveTurn;
-use crate::turn_metadata::ExecutionMetadata;
-use codex_analytics::ThreadProductUpdate;
 use codex_attachment_store::AttachmentStore;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_extension_api::ExtensionDataInit;
@@ -35,7 +32,6 @@ use codex_http_client::RouteAwareClientPool;
 use codex_login::auth::AgentIdentityAuthPolicy;
 use codex_model_provider::SharedModelProvider;
 use codex_prompts::render_model_instructions;
-use codex_protocol::ContextWindowId;
 use codex_protocol::SessionId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
@@ -52,7 +48,6 @@ use codex_sandboxing::SandboxType;
 use codex_skills::SkillError;
 use codex_thread_context_ids::ThreadContextIds;
 use codex_utils_cached_str::CodexCachedStr;
-use codex_utils_git_discovery::GitRootDiscovery;
 use codex_utils_path::replace_path_and_deduplicate;
 use futures::FutureExt;
 use std::sync::OnceLock;
@@ -124,12 +119,10 @@ pub(crate) struct Session {
     pub(crate) active_turn: Mutex<Option<ActiveTurn>>,
     pub(crate) input_queue: InputQueue,
     pub(crate) services: SessionServices,
-    pub(super) git_enrichment_policy: GitEnrichmentPolicy,
     pub(super) fork_persistence: ForkPersistence,
     pub(super) history_initialization: HistoryInitialization,
     /// Raw replay history retained only for temporary root forks, for explicit saving.
     pub(crate) ephemeral_rollout_items: Option<Arc<Mutex<Vec<RolloutItem>>>>,
-    pub(super) forked_from_ordinal_exclusive: Option<u64>,
     pub(super) next_internal_sub_id: AtomicU64,
 }
 
@@ -783,15 +776,11 @@ impl Session {
         step_context: &StepContext,
         request_kind: CodexResponsesRequestKind,
     ) -> CodexResponsesMetadata {
-        let state = self.state.lock().await;
-        let (window_id, window_number, context_window_id) = self.current_window_from_state(&state);
-        drop(state);
-        let mut responses_metadata = step_context.turn.turn_metadata_state.to_responses_metadata(
-            self.installation_id.clone(),
-            window_id,
-            request_kind,
-        );
-        ExecutionMetadata::from_settings(&step_context.settings).apply_to(&mut responses_metadata);
+        let window_id = self.current_window_id().await;
+        let mut responses_metadata = step_context
+            .turn
+            .turn_metadata_state
+            .to_responses_metadata(window_id, request_kind);
         responses_metadata.request_country = step_context.settings.request_country().clone();
         responses_metadata.guardian_recorded_items = self.parent_observer_event_tx.get().is_some();
         if responses_metadata.subagent_header.as_deref()
@@ -805,68 +794,24 @@ impl Session {
         {
             responses_metadata.parent_routing_affinity = parent.routing_affinity.clone();
         }
-        responses_metadata.tool_namespaces_info = if step_context
-            .turn
-            .config
-            .tool_registry
-            .turn_metadata_includes_tool_info
-            && step_context.settings.model_info.use_responses_lite
-        {
-            step_context.tool_router.tool_namespaces_info().cloned()
-        } else {
-            None
-        };
-        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
+        responses_metadata
     }
 
-    // TODO(CDXENT-454): Build the compaction request and metadata from the captured execution.
-    // Remote compaction currently attaches only finalized tool inventory because the rest of the
-    // request remains turn-backed; local compaction does not have a finalized request inventory.
     pub(crate) async fn compaction_responses_metadata(
         &self,
         step_context: &StepContext,
-        compaction_metadata: CompactionTurnMetadata,
+        window_id: Option<String>,
     ) -> CodexResponsesMetadata {
-        self.compaction_responses_metadata_for_window(
-            step_context,
-            compaction_metadata,
-            self.current_window().await,
-        )
-    }
-
-    pub(crate) fn compaction_responses_metadata_for_window(
-        &self,
-        step_context: &StepContext,
-        compaction_metadata: CompactionTurnMetadata,
-        (window_id, window_number, context_window_id): (String, u64, ContextWindowId),
-    ) -> CodexResponsesMetadata {
-        let turn_context = &step_context.turn;
-        let mut responses_metadata = turn_context.turn_metadata_state.to_responses_metadata(
-            self.installation_id.clone(),
-            window_id,
-            CodexResponsesRequestKind::Compaction(compaction_metadata),
-        );
-        responses_metadata.request_country = step_context.settings.request_country().clone();
-        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
-    }
-
-    pub(crate) fn with_window_and_fork_metadata(
-        &self,
-        responses_metadata: CodexResponsesMetadata,
-        window_number: u64,
-        context_window_id: ContextWindowId,
-    ) -> CodexResponsesMetadata {
-        CodexResponsesMetadata {
-            history_initialization: Some(self.history_initialization),
-            window_number: Some(window_number),
-            context_window_id: Some(context_window_id),
-            analytics_enabled: Some(self.services.analytics_events_client.consent_enabled()),
-            history_ingest_requested: None,
-            forked_from_ordinal_exclusive: self
-                .forked_from_ordinal_exclusive
-                .filter(|_| responses_metadata.forked_from_thread_id.is_some()),
-            ..responses_metadata
-        }
+        let window_id = match window_id {
+            Some(id) => id,
+            None => self.current_window_id().await,
+        };
+        let mut metadata = step_context
+            .turn
+            .turn_metadata_state
+            .to_responses_metadata(window_id, CodexResponsesRequestKind::Compaction);
+        metadata.request_country = step_context.settings.request_country().clone();
+        metadata
     }
 
     #[instrument(name = "session_init", level = "info", skip_all)]
@@ -883,7 +828,6 @@ impl Session {
         auth_manager: Arc<AuthManager>,
         runtime_auth: RuntimeAuthSlot,
         models_manager: SharedModelsManager,
-        git_root_discovery: Arc<GitRootDiscovery>,
         model_info: CatalogModel,
         exec_policy: Arc<ExecPolicyManager>,
         tx_event: Sender<Event>,
@@ -904,7 +848,6 @@ impl Session {
         environment_manager: Arc<EnvironmentManager>,
         inherited_environments: Option<TurnEnvironmentSnapshot>,
         inherited_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
-        analytics_events_client: Option<AnalyticsEventsClient>,
         image_store: Arc<dyn AttachmentStore>,
         thread_store: Arc<dyn ThreadStore>,
         create_preparation: Option<ThreadStoreCreatePreparation>,
@@ -913,7 +856,6 @@ impl Session {
         attestation_provider: Option<Arc<dyn AttestationProvider>>,
         external_time_provider: Option<Arc<dyn TimeProvider>>,
         multi_agent_version: Option<MultiAgentVersion>,
-        git_enrichment_policy: GitEnrichmentPolicy,
         windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
     ) -> anyhow::Result<Arc<Self>> {
         debug!(
@@ -957,31 +899,6 @@ impl Session {
             .forked_from_thread_id
             .or_else(|| initial_history.forked_from_id());
         session_configuration.forked_from_thread_id = forked_from_id;
-        let forked_from_ordinal_exclusive = match &fork_persistence {
-            ForkPersistence::Referenced { history_base, .. } => {
-                history_base.map(|position| position.end_ordinal_exclusive)
-            }
-            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => match &initial_history {
-                InitialHistory::Resumed(resumed) => {
-                    // Both local and CCA thread stores place the resumed thread's
-                    // canonical SessionMeta first. Never inspect inherited metadata:
-                    // an ancestor's history_base describes a different fork boundary.
-                    resumed.history.first().and_then(|item| match item {
-                        RolloutItem::SessionMeta(meta)
-                            if meta.meta.id == resumed.conversation_id =>
-                        {
-                            codex_rollout::forked_from_ordinal_exclusive(
-                                &meta.meta,
-                                resumed.rollout_path.as_deref(),
-                            )
-                        }
-                        _ => None,
-                    })
-                }
-                InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
-            },
-        }
-        .filter(|_| forked_from_id.is_some());
         let parent_thread_id = session_configuration
             .parent_thread_id
             .or_else(|| initial_history.get_resumed_parent_thread_id());
@@ -1859,45 +1776,6 @@ impl Session {
                 hook_mcp_executor.clone(),
             );
 
-            let analytics_events_client = if config.analytics_enabled == Some(false) {
-                if let Some(client) = &analytics_events_client {
-                    client.update_thread_product_sku(thread_id, ThreadProductUpdate::Clear);
-                }
-                AnalyticsEventsClient::disabled()
-            } else {
-                analytics_events_client.unwrap_or_else(|| {
-                    let api_key_headers = if codex_model_provider::provider_uses_first_party_auth_path(
-                        &config.model_provider,
-                    ) {
-                        match config.model_provider.build_header_map() {
-                            Ok(headers) => headers,
-                            Err(error) => {
-                                tracing::warn!(%error, "failed to resolve analytics resource selectors");
-                                return AnalyticsEventsClient::disabled();
-                            }
-                        }
-                    } else {
-                        Default::default()
-                    };
-                    AnalyticsEventsClient::new_with_runtime(
-                        Arc::clone(&auth_manager),
-                        config.chatgpt_backend_url(),
-                        config.analytics_enabled,
-                        config
-                            .features
-                            .enabled(Feature::RuntimeAgentInstances)
-                            .then(|| (Arc::clone(&runtime_auth), config.runtime_auth_mode)),
-                        api_key_headers,
-                    )
-                })
-            };
-            analytics_events_client.update_thread_product_sku(
-                thread_id,
-                match &config.apps_mcp_product_sku {
-                    Some(product) => ThreadProductUpdate::Set(product.clone()),
-                    None => ThreadProductUpdate::Clear,
-                },
-            );
             for item in initial_history.get_rollout_items() {
                 match item {
                     RolloutItem::Compacted(compacted) => {
@@ -1925,7 +1803,6 @@ impl Session {
             }
             let session_extension_data =
                 codex_extension_api::ExtensionData::new(session_id.to_string());
-            session_extension_data.insert(analytics_events_client.clone());
             session_extension_data.insert(session_telemetry.clone());
             let mcp_resource_client = Arc::new(McpResourceClient::new(Arc::clone(&mcp_runtime)));
             let extension_metrics =
@@ -1992,8 +1869,6 @@ impl Session {
                         session_id == SessionId::from(thread_id) && services.service_tier.is_some()
                     }
                 };
-            let executed_tool_calls =
-                crate::state::ExecutedToolCalls::new(&config.features, &initial_history);
             // Ephemeral title requests use request-level effort even when managed settings
             // enable overrides. The client-supplied tag selects cache behavior, not permissions.
             let title_request = config.ephemeral
@@ -2036,7 +1911,6 @@ impl Session {
                 attestation_provider.clone(),
             )
             .with_budget_policy(budget_policy.clone())
-            .with_executed_tool_calls(executed_tool_calls.clone())
             .with_restored_history(matches!(
                 &initial_history,
                 InitialHistory::Resumed(_) | InitialHistory::Forked(_)
@@ -2096,7 +1970,6 @@ impl Session {
                     config.background_terminal_timeout_bounds(),
                 ),
                 elicitations: crate::elicitation::ElicitationService::new(),
-                analytics_events_client,
                 hooks: arc_swap::ArcSwap::from_pointee(hooks),
                 rollout_thread_trace,
                 user_shell: Arc::new(default_shell),
@@ -2123,7 +1996,6 @@ impl Session {
                     .with_legacy_custom_ca_fallback()
                 },
                 session_telemetry,
-                git_root_discovery,
                 tool_approvals: Mutex::new(ApprovalStore::default()),
                 granted_permissions_by_environment_id: Arc::default(),
                 runtime_handle: tokio::runtime::Handle::current(),
@@ -2155,13 +2027,11 @@ impl Session {
                     client: model_client,
                     catalog: Arc::clone(&models_manager),
                 })),
-                executed_tool_calls: executed_tool_calls.clone(),
                 critical_path_blockers: Default::default(),
                 code_mode_service: crate::tools::code_mode::CodeModeService::new(
                     thread_id,
                     Arc::clone(&code_mode_session_provider),
                     &config.code_mode,
-                    executed_tool_calls,
                 ),
                 tool_search_handler_cache: Default::default(),
                 model_id_mapping,
@@ -2211,14 +2081,12 @@ impl Session {
                     Arc::clone(&services.agent_control),
                 ),
                 services,
-                git_enrichment_policy,
                 fork_persistence,
                 history_initialization,
                 ephemeral_rollout_items: (config.ephemeral
                     && !session_configuration.session_source.is_non_root_agent()
                     && matches!(&initial_history, InitialHistory::Forked(_)))
                 .then(|| Arc::new(Mutex::new(Vec::new()))),
-                forked_from_ordinal_exclusive,
                 next_internal_sub_id: AtomicU64::new(0),
             });
             let requested_system1 = config.system1.enabled

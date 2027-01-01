@@ -30,7 +30,8 @@ async fn exec_resume_tracks_all_tools_catalog_format() -> Result<()> {
         test_codex()
             .with_config(move |config| {
                 super::configure_scenario_catalog(config);
-                for feature in [Feature::IncrementalTools] {
+                {
+                    let feature = Feature::IncrementalTools;
                     config
                         .features
                         .enable(feature)
@@ -110,7 +111,8 @@ async fn exec_resume_refreshes_only_when_helper_signatures_change(
         test_codex()
             .with_config(move |config| {
                 super::configure_scenario_catalog(config);
-                for feature in [Feature::IncrementalTools] {
+                {
+                    let feature = Feature::IncrementalTools;
                     config
                         .features
                         .enable(feature)

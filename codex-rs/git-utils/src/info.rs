@@ -2,7 +2,6 @@ mod remotes;
 
 pub use remotes::get_git_remote_urls;
 pub use remotes::get_git_remote_urls_assume_git_repo;
-pub use remotes::observe_git_remote_urls;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;

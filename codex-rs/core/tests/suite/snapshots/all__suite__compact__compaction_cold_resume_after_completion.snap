@@ -5,7 +5,7 @@ expression: "format_history_snapshot(\"Real paginated mid-turn compaction and co
 Scenario: Real paginated mid-turn compaction and cold resume from the bounded suffix.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -21,7 +21,7 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
     function call limit push
 
 ## Window 2 (after request 1: settings changed (parallel_tool_calls, tools))
--- request 2 (compaction) --
+-- request 2 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -41,7 +41,7 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
     <SUMMARIZATION_PROMPT>
 
 ## Window 3 (after request 2: input diverged at item 04, settings changed (parallel_tool_calls, tools))
--- request 3 (turn) --
+-- request 3 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -58,7 +58,7 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
 04:message/user:
     <COMPACTION_SUMMARY>
     AUTO_SUMMARY
--- request 4 (turn) --
+-- request 4 (request) --
 05:message/assistant:
     continued
 06:message/user:

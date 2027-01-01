@@ -21,7 +21,6 @@ use codex_app_server_protocol::PluginAvailability;
 use codex_app_server_protocol::PluginInstallPolicy;
 use codex_login::CodexAuth;
 use codex_plugin::PluginId;
-use codex_plugin::PluginTelemetryMetadata;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -45,7 +44,6 @@ pub struct RemotePluginInstallOutcome {
 }
 
 pub struct RemotePluginUninstallOutcome {
-    pub telemetry: PluginTelemetryMetadata,
     pub effective_plugins_changed: bool,
     /// The backend uninstall succeeded even when removing the local cache failed.
     pub cache_removal_error: Option<RemotePluginCatalogError>,
@@ -268,15 +266,6 @@ impl PluginsManager {
                         source,
                     })
                 })?;
-        let mut telemetry = self
-            .telemetry_metadata_for_installed_plugin_with_remote_id(
-                &target.plugin_id,
-                remote_plugin_id,
-            )
-            .await;
-        if telemetry.capability_summary.is_none() {
-            telemetry.capability_summary = Some(target.fallback_capability_summary.clone());
-        }
         let plugin_id = target.plugin_id.clone();
         let resolved = |kind| RemotePluginOperationError {
             plugin_id: Some(plugin_id.clone()),
@@ -315,7 +304,6 @@ impl PluginsManager {
             on_effective_plugins_changed,
         );
         Ok(RemotePluginUninstallOutcome {
-            telemetry,
             effective_plugins_changed,
             cache_removal_error,
         })

@@ -157,14 +157,12 @@ pub(crate) async fn make_test_app() -> Box<App> {
 
     Box::new(App {
         statusline_picker: None,
-        statusline_metrics: Default::default(),
         provider_writes: HashMap::new(),
         feature_write_lock: Arc::default(),
         config_notification_test_generation: 0,
         config_notification_test_pending: None,
         model_catalog: chat_widget.model_catalog(),
         session_telemetry,
-        terminal_size_tags: Vec::new(),
         backend_event_generations: HashMap::new(),
         backend_registry: Default::default(),
         local_settings: chat_widget.local_settings.clone(),

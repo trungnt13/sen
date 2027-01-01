@@ -6,7 +6,6 @@ use crate::common::ResponseStream;
 use crate::common::ResponsesWsRequest;
 use crate::common::SafetyBufferingTreatment;
 use crate::common::WS_REQUEST_HEADER_TRACEPARENT_CLIENT_METADATA_KEY;
-use crate::common::with_tool_results;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketClose;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbe;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeError;
@@ -65,7 +64,6 @@ use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::instrument;
-use tracing::instrument::WithSubscriber;
 use tungstenite::extensions::ExtensionsConfig;
 use tungstenite::extensions::compression::deflate::DeflateConfig;
 use tungstenite::protocol::WebSocketConfig;
@@ -80,14 +78,9 @@ struct WsStream {
     pump_task: tokio::task::JoinHandle<()>,
 }
 
-struct WsRequestText {
-    text: Utf8Bytes,
-    private: bool,
-}
-
 struct WsCommand {
     deadline: Instant,
-    request: WsRequestText,
+    request: Utf8Bytes,
     tx_result: oneshot::Sender<WsSendOutcome>,
 }
 
@@ -312,13 +305,7 @@ where
                     break;
                 }
             };
-            let send = self.send_frames(request.text, deadline);
-            // Tungstenite traces frame payloads from inside this future.
-            let outcome = if request.private {
-                send.with_subscriber(tracing::Dispatch::none()).await
-            } else {
-                send.await
-            };
+            let outcome = self.send_frames(request, deadline).await;
             let flushed = matches!(outcome, WsSendOutcome::Flushed);
             let _ = tx_result.send(outcome);
             if !flushed {
@@ -367,12 +354,12 @@ impl WsStream {
     /// Queue a write with a deadline.
     async fn queue_request(
         &mut self,
-        request: WsRequestText,
+        request: Utf8Bytes,
         idle_timeout: Duration,
     ) -> Result<oneshot::Receiver<WsSendOutcome>, ApiError> {
         if self
             .max_message_bytes
-            .is_some_and(|limit| request.text.len() > limit)
+            .is_some_and(|limit| request.len() > limit)
         {
             return Err(ApiError::WebsocketMessageTooLarge);
         }
@@ -391,7 +378,7 @@ impl WsStream {
 
     async fn send_create(
         &mut self,
-        request: WsRequestText,
+        request: Utf8Bytes,
         idle_timeout: Duration,
         telemetry: Option<&dyn WebsocketTelemetry>,
         connection_reused: bool,
@@ -448,7 +435,6 @@ const RESPONSES_WEBSOCKET_TIMING_EVENT_TARGET: &str = "codex_api::responses_webs
 const SESSION_ID_CLIENT_METADATA_KEY: &str = "session_id";
 const THREAD_ID_CLIENT_METADATA_KEY: &str = "thread_id";
 const TURN_ID_CLIENT_METADATA_KEY: &str = "turn_id";
-const WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str = "x-codex-ws-stream-request-start-ms";
 
 #[cfg_attr(test, derive(Default))]
 struct ResponsesWebsocketTimingLogContext {
@@ -458,7 +444,6 @@ struct ResponsesWebsocketTimingLogContext {
     turn_id: Option<String>,
     traceparent: Option<String>,
     previous_response_id: Option<String>,
-    request_start_ms: Option<String>,
     warmup: bool,
     connection_reused: bool,
 }
@@ -522,7 +507,7 @@ impl ResponsesWebsocketConnection {
             .await
     }
 
-    /// Gives the observer the serialized request before private tool results are attached.
+    /// Gives the observer the serialized request before it is sent.
     #[instrument(
         name = "responses_websocket.stream_request",
         level = "info",
@@ -564,20 +549,11 @@ impl ResponsesWebsocketConnection {
                 })
                 .cloned(),
             previous_response_id: ws_request.previous_response_id.clone(),
-            request_start_ms: client_metadata
-                .and_then(|metadata| metadata.get(WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY))
-                .cloned(),
             warmup: ws_request.generate == Some(false),
             connection_reused,
         };
         let request_text = Utf8Bytes::from(request_text);
         on_encoded(request_text.as_ref());
-        let enriched = with_tool_results(request_text.as_str(), &ws_request.tool_results);
-        let private = enriched.is_some();
-        let request_text = WsRequestText {
-            private,
-            text: enriched.map(Utf8Bytes::from).unwrap_or(request_text),
-        };
 
         let current_span = Span::current();
         tokio::spawn(
@@ -1081,7 +1057,7 @@ fn is_websocket_receive_failure(
 async fn run_websocket_response_stream(
     ws_stream: &mut WsStream,
     tx_event: mpsc::Sender<std::result::Result<ResponseEvent, ApiError>>,
-    request_text: WsRequestText,
+    request_text: Utf8Bytes,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
     turn_state: Option<&OnceLock<String>>,
@@ -1123,14 +1099,11 @@ async fn run_websocket_response_stream(
                 response.map_err(|_| ApiError::Stream("idle timeout waiting for websocket".into()))
             }
             request = &mut interrupt_request, if response_id.is_some() && matches!(send_outcome, WsSendOutcome::Flushed) => {
-                let command = WsRequestText {
-                    text: serde_json::json!({
-                        "type": "response.interrupt",
-                        "response_id": response_id,
-                        "mode": "discard_partial_items",
-                    }).to_string().into(),
-                    private: false,
-                };
+                let command = serde_json::json!({
+                    "type": "response.interrupt",
+                    "response_id": response_id,
+                    "mode": "discard_partial_items",
+                }).to_string().into();
                 let mut send = ws_stream.queue_request(command, idle_timeout).await?;
                 send_outcome = WsSendOutcome::receive(&mut send).await?;
                 if !matches!(send_outcome, WsSendOutcome::NotStarted(_)) {
@@ -1380,7 +1353,6 @@ fn emit_responses_websocket_timing_event(
         turn_id = context.turn_id.as_deref().unwrap_or_default(),
         traceparent = context.traceparent.as_deref().unwrap_or_default(),
         previous_response_id = context.previous_response_id.as_deref().unwrap_or_default(),
-        request_start_ms = context.request_start_ms.as_deref().unwrap_or_default(),
         warmup = context.warmup,
         connection_reused = context.connection_reused,
         payload,

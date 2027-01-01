@@ -538,35 +538,6 @@ impl PointerReset {
     }
 }
 
-pub(crate) fn telemetry_labels() -> (&'static str, &'static str) {
-    // Use a fixed category, not the versioned or user-provided terminal identifier.
-    let terminal_info = terminal_info();
-    let terminal_name = match terminal_info.name {
-        TerminalName::AppleTerminal => "apple_terminal",
-        TerminalName::Ghostty => "ghostty",
-        TerminalName::Rex => "rex",
-        TerminalName::Orca => "orca",
-        TerminalName::Iterm2 => "iterm2",
-        TerminalName::WarpTerminal => "warp",
-        TerminalName::VsCode => "vscode",
-        TerminalName::WezTerm => "wezterm",
-        TerminalName::Kitty => "kitty",
-        TerminalName::Alacritty => "alacritty",
-        TerminalName::Konsole => "konsole",
-        TerminalName::GnomeTerminal => "gnome_terminal",
-        TerminalName::Vte => "vte",
-        TerminalName::WindowsTerminal => "windows_terminal",
-        TerminalName::Dumb => "dumb",
-        TerminalName::Unknown => "unknown",
-    };
-    let multiplexer = match terminal_info.multiplexer {
-        Some(Multiplexer::Tmux { .. }) => "tmux",
-        Some(Multiplexer::Zellij { .. }) => "zellij",
-        None => "none",
-    };
-    (terminal_name, multiplexer)
-}
-
 pub(crate) struct NotificationCapabilities {
     pub(crate) osc9: bool,
     pub(crate) dcs_passthrough: bool,

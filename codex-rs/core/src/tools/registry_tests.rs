@@ -464,8 +464,6 @@ fn mcp_audio_producer_limit_is_transient_until_history_admission(file_backed_too
                 meta: None,
             },
             output_mode: Default::default(),
-            result_metadata_capture_allowed: false,
-            result_capture: Default::default(),
             wall_time: Duration::ZERO,
             original_image_detail_supported: false,
             truncation_policy: TruncationPolicy::Tokens(100),

@@ -376,10 +376,7 @@ enabled = true
 
         let plugin_outcome = manager.plugins_for_config(&config).await;
         assert_eq!(
-            manager
-                .telemetry_metadata_for_plugin_id(&plugin_id)
-                .remote_plugin_id
-                .as_deref(),
+            manager.remote_plugin_id_for(&plugin_id).as_deref(),
             expected_remote_plugin_id
         );
         assert_eq!(

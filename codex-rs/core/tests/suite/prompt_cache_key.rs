@@ -313,16 +313,11 @@ async fn root_fork_shares_cache_routing_but_keeps_session_identity(
     assert_eq!(requests.len(), if ephemeral { 2 } else { 3 });
     for request in &requests[1..] {
         let body = request.body_json();
-        let metadata: Value = serde_json::from_str(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("turn metadata"),
-        )?;
         assert_eq!(
             json!({
                 "cache": body["prompt_cache_key"],
                 "route": request.header("session-id"),
-                "session": metadata["session_id"],
+                "session": body["client_metadata"]["session_id"],
                 "thread": request.header("thread-id"),
                 "tools": body["tools"],
             }),

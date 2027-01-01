@@ -119,13 +119,12 @@ pub(super) async fn maybe_start(
 
         // Capture the arguments now; the async preparation body runs after the lock is released.
         let prepared_input = capture_background_input(
-            sess,
             step_context,
             state.history.clone(),
             base_instructions,
             turn_state,
             auth_owner,
-            sess.current_window_from_state(&state),
+            sess.current_window_id_from_state(&state),
         );
         let tasks = state.async_compaction.tasks.clone();
         let shutdown_cancellation = state.async_compaction.shutdown_cancellation.clone();

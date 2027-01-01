@@ -60,6 +60,7 @@ async fn handle_spawn_agent(
         step_context,
         payload,
         call_id,
+        source,
         ..
     } = invocation;
     let turn = &step_context.turn;
@@ -136,6 +137,7 @@ async fn handle_spawn_agent(
         .session_source
         .get_nickname()
         .or(spawned_agent.metadata.agent_nickname);
+    record_guardian_handoff(&session, turn, &source, &new_agent_path).await;
     emit_sub_agent_activity(
         &session,
         turn,

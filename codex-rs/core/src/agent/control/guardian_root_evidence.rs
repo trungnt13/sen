@@ -126,7 +126,7 @@ impl CodexThread {
         let history = self.session.clone_history().await;
         let handoffs = if include_handoffs {
             handoffs(
-                history.annotated_items(),
+                &history,
                 self.config().await.multi_agent_v2.tool_namespace.as_deref(),
             )
         } else {

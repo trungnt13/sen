@@ -325,7 +325,6 @@ impl App {
         initial_backends: super::backend_sessions::InitialBackendSessions,
         mut config: Config,
         local_settings: crate::local_settings::LocalSettings,
-        statusline_metrics: crate::statusline_metrics::StatuslineMetrics,
         launch_cwd: PathBuf,
         backend_preference_context: backend_selection::BackendPreferenceContext,
         cli_kv_overrides: Vec<(String, TomlValue)>,
@@ -757,15 +756,6 @@ impl App {
             serde_json::from_value(serde_json::json!("cli"))
                 .unwrap_or_else(|err| panic!("cli session source should deserialize: {err}")),
         );
-        if local_settings
-            .tui
-            .status_line
-            .as_ref()
-            .is_some_and(|cmd| !cmd.is_empty())
-        {
-            session_telemetry.counter("codex.status_line", /*inc*/ 1, &[]);
-        }
-
         let status_line_invalid_items_warned = Arc::new(AtomicBool::new(false));
         let terminal_title_invalid_items_warned = Arc::new(AtomicBool::new(false));
         let workspace_command_runner: WorkspaceCommandRunner = Arc::new(
@@ -1250,14 +1240,12 @@ See the Codex keymap documentation for supported actions and examples."
             agents_overview::AgentsOverviewState::new(local_settings.tui.agents_overview_grouping);
         let mut app = Self {
             statusline_picker: None,
-            statusline_metrics,
             provider_writes,
             feature_write_lock: Arc::default(),
             config_notification_test_generation: 0,
             config_notification_test_pending: None,
             model_catalog,
             session_telemetry: session_telemetry.clone(),
-            terminal_size_tags: tui.terminal_size_tags.clone(),
             backend_event_generations: HashMap::from([(
                 app_server.backend_id(),
                 initial_generation,
@@ -1535,9 +1523,6 @@ See the Codex keymap documentation for supported actions and examples."
             );
         }
 
-        let mut last_screen_size = tui.terminal.last_known_screen_size;
-        let mut settled_size_tags = crate::terminal_size_telemetry::tags(last_screen_size);
-        let mut pending_resize: Option<(ratatui::layout::Size, Instant)> = None;
         let mut cloud_inventory_poll = tokio::time::interval(Duration::from_secs(/*secs*/ 10));
         cloud_inventory_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut cloud_inventory_owner = None;
@@ -1809,19 +1794,6 @@ See the Codex keymap documentation for supported actions and examples."
                         .await;
                     tui.frame_requester().schedule_frame();
                 }
-                // The screen cache is physical geometry, not the inline viewport. This also
-                // notices the final size after returning from a standalone nested screen.
-                let size = tui.terminal.last_known_screen_size;
-                if !crate::terminal_size_telemetry::enabled(&app.config)
-                    || app.terminal_size_tags.is_empty()
-                {
-                    pending_resize = None;
-                    settled_size_tags = crate::terminal_size_telemetry::tags(size);
-                } else if size != last_screen_size {
-                    pending_resize =
-                        Some((size, Instant::now() + Duration::from_secs(/*secs*/ 15)));
-                }
-                last_screen_size = size;
                 let rate_limit_poll_deadline = app.rate_limit_poll_deadline();
                 let cloud_owner = app
                     .visible_cloud_inventory_owner()
@@ -2158,28 +2130,6 @@ See the Codex keymap documentation for supported actions and examples."
                                 }
                                 app.reconnect_failed();
                                 app.chat_widget.add_error_message(error.to_string());
-                            }
-                        }
-                        AppRunControl::Continue
-                    }
-                    () = async {
-                        match pending_resize {
-                            Some((_, deadline)) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        if let Some((expected, _)) = pending_resize.take()
-                            && crate::terminal_size_telemetry::enabled(&app.config)
-                        {
-                            let actual = crate::terminal_size_telemetry::read_size();
-                            if actual != expected {
-                                pending_resize = Some((actual, Instant::now() + Duration::from_secs(/*secs*/ 15)));
-                            } else {
-                                let tags = crate::terminal_size_telemetry::tags(actual);
-                                if tags != settled_size_tags {
-                                    crate::terminal_size_telemetry::record(&app.terminal_size_tags, &app.config, "resize", actual);
-                                }
-                                settled_size_tags = tags;
                             }
                         }
                         AppRunControl::Continue

@@ -104,26 +104,6 @@ impl ResponseMock {
     }
 }
 
-pub fn assert_parent_turn(body: &Value, expected: Option<&str>) -> Result<()> {
-    assert_turn_id(body, "parent_turn_id", expected)
-}
-
-pub fn assert_root_turn(body: &Value, expected: Option<&str>) -> Result<()> {
-    assert_turn_id(body, "root_turn_id", expected)
-}
-
-fn assert_turn_id(body: &Value, key: &str, expected: Option<&str>) -> Result<()> {
-    let metadata = &body["client_metadata"];
-    let payload = metadata["x-codex-turn-metadata"]
-        .as_str()
-        .expect("canonical turn metadata");
-    let canonical: Value = serde_json::from_str(payload)?;
-    let expected = expected.map(Value::from);
-    let actual = (metadata.get(key), canonical.get(key));
-    assert_eq!(actual, (expected.as_ref(), expected.as_ref()));
-    Ok(())
-}
-
 #[derive(Debug, Clone)]
 pub struct ResponsesRequest(wiremock::Request);
 

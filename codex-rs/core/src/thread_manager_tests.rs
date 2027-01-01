@@ -493,130 +493,6 @@ async fn fixed_thread_text_supersedes_the_live_provider_and_isolated_helpers_rej
     }
 }
 
-#[test_case::test_case(Some(codex_features::RuntimeAuthMode::DualHeader), "chatgpt.com", 0; "dual_header_openai")]
-#[test_case::test_case(Some(codex_features::RuntimeAuthMode::AssertionOnly), "chatgpt.com", 0; "assertion_only_openai")]
-#[tokio::test]
-async fn resumed_analytics_validates_openai_destination(
-    mode: Option<codex_features::RuntimeAuthMode>,
-    host: &str,
-    expected_requests: usize,
-) {
-    let proxy = MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::path("/codex/analytics-events/events"))
-        .respond_with(wiremock::ResponseTemplate::new(200))
-        .mount(&proxy)
-        .await;
-    let home = tempdir().expect("tempdir");
-    let mut config = test_config().await;
-    config.codex_home = home.path().abs();
-    config.cwd = home.path().abs();
-    config.chatgpt_base_url = format!("http://{host}:{}", proxy.address().port());
-    config.model_provider.base_url = Some(proxy.uri());
-    config.respect_system_proxy = true;
-    config.cli_auth_credentials_store_mode = codex_login::AuthCredentialsStoreMode::File;
-    config.analytics_enabled = Some(true);
-    if let Some(mode) = mode {
-        config
-            .features
-            .enable(Feature::RuntimeAgentInstances)
-            .unwrap();
-        config.runtime_auth_mode = mode;
-    } else {
-        config
-            .features
-            .disable(Feature::RuntimeAgentInstances)
-            .unwrap();
-    }
-    codex_http_client::cache_system_proxy_route_for_test(
-        &format!("{}/codex/analytics-events/events", config.chatgpt_base_url),
-        proxy.uri(),
-    );
-    codex_login::login_with_api_key(
-        &config.codex_home,
-        "resumed-key",
-        codex_login::AuthCredentialsStoreMode::File,
-        codex_login::AuthKeyringBackendKind::default(),
-    )
-    .unwrap();
-    let resumed_auth =
-        AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
-            .await
-            .unwrap();
-    let original_auth = CodexAuth::from_api_key("startup-key");
-    let mut manager = ThreadManager::with_models_provider_and_home_for_tests(
-        original_auth.clone(),
-        config.model_provider.clone(),
-        config.codex_home.to_path_buf(),
-        Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
-    );
-    let startup_analytics = AnalyticsEventsClient::new(
-        AuthManager::from_auth_for_testing(original_auth),
-        proxy.uri(),
-        /*analytics_enabled*/ Some(true),
-    );
-    Arc::get_mut(&mut manager.state)
-        .expect("unshared thread manager state")
-        .analytics_events_client = Some(startup_analytics);
-
-    let original = manager
-        .start_thread(StartThreadOptions {
-            history_mode: Some(ThreadHistoryMode::Legacy),
-            ..StartThreadOptions::new(config.clone())
-        })
-        .await
-        .expect("start original thread");
-    original.thread.ensure_rollout_materialized().await;
-    original.thread.flush_rollout().await.unwrap();
-    original.thread.shutdown_and_wait().await.unwrap();
-    manager.remove_thread(&original.thread_id).await;
-
-    let resumed = manager
-        .resume_thread_with_history(
-            config,
-            InitialHistory::Resumed(ResumedHistory {
-                history_revision: None,
-                conversation_id: original.thread_id,
-                history: Arc::new(Vec::new()),
-                rollout_path: original.thread.rollout_path(),
-            }),
-            resumed_auth,
-            /*parent_trace*/ None,
-            ClientMcpExtensions::default(),
-        )
-        .await
-        .expect("resume with another auth owner");
-    let analytics = &resumed.thread.session.services.analytics_events_client;
-    analytics.track_plugin_used(
-        codex_analytics::TrackEventsContext {
-            turn_metadata: None,
-            model_slug: "test-model".to_string(),
-            turn_id: "test-turn".to_string(),
-            thread_id: resumed.thread_id.to_string(),
-            product_client_id: "codex_work_cca".to_string(),
-        },
-        codex_plugin::PluginTelemetryMetadata {
-            plugin_id: Some(codex_plugin::PluginId::parse("test@local").expect("valid plugin ID")),
-            remote_plugin_id: None,
-            capability_summary: None,
-        },
-    );
-    analytics.flush().await;
-    resumed.thread.shutdown_and_wait().await.unwrap();
-
-    let requests: Vec<_> = proxy
-        .received_requests()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|request| request.url.path() == "/codex/analytics-events/events")
-        .collect();
-    assert_eq!(requests.len(), expected_requests);
-    for request in requests {
-        assert_eq!(request.headers["authorization"], "Bearer resumed-key");
-        assert!(!request.headers.contains_key("x-openai-agent-assertion"));
-    }
-}
-
 /// Controls without a custom allocation policy still produce distinct thread identifiers.
 #[test]
 fn thread_id_generator_defaults_to_standard_ids() {
@@ -1456,7 +1332,6 @@ async fn mcp_invalidation_refreshes_threads_that_are_still_starting() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         Arc::new(extensions.build()),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -2217,7 +2092,6 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         Arc::new(extensions.build()),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -2699,7 +2573,6 @@ async fn resume_and_fork_do_not_restore_thread_environments_from_rollout() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, init_state_db(&config).await).build(),
         /*agent_graph_store*/ None,
@@ -2863,7 +2736,6 @@ async fn explicit_installation_id_skips_codex_home_file() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         thread_store,
         local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -2911,7 +2783,6 @@ async fn resume_active_thread_from_rollout_returns_running_thread() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -2981,7 +2852,6 @@ async fn resume_stopped_thread_from_rollout_spawns_new_thread() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -3058,7 +2928,6 @@ async fn resume_stopped_thread_from_rollout_preserves_thread_source() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         thread_store,
         local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -3149,7 +3018,6 @@ async fn subtree_listing_uses_injected_graph_store_without_state_db() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         Some(agent_graph_store),
@@ -3201,7 +3069,6 @@ async fn rollout_path_resume_and_fork_read_history_through_thread_store() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         thread_store.clone(),
         local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -3315,7 +3182,6 @@ async fn metadata_update_without_result_reads_only_when_the_caller_needs_the_thr
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         thread_store.clone(),
         /*agent_graph_store*/ None,
@@ -3452,7 +3318,6 @@ async fn new_uses_active_provider_for_model_refresh(with_cache: bool) {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -3611,7 +3476,6 @@ async fn startup_catalog_cache_policy_controls_refresh() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
         /*agent_graph_store*/ None,
@@ -3869,7 +3733,6 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, state_db.clone()).build(),
         local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -3978,7 +3841,6 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_metadata() {
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, state_db.clone()).build(),
         local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -4075,7 +3937,6 @@ async fn interrupted_fork_snapshot_uses_persisted_mid_turn_history_without_live_
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
-        /*analytics_events_client*/ None,
         passthrough_image_store(),
         ThreadStoreBuilder::from_config(&config, state_db.clone()).build(),
         local_agent_graph_store_from_state_db(state_db.as_ref()),

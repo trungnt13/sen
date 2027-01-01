@@ -5,7 +5,7 @@ expression: "format_labeled_requests_snapshot(\"Initially available deferred too
 Scenario: Initially available deferred tools remain unchanged until disabling Calendar removes them.
 
 ## Window 1
--- request 1 (turn; Initially available) --
+-- request 1 (request; Initially available) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -29,14 +29,14 @@ Scenario: Initially available deferred tools remain unchanged until disabling Ca
     [03] </context_window>
 05:message/user:
     inspect initially available deferred tools
--- request 2 (turn; Unchanged follow-up) --
+-- request 2 (request; Unchanged follow-up) --
 06:message/assistant:
     done
 07:message/user:
     inspect unchanged deferred tools
 
 ## Window 2 (after request 2: settings changed (tools))
--- request 3 (turn; Removed and empty) --
+-- request 3 (request; Removed and empty) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:

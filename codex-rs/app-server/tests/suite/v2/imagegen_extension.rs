@@ -1320,8 +1320,10 @@ async fn run_image_edit_test(
             .context("image edit request should include the current turn metadata")?
             .to_str()?,
     )?;
-    assert_eq!(metadata["display_name"], "Image edit test");
-    assert_eq!(metadata["turn_trigger"], "page_prompt");
+    assert_eq!(
+        metadata,
+        json!({"analytics_enabled": false, "display_name": "Image edit test"})
+    );
     Ok((
         image_request.body_json::<serde_json::Value>()?,
         completed_image,

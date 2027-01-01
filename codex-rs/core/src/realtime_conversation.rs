@@ -24,7 +24,7 @@ use codex_api::RealtimeWebsocketClient;
 use codex_api::RealtimeWebsocketConnection;
 use codex_api::RealtimeWebsocketEvents;
 use codex_api::RealtimeWebsocketWriter;
-use codex_api::build_realtime_thread_headers;
+use codex_api::build_session_headers;
 use codex_api::map_api_error;
 use codex_async_utils::OrCancelExt;
 use codex_config::config_toml::RealtimeWsMode;
@@ -1961,10 +1961,9 @@ async fn prepare_realtime_start(
         }
     }
     .unwrap_or_default();
-    extra_headers.extend(build_realtime_thread_headers(
-        sess.session_id().to_string(),
-        sess.thread_id().to_string(),
-        sess.thread_config_snapshot().await.thread_source,
+    extra_headers.extend(build_session_headers(
+        Some(sess.session_id().to_string()),
+        Some(sess.thread_id().to_string()),
     ));
     Ok(PreparedRealtimeConversationStart {
         attachment_control: RealtimeAttachmentControl::default(),

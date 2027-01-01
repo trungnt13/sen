@@ -472,6 +472,11 @@ impl RetainedContext {
         true
     }
 
+    /// Last local order allocated before a host-only event, even after compaction.
+    pub fn last_local_order(&self) -> Option<u64> {
+        self.next_order.checked_sub(1)
+    }
+
     /// Reserves order without retaining pending input that hooks may reject or cancel.
     pub fn reserve_order(&mut self) -> u64 {
         let order = self.next_order;

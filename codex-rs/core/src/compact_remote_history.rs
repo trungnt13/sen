@@ -114,9 +114,9 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
     turn_context: &TurnContext,
     context_window: Option<i64>,
     base_instructions: &BaseInstructions,
-) -> (usize, i64) {
+) -> usize {
     let Some(context_window) = context_window else {
-        return (0, 0);
+        return 0;
     };
     // Keep the unclamped total so replacing an item cannot lose an overflow hidden by i64
     // saturation in the normal history estimator.
@@ -128,9 +128,8 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
         .iter()
         .map(|item| i128::from(estimate_item_token_count_with_audio(item, audio_durations)))
         .fold(base_tokens, i128::saturating_add);
-    let initial_estimated_tokens = i64::try_from(estimated_tokens).unwrap_or(i64::MAX);
-    if initial_estimated_tokens <= context_window {
-        return (0, 0);
+    if i64::try_from(estimated_tokens).unwrap_or(i64::MAX) <= context_window {
+        return 0;
     }
     let mut rewritten_items = Vec::new();
     let mut retained_len = original_items.len();
@@ -163,9 +162,7 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
         history.replace_annotated(items);
     }
 
-    let final_estimated_tokens = i64::try_from(estimated_tokens).unwrap_or(i64::MAX);
-    let estimated_deleted_tokens = initial_estimated_tokens.saturating_sub(final_estimated_tokens);
-    (rewritten_outputs, estimated_deleted_tokens)
+    rewritten_outputs
 }
 
 fn rewritten_output_for_context_window(

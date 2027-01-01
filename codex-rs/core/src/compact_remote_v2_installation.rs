@@ -24,7 +24,6 @@ pub(super) async fn run_compaction(
     mut client_session: Option<&mut ModelClientSession>,
     world_state: &WorldState,
     compaction_metadata: CompactionTurnMetadata,
-    analytics_details: &mut CompactionAnalyticsDetails,
     mut started_item: Option<&TurnItem>,
     candidate: Option<BackgroundCompactionCandidate>,
     fallback: CompactionFallback,
@@ -54,7 +53,6 @@ pub(super) async fn run_compaction(
             client_session.as_deref_mut(),
             world_state,
             compaction_metadata,
-            analytics_details,
             started_item,
             Some(candidate),
         )
@@ -93,7 +91,6 @@ pub(super) async fn run_compaction(
         client_session,
         world_state,
         compaction_metadata,
-        analytics_details,
         started_item,
         /*candidate*/ None,
     )
@@ -112,7 +109,6 @@ async fn build_and_install_compaction(
     mut client_session: Option<&mut ModelClientSession>,
     world_state: &WorldState,
     compaction_metadata: CompactionTurnMetadata,
-    analytics_details: &mut CompactionAnalyticsDetails,
     started_item: Option<&TurnItem>,
     candidate: Option<BackgroundCompactionCandidate>,
 ) -> CodexResult<bool> {
@@ -172,7 +168,6 @@ async fn build_and_install_compaction(
             step_context,
             &compaction_trace,
             compaction_metadata,
-            analytics_details,
             RemoteCompactV2AttemptInput::Foreground(client_session.as_deref_mut()),
         )
         .await;
@@ -198,7 +193,6 @@ async fn build_and_install_compaction(
                     replacement_step_context,
                     &fallback_compaction_trace,
                     compaction_metadata,
-                    analytics_details,
                     RemoteCompactV2AttemptInput::Foreground(client_session),
                 )
                 .await;
@@ -234,15 +228,9 @@ async fn build_and_install_compaction(
         prompt_input_metadata,
         compaction_output,
         compaction_response_id,
-        token_usage,
         owned_client_session: _owned_client_session,
     } = attempt;
-    if prefix.is_none()
-        && let Some(usage) = &token_usage
-    {
-        analytics_details.active_context_tokens_before = Some(usage.input_tokens);
-    }
-    let (compacted_history, retained_images) = build_v2_compacted_history(
+    let (compacted_history, _retained_images) = build_v2_compacted_history(
         &ActiveInputContext::from_history(&sess.clone_history().await),
         (prompt_input, prompt_input_metadata),
         compaction_output,
@@ -335,13 +323,6 @@ async fn build_and_install_compaction(
     if !installed {
         return Ok(false);
     }
-    // Rejected candidates must not supply analytics for a later foreground attempt.
-    if let Some(token_usage) = token_usage {
-        analytics_details.compaction_summary_tokens = Some(token_usage.output_tokens);
-        analytics_details.cached_input_tokens = Some(token_usage.cached_input_tokens);
-        analytics_details.cache_write_input_tokens = Some(token_usage.cache_write_input_tokens);
-    }
-    analytics_details.retained_image_count = Some(retained_images);
     if let Some(trace_input_history) = trace_input_history.as_deref() {
         let replacement_history = sess
             .clone_history()

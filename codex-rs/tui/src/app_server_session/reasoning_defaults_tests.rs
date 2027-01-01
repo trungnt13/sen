@@ -184,22 +184,10 @@ stream_max_retries = 0
                     .expect("server's web search tool");
                 assert_eq!(web_search["external_web_access"], json!(true));
             }
-            let metadata: serde_json::Value = serde_json::from_str(
-                body["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("canonical turn metadata"),
-            )?;
+            let client_metadata = &body["client_metadata"];
             assert_eq!(
-                (
-                    &metadata["thread_id"],
-                    &metadata["turn_id"],
-                    &metadata["turn_trigger"],
-                ),
-                (
-                    &json!(started.session.thread_id),
-                    &json!(turn.turn.id),
-                    &json!("user"),
-                )
+                (&client_metadata["thread_id"], &client_metadata["turn_id"]),
+                (&json!(started.session.thread_id), &json!(turn.turn.id))
             );
         }
         app_server.shutdown().await?;

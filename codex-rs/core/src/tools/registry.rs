@@ -133,8 +133,6 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
     }
 
     /// Observes an accepted tool result.
-    fn on_tool_result_accepted(&self, _invocation: &ToolInvocation, _result: &dyn ToolOutput) {}
-
     /// Creates an optional consumer for streamed tool argument diffs.
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
         None
@@ -827,7 +825,6 @@ impl ToolRegistry {
                 Ok(result)
             }
             Ok(result) => {
-                tool.on_tool_result_accepted(&invocation, result.result.as_ref());
                 let status = if success {
                     ExecutionStatus::Completed
                 } else {

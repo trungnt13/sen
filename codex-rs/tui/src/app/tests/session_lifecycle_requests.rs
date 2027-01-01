@@ -11,7 +11,6 @@ use super::*;
 use crate::app::session_lifecycle::FreshSessionStart;
 use crate::app_event::TranscriptExportDestination;
 use crate::bottom_pane::BottomPaneView;
-use crate::statusline_metrics::tests::Collector;
 use crate::test_support::boxed_future;
 use app_test_support::create_fake_paginated_rollout;
 use app_test_support::create_fake_parented_rollout_with_source;
@@ -1077,8 +1076,6 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
     ] {
         let late_answer = catch_up_answer != NoQuestion;
         let (mut app, mut app_events, mut ops) = make_test_app_with_channels().await;
-        let metrics = Collector::new();
-        app.statusline_metrics = metrics.metrics(&mut app.config);
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         let native = matches!(pages, NativeCursor | TurnCursor);
         let malformed = matches!(pages, MissingTurn | RepeatedTurn | EndlessTurns);
@@ -1510,7 +1507,6 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             command.response.send(Ok(receipt)).unwrap();
         });
         result?;
-        assert!(metrics.snapshot().is_empty());
         let composer = app.chat_widget.composer_text_with_pending();
         if rejected {
             insta::assert_snapshot!(composer, @r"
@@ -3334,7 +3330,7 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
 }
 
 #[tokio::test]
-async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
+async fn fresh_and_resumed_sessions_send_initial_and_follow_up_prompts() -> Result<()> {
     use crate::app::session_lifecycle::ThreadAttachPresentation::Fresh;
     use crate::app::session_lifecycle::ThreadAttachPresentation::SessionLineage;
     use core_test_support::responses;
@@ -3345,8 +3341,6 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
     app.config = app
         .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
         .await?;
-    let metrics = Collector::new();
-    app.statusline_metrics = metrics.metrics(&mut app.config);
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let saved = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "saved prompt")?;
@@ -3360,10 +3354,7 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
         )
         .await?;
 
-    for (thread, presentation, mode) in [
-        (fresh, Fresh, "feature_off"),
-        (resumed, SessionLineage, "builtin"),
-    ] {
+    for (thread, presentation) in [(fresh, Fresh), (resumed, SessionLineage)] {
         let thread_id = thread.session.thread_id;
         app.replace_chat_widget_with_app_server_thread(
             &mut tui,
@@ -3374,7 +3365,6 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
         )
         .await?;
         drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
-        app.chat_widget.statusline_feature_enabled = mode == "builtin";
         for text in ["first prompt", "follow-up"] {
             let sent = responses::mount_sse_once(&model, responses::sse_completed("ok")).await;
             app.chat_widget.apply_external_edit(text.into());
@@ -3385,7 +3375,6 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
             let input = sent.single_request().message_input_texts("user");
             assert_eq!(input.last().map(String::as_str), Some(text));
         }
-        assert_eq!(metrics.snapshot(), [format!("first_prompt mode={mode} 1")]);
     }
     server.shutdown().await?;
     Ok(())

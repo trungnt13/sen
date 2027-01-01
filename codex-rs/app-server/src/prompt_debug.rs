@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use codex_analytics::AnalyticsEventsClient;
 use codex_core::PromptRequestAudit;
 use codex_core::StartThreadOptions;
 use codex_core::ThreadManager;
@@ -93,7 +92,6 @@ pub async fn build_prompt_request(
                     event_sink: Arc::clone(&event_sink),
                     auth_manager: auth_manager.clone(),
                     state_db: state_db.clone(),
-                    analytics_events_client: AnalyticsEventsClient::disabled(),
                     thread_manager: thread_manager.clone(),
                     goal_service: Arc::new(GoalService::new()),
                     environment_manager: Arc::clone(&environment_manager),
@@ -109,7 +107,6 @@ pub async fn build_prompt_request(
             Arc::new(CodexHomeUserInstructionsProvider::new(
                 config.codex_home.clone(),
             )),
-            /*analytics_events_client*/ None,
             codex_core::passthrough_image_store(),
             thread_store,
             codex_core::local_agent_graph_store_from_state_db(state_db.as_ref()),

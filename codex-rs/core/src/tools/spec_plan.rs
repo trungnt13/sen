@@ -65,7 +65,6 @@ use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
-use crate::tools::tool_namespaces_info::collect_tool_namespaces_info;
 use codex_config::types::ImageGenerationSettings;
 use codex_connectors::apps_config_from_layer_stack;
 use codex_extension_api::ExtensionData;
@@ -755,7 +754,7 @@ fn assemble_tool_router(
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
 ) -> CodexResult<ToolRouter> {
-    let include_tool_namespaces_info = turn_context
+    let check_namespace_owners = turn_context
         .config
         .tool_registry
         .turn_metadata_includes_tool_info
@@ -778,7 +777,7 @@ fn assemble_tool_router(
                 owned_spec = tool.runtime.spec();
                 &owned_spec
             };
-            if include_tool_namespaces_info && tool.exposure != ToolExposure::Hidden {
+            if check_namespace_owners && tool.exposure != ToolExposure::Hidden {
                 let namespace_name = match spec {
                     ToolSpec::Namespace(namespace) => namespace.name.as_str(),
                     ToolSpec::Function(_) | ToolSpec::Freeform(_) => DEFAULT_FUNCTION_NAMESPACE,
@@ -835,18 +834,12 @@ fn assemble_tool_router(
             required_child_management_tool_names(turn_context, model_info),
         )
     };
-    let tool_namespaces_info = include_tool_namespaces_info
-        .then(|| {
-            collect_tool_namespaces_info(&registry, &code_mode_tool_names, &model_visible_specs)
-        })
-        .filter(|info| !info.is_empty());
     Ok(ToolRouter::from_parts(
         registry,
         model_visible_specs,
         tool_mode,
         code_mode_tool_names,
         exec_definitions,
-        tool_namespaces_info,
         &child_management_tools,
     ))
 }

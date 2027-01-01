@@ -63,9 +63,6 @@ use crate::transport::ConnectionRouting;
 use crate::transport::DeliveryPolicy;
 use crate::transport::OpenBroadcasts;
 use crate::transport::RemoteControlHandle;
-use crate::turn_cost_worker::TurnCostWorker;
-use codex_analytics::AnalyticsEventsClient;
-use codex_analytics::AppServerRpcTransport;
 use codex_app_server_protocol::ClientNotification;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ClientResponsePayload;
@@ -161,7 +158,6 @@ pub(crate) struct MessageProcessor {
     outgoing: Arc<OutgoingMessageSender>,
     startup_warnings: StartupWarnings,
     models_refresh_worker: ModelsRefreshWorker,
-    turn_cost_worker: Option<TurnCostWorker>,
     skills_watcher: Arc<SkillsWatcher>,
     account_processor: Arc<AccountRequestProcessor>,
     apps_processor: AppsRequestProcessor,
@@ -300,7 +296,6 @@ pub(crate) struct ConnectionActivation {
 pub(crate) struct MessageProcessorArgs {
     pub(crate) cloud_skill_provider: Option<Arc<dyn codex_skills_extension::SkillProvider>>,
     pub(crate) outgoing: Arc<OutgoingMessageSender>,
-    pub(crate) analytics_events_client: AnalyticsEventsClient,
     pub(crate) arg0_paths: Arg0DispatchPaths,
     pub(crate) config: Arc<Config>,
     /// Original project context, retained even when startup falls back to defaults.
@@ -318,7 +313,7 @@ pub(crate) struct MessageProcessorArgs {
     pub(crate) user_verification: Arc<crate::user_verification::Service>,
     pub(crate) installation_id: String,
     pub(crate) code_mode_session_provider: Option<Arc<dyn CodeModeSessionProvider>>,
-    pub(crate) rpc_transport: AppServerRpcTransport,
+    pub(crate) stdio_transport: bool,
     pub(crate) remote_control_handle: Option<RemoteControlHandle>,
     /// `None` skips startup tasks; otherwise preserve the initial config-loading path.
     pub(crate) plugin_startup_tasks: Option<PluginStartupConfig>,
@@ -331,7 +326,6 @@ impl MessageProcessor {
         let MessageProcessorArgs {
             cloud_skill_provider,
             outgoing,
-            analytics_events_client,
             arg0_paths,
             config,
             startup_cwd,
@@ -348,7 +342,7 @@ impl MessageProcessor {
             user_verification,
             installation_id,
             code_mode_session_provider,
-            rpc_transport,
+            stdio_transport,
             remote_control_handle,
             plugin_startup_tasks,
         } = args;
@@ -462,7 +456,6 @@ impl MessageProcessor {
                         event_sink: Arc::clone(&extension_event_sink),
                         auth_manager: auth_manager.clone(),
                         state_db: state_db.clone(),
-                        analytics_events_client: analytics_events_client.clone(),
                         thread_manager: thread_manager.clone(),
                         goal_service: Arc::clone(&goal_service),
                         environment_manager: Arc::clone(&environment_manager_for_extensions),
@@ -477,7 +470,6 @@ impl MessageProcessor {
                 Arc::new(CodexHomeUserInstructionsProvider::new(
                     config.codex_home.clone(),
                 )),
-                Some(analytics_events_client.clone()),
                 codex_core::passthrough_image_store(),
                 Arc::clone(&thread_store),
                 codex_core::local_agent_graph_store_from_state_db(state_db.as_ref()),
@@ -488,18 +480,16 @@ impl MessageProcessor {
                 None,
             )
             .with_guardian_policy_loader(Arc::new(config_manager.clone()));
-            let manager = match rpc_transport {
-                AppServerRpcTransport::Stdio => {
-                    manager.with_parent_mcp_bindings(ParentMcpBindings::from_launcher())
-                }
-                AppServerRpcTransport::Websocket | AppServerRpcTransport::InProcess => manager,
+            let manager = if stdio_transport {
+                manager.with_parent_mcp_bindings(ParentMcpBindings::from_launcher())
+            } else {
+                manager
             };
             match code_mode_session_provider {
                 Some(provider) => manager.with_code_mode_session_provider(provider),
                 None => manager,
             }
         });
-        let runtime_auth = thread_manager.runtime_auth_manager();
         let model_catalog = Arc::new(crate::model_catalog::ModelCatalog::new(
             config_manager.clone(),
             startup_cwd,
@@ -507,14 +497,6 @@ impl MessageProcessor {
             Arc::clone(&thread_manager),
         ));
         let models_refresh_worker = crate::models_refresh_worker::spawn(&model_catalog);
-        let turn_cost_worker = TurnCostWorker::spawn(
-            Arc::clone(&config),
-            Arc::clone(&auth_manager),
-            runtime_auth.map(|runtime| (runtime, config.runtime_auth_mode)),
-        );
-        thread_manager
-            .plugins_manager()
-            .set_analytics_events_client(analytics_events_client.clone());
         let skills_watcher = SkillsWatcher::new(
             thread_manager.skills_service(),
             &config.codex_home,
@@ -532,7 +514,6 @@ impl MessageProcessor {
             config_manager.clone(),
             thread_manager.clone(),
             Arc::clone(&model_catalog),
-            analytics_events_client.clone(),
         );
         let on_effective_plugins_changed =
             crate::effective_plugin_change::effective_plugins_changed_callback(
@@ -595,7 +576,6 @@ impl MessageProcessor {
             auth_manager.clone(),
             Arc::clone(&thread_manager),
             outgoing.clone(),
-            analytics_events_client.clone(),
             config_manager.clone(),
             on_effective_plugins_changed,
         );
@@ -626,7 +606,7 @@ impl MessageProcessor {
             auth_manager,
             Arc::clone(&thread_manager),
             outgoing.clone(),
-            arg0_paths.clone(),
+            arg0_paths,
             Arc::clone(&config),
             config_manager.clone(),
             Arc::clone(&thread_store),
@@ -638,7 +618,6 @@ impl MessageProcessor {
             state_db.clone(),
             log_db,
             Arc::clone(&skills_watcher),
-            turn_cost_worker.as_ref().map(TurnCostWorker::handle),
             config_warnings.clone(),
             sample_responses,
         ));
@@ -650,14 +629,12 @@ impl MessageProcessor {
             Arc::clone(&thread_manager),
             Arc::clone(&thread_store),
             outgoing.clone(),
-            analytics_events_client.clone(),
             Arc::clone(&config),
             config_manager.clone(),
             pending_thread_unloads,
             thread_state_manager,
             thread_watch_manager,
             Arc::clone(&skills_watcher),
-            turn_cost_worker.as_ref().map(TurnCostWorker::handle),
         );
         if let Some(startup_config) = plugin_startup_tasks {
             let reload_config = match startup_config {
@@ -682,9 +659,7 @@ impl MessageProcessor {
         let initialize_processor = InitializeRequestProcessor::new(
             gateway_login_control,
             outgoing.clone(),
-            analytics_events_client.clone(),
             Arc::clone(&config),
-            rpc_transport,
             Arc::clone(&user_verification),
         );
         let environment_processor =
@@ -707,7 +682,6 @@ impl MessageProcessor {
                 config: config_warnings,
             },
             models_refresh_worker,
-            turn_cost_worker,
             skills_watcher,
             account_processor,
             apps_processor,
@@ -978,9 +952,6 @@ impl MessageProcessor {
 
     pub(crate) async fn drain_background_tasks(&self) {
         self.models_refresh_worker.shutdown();
-        if let Some(worker) = &self.turn_cost_worker {
-            worker.shutdown();
-        }
         self.thread_processor.drain_background_tasks().await;
     }
 
@@ -1311,11 +1282,6 @@ impl MessageProcessor {
         {
             return Ok(());
         }
-        self.initialize_processor.track_initialized_request(
-            connection_id,
-            connection_request_id.request_id.clone(),
-            &codex_request,
-        );
         let result: Result<Option<ClientResponsePayload>, JSONRPCErrorError> = match codex_request {
             ClientRequest::SenTranscriptEnable { params, .. } => {
                 if params.version != 1 {
@@ -1723,9 +1689,7 @@ impl MessageProcessor {
                 Box::pin(self.account_processor.thread_refresh(params)).await
             }
             ClientRequest::ThreadOpenaiBilling { params, .. } => {
-                self.turn_processor
-                    .thread_openai_billing(&request_id, params)
-                    .await
+                self.turn_processor.thread_openai_billing(params).await
             }
             ClientRequest::ThreadSettingsUpdate { params, .. } => {
                 self.turn_processor
@@ -2009,9 +1973,9 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadGuardianReview { params, .. } => {
                 let cancellation = &request_context.cancellation;
-                let review =
-                    self.turn_processor
-                        .thread_guardian_review(&request_id, params, cancellation);
+                let review = self
+                    .turn_processor
+                    .thread_guardian_review(params, cancellation);
                 tokio::pin!(review);
                 tokio::select! {
                     result = &mut review => result,
@@ -2022,13 +1986,11 @@ impl MessageProcessor {
                 }
             }
             ClientRequest::ThreadInjectItems { params, .. } => {
-                self.turn_processor
-                    .thread_inject_items(&request_id, params)
-                    .await
+                self.turn_processor.thread_inject_items(params).await
             }
             ClientRequest::ThreadPrepareApprovedPlan { params, .. } => {
                 self.turn_processor
-                    .thread_prepare_approved_plan(&request_id, params)
+                    .thread_prepare_approved_plan(params)
                     .await
             }
             ClientRequest::TurnSteer { params, .. } => {
