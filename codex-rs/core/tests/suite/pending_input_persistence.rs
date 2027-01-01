@@ -513,12 +513,14 @@ async fn hosted_corrections_stay_in_order_between_turns(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CalendarStartup {
+    NotConfigured,
     Mentioned,
     Optional,
 }
 
-#[test_case(false, CalendarStartup::Mentioned; "read_only_steer")]
-#[test_case(true, CalendarStartup::Mentioned; "steer_with_patch")]
+#[test_case(false, CalendarStartup::NotConfigured; "read_only_steer")]
+#[test_case(true, CalendarStartup::NotConfigured; "steer_with_patch")]
+#[test_case(false, CalendarStartup::Mentioned; "mentioned_calendar")]
 #[test_case(false, CalendarStartup::Optional; "optional_calendar")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
@@ -581,12 +583,20 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         checkpoints,
         next_flush: Mutex::default(),
     });
-    let test = test_codex()
-        .with_direct_tools()
-        .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
-        .with_config(move |config| {
-            config.mcp_servers.set(servers).expect("configure calendar");
-            config.mcp_optional_startup_grace = OPTIONAL_GRACE;
+    let has_calendar = calendar_startup != CalendarStartup::NotConfigured;
+    let mut builder = test_codex();
+    if has_calendar {
+        // Direct tools expose calendar readiness in the model request.
+        builder = builder
+            .with_direct_tools()
+            .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
+            .with_config(move |config| {
+                config.mcp_servers.set(servers).expect("configure calendar");
+                config.mcp_optional_startup_grace = OPTIONAL_GRACE;
+            });
+    }
+    let test = builder
+        .with_config(|config| {
             config
                 .features
                 .enable(Feature::CwdRelativeTurnDiffs)
@@ -596,11 +606,13 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         .with_history_mode(ThreadHistoryMode::Legacy)
         .build_with_auto_env(&server)
         .await?;
-    timeout(
-        Duration::from_secs(10),
-        wait_for_mcp_server(&test.codex, "calendar"),
-    )
-    .await??;
+    if has_calendar {
+        timeout(
+            Duration::from_secs(10),
+            wait_for_mcp_server(&test.codex, "calendar"),
+        )
+        .await??;
+    }
     let user_message = |text: &str, client_id| {
         TurnInputRequest::new(TurnInput::UserInput {
             content: vec![UserInput::Text {
@@ -614,7 +626,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     *store.next_flush.lock().await = Some(flush.clone());
     let opening_input = match calendar_startup {
         CalendarStartup::Mentioned => "use [$calendar](mcp://calendar)",
-        CalendarStartup::Optional => "first prompt",
+        CalendarStartup::NotConfigured | CalendarStartup::Optional => "first prompt",
     };
     let TurnInputSubmission::Started {
         turn_id,
@@ -640,10 +652,11 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     timeout(Duration::from_secs(10), flush.wait()).await?;
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
-    assert!(
+    assert_eq!(
         requests[0]
             .tool_by_name(CALENDAR_NAMESPACE, CALENDAR_TOOL)
-            .is_some()
+            .is_some(),
+        has_calendar
     );
     let mut environment = test.executor_environment().request();
     environment.cwd = environment.cwd.join("nested")?;
@@ -661,15 +674,20 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         .await?;
     assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
 
-    let initial_attempts = startup.initialize_attempts();
-    let release_reconnect = startup.hold_next_successful_initialize();
-    test.codex.submit(Op::RefreshMcpServers).await?;
-    timeout(Duration::from_secs(10), async {
-        while startup.initialize_attempts() == initial_attempts {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    let release_reconnect = if has_calendar {
+        let initial_attempts = startup.initialize_attempts();
+        let release_reconnect = startup.hold_next_successful_initialize();
+        test.codex.submit(Op::RefreshMcpServers).await?;
+        timeout(Duration::from_secs(10), async {
+            while startup.initialize_attempts() == initial_attempts {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Some(release_reconnect)
+    } else {
+        None
+    };
 
     let steer = timeout(
         Duration::from_secs(10),
@@ -685,6 +703,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     timeout(Duration::from_secs(10), flush.wait()).await?;
 
     match calendar_startup {
+        CalendarStartup::NotConfigured => {}
         CalendarStartup::Mentioned => {
             // Start the observation only after the flush releases the continuation.
             assert!(
@@ -703,7 +722,9 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
             .expect("an optional calendar must not block the steered request");
         }
     }
-    release_reconnect.send(())?;
+    if let Some(release_reconnect) = release_reconnect {
+        release_reconnect.send(())?;
+    }
 
     let mut saw_steered_answer = false;
     let mut final_diff = String::new();
