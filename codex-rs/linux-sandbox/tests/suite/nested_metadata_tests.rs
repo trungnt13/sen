@@ -5,6 +5,9 @@ use super::create_env_from_core_vars;
 use super::run_cmd_result_with_cwd_and_writable_roots;
 use super::run_cmd_result_with_permission_profile_for_cwd;
 use super::should_skip_bwrap_tests;
+use codex_protocol::intersect_effective_permission_profiles;
+use codex_protocol::models::AdditionalPermissionProfile;
+use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -12,6 +15,7 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
+use codex_sandboxing::policy_transforms::effective_permission_profile;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 
@@ -200,5 +204,144 @@ fi
         (hook, "unchanged"),
     ] {
         assert_eq!(std::fs::read_to_string(path).expect("read file"), expected);
+    }
+}
+
+#[tokio::test]
+async fn reduced_workspace_preserves_metadata_write_protection() {
+    if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let scratch = AbsolutePathBuf::try_from(temp.path())
+        .expect("absolute path")
+        .canonicalize()
+        .expect("canonical scratch root");
+    let retained = scratch.join("workspace");
+    let dropped = retained.join("nested");
+    let gitdir = retained.join("git-data");
+    let codex = dropped.join(".codex");
+    let agents = dropped.join(".agents");
+    for directory in [&gitdir, &codex, &agents] {
+        std::fs::create_dir_all(directory).expect("create metadata directory");
+    }
+    let git_pointer = format!("gitdir: {}\n", gitdir.display());
+    let protected = [
+        (dropped.join(".git"), git_pointer.as_str()),
+        (gitdir.join("config"), "git config"),
+        (codex.join("config.toml"), "codex config"),
+        (agents.join("rules.md"), "agent rules"),
+    ];
+    for (path, contents) in &protected {
+        std::fs::write(path, contents).expect("seed a protected file");
+    }
+    let workspace_profile = PermissionProfile::workspace_write_with(
+        &[],
+        NetworkSandboxPolicy::Enabled,
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let original = workspace_profile
+        .clone()
+        .materialize_project_roots_with_workspace_roots(&[retained.clone(), dropped.clone()]);
+    let authority = workspace_profile
+        .materialize_project_roots_with_workspace_roots(std::slice::from_ref(&retained));
+    let temporary_grant = AdditionalPermissionProfile {
+        network: None,
+        file_system: Some(FileSystemPermissions {
+            entries: vec![FileSystemSandboxEntry::new(
+                scratch.clone().into(),
+                FileSystemAccessMode::Write,
+            )],
+            glob_scan_max_depth: None,
+        }),
+    };
+    let mut profile = original;
+    for (stage, grant_can_write) in [
+        ("two workspaces", false),
+        ("one workspace", false),
+        ("temporary grant", true),
+        ("expired grant", false),
+        ("second intersection", false),
+    ] {
+        if matches!(stage, "one workspace" | "second intersection") {
+            profile = intersect_effective_permission_profiles(&authority, &profile, &retained)
+                .unwrap_or_else(|err| panic!("{stage}: {err}"));
+        }
+        let effective = if grant_can_write {
+            effective_permission_profile(&profile, Some(&temporary_grant))
+        } else {
+            profile.clone()
+        };
+        let script = r#"
+set -eu
+printf allowed > "$1/allowed.txt"
+printf allowed > "$2/allowed.txt"
+if (printf allowed > "$3") 2>/dev/null; then
+    printf 'scratch writable\n'
+else
+    printf 'scratch readonly\n'
+fi
+shift 3
+for path do
+    if (printf changed >> "$path") 2>/dev/null; then
+        printf 'metadata writable: %s\n' "$path"
+    fi
+done
+"#;
+        let scratch_file = scratch.join("temporary.txt");
+        let mut command = vec![
+            "/bin/sh",
+            "-c",
+            script,
+            "workspace-metadata-test",
+            retained.to_str().expect("UTF-8 retained workspace"),
+            dropped.to_str().expect("UTF-8 dropped workspace"),
+            scratch_file.to_str().expect("UTF-8 scratch file"),
+        ];
+        command.extend(protected.iter().map(|(path, _)| path.to_str().unwrap()));
+        let output = run_cmd_result_with_permission_profile_for_cwd(
+            &command,
+            retained.clone(),
+            effective,
+            create_env_from_core_vars(),
+            LONG_TIMEOUT_MS,
+            /*use_legacy_landlock*/ false,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{stage}: {err:?}"));
+        assert_eq!(
+            (
+                output.exit_code,
+                output.stdout.text.as_str(),
+                output.stderr.text.as_str()
+            ),
+            (
+                0,
+                if grant_can_write {
+                    "scratch writable\n"
+                } else {
+                    "scratch readonly\n"
+                },
+                ""
+            ),
+            "{stage}"
+        );
+        for (path, expected) in &protected {
+            assert_eq!(
+                std::fs::read_to_string(path).expect("read metadata"),
+                *expected,
+                "{stage}: {path:?}"
+            );
+        }
+        for workspace in [&retained, &dropped] {
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("allowed.txt")).expect("read sibling"),
+                "allowed",
+                "{stage}: {workspace:?}"
+            );
+        }
     }
 }

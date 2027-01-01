@@ -240,6 +240,7 @@ enum ResidencyReload {
     OwnerNarrowsPermissions,
     OwnerPreservesStricterChild,
     OwnerRevokesWorkspaceRoot,
+    OwnerDropsNestedWritableRoot,
     OwnerPendingConfiguration,
 }
 
@@ -247,6 +248,7 @@ enum ResidencyReload {
 #[test_case(ResidencyReload::OwnerNarrowsPermissions; "owner narrows cached permissions")]
 #[test_case(ResidencyReload::OwnerPreservesStricterChild; "owner preserves stricter child")]
 #[test_case(ResidencyReload::OwnerRevokesWorkspaceRoot; "owner revokes cached workspace root")]
+#[cfg_attr(unix, test_case(ResidencyReload::OwnerDropsNestedWritableRoot; "owner drops nested writable root"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     reload: ResidencyReload,
@@ -317,6 +319,9 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     let test = builder.build_with_remote_and_local_env(&server).await?;
     let mut child_environment = test.executor_environment().selection().clone();
     let (child_permissions, parent_permissions) = match reload {
+        ResidencyReload::OwnerDropsNestedWritableRoot => {
+            permission_reload_tests::nested_repository_permissions(&test).await?
+        }
         ResidencyReload::Sender | ResidencyReload::OwnerChangesWorkspace => (
             PermissionProfile::read_only(),
             PermissionProfile::workspace_write(),
@@ -541,6 +546,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             }
             ResidencyReload::OwnerNarrowsPermissions
             | ResidencyReload::OwnerPreservesStricterChild
+            | ResidencyReload::OwnerDropsNestedWritableRoot
                 if test.executor_environment().environment().is_remote() =>
             {
                 Some("permissions changed on a remote executor")
@@ -549,7 +555,8 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             | ResidencyReload::SenderPendingConfiguration
             | ResidencyReload::OwnerChangesWorkspace
             | ResidencyReload::OwnerNarrowsPermissions
-            | ResidencyReload::OwnerPreservesStricterChild => None,
+            | ResidencyReload::OwnerPreservesStricterChild
+            | ResidencyReload::OwnerDropsNestedWritableRoot => None,
         };
         if let Some(expected_error) = expected_error {
             let error = result.expect_err("reload must reject stale owner authority");
@@ -566,6 +573,10 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             return Ok(());
         }
         result?;
+        if reload == ResidencyReload::OwnerDropsNestedWritableRoot {
+            let worker = test.thread_manager.get_thread(first_thread_id).await?;
+            return permission_reload_tests::assert_nested_repository_writes(&test, &worker).await;
+        }
         let EnvironmentConfigState::Ready(child_config) = &mut child_environment.config else {
             unreachable!("successfully reloaded child environment config should be ready");
         };

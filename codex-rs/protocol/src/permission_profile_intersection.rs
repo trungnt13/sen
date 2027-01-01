@@ -152,6 +152,9 @@ pub fn intersect_effective_permission_profiles(
         (&requested_policy, requested_denies.as_ref()),
     ];
     let mut paths = Vec::new();
+    // Linked git directories can sit outside the root that protects them, so the
+    // restriction must survive even if the intersection drops that root.
+    let mut metadata_targets = Vec::new();
     let mut denies = Vec::new();
     let mut glob_depth: Option<Option<usize>> = None;
     for (policy, _) in sources {
@@ -200,6 +203,12 @@ pub fn intersect_effective_permission_profiles(
                     .iter()
                     .map(|name| root.root.join(name)),
             );
+            metadata_targets.extend(
+                root.read_only_subpaths
+                    .iter()
+                    .filter(|path| !path.as_path().starts_with(root.root.as_path()))
+                    .cloned(),
+            );
             paths.extend(root.read_only_subpaths);
         }
     }
@@ -220,7 +229,10 @@ pub fn intersect_effective_permission_profiles(
     for path in paths {
         let [left, right] =
             sources.map(|(policy, denies)| effective_access(policy, denies, path.as_path(), cwd));
-        let access = intersect_access(left, right);
+        let mut access = intersect_access(left, right);
+        if metadata_targets.contains(&path) {
+            access = intersect_access(access, FileSystemAccessMode::Read);
+        }
         let current = effective_access(
             &intersection,
             intersection_denies.as_ref(),

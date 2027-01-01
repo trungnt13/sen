@@ -1,21 +1,122 @@
 //! An unloaded worker retains its own permissions when a sibling wakes it.
 
 use super::*;
+use codex_core::CodexThread;
 use codex_core::ThreadEvictionOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
+use codex_exec_server::WriteFileOptions;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_file_system::FileSystemSandboxContext;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxEntry;
+use codex_protocol::permissions::FileSystemSandboxPolicy;
+use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::user_input::UserInput;
+use codex_utils_path_uri::PathUri;
 use core_test_support::ThreadIdle;
 use core_test_support::responses::sse_response;
+use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::configure_scenario_catalog;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
+
+/// Grants a workspace and the linked-gitdir repository nested in it, then only the workspace.
+pub(super) async fn nested_repository_permissions(
+    test: &TestCodex,
+) -> Result<(PermissionProfile, PermissionProfile)> {
+    for directory in ["nested", "git-data"] {
+        let options = CreateDirectoryOptions {
+            recursive: true,
+            follow_symlinks: true,
+        };
+        test.fs()
+            .create_directory(
+                &test.workspace_path_uri(directory)?,
+                options,
+                /*sandbox*/ None,
+            )
+            .await?;
+    }
+    for (path, contents) in [
+        (
+            "nested/.git",
+            "gitdir: ../git-data
+",
+        ),
+        ("git-data/config", "original"),
+    ] {
+        test.fs()
+            .write_file(
+                &test.workspace_path_uri(path)?,
+                contents.as_bytes().to_vec(),
+                WriteFileOptions {
+                    follow_symlinks: true,
+                },
+                /*sandbox*/ None,
+            )
+            .await?;
+    }
+    let read = FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Root,
+        },
+        FileSystemAccessMode::Read,
+    );
+    let write =
+        |path: PathUri| FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Write);
+    let workspace = write(test.executor_environment().selection().cwd.clone());
+    let nested = write(test.workspace_path_uri("nested")?);
+    let profile = |entries| {
+        PermissionProfile::from_runtime_permissions(
+            &FileSystemSandboxPolicy::restricted(entries),
+            NetworkSandboxPolicy::Restricted,
+        )
+    };
+    Ok((
+        profile(vec![read.clone(), workspace.clone(), nested]),
+        profile(vec![read, workspace]),
+    ))
+}
+
+/// Writes through the executor sandbox using the permissions the reloaded worker received.
+pub(super) async fn assert_nested_repository_writes(
+    test: &TestCodex,
+    worker: &CodexThread,
+) -> Result<()> {
+    let sandbox = FileSystemSandboxContext::from_permission_profile(
+        worker.config_snapshot().await.permission_profile,
+        test.executor_environment().selection().cwd.clone(),
+    );
+    let file_system = test.thread_manager.environment_manager().host_filesystem();
+    let mut written = Vec::new();
+    for path in [
+        "sibling",
+        "nested/sibling",
+        "nested/.git",
+        "git-data/config",
+    ] {
+        let result = file_system
+            .write_file(
+                &test.workspace_path_uri(path)?,
+                b"changed".to_vec(),
+                WriteFileOptions {
+                    follow_symlinks: true,
+                },
+                Some(&sandbox),
+            )
+            .await;
+        if result.is_ok() {
+            written.push(path);
+        }
+    }
+    assert_eq!(written, ["sibling", "nested/sibling"]);
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum WorkerPermissions {

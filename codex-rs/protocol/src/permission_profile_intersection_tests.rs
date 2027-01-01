@@ -354,6 +354,47 @@ fn canonical_grants_cannot_escape_through_readable_or_writable_symlinks() {
     );
 }
 
+#[test]
+fn linked_gitdir_stays_read_only_unless_both_profiles_grant_it() {
+    let temp = TempDir::new().expect("workspace");
+    let root = canonical(&temp);
+    let nested = root.join("nested");
+    let gitdir = root.join("git-data");
+    for directory in [&nested, &gitdir] {
+        std::fs::create_dir(directory.as_path()).expect("create directory");
+    }
+    for name in [".agents", ".aws", ".codex"] {
+        std::fs::create_dir(nested.join(name).as_path()).expect("create metadata directory");
+    }
+    std::fs::write(nested.join(".git").as_path(), "gitdir: ../git-data").expect("git pointer");
+    let gitdir_grant = || entry(gitdir.as_path(), Write);
+    let reduced = || rooted(&root, Write, []);
+    let can_write = |left: &PermissionProfile, right: &PermissionProfile| {
+        let policy = intersection(left, right, &root).file_system_sandbox_policy();
+        [&gitdir, &nested.join("sibling")]
+            .map(|path| policy.can_write_local_path_with_cwd(path.as_path(), root.as_path()))
+    };
+
+    let protected = rooted(&root, Write, [entry(nested.as_path(), Write)]);
+    assert_eq!(can_write(&reduced(), &protected), [false, true]);
+    let once = intersection(&reduced(), &protected, &root);
+    assert_eq!(can_write(&reduced(), &once), [false, true]);
+
+    let granted = rooted(
+        &root,
+        Write,
+        [entry(nested.as_path(), Write), gitdir_grant()],
+    );
+    assert_eq!(can_write(&granted, &protected), [false, true]);
+    assert_eq!(can_write(&reduced(), &granted), [true, true]);
+
+    // A pointer that names no git directory protects nothing beyond itself.
+    for pointer in ["not a pointer", "gitdir: ../missing"] {
+        std::fs::write(nested.join(".git").as_path(), pointer).expect("git pointer");
+        assert_eq!(can_write(&reduced(), &protected), [true, true]);
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_system_path_aliases_share_the_same_physical_permissions() {
