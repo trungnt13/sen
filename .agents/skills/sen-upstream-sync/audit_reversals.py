@@ -21,6 +21,7 @@ NOISE = re.compile(
 )
 # Shorter lines repeat too often to match, except inside an assertion.
 SHORT = 12
+WHOLE_FILE = 1_000_000
 
 
 def git(*args: str, ok: tuple[int, ...] = (0,), stdin: str | None = None) -> str:
@@ -71,18 +72,18 @@ def patch_path(raw: str) -> str:
     return raw if raw == "/dev/null" else raw[2:]
 
 
-def changes(*args: str):
+def changes(*args: str, context: int = 0):
     """Yield (commit, title, path, sign, line, number, asserts) for each changed line.
 
     asserts is true for a line that belongs to an assertion, including one whose
-    opening line is unchanged.
+    opening line is unchanged. That needs enough context to reach the opening line.
     """
     commit = title = path = old = ""
     in_hunk = False
     number = {"-": 0, "+": 0}
     # Indentation of the assertion still open on each side.
     opened: dict[str, int | None] = {"-": None, "+": None}
-    options = ("--no-ext-diff", "--no-renames", "--unified=12")
+    options = ("--no-ext-diff", "--no-renames", f"--unified={context}")
     prefixes = ("--src-prefix=a/", "--dst-prefix=b/")
     for raw in git(*args, *options, *prefixes).split("\n"):
         if raw.startswith("\x01"):
@@ -169,6 +170,8 @@ def main() -> None:
         "--offline", action="store_true", help="skip the GitHub backlog lookup"
     )
     args = parser.parse_args()
+    if args.limit < 0:
+        parser.error("--limit must not be negative")
 
     parents = git("rev-list", "--parents", "-n1", args.merge).split()[1:]
     if len(parents) != 2:
@@ -209,7 +212,9 @@ def main() -> None:
         "--format=%x01%H %s",
         f"{sen.rev}..{upstream.rev}",
     )
-    for commit, title, path, sign, line, number, asserts in changes(*log):
+    for commit, title, path, sign, line, number, asserts in changes(
+        *log, context=WHOLE_FILE
+    ):
         titles[commit] = title
         if SKIP.search(path):
             continue
@@ -259,8 +264,9 @@ def main() -> None:
         """Name the file that now holds most of the dropped lines, if there is one."""
         keys = [*touched[commit]["source"], *touched[commit]["check"]]
         dropped = sum(sign == "+" for _, sign, _ in keys)
-        top = moved[commit].most_common(1)
-        return top[0][0] if top and top[0][1] * 2 > dropped else ""
+        # Break ties by path so repeated audits agree.
+        count, path = max(((n, p) for p, n in moved[commit].items()), default=(0, ""))
+        return path if count * 2 > dropped else ""
 
     def rank(commit: str) -> tuple:
         # An old assertion that survived its replacement is the strongest sign of a reversal.
