@@ -301,10 +301,14 @@ fn collect_resume_override_mismatches(
     request: &ThreadResumeParams,
     config_snapshot: &ThreadConfigSnapshot,
     selected_service_tier: Option<&str>,
+    client_name: Option<&str>,
 ) -> Result<Vec<String>, JSONRPCErrorError> {
     let mut mismatch_details = Vec::new();
 
-    if let Some(requested_model) = request.model.as_deref()
+    let ignore_picker = mobile_http_selection(client_name, request.model.as_deref())
+        && codex_protocol::openai_models::is_native_runtime_model(&config_snapshot.model);
+    if !ignore_picker
+        && let Some(requested_model) = request.model.as_deref()
         && requested_model != config_snapshot.model
     {
         mismatch_details.push(format!(
@@ -320,7 +324,8 @@ fn collect_resume_override_mismatches(
             config_snapshot.model_provider_id
         ));
     }
-    if let Some(requested_service_tier) = request.service_tier.as_ref()
+    if !ignore_picker
+        && let Some(requested_service_tier) = request.service_tier.as_ref()
         && Some(requested_service_tier.as_deref().unwrap_or("default")) != selected_service_tier
     {
         mismatch_details.push(format!(
@@ -4905,6 +4910,16 @@ impl ThreadRequestProcessor {
             })?;
             typesafe_overrides.approval_policy = Some(approval_policy);
         }
+        let owned_selection = thread_history.saved_model_route();
+        if mobile_http_selection(
+            app_server_client_name.as_deref(),
+            typesafe_overrides.model.as_deref(),
+        ) && owned_selection
+            .is_some_and(|(model, _)| codex_protocol::openai_models::is_native_runtime_model(model))
+        {
+            typesafe_overrides.model = None;
+            typesafe_overrides.service_tier = None;
+        }
         let has_explicit_model_resume_override =
             has_model_resume_override(request_overrides.as_ref(), &typesafe_overrides);
         let persisted_model_settings = latest_persisted_model_settings(&thread_history);
@@ -4935,7 +4950,6 @@ impl ThreadRequestProcessor {
             )
             .await;
 
-        let owned_selection = thread_history.saved_model_route();
         if let Some((model, _)) = owned_selection {
             if typesafe_overrides.model.is_none() && !has_override("model") {
                 typesafe_overrides.model = Some(model.to_owned());
@@ -5489,6 +5503,7 @@ impl ThreadRequestProcessor {
                 params,
                 &config_snapshot,
                 selected_service_tier.as_deref(),
+                app_server_client_name.as_deref(),
             )?;
             if let Some(requested) = params.use_search_mcp {
                 let config = existing_thread.config().await;
