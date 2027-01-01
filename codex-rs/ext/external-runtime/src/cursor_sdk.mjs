@@ -51,6 +51,7 @@ function errorCode(error) {
       message === "[unknown] Premature close" || message === "Premature close" ||
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
   if (["connection_stalled", "unavailable", "deadline_exceeded", "ECONNRESET"].includes(error?.code) ||
+      /^(?:\[internal\] )?Connection to establish proxy tunnel timed out after \d+ms$/.test(message) ||
       message === "[aborted] read ECONNRESET" || message === "read ECONNRESET" ||
       error?.name === "NetworkError" || error?.name === "TimeoutError" ||
       (error?.name === "RetriableError" && error.isTransport === true)) return "network";
@@ -464,6 +465,8 @@ function configureProxy(httpsProxy) {
   try {
     const env = { https_proxy: proxyUrl(httpsProxy), http_proxy: proxyUrl(httpProxy) };
     configureProxyDispatcher(env, bypass);
+    // Node uses the agent timeout for CONNECT and idle pooled sockets. Explicit request timeouts win.
+    https.globalAgent.options.timeout = 15_000;
     if (bypass) routeProxyExclusions(bypass);
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("proxy_config");
