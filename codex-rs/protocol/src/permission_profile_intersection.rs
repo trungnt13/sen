@@ -121,7 +121,7 @@ pub fn intersect_effective_permission_profiles(
             .filter(|entry| entry.path == tmpdir)
             .collect::<Vec<_>>()
     });
-    let mut common_temp = match (temp_entries[0].as_slice(), temp_entries[1].as_slice()) {
+    let common_temp = match (temp_entries[0].as_slice(), temp_entries[1].as_slice()) {
         ([left], [right])
             if [left, right]
                 .into_iter()
@@ -142,13 +142,12 @@ pub fn intersect_effective_permission_profiles(
         }
     };
     // Commands bind :tmpdir at launch, so its current location must not affect the result.
+    let mut gitdirs = Vec::new();
     let may_hold_metadata = [&mut authority_policy, &mut requested_policy].map(|policy| {
         let entries = policy.entries.len();
         policy.entries.retain(|entry| entry.path != tmpdir);
         let has_temp = policy.entries.len() != entries;
-        if !protect_linked_gitdirs(policy, common_temp.is_some(), cwd) {
-            common_temp = None;
-        }
+        gitdirs.extend(protect_linked_gitdirs(policy, cwd));
         has_temp
     });
 
@@ -263,6 +262,19 @@ pub fn intersect_effective_permission_profiles(
             intersection.entries.push(entry);
         }
     }
+    // Withhold the shared grant if a command could bind it over an unrestricted git directory.
+    let common_temp = common_temp.filter(|_| {
+        gitdirs.iter().all(|gitdir| {
+            let path = FileSystemPath::from(gitdir.clone());
+            intersection
+                .entries
+                .iter()
+                .any(|entry| entry.path == path && !entry.access.can_write())
+                || intersection_denies
+                    .as_ref()
+                    .is_some_and(|denies| denies.is_local_path_read_denied(gitdir.as_path()))
+        })
+    });
     if let Some(temp) = common_temp {
         // Any optional restriction could matter once a command binds :tmpdir.
         intersection.entries.push(temp);
@@ -391,38 +403,34 @@ fn is_root_metadata(writable_roots: &[WritableRoot], path: &AbsolutePathBuf) -> 
 /// The entries stay optional: the repository chooses these paths, so launchers must
 /// not trust them as read-only when they select host-side helpers.
 ///
-/// A shared :tmpdir grant may cover any of these directories at launch. Returns false
-/// if one would then be writable because the policy cannot restrict it here.
+/// Returns the directories that the policy does not explicitly let commands write.
 fn protect_linked_gitdirs(
     policy: &mut FileSystemSandboxPolicy,
-    shares_temp: bool,
     cwd: &Path,
-) -> bool {
-    let mut protected = true;
+) -> Vec<AbsolutePathBuf> {
+    let mut gitdirs = Vec::new();
     for root in policy.get_writable_roots_with_cwd(cwd) {
         let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
         else {
             continue;
         };
         let path = FileSystemPath::from(gitdir.clone());
-        if policy.entries.iter().any(|entry| entry.path == path) {
+        let explicit = policy.entries.iter().find(|entry| entry.path == path);
+        if explicit.is_some_and(|entry| entry.access.can_write()) {
             continue;
         }
         // A pointer must never add read access, only remove write access.
-        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
-            || shares_temp && policy.can_read_local_path_with_cwd(gitdir.as_path(), cwd)
-        {
+        if explicit.is_none() && policy.can_read_local_path_with_cwd(gitdir.as_path(), cwd) {
             policy
                 .entries
                 .push(FileSystemSandboxEntry::skip_missing_path(
                     path,
                     FileSystemAccessMode::Read,
                 ));
-        } else if shares_temp {
-            protected = false;
         }
+        gitdirs.push(gitdir);
     }
-    protected
+    gitdirs
 }
 
 fn entry_path(

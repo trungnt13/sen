@@ -637,15 +637,33 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
         }
     }
 
-    // Without read access there is no mask to add, so the shared grant is withheld.
-    let unreadable = intersection(
-        &profile(false, &[], &[]),
+    // A mask would add read access that one profile lacks, so the shared grant is withheld.
+    for (authority_reads, requested_reads) in [(false, false), (false, true), (true, false)] {
+        let unreadable = intersection(
+            &profile(authority_reads, &[], &[]),
+            &profile(requested_reads, &["nested"], &[]),
+            root,
+        );
+        assert_eq!(
+            access_with_tmpdir(&unreadable, &gitdir, root, Some(&outside)),
+            Deny
+        );
+    }
+
+    // An existing denial already protects the directory, so the grant can stay.
+    let denied = intersection(
+        &profile(false, &[], &[entry(gitdir.as_path(), Deny)]),
         &profile(false, &["nested"], &[]),
         root,
     );
     assert_eq!(
-        access_with_tmpdir(&unreadable, &gitdir, root, Some(&outside)),
-        Deny
+        [&gitdir, &outside.join("file")].map(|path| access_with_tmpdir(
+            &denied,
+            path,
+            root,
+            Some(&outside)
+        )),
+        [Deny, Write]
     );
 
     // A grant that only one profile has must not become a lasting read.
