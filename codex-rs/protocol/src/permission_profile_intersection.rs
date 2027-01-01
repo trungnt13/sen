@@ -141,12 +141,13 @@ pub fn intersect_effective_permission_profiles(
             ));
         }
     };
-    let mut temp_gitdirs = Vec::new();
-    for policy in [&mut authority_policy, &mut requested_policy] {
-        let with_temp = common_temp.is_some().then(|| policy.clone());
+    // Keep the roots from before :tmpdir is set aside: it can hold protected metadata.
+    let metadata_roots = [&mut authority_policy, &mut requested_policy].map(|policy| {
+        protect_linked_gitdirs(policy, cwd);
+        let roots = policy.get_writable_roots_with_cwd(cwd);
         policy.entries.retain(|entry| entry.path != tmpdir);
-        temp_gitdirs.extend(protect_linked_gitdirs(policy, with_temp.as_ref(), cwd));
-    }
+        roots
+    });
 
     let authority_denies = ReadDenyMatcher::try_new_for_local_paths(&authority_policy, cwd)
         .map_err(PermissionIntersectionError::UnsupportedPath)?;
@@ -159,7 +160,7 @@ pub fn intersect_effective_permission_profiles(
     let mut paths = Vec::new();
     let mut denies = Vec::new();
     let mut glob_depth: Option<Option<usize>> = None;
-    for (policy, _) in sources {
+    for ((policy, _), metadata_roots) in sources.into_iter().zip(&metadata_roots) {
         let writable_roots = policy.get_writable_roots_with_cwd(cwd);
         for entry in &policy.entries {
             if entry.access == FileSystemAccessMode::Deny && !denies.contains(entry) {
@@ -179,7 +180,7 @@ pub fn intersect_effective_permission_profiles(
             };
             if entry.skips_missing_path()
                 && (entry.access != FileSystemAccessMode::Read
-                    || !is_root_metadata(&writable_roots, &path))
+                    || !is_root_metadata(metadata_roots, &path))
             {
                 return Err(PermissionIntersectionError::UnsupportedPath(
                     "non-metadata optional permissions".to_string(),
@@ -259,28 +260,26 @@ pub fn intersect_effective_permission_profiles(
             intersection.entries.push(entry);
         }
     }
-    // The next intersection rejects optional restrictions unrelated to a writable root.
-    let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
-    let mut entries = Vec::new();
-    for entry in intersection.entries {
-        if !entry.skips_missing_path()
-            || entry_path(&entry, cwd)?.is_none_or(|path| is_root_metadata(&writable_roots, &path))
-        {
-            entries.push(entry);
-        }
-    }
-    intersection.entries = entries;
-    if let Some(gitdir) = temp_gitdirs
-        .iter()
-        .find(|gitdir| !is_root_metadata(&writable_roots, gitdir))
-    {
-        return Err(PermissionIntersectionError::UnsupportedPath(format!(
-            "git directory under :tmpdir: {}",
-            gitdir.as_path().display()
-        )));
-    }
     if let Some(temp) = common_temp {
         intersection.entries.push(temp);
+    }
+    // The next intersection rejects optional restrictions unrelated to a writable root,
+    // so drop those that no longer change access.
+    let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
+    for entry in intersection.entries.clone() {
+        let Some(path) = entry_path(&entry, cwd)?
+            .filter(|path| entry.skips_missing_path() && !is_root_metadata(&writable_roots, path))
+        else {
+            continue;
+        };
+        let mut without = intersection.clone();
+        without.entries.retain(|other| *other != entry);
+        let [before, after] = [&intersection, &without].map(|policy| {
+            effective_access(policy, intersection_denies.as_ref(), path.as_path(), cwd)
+        });
+        if before == after {
+            intersection = without;
+        }
     }
     Ok(PermissionProfile::from_runtime_permissions(
         &intersection,
@@ -386,39 +385,25 @@ fn is_root_metadata(writable_roots: &[WritableRoot], path: &AbsolutePathBuf) -> 
 ///
 /// The entries stay optional: the repository chooses these paths, so launchers must
 /// not trust them as read-only when they select host-side helpers.
-///
-/// Returns the directories writable only through :tmpdir, which the policy cannot
-/// restrict without an executor-local binding.
-fn protect_linked_gitdirs(
-    policy: &mut FileSystemSandboxPolicy,
-    with_temp: Option<&FileSystemSandboxPolicy>,
-    cwd: &Path,
-) -> Vec<AbsolutePathBuf> {
-    let mut temp_gitdirs = Vec::new();
+fn protect_linked_gitdirs(policy: &mut FileSystemSandboxPolicy, cwd: &Path) {
     for root in policy.get_writable_roots_with_cwd(cwd) {
         let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
         else {
             continue;
         };
         let path = FileSystemPath::from(gitdir.clone());
-        if policy.entries.iter().any(|entry| entry.path == path) {
-            continue;
-        }
         // Only remove write access. A pointer must never add read access.
-        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd) {
+        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
+            && !policy.entries.iter().any(|entry| entry.path == path)
+        {
             policy
                 .entries
                 .push(FileSystemSandboxEntry::skip_missing_path(
                     path,
                     FileSystemAccessMode::Read,
                 ));
-        } else if with_temp
-            .is_some_and(|policy| policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd))
-        {
-            temp_gitdirs.push(gitdir);
         }
     }
-    temp_gitdirs
 }
 
 fn entry_path(

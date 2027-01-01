@@ -564,8 +564,9 @@ fn unneeded_gitdir_restrictions_are_not_saved() {
     );
 }
 
+/// :tmpdir covers these fixtures when the environment names the temporary directory.
 #[test]
-fn dropping_a_repository_with_its_gitdir_in_tmpdir_fails_closed() {
+fn gitdir_in_tmpdir_stays_read_only() {
     let repository = LinkedRepository::new("../git-data");
     let outside = TempDir::new().expect("outside directory");
     let outside = canonical(&outside);
@@ -574,40 +575,57 @@ fn dropping_a_repository_with_its_gitdir_in_tmpdir_fails_closed() {
         format!("gitdir: {}", outside.as_path().display()),
     )
     .expect("git pointer");
-    let profile = |writable: &[&str]| {
+    let profile = |writable: &[&str], extra: &[FileSystemSandboxEntry]| {
         let entries = writable
             .iter()
             .map(|path| entry(repository.root.join(path).as_path(), Write))
-            .chain([special(Tmpdir, Write)]);
+            .chain([special(Tmpdir, Write)])
+            .chain(extra.iter().cloned());
         rooted(&repository.root, Write, entries)
     };
-    // :tmpdir covers the directory only when the environment names the temporary directory.
-    let covered = profile(&[])
-        .file_system_sandbox_policy()
-        .can_write_local_path_with_cwd(outside.as_path(), repository.root.as_path());
-    let result = intersect_effective_permission_profiles(
-        &profile(&[]),
-        &profile(&["nested"]),
-        repository.root.as_path(),
-    );
-    assert_eq!(result.is_err(), covered);
-    // A repository that stays a writable root keeps protecting its git directory.
-    let repository_only = |extra: Vec<FileSystemSandboxEntry>| {
-        let entries = [vec![special(Tmpdir, Write)], extra].concat();
-        rooted(&repository.nested, Write, entries)
+    let reduced = profile(&[], &[]);
+    let saved_mask = skipped(outside.clone().into(), Read);
+    let exact_deny = entry(outside.as_path(), Deny);
+    for (authority, requested) in [
+        (&reduced, &profile(&["nested"], &[])),
+        (&reduced, &profile(&["nested"], &[saved_mask])),
+        (&profile(&[], &[exact_deny]), &profile(&["nested"], &[])),
+    ] {
+        let once = intersection(authority, requested, &repository.root);
+        let twice = intersection(authority, &once, &repository.root);
+        for profile in [once, twice] {
+            let policy = profile.file_system_sandbox_policy();
+            assert!(policy.entries.contains(&special(Tmpdir, Write)));
+            assert_eq!(
+                [&outside, &repository.root].map(|path| {
+                    policy.can_write_local_path_with_cwd(path.as_path(), repository.root.as_path())
+                }),
+                [false, true]
+            );
+        }
+    }
+}
+
+#[test]
+fn optional_read_shared_by_both_profiles_is_kept() {
+    let temp = TempDir::new().expect("workspace");
+    let root = canonical(&temp);
+    for directory in ["left", "right", "git-data"] {
+        std::fs::create_dir(root.join(directory).as_path()).expect("create directory");
+    }
+    let gitdir = root.join("git-data");
+    let profile = |name: &str| {
+        let directory = root.join(name);
+        std::fs::write(directory.join(".git").as_path(), "gitdir: ../git-data")
+            .expect("git pointer");
+        managed(vec![
+            entry(directory.as_path(), Write),
+            skipped(gitdir.clone().into(), Read),
+        ])
     };
-    let extra = vec![entry(repository.root.join("git-data").as_path(), Write)];
-    let kept = intersection(
-        &repository_only(Vec::new()),
-        &repository_only(extra),
-        &repository.nested,
-    )
-    .file_system_sandbox_policy();
-    assert!(
-        kept.get_writable_roots_with_cwd(repository.nested.as_path())
-            .iter()
-            .any(|root| root.read_only_subpaths.contains(&outside))
-    );
+    let policy =
+        intersection(&profile("left"), &profile("right"), &root).file_system_sandbox_policy();
+    assert!(policy.can_read_local_path_with_cwd(gitdir.as_path(), root.as_path()));
 }
 
 #[test]
