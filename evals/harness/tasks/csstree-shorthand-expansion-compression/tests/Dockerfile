@@ -7,4 +7,6 @@ COPY test.sh /tests/test.sh
 COPY test.patch /tests/test.patch
 COPY grader.py /tests/grader.py
 COPY config.json /tests/config.json
-RUN chmod +x /tests/test.sh
+# Upstream runs the submission as root. The patch gives it an unprivileged user.
+COPY unprivileged.patch /tests/unprivileged.patch
+RUN patch --fuzz=0 /tests/test.sh /tests/unprivileged.patch && chmod +x /tests/test.sh
