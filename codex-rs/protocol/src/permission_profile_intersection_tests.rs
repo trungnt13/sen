@@ -591,11 +591,22 @@ fn dropping_a_repository_with_its_gitdir_in_tmpdir_fails_closed() {
         repository.root.as_path(),
     );
     assert_eq!(result.is_err(), covered);
-    // The repository keeps its own protection when both profiles retain it.
-    intersection(
-        &profile(&["nested"]),
-        &profile(&["nested", "git-data"]),
-        &repository.root,
+    // A repository that stays a writable root keeps protecting its git directory.
+    let repository_only = |extra: Vec<FileSystemSandboxEntry>| {
+        let entries = [vec![special(Tmpdir, Write)], extra].concat();
+        rooted(&repository.nested, Write, entries)
+    };
+    let extra = vec![entry(repository.root.join("git-data").as_path(), Write)];
+    let kept = intersection(
+        &repository_only(Vec::new()),
+        &repository_only(extra),
+        &repository.nested,
+    )
+    .file_system_sandbox_policy();
+    assert!(
+        kept.get_writable_roots_with_cwd(repository.nested.as_path())
+            .iter()
+            .any(|root| root.read_only_subpaths.contains(&outside))
     );
 }
 
