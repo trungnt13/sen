@@ -703,7 +703,6 @@ impl TurnRequestProcessor {
             params.effort = None;
             params.summary = None;
             params.service_tier = None;
-            params.service_tier_for_turn = None;
             if let Some(mode) = &mut params.collaboration_mode {
                 mode.settings.model = snapshot.model;
                 mode.settings.reasoning_effort = snapshot.reasoning_effort;
