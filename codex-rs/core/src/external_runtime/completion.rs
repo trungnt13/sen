@@ -4,6 +4,7 @@ use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor;
 use super::events;
+use super::state::claude_switched_model;
 use super::state::counter_delta;
 use super::state::usage_from_counts;
 use crate::session::TokenUsageContext;
@@ -54,14 +55,23 @@ pub(super) async fn complete_response(
     }
     let mut budget_error = None;
     for response in &stream.results {
-        let mut usage = runtime.measure_usage_delta(response);
+        let mut deltas = runtime.measure_usage_delta(response);
+        let usage = deltas.as_ref().map(|deltas| {
+            let mut total = TokenUsage::default();
+            for (_, usage) in deltas {
+                total.add_assign(usage);
+            }
+            total
+        });
         // Claude may restore only part of its cost state. Verify a cold delta
         // independently before treating it as a full accounting of this turn.
         let verify_resume = std::mem::take(&mut runtime.verify_resumed_usage);
         let main_usage = claude_main_loop_usage(&response["usage"]);
         if usage.is_none() || (verify_resume && usage != main_usage) {
-            usage = main_usage;
-            let message = if usage.is_some() {
+            let latest = turn.extension_data.get::<events::RequestContext>();
+            let model = latest.map_or_else(String::new, |context| context.model.clone());
+            deltas = main_usage.clone().map(|usage| vec![(model, usage)]);
+            let message = if main_usage.is_some() {
                 "Claude reported only main-loop usage that could be verified. Token totals and budgets may exclude auxiliary calls."
             } else {
                 "Claude token usage is unavailable for this response: missing, reset or inconsistent counters cannot be counted safely."
@@ -79,16 +89,50 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        if let Err(error) = record_spending_usage(
-            session,
-            turn,
-            Some(&response_id),
-            usage.as_ref(),
-            TokenUsageContext::SpendingOnly,
-        )
-        .await
+        // The selected model keeps the response ID. Any other model gets its own record.
+        let selected = &turn.model_info().slug;
+        let mut selected_usage = None;
+        let mut switched = Vec::new();
+        for (model, usage) in deltas.unwrap_or_default() {
+            match claude_switched_model(selected, &model) {
+                Some(_) if usage.is_zero() => {}
+                Some(model) => switched.push((model, usage)),
+                None => selected_usage
+                    .get_or_insert_with(TokenUsage::default)
+                    .add_assign(&usage),
+            }
+        }
+        if switched.is_empty()
+            || selected_usage
+                .as_ref()
+                .is_some_and(|usage| !usage.is_zero())
         {
-            budget_error.get_or_insert(error);
+            if let Err(error) = record_spending_usage(
+                session,
+                turn,
+                Some(&response_id),
+                /*model*/ None,
+                selected_usage.as_ref(),
+                TokenUsageContext::SpendingOnly,
+            )
+            .await
+            {
+                budget_error.get_or_insert(error);
+            }
+        }
+        for (model, usage) in switched {
+            if let Err(error) = record_spending_usage(
+                session,
+                turn,
+                Some(&format!("{response_id}:{model}")),
+                Some(&model),
+                Some(&usage),
+                TokenUsageContext::SpendingOnly,
+            )
+            .await
+            {
+                budget_error.get_or_insert(error);
+            }
         }
     }
     if stream.results.is_empty() && cumulative_usage {
@@ -309,14 +353,24 @@ pub(super) async fn record_native_spending_usage(
             )
             .await;
     }
-    budget_result
-        .and(record_spending_usage(session, turn, response_id, usage.as_ref(), context).await)
+    budget_result.and(
+        record_spending_usage(
+            session,
+            turn,
+            response_id,
+            /*model*/ None,
+            usage.as_ref(),
+            context,
+        )
+        .await,
+    )
 }
 
 pub(super) async fn record_spending_usage(
     session: &Session,
     turn: &TurnContext,
     response_id: Option<&str>,
+    model: Option<&str>,
     usage: Option<&TokenUsage>,
     context: TokenUsageContext,
 ) -> CodexResult<()> {
@@ -326,6 +380,7 @@ pub(super) async fn record_spending_usage(
                 turn,
                 /*sampling_settings*/ None,
                 response_id,
+                model,
                 usage,
                 /*usage_metadata*/ None,
             )

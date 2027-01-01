@@ -209,6 +209,32 @@ pub(super) struct ModelUsage {
     thinking: Option<i64>,
 }
 
+fn claude_native_model(model: &str) -> String {
+    if model.starts_with("sonnet-") || model.starts_with("opus-") {
+        format!("claude-{model}")
+    } else {
+        model.to_owned()
+    }
+}
+
+/// Returns the SEN model ID if Claude answered with a model other than the selected one.
+pub(super) fn claude_switched_model(selected: &str, reported: &str) -> Option<String> {
+    let (runtime, native) = NativeRuntime::for_model(selected)?;
+    let native = claude_native_model(native);
+    let native = native.strip_suffix("[1m]").unwrap_or(&native);
+    let reported = reported.strip_suffix("[1m]").unwrap_or(reported);
+    // Aliases such as "opus" and local "<synthetic>" errors cannot prove a switch.
+    let same = !native.starts_with("claude-")
+        || !reported.starts_with("claude-")
+        || reported.strip_prefix(native).is_some_and(|date| {
+            date.is_empty()
+                || date
+                    .strip_prefix('-')
+                    .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        });
+    (!same).then(|| format!("{}/{reported}", runtime.id()))
+}
+
 fn decode_model_usage(result: &serde_json::Value) -> Option<BTreeMap<String, ModelUsage>> {
     result["modelUsage"]
         .as_object()
@@ -310,11 +336,7 @@ impl ExternalSession {
             .await?;
             return Ok(RuntimeProcess::Cursor(Box::new(runtime)));
         }
-        let model = if model.starts_with("sonnet-") || model.starts_with("opus-") {
-            format!("claude-{model}")
-        } else {
-            model.to_owned()
-        };
+        let model = claude_native_model(model);
         let session = match session {
             SessionStart::New { id } if saved_checkpoint_path.is_some() => {
                 codex_external_runtime::ClaudeSession::New { id }
@@ -358,7 +380,11 @@ impl ExternalSession {
         Ok(RuntimeProcess::Claude(runtime))
     }
 
-    pub(super) fn measure_usage_delta(&mut self, result: &serde_json::Value) -> Option<TokenUsage> {
+    /// Usage since the previous result for each native model that ran.
+    pub(super) fn measure_usage_delta(
+        &mut self,
+        result: &serde_json::Value,
+    ) -> Option<Vec<(String, TokenUsage)>> {
         let current = decode_model_usage(result);
         let previous = std::mem::replace(&mut self.checkpoint.claude_usage, current);
         // An empty pre-login session has no per-model counters. A zero baseline is
@@ -370,7 +396,7 @@ impl ExternalSession {
         if previous.keys().any(|model| !current.contains_key(model)) {
             return None;
         }
-        let mut totals = [0i64; 5];
+        let mut deltas = Vec::new();
         for (model, counters) in current {
             let baseline = previous.get(model).copied().unwrap_or(ModelUsage {
                 billing: [0; 4],
@@ -385,11 +411,11 @@ impl ExternalSession {
                 _ if billing[3] == 0 => 0,
                 _ => return None,
             };
-            for (total, count) in totals.iter_mut().zip(billing.into_iter().chain([thinking])) {
-                *total = total.checked_add(count)?;
-            }
+            let [uncached, cached, written, output] = billing;
+            let usage = usage_from_counts([uncached, cached, written, output, thinking])?;
+            deltas.push((model.clone(), usage));
         }
-        usage_from_counts(totals)
+        Some(deltas)
     }
 }
 

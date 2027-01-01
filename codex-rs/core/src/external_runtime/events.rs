@@ -1,3 +1,4 @@
+use super::state::claude_switched_model;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::stream_events_utils::TurnItemContext;
@@ -8,6 +9,7 @@ use codex_protocol::models::MessagePhase;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
 use serde_json::json;
 use std::time::Instant;
@@ -33,6 +35,7 @@ pub(super) struct MessageStream {
     pub(super) output_tps: Option<f64>,
     pub(super) pending_steer: Option<u64>,
     pub(super) steer_declined: bool,
+    pub(super) model_switch_reported: bool,
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
 }
 
@@ -54,9 +57,23 @@ pub(super) async fn record_assistant_frame(
     {
         clear_native_context_usage(session, turn).await;
         session.rearm_native_token_budget_reminders().await;
-        session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
             message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
         })).await;
+    }
+    if frame["type"] == "system"
+        && matches!(
+            frame["subtype"].as_str(),
+            Some("model_refusal_fallback" | "model_fallback")
+        )
+        && frame["parent_tool_use_id"].is_null()
+        && let Some(reason) = frame["content"].as_str().filter(|text| !text.is_empty())
+    {
+        stream.model_switch_reported = true;
+        let message = format!("Claude switched models: {reason}");
+        session
+            .send_event(turn, EventMsg::Warning(WarningEvent { message }))
+            .await;
     }
     if frame["parent_tool_use_id"].is_null() && frame["type"] == "stream_event" {
         let event = &frame["event"];
@@ -148,6 +165,19 @@ pub(super) async fn record_assistant_frame(
             })
         })();
         if let Some(context) = context {
+            // A switch can outlive the turn that reported it, so check what actually ran.
+            if !stream.model_switch_reported
+                && let Some(model) = claude_switched_model(&turn.model_info().slug, &context.model)
+            {
+                stream.model_switch_reported = true;
+                let message = format!(
+                    "Claude is answering with {model}, not the selected {}.",
+                    turn.model_info().slug
+                );
+                session
+                    .send_event(turn, EventMsg::Warning(WarningEvent { message }))
+                    .await;
+            }
             turn.extension_data.insert(context);
         } else {
             turn.extension_data.remove::<RequestContext>();

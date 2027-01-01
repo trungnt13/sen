@@ -465,6 +465,7 @@ async fn collect_compaction_output(
                             turn_context,
                             /*sampling_settings*/ None,
                             &response_id,
+                            /*model*/ None,
                             usage.provider.as_ref(),
                             usage_metadata.as_ref(),
                         )

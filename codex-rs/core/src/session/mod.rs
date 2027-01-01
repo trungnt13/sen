@@ -7411,6 +7411,7 @@ impl Session {
                 turn_context,
                 sampling_settings,
                 response_id,
+                /*model*/ None,
                 incomplete.token_usage.as_ref(),
             )
             .await;
@@ -7456,6 +7457,7 @@ impl Session {
         turn_context: &TurnContext,
         sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
+        model: Option<&str>,
         usage: Option<&TokenUsage>,
         usage_metadata: Option<&ResponseUsageMetadata>,
     ) {
@@ -7469,8 +7471,14 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
-            .await;
+        self.record_response_token_usage(
+            turn_context,
+            sampling_settings,
+            response_id,
+            model,
+            usage,
+        )
+        .await;
     }
 
     pub(crate) async fn record_response_token_usage(
@@ -7478,6 +7486,7 @@ impl Session {
         turn_context: &TurnContext,
         sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
+        model: Option<&str>,
         usage: Option<&TokenUsage>,
     ) {
         let Some(usage) = usage else {
@@ -7489,7 +7498,7 @@ impl Session {
             turn_context,
             self.session_id(),
             response_id.to_string(),
-            sampling_settings.map(|settings| settings.model_info.slug.as_str()),
+            model.or_else(|| sampling_settings.map(|settings| settings.model_info.slug.as_str())),
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])

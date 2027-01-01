@@ -3224,6 +3224,7 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
             turn_context.as_ref(),
             Some(&turn_context.initial_settings),
             "child-response",
+            /*model*/ None,
             Some(&child_usage),
             /*usage_metadata*/ None,
         )

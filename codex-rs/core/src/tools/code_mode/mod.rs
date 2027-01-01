@@ -71,7 +71,10 @@ pub(crate) use wait_handler::CodeModeWaitHandler;
 
 pub(crate) const PUBLIC_TOOL_NAME: &str = codex_code_mode::PUBLIC_TOOL_NAME;
 pub(crate) const WAIT_TOOL_NAME: &str = codex_code_mode::WAIT_TOOL_NAME;
+// Leave 30 seconds for bridge admission and result delivery.
 const AGY_MAX_OBSERVATION_MS: u64 = (crate::external_runtime::AGY_MCP_TIMEOUT_SECONDS - 30) * 1_000;
+// Return before Claude's one-hour prompt cache expires. The next request refreshes it.
+const CLAUDE_MAX_OBSERVATION_MS: u64 = 55 * 60 * 1_000;
 
 /// Returns true for the code-mode `exec` tool in the default namespace.
 pub(crate) fn is_exec_tool_name(tool_name: &ToolName) -> bool {
@@ -586,12 +589,16 @@ fn handle_runtime_response(
     result
 }
 
-// Leave 30 seconds for bridge admission and result delivery.
 fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, requested: u64) -> u64 {
-    if is_agy(model) {
-        requested.min(AGY_MAX_OBSERVATION_MS)
-    } else {
-        requested
+    max_observation_ms(model).map_or(requested, |limit| requested.min(limit))
+}
+
+fn max_observation_ms(model: &codex_protocol::openai_models::ModelInfo) -> Option<u64> {
+    use codex_protocol::openai_models::NativeRuntime;
+    match NativeRuntime::for_model(&model.slug)?.0 {
+        NativeRuntime::Agy => Some(AGY_MAX_OBSERVATION_MS),
+        NativeRuntime::ClaudeCode => Some(CLAUDE_MAX_OBSERVATION_MS),
+        NativeRuntime::CursorAgent => None,
     }
 }
 
