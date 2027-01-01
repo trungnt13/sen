@@ -31,13 +31,11 @@ fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
         ResponseItem::Message { role, .. } if role == ASSISTANT_ROLE => {
             let mut message = item.clone();
             message.set_id(/*new_id*/ None);
+            message.clear_internal_chat_message_metadata_passthrough();
             messages.push(message);
         }
         ResponseItem::AgentMessage {
-            author,
-            content,
-            internal_chat_message_metadata_passthrough: metadata,
-            ..
+            author, content, ..
         } => {
             if let Some(text) = plaintext_agent_message_content(content) {
                 messages.push(ResponseItem::Message {
@@ -52,7 +50,7 @@ fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
                     }]
                     .into(),
                     phase: None,
-                    internal_chat_message_metadata_passthrough: metadata.clone(),
+                    internal_chat_message_metadata_passthrough: None,
                 });
             }
         }
@@ -61,7 +59,6 @@ fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
             role,
             content,
             phase,
-            internal_chat_message_metadata_passthrough: metadata,
             ..
         } if role == USER_ROLE
             && matches!(parse_turn_item(item), Some(TurnItem::UserMessage(_))) =>
@@ -79,7 +76,7 @@ fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
                     role: role.clone(),
                     content: content.into(),
                     phase: phase.clone(),
-                    internal_chat_message_metadata_passthrough: metadata.clone(),
+                    internal_chat_message_metadata_passthrough: None,
                 });
             }
         }

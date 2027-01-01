@@ -424,10 +424,9 @@ async fn assert_standalone_web_search_round_trips_output(
             json!({"search_query": [{"q": "standalone web search"}]}),
         )
     };
-    let expected_model_id = "model-id-from-search-context";
     let search_context = json!({
         "telemetry_attributes": {
-            "model_id": expected_model_id,
+            "model_id": "model-id-from-search-context",
             "model_slug": model,
         }
     })
@@ -468,6 +467,7 @@ async fn assert_standalone_web_search_round_trips_output(
     let config = MockResponsesConfig::new(&server.uri())
         .with_root_config(&format!("chatgpt_base_url = \"{}\"", server.uri()))
         .with_root_config(copyright_config)
+        .disable_feature(Feature::CodeMode)
         .enable_feature(Feature::StandaloneWebSearch)
         .with_provider_config("supports_websockets = false");
     let config = if literature_search {
@@ -551,7 +551,7 @@ async fn assert_standalone_web_search_round_trips_output(
                 text: "Search the web".to_string(),
                 text_elements: Vec::new(),
             }],
-            responsesapi_client_metadata: Some(client_metadata.clone()),
+            responsesapi_client_metadata: Some(client_metadata),
             ..Default::default()
         })
         .await?;
@@ -650,8 +650,7 @@ async fn assert_standalone_web_search_round_trips_output(
             .as_array()
             .context("search input should be an array")?
             .last()
-            .cloned()
-            .map(responses::strip_metadata_from_json),
+            .cloned(),
         Some(json!({
             "type": "message",
             "role": "user",
@@ -666,13 +665,7 @@ async fn assert_standalone_web_search_round_trips_output(
         .context("x-codex-turn-metadata should be valid ASCII")?;
     let turn_metadata: Value = serde_json::from_str(turn_metadata_header)
         .context("x-codex-turn-metadata should be valid JSON")?;
-    assert_eq!(
-        turn_metadata,
-        json!({
-            "analytics_enabled": false,
-            "mcp_request_meta": client_metadata["mcp_request_meta"],
-        })
-    );
+    assert_eq!(turn_metadata, json!({"analytics_enabled": false}));
 
     assert_eq!(
         strip_response_item_ids_from_json(responses::strip_metadata_from_json(

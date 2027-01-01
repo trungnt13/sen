@@ -221,6 +221,7 @@ impl TurnMetadataState {
     pub(crate) fn extension_request_metadata_json(&self) -> Option<String> {
         let mut extra = self.request_metadata();
         remove_targeted_continuation(&mut extra);
+        extra.remove("mcp_request_meta");
         encode_turn_metadata(&extra, /*guardian_recorded_items*/ false)
     }
 
@@ -230,13 +231,8 @@ impl TurnMetadataState {
         request_kind: CodexResponsesRequestKind,
     ) -> CodexResponsesMetadata {
         let mut extra = self.request_metadata();
-        if matches!(request_kind, CodexResponsesRequestKind::Compaction)
-            && extra
-                .get("misalignment_override")
-                .is_some_and(|value| is_targeted_continuation(value))
-        {
-            // Reviewed intent belongs to the pending turn, not pre-turn compaction.
-            extra.remove("misalignment_override");
+        if matches!(request_kind, CodexResponsesRequestKind::Compaction) {
+            remove_targeted_continuation(&mut extra);
         }
         let parent_response_id =
             if self.subagent_header.as_deref() == Some(crate::guardian::GUARDIAN_REVIEWER_NAME) {
