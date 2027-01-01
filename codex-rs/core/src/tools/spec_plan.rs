@@ -76,6 +76,7 @@ use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_message_board::MessageBoardTool;
 use codex_model_provider_info::WireApi;
 use codex_prompts::ResolvedModelMessages;
+use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::account::PlanType;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
@@ -753,6 +754,12 @@ fn assemble_tool_router(
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
 ) -> CodexResult<ToolRouter> {
+    let check_namespace_owners = turn_context
+        .config
+        .tool_registry
+        .turn_metadata_includes_tool_info
+        && model_info.use_responses_lite;
+
     if turn_context.config.tool_registry.error_on_tool_collisions {
         if let Some(tool_name) = registry.first_collision() {
             let namespace = tool_name.namespace.as_deref().unwrap_or("functions");
@@ -761,6 +768,7 @@ fn assemble_tool_router(
         }
 
         let mut namespace_descriptions = BTreeMap::new();
+        let mut namespace_owners = BTreeMap::new();
         for tool in registry.entries() {
             let owned_spec;
             let spec = if let Some(spec) = tool.runtime.immutable_spec() {
@@ -769,6 +777,27 @@ fn assemble_tool_router(
                 owned_spec = tool.runtime.spec();
                 &owned_spec
             };
+            if check_namespace_owners && tool.exposure != ToolExposure::Hidden {
+                let namespace_name = match spec {
+                    ToolSpec::Namespace(namespace) => namespace.name.as_str(),
+                    ToolSpec::Function(_) | ToolSpec::Freeform(_) => DEFAULT_FUNCTION_NAMESPACE,
+                    ToolSpec::ToolSearch { .. } => TOOL_SEARCH_TOOL_NAME,
+                    ToolSpec::WebSearch { .. } => continue,
+                };
+                let owner = tool.runtime.mcp_server_name();
+                match namespace_owners.get(namespace_name) {
+                    Some(existing_owner) if existing_owner != &owner => {
+                        return Err(
+                            CodexErrorDetails::ToolCollision(namespace_name.to_string()).into()
+                        );
+                    }
+                    Some(_) => {}
+                    None => {
+                        namespace_owners.insert(namespace_name.to_string(), owner);
+                    }
+                }
+            }
+
             let ToolSpec::Namespace(namespace) = spec else {
                 continue;
             };

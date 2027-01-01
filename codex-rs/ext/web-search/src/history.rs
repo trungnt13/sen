@@ -28,12 +28,6 @@ pub(crate) fn recent_input(items: &[ResponseItem]) -> Option<SearchInput> {
 
 fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
     match item {
-        ResponseItem::Message { role, .. } if role == ASSISTANT_ROLE => {
-            let mut message = item.clone();
-            message.set_id(/*new_id*/ None);
-            message.clear_internal_chat_message_metadata_passthrough();
-            messages.push(message);
-        }
         ResponseItem::AgentMessage {
             author, content, ..
         } => {
@@ -55,18 +49,29 @@ fn push_visible_message(messages: &mut Vec<ResponseItem>, item: &ResponseItem) {
             }
         }
         ResponseItem::Message {
-            id: _,
             role,
             content,
             phase,
             ..
-        } if role == USER_ROLE
-            && matches!(parse_turn_item(item), Some(TurnItem::UserMessage(_))) =>
+        } if role == ASSISTANT_ROLE
+            || (role == USER_ROLE
+                && matches!(parse_turn_item(item), Some(TurnItem::UserMessage(_)))) =>
         {
             let content = content
                 .iter()
-                .filter(|item| matches!(item, ContentItem::InputText { .. }))
-                .cloned()
+                .filter_map(|item| match item {
+                    ContentItem::InputText { .. } => Some(item.clone()),
+                    ContentItem::OutputText {
+                        text, annotations, ..
+                    } if role == ASSISTANT_ROLE => Some(ContentItem::OutputText {
+                        text: text.clone(),
+                        annotations: annotations.clone(),
+                        logprobs: None,
+                    }),
+                    ContentItem::OutputText { .. }
+                    | ContentItem::InputImage { .. }
+                    | ContentItem::InputAudio { .. } => None,
+                })
                 .collect::<Vec<_>>();
             if !content.is_empty() {
                 messages.push(ResponseItem::Message {

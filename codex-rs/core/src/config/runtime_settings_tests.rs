@@ -503,15 +503,17 @@ process_mode = "after_complete_response"
 async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
     let codex_home = tempdir()?;
 
-    for (config_toml, error_on_tool_collisions) in [
-        ("", false),
+    for (config_toml, error_on_tool_collisions, turn_metadata_includes_tool_info) in [
+        ("", false, false),
         (
             "[features.tool_registry]\nerror_on_tool_collisions = true\n",
             true,
+            false,
         ),
         (
             "[features.tool_registry]\nturn_metadata_includes_tool_info = true\n",
             false,
+            true,
         ),
     ] {
         let config = load_base_toml(codex_home.abs(), config_toml).await?;
@@ -519,6 +521,10 @@ async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
         assert_eq!(
             config.tool_registry.error_on_tool_collisions,
             error_on_tool_collisions
+        );
+        assert_eq!(
+            config.tool_registry.turn_metadata_includes_tool_info,
+            turn_metadata_includes_tool_info
         );
         assert!(config.features.enabled(Feature::CodeMode));
     }

@@ -769,6 +769,16 @@ impl ContextManager {
         policy: TruncationPolicy,
     ) {
         for envelope in items {
+            if let Some(handoffs) = envelope
+                .metadata
+                .as_mut()
+                .and_then(|metadata| metadata.guardian_code_mode_handoffs.as_deref_mut())
+            {
+                // A retained tool pair can outlive its preceding ordered item.
+                handoffs.preceding_order = self.items.iter().rev().find_map(|previous| {
+                    RetainedInputSource::from(previous.metadata.as_ref()).acceptance_order()
+                });
+            }
             self.sampling.record(envelope);
             self.record_item_with_metadata(
                 &envelope.item,

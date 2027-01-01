@@ -221,7 +221,6 @@ impl TurnMetadataState {
     pub(crate) fn extension_request_metadata_json(&self) -> Option<String> {
         let mut extra = self.request_metadata();
         remove_targeted_continuation(&mut extra);
-        extra.remove("mcp_request_meta");
         encode_turn_metadata(&extra, /*guardian_recorded_items*/ false)
     }
 
@@ -379,6 +378,7 @@ impl TurnMetadataState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         );
+        extra.remove("mcp_request_meta");
         extra
     }
 }

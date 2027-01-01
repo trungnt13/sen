@@ -49,13 +49,10 @@ pub use configuration_update::ConfigurationReasoning;
 pub use executed_tool_calls::ExecutedToolCall;
 pub use executed_tool_calls::ExecutedToolCallArguments;
 pub use executed_tool_calls::ExecutedToolCallTruncation;
-pub use executed_tool_calls::MAX_TOOL_RESULT_SOURCE_FIELD_BYTES;
 pub use executed_tool_calls::ToolResultMetadata;
 pub use executed_tool_calls::ToolResultSource;
 pub use executed_tool_calls::ToolResultSources;
-pub use executed_tool_calls::bound_executed_tool_calls_for_message;
 pub use executed_tool_calls::executed_tool_call_metadata_bytes;
-pub use executed_tool_calls::normalize_executed_tool_call_completeness;
 pub use item_metadata::ContentItemKind;
 pub use item_metadata::ContentItemMetadata;
 pub use item_metadata::ContentItemNamespace;
@@ -1102,8 +1099,7 @@ pub struct InternalChatMessageMetadataPassthrough {
     #[schemars(skip)]
     #[ts(skip)]
     pub content_item_metadata: Option<Vec<ContentItemMetadata>>,
-    // Ignore input values so requests and rollout reloads cannot fake tool call records.
-    // A resumed thread can record new calls, but cannot prove old calls from this payload.
+    // Ignore on input; requests and rollout reloads cannot fake tool call records.
     /// Host-owned Code Mode cell shared by its `exec` and subsequent `wait` outputs.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]

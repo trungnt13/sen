@@ -47,6 +47,7 @@ pub(super) async fn handle_message_string_tool(
         session,
         step_context,
         call_id,
+        source,
         ..
     } = invocation;
     let turn = step_context.turn.clone();
@@ -83,6 +84,7 @@ pub(super) async fn handle_message_string_tool(
     let receiver_agent_path = receipt.metadata.agent_path.ok_or_else(|| {
         FunctionCallError::RespondToModel("target agent is missing an agent_path".to_string())
     })?;
+    record_guardian_handoff(&session, &turn, &source, &receiver_agent_path);
     emit_inter_agent_communication(
         &session,
         &turn,

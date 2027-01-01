@@ -24,6 +24,7 @@ use codex_code_mode::CodeModeToolResult;
 use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolPolicy;
 use codex_history::CodexHarnessMetadata;
+use codex_history::GuardianCodeModeHandoffs;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ToolDescriptionPrefixes;
@@ -163,10 +164,17 @@ impl AnyToolResult {
         let Self {
             call_id,
             payload,
-            result,
+            mut result,
             ..
         } = self;
         let memento_only_observation = result.memento_only_observation();
+        let recipients = result.take_guardian_handoff_recipients();
+        let guardian_code_mode_handoffs = (!recipients.is_empty()).then(|| {
+            Box::new(GuardianCodeModeHandoffs {
+                recipients,
+                preceding_order: None,
+            })
+        });
         let history_truncation_token_limit = result.fallback_token_limit_override();
         let item = result.to_response_item(&call_id, &payload).into();
         let producer_bounded_tool_audio = file_backed_tool_audio
@@ -177,9 +185,11 @@ impl AnyToolResult {
             item: item.into(),
             metadata: (memento_only_observation
                 || producer_bounded_tool_audio
+                || guardian_code_mode_handoffs.is_some()
                 || history_truncation_token_limit.is_some())
             .then_some(CodexHarnessMetadata {
                 memento_only_observation,
+                guardian_code_mode_handoffs,
                 producer_bounded_tool_audio,
                 history_truncation_token_limit,
                 ..Default::default()

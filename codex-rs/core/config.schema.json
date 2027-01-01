@@ -5987,7 +5987,7 @@
           "type": "boolean"
         },
         "turn_metadata_includes_tool_info": {
-          "description": "Accepted for compatibility. SEN does not send a tool inventory in turn metadata.",
+          "description": "With strict collision checks, reject mixed namespace owners on Responses Lite. SEN never sends a tool inventory.",
           "type": "boolean"
         }
       },

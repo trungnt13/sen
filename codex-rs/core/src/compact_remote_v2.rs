@@ -59,7 +59,6 @@ use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_rollout_trace::InferenceTraceContext;
 use codex_utils_output_truncation::approx_token_count;
@@ -244,7 +243,6 @@ async fn run_remote_compact_task_inner(
 struct RemoteCompactionV2Output {
     compaction_output: ResponseItem,
     response_id: String,
-    token_usage: Option<TokenUsage>,
 }
 
 async fn run_remote_compaction_request_v2(
@@ -393,7 +391,6 @@ async fn collect_compaction_output(
     let mut compaction_count = 0usize;
     let mut compaction_output = None;
     let mut completed_response_id = None;
-    let mut completed_token_usage = None;
     loop {
         let event = match request_kind {
             CompactionRequestKind::Foreground(cancellation) => {
@@ -480,7 +477,6 @@ async fn collect_compaction_output(
                 sess.record_rollout_budget_usage(&turn_context.sub_id, &usage)
                     .await?;
                 completed_response_id = Some(response_id);
-                completed_token_usage = usage.provider;
                 break;
             }
             _ => {}
@@ -505,7 +501,6 @@ async fn collect_compaction_output(
     Ok(RemoteCompactionV2Output {
         compaction_output,
         response_id,
-        token_usage: completed_token_usage,
     })
 }
 
@@ -1049,6 +1044,7 @@ mod tests {
     use codex_protocol::models::ContentItemKind;
     use codex_protocol::models::InternalChatMessageMetadataPassthrough;
     use codex_protocol::models::MessagePhase;
+    use codex_protocol::protocol::TokenUsage;
     use pretty_assertions::assert_eq;
     use std::sync::Mutex;
     use tokio::sync::mpsc;
@@ -1877,7 +1873,7 @@ mod tests {
             })
         );
         assert_eq!(
-            output.token_usage,
+            completed.token_usage,
             Some(TokenUsage {
                 input_tokens: 123_456,
                 cached_input_tokens: 7_890,

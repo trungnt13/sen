@@ -1428,6 +1428,8 @@ pub struct ToolRegistryConfig {
     pub notes: NotesToolConfig,
     /// Fail the turn when multiple tools share the same effective name.
     pub error_on_tool_collisions: bool,
+    /// With strict collision checks, reject mixed namespace owners on Responses Lite. SEN never sends a tool inventory.
+    pub turn_metadata_includes_tool_info: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4487,6 +4489,12 @@ impl Config {
                 .as_ref()
                 .and_then(|features| features.tool_registry.as_ref())
                 .and_then(|config| config.error_on_tool_collisions)
+                .unwrap_or_default(),
+            turn_metadata_includes_tool_info: cfg
+                .features
+                .as_ref()
+                .and_then(|features| features.tool_registry.as_ref())
+                .and_then(|config| config.turn_metadata_includes_tool_info)
                 .unwrap_or_default(),
         };
         if features.enabled(Feature::TokenBudget) {

@@ -103,13 +103,12 @@ pub(super) async fn run_remote_compact_v2_attempt(
             } else {
                 sess.get_prompt_base_instructions().await
             };
-            let (rewritten_outputs, _estimated_deleted_tokens) =
-                trim_function_call_history_to_fit_context_window(
-                    &mut history,
-                    turn_context,
-                    model_info.usable_context_window(),
-                    &base_instructions,
-                );
+            let rewritten_outputs = trim_function_call_history_to_fit_context_window(
+                &mut history,
+                turn_context,
+                model_info.usable_context_window(),
+                &base_instructions,
+            );
             if rewritten_outputs > 0 {
                 info!(
                     turn_id = %turn_context.sub_id,
@@ -236,7 +235,6 @@ pub(super) async fn run_remote_compact_v2_attempt(
     let RemoteCompactionV2Output {
         compaction_output,
         response_id,
-        token_usage: _,
     } = loop {
         // Recompute attribution against each smaller request. A file that
         // disappears after preflight still gets at most one file retry.

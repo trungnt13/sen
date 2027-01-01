@@ -1,4 +1,5 @@
 use codex_code_mode::CodeModeToolResult;
+use codex_protocol::AgentPath;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -24,6 +25,11 @@ pub trait ToolOutput: Send {
     /// The observed cell ran recovery tools only and did not print evidence.
     fn memento_only_observation(&self) -> bool {
         false
+    }
+
+    /// Moves host-only handoff recipients into the history envelope, never into the model result.
+    fn take_guardian_handoff_recipients(&mut self) -> Vec<AgentPath> {
+        Vec::new()
     }
 
     fn observed_failure(&self) -> bool {
@@ -90,6 +96,10 @@ where
 
     fn memento_only_observation(&self) -> bool {
         (**self).memento_only_observation()
+    }
+
+    fn take_guardian_handoff_recipients(&mut self) -> Vec<AgentPath> {
+        (**self).take_guardian_handoff_recipients()
     }
 
     fn observed_failure(&self) -> bool {
