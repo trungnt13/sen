@@ -54,12 +54,14 @@ use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreFuture;
 use codex_thread_store::ThreadStoreResult;
 use codex_thread_store::UpdateThreadMetadataParams;
+use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_mcp_server;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -509,12 +511,24 @@ async fn hosted_corrections_stay_in_order_between_turns(
     Ok(())
 }
 
-#[test_case(false; "read_only_steer")]
-#[test_case(true; "steer_with_patch")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalendarStartup {
+    Mentioned,
+    Optional,
+}
+
+#[test_case(false, CalendarStartup::Mentioned; "read_only_steer")]
+#[test_case(true, CalendarStartup::Mentioned; "steer_with_patch")]
+#[test_case(false, CalendarStartup::Optional; "optional_calendar")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     patch_after_steer: bool,
+    calendar_startup: CalendarStartup,
 ) -> anyhow::Result<()> {
+    const CALENDAR_NAMESPACE: &str = "mcp__calendar";
+    const CALENDAR_TOOL: &str = "calendar_create_event";
+    const OPTIONAL_GRACE: Duration = Duration::from_millis(50);
+
     let server = responses::start_mock_server().await;
     let patch_response = |id, patch| {
         responses::sse(vec![
@@ -546,6 +560,17 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     sequence.push(answer_response("second", "answer to the steer"));
     let expected_requests = sequence.len();
     let responses = responses::mount_sse_sequence(&server, sequence).await;
+    let mcp_server = responses::start_mock_server().await;
+    let (calendar, startup) = AppsTestServer::mount_with_startup_control(&mcp_server).await?;
+    // Explicit OAuth scopes make the catalog ineligible for reuse while reconnecting.
+    let servers = serde_json::from_value(json!({
+        "calendar": {
+            "url": format!("{}/api/codex/ps/mcp", calendar.chatgpt_base_url),
+            "enabled_tools": [CALENDAR_TOOL],
+            "scopes": ["calendar"],
+            "startup_timeout_sec": 30,
+        }
+    }))?;
     let (checkpoints, _checkpoint_requests) = mpsc::unbounded_channel();
     let store = Arc::new(GatedCheckpointStore {
         inner: InMemoryThreadStore::default(),
@@ -557,7 +582,11 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         next_flush: Mutex::default(),
     });
     let test = test_codex()
-        .with_config(|config| {
+        .with_direct_tools()
+        .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
+        .with_config(move |config| {
+            config.mcp_servers.set(servers).expect("configure calendar");
+            config.mcp_optional_startup_grace = OPTIONAL_GRACE;
             config
                 .features
                 .enable(Feature::CwdRelativeTurnDiffs)
@@ -567,6 +596,11 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         .with_history_mode(ThreadHistoryMode::Legacy)
         .build_with_auto_env(&server)
         .await?;
+    timeout(
+        Duration::from_secs(10),
+        wait_for_mcp_server(&test.codex, "calendar"),
+    )
+    .await??;
     let user_message = |text: &str, client_id| {
         TurnInputRequest::new(TurnInput::UserInput {
             content: vec![UserInput::Text {
@@ -578,19 +612,25 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     };
     let flush = Arc::new(Barrier::new(/*n*/ 2));
     *store.next_flush.lock().await = Some(flush.clone());
+    let opening_input = match calendar_startup {
+        CalendarStartup::Mentioned => "use [$calendar](mcp://calendar)",
+        CalendarStartup::Optional => "first prompt",
+    };
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
         ..
     } = test
         .codex
-        .start_or_steer_turn(user_message("first prompt", None).with_thread_settings(
-            ThreadSettingsOverrides {
-                approval_policy: Some(AskForApproval::Never),
-                sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
-                ..Default::default()
-            },
-        ))
+        .start_or_steer_turn(
+            user_message(opening_input, /*client_id*/ None).with_thread_settings(
+                ThreadSettingsOverrides {
+                    approval_policy: Some(AskForApproval::Never),
+                    sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
+                    ..Default::default()
+                },
+            ),
+        )
         .await?
     else {
         panic!("expected a new turn");
@@ -598,7 +638,13 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
 
     // The regular task returned its first answer and is flushing before it completes the turn.
     timeout(Duration::from_secs(10), flush.wait()).await?;
-    assert_eq!(responses.requests().len(), 2);
+    let requests = responses.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .tool_by_name(CALENDAR_NAMESPACE, CALENDAR_TOOL)
+            .is_some()
+    );
     let mut environment = test.executor_environment().request();
     environment.cwd = environment.cwd.join("nested")?;
     environment.workspace_roots = vec![environment.cwd.clone()];
@@ -614,18 +660,50 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         })
         .await?;
     assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
+
+    let initial_attempts = startup.initialize_attempts();
+    let release_reconnect = startup.hold_next_successful_initialize();
+    test.codex.submit(Op::RefreshMcpServers).await?;
+    timeout(Duration::from_secs(10), async {
+        while startup.initialize_attempts() == initial_attempts {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
     let steer = timeout(
         Duration::from_secs(10),
         test.codex
             .start_or_steer_turn(user_message("late steer", Some("steer-id".to_string()))),
     )
-    .await;
-    flush.wait().await;
+    .await??;
     assert_matches!(
-        steer??,
+        steer,
         TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
             if actual == turn_id && root == root_turn_id
     );
+    timeout(Duration::from_secs(10), flush.wait()).await?;
+
+    match calendar_startup {
+        CalendarStartup::Mentioned => {
+            // Start the observation only after the flush releases the continuation.
+            assert!(
+                timeout(OPTIONAL_GRACE * 10, responses.wait_for_request(/*index*/ 2))
+                    .await
+                    .is_err(),
+                "the steered request must wait for the mentioned calendar to reconnect"
+            );
+        }
+        CalendarStartup::Optional => {
+            timeout(
+                Duration::from_secs(5),
+                responses.wait_for_request(/*index*/ 2),
+            )
+            .await
+            .expect("an optional calendar must not block the steered request");
+        }
+    }
+    release_reconnect.send(())?;
 
     let mut saw_steered_answer = false;
     let mut final_diff = String::new();
@@ -676,12 +754,28 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     assert_eq!(requests.len(), expected_requests);
     assert_eq!(
         requests[2]
+            .tool_by_name(CALENDAR_NAMESPACE, CALENDAR_TOOL)
+            .is_some(),
+        calendar_startup == CalendarStartup::Mentioned,
+        "only the mentioned calendar should be ready for the steered request"
+    );
+    assert_eq!(
+        requests[2]
             .message_input_texts("user")
             .iter()
             .filter(|text| *text == "late steer")
             .count(),
         1
     );
+    test.codex.submit(Op::Shutdown).await?;
+    wait_for_event(&test.codex, |event| {
+        assert!(
+            !matches!(event, EventMsg::TurnComplete(_)),
+            "duplicate turn completion"
+        );
+        matches!(event, EventMsg::ShutdownComplete)
+    })
+    .await;
     Ok(())
 }
 
