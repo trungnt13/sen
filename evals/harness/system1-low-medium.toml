@@ -1,0 +1,29 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+web_search = "disabled"
+diagnostic_log_capture = true
+
+[features]
+step_model_switching = true
+apps = false
+memories = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[system1]
+enabled = true
+profile = "jev"
+max_effort = "medium"
+decision_timeout_ms = 5000
+
+[system1.profiles.jev]
+protocol = "typesafe"
+model = "jev-1.14.0"
+api_key_env = "JEV_API_KEY"
+
+[shell_environment_policy]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY", "JEV_API_KEY"]

@@ -1,0 +1,29 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+web_search = "disabled"
+
+developer_instructions = """
+Keep tool calls compact. Prefer short commands and reuse common paths or helpers
+across calls. Batch independent reads when the combined output fits. If the next
+step is mechanical, compose it in the same call: search, select relevant matches
+and show nearby code. Return enough evidence to decide, not whole files by default.
+Pause for decisions, unexpected results and risky changes. Reuse earlier findings
+unless inputs changed. For long commands, wait for completion instead of polling.
+Verify the result against the task requirements; do not skip necessary checks.
+"""
+
+[features]
+apps = false
+memories = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[system1]
+enabled = false
+
+[shell_environment_policy]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY"]
