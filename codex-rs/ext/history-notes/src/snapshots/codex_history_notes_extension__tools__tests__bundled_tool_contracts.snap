@@ -183,7 +183,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Case-sensitive substring (self, newest first; null/omitted role or window_id: all). Offsets count characters from zero. preview_start_chars locates the preview; match_end_chars is exclusive. n_chars is the total item length. Read hits with read_item: offset_chars=match_start_chars.",
+        "description": "Case-sensitive substring (self, newest first; null/omitted role or window_id: all). Tool calls and results use role=\"tool\". If a search misses, try fewer filters or a shorter phrase. Offsets count characters from zero. preview_start_chars locates the preview; match_end_chars is exclusive. n_chars is the total item length. Read hits with read_item: offset_chars=match_start_chars.",
         "strict": false,
         "parameters": {
           "type": "object",

@@ -127,7 +127,7 @@ pub(crate) struct HistoryReadItem {
     pub(crate) window_id: String,
 }
 
-/// Case-sensitive substring (self, newest first; null/omitted role or window_id: all).
+/// Case-sensitive substring (self, newest first; null/omitted role or window_id: all). Tool calls and results use role="tool". If a search misses, try fewer filters or a shorter phrase.
 /// Offsets count characters from zero.
 /// preview_start_chars locates the preview; match_end_chars is exclusive.
 /// n_chars is the total item length.
