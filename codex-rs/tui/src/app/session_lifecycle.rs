@@ -1587,7 +1587,7 @@ impl App {
                 local_settings: &local_settings,
                 config: &config,
             },
-            crate::app_server_session::ThreadStartChoices::Launch(&choices),
+            &choices,
             session_start_source,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,

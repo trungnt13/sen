@@ -1359,24 +1359,12 @@ impl ThreadManager {
             &options.initial_history,
             &source,
         )?;
-        let originator = self
-            .state
-            .effective_originator(
+        let manager = self
+            .startup_models_manager(
+                &config,
                 &options.initial_history,
                 options.metrics_service_name.as_deref(),
                 &source,
-                /*parent_thread_id*/ None,
-                /*forked_from_thread_id*/ None,
-                /*parent_originator*/ None,
-            )
-            .await;
-        let manager = self
-            .state
-            .models_for_thread(
-                &config,
-                &self.catalog_auth_context(&config),
-                &originator,
-                source.is_non_root_agent(),
             )
             .await;
         let (_, info) = Session::resolve_startup_model(
@@ -1387,6 +1375,35 @@ impl ThreadManager {
         )
         .await?;
         Ok(info.model)
+    }
+
+    /// Select the same provider, credentials and originator as thread startup.
+    pub async fn startup_models_manager(
+        &self,
+        config: &Config,
+        history: &InitialHistory,
+        service_name: Option<&str>,
+        source: &SessionSource,
+    ) -> SharedModelsManager {
+        let originator = self
+            .state
+            .effective_originator(
+                history,
+                service_name,
+                source,
+                /*parent_thread_id*/ None,
+                /*forked_from_thread_id*/ None,
+                /*parent_originator*/ None,
+            )
+            .await;
+        self.state
+            .models_for_thread(
+                config,
+                &self.catalog_auth_context(config),
+                &originator,
+                source.is_non_root_agent(),
+            )
+            .await
     }
 
     pub fn set_api_key_model_discovery_enabled(&self, enabled: bool) {

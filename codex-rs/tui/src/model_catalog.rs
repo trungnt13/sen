@@ -117,6 +117,7 @@ pub(crate) fn format_model_display_name(model: &str) -> String {
 pub(crate) struct ModelCatalog {
     pub(crate) backend: Option<BackendId>,
     pub(crate) provider_write: ProviderWrite,
+    pub(crate) picker_generation: uuid::Uuid,
     // None keeps Cloud and unsupported or unidentified server catalogs unscoped.
     provider: Option<String>,
     default_provider: Option<String>,
@@ -130,6 +131,7 @@ pub(crate) struct ModelCatalog {
 impl ModelCatalog {
     pub(crate) fn new(models: Vec<ModelPreset>, provider: Option<String>) -> Self {
         Self {
+            picker_generation: uuid::Uuid::new_v4(),
             default_provider: provider.clone(),
             retained_for_routing: false,
             models_by_provider: HashMap::from([(provider.clone(), models.into())]),
@@ -188,6 +190,15 @@ impl ModelCatalog {
             .get(provider)
             .map(AsRef::as_ref)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn invalidate_provider(&mut self, provider: &str) {
+        // An unscoped result may include this provider, even in a bound chat.
+        self.models_by_provider
+            .retain(|id, _| id.as_deref().is_some_and(|id| id != provider));
+        if self.models().is_empty() {
+            self.retained_for_routing = false;
+        }
     }
 
     pub(crate) fn clear_models(&mut self, except_provider: Option<&str>) {

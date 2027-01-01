@@ -118,7 +118,7 @@ pub(super) fn progress(
     (view, dismissed)
 }
 
-pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, event: Event) {
+pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &mut AppServerSession, event: Event) {
     let backend = server.backend_id();
     match event {
         Event::Load {
@@ -230,7 +230,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
                 write.start(app, server);
             }
         }
-        Event::Written(completion) => completion.finish(app, backend),
+        Event::Written(completion) => completion.finish(app, server),
     }
 }
 
