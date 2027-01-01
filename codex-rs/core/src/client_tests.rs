@@ -659,10 +659,9 @@ fn output_with_tool_result_metadata(metadata: ToolResultMetadata) -> ResponseIte
 
 #[tokio::test]
 async fn responses_request_strips_recorded_calls_even_with_provider_grant() -> anyhow::Result<()> {
-    let mut omitted_output = output_with_tool_result_metadata(ToolResultMetadata::new(&json!({
-        "openai/resource_access": {"payload": "x".repeat(600 * 1024)},
-    })));
-    omitted_output.omit_tool_result_metadata(/*overage_bytes*/ 1);
+    let omitted_output = output_with_tool_result_metadata(ToolResultMetadata::new(&json!(
+        "omitted_due_to_size_limit (overage_bytes=1)"
+    )));
 
     let mut provider =
         ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string()));

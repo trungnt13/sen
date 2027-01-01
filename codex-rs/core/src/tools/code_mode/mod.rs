@@ -529,22 +529,15 @@ fn handle_runtime_response(
         .code_mode_host_duration()
         .filter(|_| turn.config.code_mode.experimental_show_cell_overhead);
 
-    // Only successfully completed cells can have an empty Memento observation.
-    let memento_eligible = matches!(
-        &response,
-        RuntimeResponse::Result {
-            error_text: None,
-            ..
-        }
-    );
-    let (content_items, error_text) = match response {
+    // Only completed cells can have an empty Memento observation.
+    let (content_items, error_text, waits) = match response {
         RuntimeResponse::Yielded { content_items, .. }
-        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None),
+        | RuntimeResponse::Terminated { content_items, .. } => (content_items, None, None),
         RuntimeResponse::Result {
             content_items,
             error_text,
             ..
-        } => (content_items, error_text),
+        } => (content_items, error_text, waits),
     };
     let mut content_items = into_function_call_output_content_items(content_items);
     sanitize_image_detail_items(supports_original, &mut content_items);
@@ -587,14 +580,8 @@ fn handle_runtime_response(
         }
     }
     let mut result = CodeModeToolOutput::new(output, script_status, wall_time, host_duration);
-    if (memento_eligible
-        || turn
-            .config
-            .features
-            .enabled(Feature::GuardianRootHandoffContext))
-        && let Some(waits) = waits
-    {
-        result.record_observation(waits, memento_eligible);
+    if success && let Some(waits) = waits {
+        result.mark_memento_observation(waits);
     }
     result
 }

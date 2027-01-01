@@ -2,7 +2,7 @@
 //! History position approximates dispatch order; absent calls leave the existing context unchanged.
 //! User inputs bypass relevance filtering; only assistant context is narrowed.
 
-use codex_history::ResponseItemEnvelope;
+use crate::context_manager::ContextManager;
 use codex_history::RetainedContextOrder;
 use codex_history::RetainedInputSource;
 use codex_protocol::AgentPath;
@@ -14,32 +14,19 @@ pub(super) struct RootHandoff {
     boundary: RetainedContextOrder,
 }
 
-pub(super) fn handoffs(
-    history: &[ResponseItemEnvelope],
-    tool_namespace: Option<&str>,
-) -> Vec<RootHandoff> {
+pub(super) fn handoffs(history: &ContextManager, tool_namespace: Option<&str>) -> Vec<RootHandoff> {
     let mut handoffs = Vec::new();
+    if let Some(nested) = &history.guardian_handoffs {
+        handoffs.extend(nested.iter().map(|(recipient, order)| RootHandoff {
+            recipient: recipient.clone(),
+            boundary: RetainedContextOrder::Local(*order),
+        }));
+    }
     let mut preceding_order = None;
-    for envelope in history {
+    for envelope in history.annotated_items() {
         let metadata = envelope.metadata.as_ref();
         if let Some(order) = RetainedInputSource::from(metadata).acceptance_order() {
             preceding_order = Some(RetainedContextOrder::Local(order));
-        }
-        if let Some(handoffs_at_observation) = metadata
-            .filter(|metadata| !metadata.inherited_user_message)
-            .and_then(|metadata| metadata.guardian_code_mode_handoffs.as_deref())
-            && let Some(order) = handoffs_at_observation.preceding_order
-        {
-            handoffs.extend(
-                handoffs_at_observation
-                    .recipients
-                    .iter()
-                    .cloned()
-                    .map(|recipient| RootHandoff {
-                        recipient,
-                        boundary: RetainedContextOrder::Local(order),
-                    }),
-            );
         }
         let Some(boundary) = preceding_order else {
             continue;

@@ -110,30 +110,6 @@ impl ToolResultMetadata {
         Self(Some(metadata.clone()))
     }
 
-    fn omit_if_smaller(&mut self, overage_bytes: usize) {
-        let Some(value) = &self.0 else {
-            return;
-        };
-        if let Value::String(value) = value
-            && (value == "omitted_due_to_size_limit"
-                || value
-                    .strip_prefix("omitted_due_to_size_limit (overage_bytes=")
-                    .and_then(|value| value.strip_suffix(')'))
-                    .is_some_and(|value| value.parse::<usize>().is_ok()))
-        {
-            return;
-        }
-        // MCP `_meta` is an object; this string is a harness omission status, not provider data.
-        let marker = Value::String(format!(
-            "omitted_due_to_size_limit (overage_bytes={overage_bytes})"
-        ));
-        if serialized_json_bytes(&marker).unwrap_or(usize::MAX)
-            < serialized_json_bytes(value).unwrap_or(usize::MAX)
-        {
-            self.0 = Some(marker);
-        }
-    }
-
     /// Whether there is no captured result metadata.
     fn is_none(&self) -> bool {
         self.0.is_none()
@@ -259,18 +235,6 @@ impl ResponseItem {
     /// Returns warehouse-only attempted-tool metadata for any supported item variant.
     pub fn executed_tool_call_metadata(&self) -> Option<&InternalChatMessageMetadataPassthrough> {
         self.internal_chat_message_metadata_passthrough()
-    }
-
-    /// Marks larger raw results with the full request's overage, preserving existing markers.
-    pub fn omit_tool_result_metadata(&mut self, overage_bytes: usize) {
-        if let Some(metadata) = self
-            .internal_chat_message_metadata_passthrough_mut()
-            .and_then(Option::as_mut)
-        {
-            for call in metadata.executed_tool_calls.iter_mut().flatten() {
-                call.tool_result_metadata.omit_if_smaller(overage_bytes);
-            }
-        }
     }
 
     /// Removes untrusted warehouse-only tool records without changing the turn ID.

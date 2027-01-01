@@ -85,13 +85,6 @@ pub struct GuardianMcpHandoff {
     pub recipient: Option<codex_protocol::AgentPath>,
 }
 
-/// Recipients reached during one Code Mode observation, with its original local order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuardianCodeModeHandoffs {
-    pub recipients: Vec<codex_protocol::AgentPath>,
-    pub preceding_order: Option<u64>,
-}
-
 /// Request intent for a completed sample, not the provider echo or a user preference.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct RequestEffort {
@@ -187,11 +180,6 @@ pub struct CodexHarnessMetadata {
     /// Direct MCP handoff classification, persisted with the call and never model-visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_mcp_handoff: Option<GuardianMcpHandoff>,
-
-    /// Host-only evidence carried by surviving in-process compaction pairs.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub guardian_code_mode_handoffs: Option<Box<GuardianCodeModeHandoffs>>,
 
     /// This complete message delivered the meaning of retained source-order labels.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

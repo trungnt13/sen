@@ -43,28 +43,21 @@ mod send_message;
 mod spawn;
 pub(crate) mod wait;
 
-fn record_guardian_handoff(
+async fn record_guardian_handoff(
     session: &crate::session::session::Session,
     turn: &crate::session::turn_context::TurnContext,
     source: &ToolCallSource,
     recipient: &AgentPath,
 ) {
-    if let ToolCallSource::CodeMode { cell_id, .. } = source
+    if matches!(source, ToolCallSource::CodeMode { .. })
         && turn
             .config
             .features
             .enabled(Feature::GuardianRootHandoffContext)
         && session.session_id() == SessionId::from(session.thread_id)
         && !recipient.is_root()
-        && let Some(waits) = session
-            .services
-            .code_mode_service
-            .cell_waits(cell_id.clone())
     {
-        waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record_guardian_handoff(recipient);
+        session.record_guardian_handoff(recipient).await;
     }
 }
 

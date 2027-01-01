@@ -8,7 +8,6 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use codex_code_mode::RuntimeResponse;
-use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
@@ -68,7 +67,6 @@ pub(super) fn observation_reminder(
 pub(crate) struct CellWaits {
     pub(super) ran_memento: bool,
     pub(super) ran_other_tool: bool,
-    guardian_handoff_recipients: Vec<AgentPath>,
     /// Active terminal and agent waits. Terminal waits carry their process ID.
     pub(super) collectors: Vec<(CancellationToken, Option<i32>)>,
     // Each live call holds its reason until it returns. None groups overflow.
@@ -80,15 +78,6 @@ pub(crate) struct CellWaits {
 }
 
 impl CellWaits {
-    pub(crate) fn record_guardian_handoff(&mut self, recipient: &AgentPath) {
-        const MAX_HANDOFF_RECIPIENTS: usize = 256;
-        if self.guardian_handoff_recipients.len() < MAX_HANDOFF_RECIPIENTS
-            && !self.guardian_handoff_recipients.contains(recipient)
-        {
-            self.guardian_handoff_recipients.push(recipient.clone());
-        }
-    }
-
     // The collector owns its guard through completion, interruption or cancellation.
     pub(crate) fn track_collector(
         &mut self,
@@ -198,18 +187,14 @@ pub(super) struct CodeModeToolOutput {
     status: String,
     host_duration: Option<Duration>,
     memento_only_observation: bool,
-    guardian_handoff_recipients: Vec<AgentPath>,
 }
 
 impl CodeModeToolOutput {
-    pub(super) fn record_observation(&mut self, waits: &Mutex<CellWaits>, memento_eligible: bool) {
-        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
-        self.guardian_handoff_recipients = std::mem::take(&mut waits.guardian_handoff_recipients);
+    pub(super) fn mark_memento_observation(&mut self, waits: &Mutex<CellWaits>) {
+        let waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
         // Keep script-emitted text or media. The first item is the host header.
-        self.memento_only_observation = memento_eligible
-            && waits.ran_memento
-            && !waits.ran_other_tool
-            && self.output.body.len() == 1;
+        self.memento_only_observation =
+            waits.ran_memento && !waits.ran_other_tool && self.output.body.len() == 1;
     }
 
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {
@@ -237,7 +222,6 @@ impl CodeModeToolOutput {
             status,
             host_duration,
             memento_only_observation: false,
-            guardian_handoff_recipients: Vec::new(),
         }
     }
 }
@@ -245,10 +229,6 @@ impl CodeModeToolOutput {
 impl ToolOutput for CodeModeToolOutput {
     fn memento_only_observation(&self) -> bool {
         self.memento_only_observation
-    }
-
-    fn take_guardian_handoff_recipients(&mut self) -> Vec<AgentPath> {
-        std::mem::take(&mut self.guardian_handoff_recipients)
     }
 
     fn fallback_token_limit_override(&self) -> Option<usize> {

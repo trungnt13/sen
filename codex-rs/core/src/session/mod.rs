@@ -6885,6 +6885,19 @@ impl Session {
         true
     }
 
+    pub(crate) async fn record_guardian_handoff(&self, recipient: &codex_protocol::AgentPath) {
+        self.state
+            .lock()
+            .await
+            .history
+            .record_guardian_handoff(recipient);
+        self.services
+            .thread_extension_data
+            .get_or_init(crate::context::GuardianReviewEvidence::default)
+            .changes
+            .notify();
+    }
+
     pub(crate) async fn clone_history(&self) -> ContextManager {
         let state = self.state.lock().await;
         state.clone_history()
