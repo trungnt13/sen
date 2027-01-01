@@ -6292,11 +6292,7 @@ impl Session {
                     }
                     let (window_number, window_ids) = state.advance_auto_compact_window();
                     // The retried request uses this history before the next context diff.
-                    if let Some(window) = TokenBudgetContext::for_step(step, window_ids.clone()) {
-                        let mut hint = window.render_with_hints(Vec::new());
-                        hint.set_turn_id_if_missing(&step.turn.sub_id);
-                        items.push(ResponseItemEnvelope::new(hint));
-                    }
+                    TokenBudgetContext::refresh_after_audio(&mut items, step, window_ids.clone());
                     CompactedHistoryReplacement {
                         items,
                         world_state_baseline,

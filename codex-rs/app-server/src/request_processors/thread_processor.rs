@@ -1857,6 +1857,7 @@ impl ThreadRequestProcessor {
     ) -> Result<ThreadId, JSONRPCErrorError> {
         let (request_id, local_creation) = request.parts();
         let thread_start_started_at = std::time::Instant::now();
+        let inherited = allow_provider_model_fallback && typesafe_overrides.model.is_none();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
         #[cfg(unix)]
@@ -1961,6 +1962,27 @@ impl ThreadRequestProcessor {
                 .map_err(|err| config_load_error(&err))?;
         }
 
+        // Server -c and request config overrides share the session flags layer.
+        let explicit = |key: &str| {
+            config.config_layer_stack.layers_high_to_low().any(|layer| {
+                layer.name == codex_config::ConfigLayerSource::SessionFlags
+                    && layer.config.get(key).is_some()
+            })
+        };
+        if inherited
+            && !explicit("model")
+            && let Some(default) = crate::model_catalog::ModelCatalog::inherited_model_default(
+                &listener_task_context.thread_manager,
+                &config,
+                service_name.as_deref(),
+            )
+            .await
+        {
+            config.model = Some(default.model);
+            if !explicit("model_reasoning_effort") {
+                config.model_reasoning_effort = Some(default.default_reasoning_effort);
+            }
+        }
         clear_native_desktop_speed(&mut config, app_server_client_name.as_deref());
         // Thread config can include project-local warnings absent at initialization.
         let mut config_warnings = config
@@ -2105,7 +2127,8 @@ impl ThreadRequestProcessor {
         let new_thread = listener_task_context
             .thread_manager
             .start_thread(StartThreadOptions {
-                allow_provider_model_fallback,
+                // Bundled rows alone cannot disprove an inherited model.
+                allow_provider_model_fallback: allow_provider_model_fallback && !inherited,
                 initial_history: match session_start_source
                     .unwrap_or(codex_app_server_protocol::ThreadStartSource::Startup)
                 {

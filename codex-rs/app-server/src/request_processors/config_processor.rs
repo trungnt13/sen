@@ -248,16 +248,41 @@ impl ConfigRequestProcessor {
         params: codex_app_server_protocol::ModelProviderConfigWriteParams,
     ) -> Result<codex_app_server_protocol::ModelProviderConfigWriteResponse, JSONRPCErrorError>
     {
+        let edited = match &params.settings {
+            codex_app_server_protocol::ProviderSettingsPatch::CustomGateway(patch)
+                if patch.base_url.is_some() || patch.env_key.is_some() =>
+            {
+                patch.provider_id.clone()
+            }
+            _ => None,
+        };
         let result = self
             .config_manager
             .model_provider_config_write(params)
             .await
             .map_err(map_error);
-        let response = self.handle_config_mutation_result(result).await?;
-        self.model_catalog
-            .invalidate_picker(Some(&response.provider.id))
-            .await;
-        Ok(response)
+        let result = self.handle_config_mutation_result(result).await;
+        // A read-back error can follow the durable write. Named non-default
+        // providers aren't observed by the default catalog watcher.
+        if let Some(provider) =
+            edited.filter(|_| result.as_ref().err().is_none_or(|err| err.code == -32603))
+        {
+            self.model_catalog.invalidate_picker(Some(&provider)).await;
+            self.outgoing
+                .send_server_notification(
+                    codex_app_server_protocol::ServerNotification::ModelListChanged(
+                        codex_app_server_protocol::ModelListChangedNotification {
+                            model_provider: provider,
+                        },
+                    ),
+                )
+                .await;
+        } else if let Ok(response) = &result {
+            self.model_catalog
+                .invalidate_picker(Some(&response.provider.id))
+                .await;
+        }
+        result
     }
 
     pub(crate) fn model_provider_default_set(
