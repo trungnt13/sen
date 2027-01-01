@@ -522,6 +522,84 @@ fn reduced_profile_survives_a_removed_gitdir_without_trusting_its_helpers() {
 }
 
 #[test]
+fn unneeded_gitdir_restrictions_are_not_saved() {
+    let repository = LinkedRepository::new("../git-data");
+    std::fs::create_dir(repository.root.join("retained").as_path()).expect("retained directory");
+    let gitdir = repository.root.join("git-data");
+    let protected = repository.grant(&["nested"]);
+    for authority in [
+        PermissionProfile::read_only(),
+        rooted(&repository.root.join("retained"), Write, []),
+    ] {
+        let once = intersection(&authority, &protected, &repository.root);
+        assert!(
+            !once
+                .file_system_sandbox_policy()
+                .entries
+                .iter()
+                .any(|entry| entry.path == gitdir.clone().into())
+        );
+        assert_eq!(intersection(&authority, &once, &repository.root), once);
+    }
+
+    // A path the repository chose must not turn a glob denial into an exact one.
+    let pattern = format!("{}/git-*", repository.root.as_path().display());
+    let denied = rooted(
+        &repository.root,
+        Write,
+        [
+            entry(repository.nested.as_path(), Write),
+            deny_glob(&pattern),
+        ],
+    );
+    let policy = intersection(&repository.grant(&[]), &denied, &repository.root)
+        .file_system_sandbox_policy();
+    assert_eq!(
+        policy
+            .entries
+            .iter()
+            .filter(|entry| entry.access == Deny)
+            .collect::<Vec<_>>(),
+        [&deny_glob(&pattern)]
+    );
+}
+
+#[test]
+fn dropping_a_repository_with_its_gitdir_in_tmpdir_fails_closed() {
+    let repository = LinkedRepository::new("../git-data");
+    let outside = TempDir::new().expect("outside directory");
+    let outside = canonical(&outside);
+    std::fs::write(
+        repository.nested.join(".git").as_path(),
+        format!("gitdir: {}", outside.as_path().display()),
+    )
+    .expect("git pointer");
+    let profile = |writable: &[&str]| {
+        let entries = writable
+            .iter()
+            .map(|path| entry(repository.root.join(path).as_path(), Write))
+            .chain([special(Tmpdir, Write)]);
+        rooted(&repository.root, Write, entries)
+    };
+    // :tmpdir covers the directory only when the environment names the temporary directory.
+    let covered = profile(&[])
+        .file_system_sandbox_policy()
+        .can_write_local_path_with_cwd(outside.as_path(), repository.root.as_path());
+    let result = intersect_effective_permission_profiles(
+        &profile(&[]),
+        &profile(&["nested"]),
+        repository.root.as_path(),
+    );
+    assert_eq!(result.is_err(), covered);
+    // The repository keeps its own protection when both profiles retain it.
+    intersection(
+        &profile(&["nested"]),
+        &profile(&["nested", "git-data"]),
+        &repository.root,
+    );
+}
+
+#[test]
 fn linked_gitdir_never_grants_read_access() {
     let repository = LinkedRepository::new("../git-data");
     let outside = TempDir::new().expect("outside directory");

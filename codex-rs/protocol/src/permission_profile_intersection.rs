@@ -17,6 +17,7 @@ use crate::permissions::ReadDenyMatcher;
 use crate::permissions::default_read_only_subpaths_for_writable_root;
 use crate::permissions::linked_gitdir;
 use crate::permissions::project_roots_glob_pattern;
+use crate::protocol::WritableRoot;
 
 /// A policy cannot be intersected without weakening either input.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -140,9 +141,11 @@ pub fn intersect_effective_permission_profiles(
             ));
         }
     };
+    let mut temp_gitdirs = Vec::new();
     for policy in [&mut authority_policy, &mut requested_policy] {
+        let with_temp = common_temp.is_some().then(|| policy.clone());
         policy.entries.retain(|entry| entry.path != tmpdir);
-        protect_linked_gitdirs(policy, cwd);
+        temp_gitdirs.extend(protect_linked_gitdirs(policy, with_temp.as_ref(), cwd));
     }
 
     let authority_denies = ReadDenyMatcher::try_new_for_local_paths(&authority_policy, cwd)
@@ -176,17 +179,7 @@ pub fn intersect_effective_permission_profiles(
             };
             if entry.skips_missing_path()
                 && (entry.access != FileSystemAccessMode::Read
-                    || !writable_roots.iter().any(|root| {
-                        root.read_only_subpaths.contains(&path)
-                            || default_read_only_subpaths_for_writable_root(
-                                &root.root, /*protect_missing_dot_codex*/ false,
-                            )
-                            .contains(&path)
-                            || path.parent().as_ref() == Some(&root.root)
-                                && PROTECTED_METADATA_PATH_NAMES.iter().any(|name| {
-                                    path.as_path().file_name() == Some(std::ffi::OsStr::new(name))
-                                })
-                    }))
+                    || !is_root_metadata(&writable_roots, &path))
             {
                 return Err(PermissionIntersectionError::UnsupportedPath(
                     "non-metadata optional permissions".to_string(),
@@ -242,7 +235,8 @@ pub fn intersect_effective_permission_profiles(
                     && entry_path(entry, cwd).ok().flatten().as_ref() == Some(&path)
             })
         });
-        if access == current && !optional_metadata && !required_restriction {
+        let optional_read = optional_metadata && access == FileSystemAccessMode::Read;
+        if access == current && !optional_read && !required_restriction {
             continue;
         }
         let path = if path.as_path().parent().is_none()
@@ -264,6 +258,26 @@ pub fn intersect_effective_permission_profiles(
         if !intersection.entries.contains(&entry) {
             intersection.entries.push(entry);
         }
+    }
+    // The next intersection rejects optional restrictions unrelated to a writable root.
+    let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
+    let mut entries = Vec::new();
+    for entry in intersection.entries {
+        if !entry.skips_missing_path()
+            || entry_path(&entry, cwd)?.is_none_or(|path| is_root_metadata(&writable_roots, &path))
+        {
+            entries.push(entry);
+        }
+    }
+    intersection.entries = entries;
+    if let Some(gitdir) = temp_gitdirs
+        .iter()
+        .find(|gitdir| !is_root_metadata(&writable_roots, gitdir))
+    {
+        return Err(PermissionIntersectionError::UnsupportedPath(format!(
+            "git directory under :tmpdir: {}",
+            gitdir.as_path().display()
+        )));
     }
     if let Some(temp) = common_temp {
         intersection.entries.push(temp);
@@ -352,30 +366,59 @@ fn normalize_policy(
     Ok(())
 }
 
+/// Returns whether path is workspace metadata that a writable root protects.
+fn is_root_metadata(writable_roots: &[WritableRoot], path: &AbsolutePathBuf) -> bool {
+    writable_roots.iter().any(|root| {
+        root.read_only_subpaths.contains(path)
+            || default_read_only_subpaths_for_writable_root(
+                &root.root, /*protect_missing_dot_codex*/ false,
+            )
+            .contains(path)
+            || path.parent().as_ref() == Some(&root.root)
+                && PROTECTED_METADATA_PATH_NAMES
+                    .iter()
+                    .any(|name| path.as_path().file_name() == Some(std::ffi::OsStr::new(name)))
+    })
+}
+
 /// Makes the git directories named by writable roots' .git files explicit, so the
 /// restriction survives an intersection that drops the root.
 ///
 /// The entries stay optional: the repository chooses these paths, so launchers must
 /// not trust them as read-only when they select host-side helpers.
-fn protect_linked_gitdirs(policy: &mut FileSystemSandboxPolicy, cwd: &Path) {
+///
+/// Returns the directories writable only through :tmpdir, which the policy cannot
+/// restrict without an executor-local binding.
+fn protect_linked_gitdirs(
+    policy: &mut FileSystemSandboxPolicy,
+    with_temp: Option<&FileSystemSandboxPolicy>,
+    cwd: &Path,
+) -> Vec<AbsolutePathBuf> {
+    let mut temp_gitdirs = Vec::new();
     for root in policy.get_writable_roots_with_cwd(cwd) {
         let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
         else {
             continue;
         };
         let path = FileSystemPath::from(gitdir.clone());
+        if policy.entries.iter().any(|entry| entry.path == path) {
+            continue;
+        }
         // Only remove write access. A pointer must never add read access.
-        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
-            && !policy.entries.iter().any(|entry| entry.path == path)
-        {
+        if policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd) {
             policy
                 .entries
                 .push(FileSystemSandboxEntry::skip_missing_path(
                     path,
                     FileSystemAccessMode::Read,
                 ));
+        } else if with_temp
+            .is_some_and(|policy| policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd))
+        {
+            temp_gitdirs.push(gitdir);
         }
     }
+    temp_gitdirs
 }
 
 fn entry_path(
