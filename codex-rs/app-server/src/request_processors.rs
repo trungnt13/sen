@@ -623,6 +623,12 @@ fn is_chatgpt_mobile_client(name: &str) -> bool {
     )
 }
 
+// Mobile can send its HTTP picker default when continuing a native conversation.
+fn mobile_http_selection(client: Option<&str>, model: Option<&str>) -> bool {
+    client.is_some_and(is_chatgpt_mobile_client)
+        && model.is_some_and(|model| !codex_protocol::openai_models::is_native_runtime_model(model))
+}
+
 pub(crate) fn apply_live_thread_settings(
     thread: &mut Thread,
     loaded_thread: &CodexThread,

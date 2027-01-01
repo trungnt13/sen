@@ -623,11 +623,25 @@ impl TurnRequestProcessor {
     ) -> Result<TurnStartResponse, JSONRPCErrorError> {
         let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
         ensure_direct_input_allowed(thread.as_ref()).await?;
-        let requested_model = params
+        let mut requested_model = params
             .collaboration_mode
             .as_ref()
             .map(CollaborationMode::model)
             .or(params.model.as_deref());
+        if mobile_http_selection(app_server_client_name.as_deref(), requested_model)
+            && let snapshot = thread.thread_view_settings().await
+            && NativeRuntime::for_model(&snapshot.model).is_some()
+        {
+            params.model = None;
+            params.effort = None;
+            params.summary = None;
+            params.service_tier = None;
+            if let Some(mode) = &mut params.collaboration_mode {
+                mode.settings.model = snapshot.model;
+                mode.settings.reasoning_effort = snapshot.reasoning_effort;
+            }
+            requested_model = None;
+        }
         let requirements = self
             .config_manager
             .check_thread_model_provider_for_selection(
