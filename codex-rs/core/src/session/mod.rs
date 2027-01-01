@@ -316,6 +316,7 @@ mod step_activation;
 pub(crate) mod step_context;
 pub(crate) mod step_settings;
 mod system1;
+pub(crate) use system1::EffortDirective;
 pub use system1::recorder::Row as DecisionStep;
 pub use system1::recorder::decision_files;
 mod system1_evidence;
@@ -5478,7 +5479,13 @@ impl Session {
         // Read the step's model and record its environments together so an update cannot split them.
         // Match apply_turn_settings and activate_turn_environments: active_turn before state.
         // Wait for executor startup below, after releasing both locks.
-        let (mut settings, active_collaboration_mode, environments, inherited_environments) = {
+        let (
+            mut settings,
+            active_collaboration_mode,
+            environments,
+            inherited_environments,
+            directive,
+        ) = {
             // Serialize fallback with accepted manual baseline updates.
             let _settings_guard = thread_settings::acquire_persistence_lock(self)
                 .or_cancel(cancellation_token)
@@ -5497,6 +5504,14 @@ impl Session {
             if !Arc::ptr_eq(&current, &settings) {
                 turn_context.next_step_settings.store(Arc::clone(&settings));
             }
+            let directive =
+                self.effort_directive(&settings, &state.session_configuration, &turn_context);
+            let settings =
+                if let Some(effort) = directive.as_ref().and_then(|d| d.pending(d.revision)) {
+                    Arc::new(settings.with_effort(&effort))
+                } else {
+                    settings
+                };
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
             (
@@ -5506,6 +5521,7 @@ impl Session {
                 self.features
                     .enabled(Feature::SubagentThreadEnvironments)
                     .then(|| self.services.turn_environments.configured_snapshot_now()),
+                directive,
             )
         };
         let mut settings_before_tier_inheritance = None;
@@ -5640,6 +5656,9 @@ impl Session {
             }
             let extension_data =
                 codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+            if let Some(directive) = directive {
+                extension_data.insert_arc(directive);
+            }
             if turn_context.config.include_environment_context
                 && let Some(local) = environments.local()
             {

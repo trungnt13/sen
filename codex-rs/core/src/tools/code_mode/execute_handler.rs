@@ -93,6 +93,25 @@ impl CodeModeExecuteHandler {
     ) -> Result<CodeModeToolOutput, FunctionCallError> {
         let args =
             codex_code_mode::parse_exec_source(&code).map_err(FunctionCallError::RespondToModel)?;
+        let directive = if let Some(effort) = args.effort {
+            let directive = step_context
+                .extension_data
+                .get::<crate::session::EffortDirective>()
+                .ok_or_else(|| {
+                    FunctionCallError::RespondToModel("Effort selection is unavailable.".into())
+                })?;
+            let level = directive
+                .choices
+                .iter()
+                .find(|level| level.as_str() == effort)
+                .cloned()
+                .ok_or_else(|| {
+                    FunctionCallError::RespondToModel(format!("Unavailable effort: {effort}"))
+                })?;
+            Some((directive, level))
+        } else {
+            None
+        };
         let max_output_tokens = args.max_output_tokens.unwrap_or_else(|| {
             super::default_output_tokens(&step_context.turn, &step_context.settings.model_info)
         });
@@ -127,6 +146,9 @@ impl CodeModeExecuteHandler {
             )
             .await
             .map_err(FunctionCallError::RespondToModel)?;
+        if let Some((directive, level)) = directive {
+            directive.request(level);
+        }
         let cell_id = started_cell.cell_id.clone();
         tracing::Span::current().record("cell.id", trace_id(cell_id.as_str()));
         telemetry.cell_id = Some(cell_id.to_string());

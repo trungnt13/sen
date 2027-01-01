@@ -1709,6 +1709,7 @@ async fn strict_namespace_ownership_requires_legacy_opt_in() {
             registry,
             hosted_specs,
             &Default::default(),
+            /*directive*/ None,
         );
 
         if enabled && second_exposure != ToolExposure::Hidden {
@@ -1956,6 +1957,7 @@ async fn strict_tool_collisions_reject_external_and_synthetic_duplicates() {
             registry,
             hosted_specs,
             &Default::default(),
+            /*directive*/ None,
         )
         .err()
         .expect("strict tool collision should fail tool planning");

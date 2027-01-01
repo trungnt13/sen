@@ -268,6 +268,8 @@ impl Session {
                         .get_or_insert_with(|| selected.collaboration_mode.reasoning_effort());
                     selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
                     self.invalidate_system1();
+                    turn.extension_data
+                        .remove::<crate::session::EffortDirective>();
                     turn.reset_system1_stability();
                     turn.extension_data
                         .insert(crate::session::system1::System1Baseline(

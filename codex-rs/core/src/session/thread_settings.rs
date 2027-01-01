@@ -181,6 +181,9 @@ pub(super) async fn update(
     if let Some(task) = active_turn.as_ref().and_then(|active| active.task()) {
         if updates_effort || updates_model {
             task.turn_context.reset_system1_stability();
+            task.turn_context
+                .extension_data
+                .remove::<crate::session::EffortDirective>();
         }
         if updates_effort {
             task.turn_context

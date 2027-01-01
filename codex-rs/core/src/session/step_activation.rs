@@ -437,6 +437,9 @@ impl Session {
         // waking waiting work. The next step cannot read either until we release this lock.
         if let Some(settings) = updated_settings {
             if manual_model || updates_system1_baseline {
+                task.turn_context
+                    .extension_data
+                    .remove::<crate::session::EffortDirective>();
                 task.turn_context.reset_system1_stability();
                 self.invalidate_system1();
             }
