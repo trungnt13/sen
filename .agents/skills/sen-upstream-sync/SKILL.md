@@ -39,6 +39,18 @@ In [SEN #463](https://github.com/trungnt13/sen/pull/463), we reversed [upstream 
 
 Preserving fork behavior is not sufficient justification for rejecting an upstream correctness fix. Before accepting an equivalent implementation, the lead must check the upstream failure case against SEN’s observable output. For model-visible changes, inspect the outbound request. If equivalence remains uncertain, record the gap in the upstream backlog.
 
+### Audit reversals after each sync merge
+
+Run [audit_reversals.py](audit_reversals.py) on the merge commit before you submit the PR. Add `--result HEAD` after follow-up fixes. It needs a merge commit, so it cannot audit a rebase.
+
+```sh
+.agents/skills/sen-upstream-sync/audit_reversals.py <merge-commit>
+```
+
+It lists upstream commits whose source and assertion changes were both undone, including in hunks that Git merged automatically. Findings that an open #464 item already covers take one line. Closed items are shown again. A "possible move" note means most dropped lines also appear in another file; check that file before you dismiss the finding.
+
+Each match is a review prompt, not proof of a defect. For each one, name the missing fix, the equivalent SEN implementation or the deliberate exclusion. Track missing fixes in #464. The tool compares lines, so it cannot see a fix that was dropped while its checks stayed, or that had no checks. Those commits appear only as hashes at the end. `--limit` caps each section and prints how many were omitted.
+
 ## Deferred upstream improvements
 
 Update [#464](https://github.com/trungnt13/sen/issues/464) before each sync or port PR update or submission. Record missing or partial ports for supported workflows. Avoid duplicate entries. Include source, impact, blocker and completion check. Cite the issue in the PR. Report failed updates as blockers.
