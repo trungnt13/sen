@@ -160,8 +160,9 @@ On Linux, TUI text copy uses OSC 52 with terminal clipboard support and availabl
 SEN has one permission mode. Every session, worker, command and patch runs with the host account’s privileges, without an execution prompt. SEN has no filesystem sandbox, network sandbox, command rules or execution approvals. OS controls still apply. Project trust, account verification, requests for user input and the V8 sandbox are separate and remain.
 
 - SEN still parses stock permission fields in `config.toml`, rollouts and app-server requests, because Codex and SEN share them. The values do not restrict execution.
-- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows one warning per thread. The internal exec-server protocol is the exception: SEN sends it no restrictions, and it does not warn other clients that do.
-- The configured `approval_policy` still controls MCP and app tool confirmation, MCP elicitation and the prompt to install a skill’s MCP server.
+- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows a warning. The warning can repeat after a restart, and one connection warning can cover several threads. The internal exec-server protocol is the exception: SEN sends it no restrictions, and it does not warn other clients that do.
+- The configured `approval_policy` still controls MCP and app tool confirmation, MCP elicitation and the prompt to install a skill’s MCP server. `never` always means automatic approval there, even if the config also names a restricted sandbox. A policy set for one thread lasts until that thread unloads. After a restart, the configured policy applies.
+- A Desktop workspace-write request can still mark a project as trusted, but not if managed config or requirements restrict the sandbox.
 - SEN does not rewrite shared config or saved records to match. Stock Codex continues to apply its own restrictions to the same files.
 
 ### Upstream changes to skip
