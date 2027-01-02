@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { subscribe } from "node:diagnostics_channel";
 import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
@@ -14,7 +15,7 @@ import { createInterface } from "node:readline";
 const minSdkMinor = 5;
 const minSdkPatch = 2;
 const terminalRunStatuses = new Set(["finished", "error", "cancelled", "expired"]);
-const tokenSharingMs = 5 * 60_000;
+const tokenSharingMs = 60_000;
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -464,23 +465,30 @@ async function init(frame) {
   ready();
 }
 
-// The SDK exchanges the API key again for each internal client. Share each token briefly;
-// it lasts an hour, and the SDK still decides when to ask for a new one.
+// The SDK exchanges the API key again for each internal client. Share a usable token briefly.
+// A rejected token must not survive, because the SDK then asks for a new one.
 function shareTokenExchange() {
   const fetch = globalThis.fetch;
   let shared, sharedUntil = 0;
+  const rejected = ({ response }) => {
+    if (response.statusCode === 401) sharedUntil = 0;
+  };
+  subscribe("http.client.response.finish", rejected);
+  subscribe("undici:request:headers", rejected);
   globalThis.fetch = async (url, options) => {
-    if (!String(url).endsWith("/auth/exchange_user_api_key")) return fetch(url, options);
+    // A caller with its own deadline keeps its own request.
+    if (!String(url).endsWith("/auth/exchange_user_api_key") || options?.signal) return fetch(url, options);
     if (Date.now() >= sharedUntil) {
       sharedUntil = Date.now() + tokenSharingMs;
-      shared = (async () => {
+      const exchange = shared = (async () => {
+        let usable = false;
         try {
-          const response = await fetch(url, { ...options, signal: AbortSignal.timeout(30_000) });
-          if (!response.ok) sharedUntil = 0;
-          return { body: await response.text(), status: response.status, headers: response.headers };
-        } catch (error) {
-          sharedUntil = 0;
-          throw error;
+          const response = await fetch(url, options);
+          const body = await response.text();
+          usable = response.ok && /"accessToken"\s*:\s*"[^"]/.test(body);
+          return { body, status: response.status, headers: response.headers };
+        } finally {
+          if (!usable && shared === exchange) sharedUntil = 0;
         }
       })();
     }
