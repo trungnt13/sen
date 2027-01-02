@@ -298,6 +298,7 @@ pub(super) async fn create(
                 Default::default(),
                 /*config_overrides*/ None,
                 overrides,
+                /*disable_implicit_project_trust*/ true,
                 /*dynamic_tools*/ None,
                 /*explicit_instructions*/ None,
                 Vec::new(),

@@ -1544,7 +1544,7 @@ impl ThreadRequestProcessor {
             allow_provider_model_fallback,
             service_tier,
             cwd,
-            disable_implicit_project_trust: _,
+            disable_implicit_project_trust,
             runtime_workspace_roots,
             approval_policy,
             approvals_reviewer,
@@ -1653,6 +1653,7 @@ impl ThreadRequestProcessor {
                 client_mcp_extensions,
                 config,
                 typesafe_overrides,
+                disable_implicit_project_trust,
                 dynamic_tools,
                 explicit_instructions,
                 selected_capability_roots.unwrap_or_default(),
@@ -1746,6 +1747,7 @@ impl ThreadRequestProcessor {
         client_mcp_extensions: ClientMcpExtensions,
         config_overrides: Option<HashMap<String, serde_json::Value>>,
         typesafe_overrides: ConfigOverrides,
+        disable_implicit_project_trust: bool,
         dynamic_tools: Option<Vec<DynamicToolSpec>>,
         explicit_instructions: Option<ExplicitSessionInstructions>,
         selected_capability_roots: Vec<SelectedCapabilityRoot>,
@@ -1792,6 +1794,84 @@ impl ThreadRequestProcessor {
                 "daybreakEnabled is not supported for ephemeral threads",
             ));
         }
+        // A legacy selection can imply trust; effective Full Access alone never does.
+        if explicit_instructions.is_none()
+            && typesafe_overrides.cwd.is_some()
+            && config.active_project.trust_level.is_none()
+            && !config.config_layer_stack.is_projectless()
+            && typesafe_overrides.default_permissions.is_none()
+            && matches!(
+                typesafe_overrides.sandbox_mode.or_else(|| {
+                    let layers = &config.config_layer_stack;
+                    let cfg =
+                        codex_config::config_toml::ConfigToml::try_from(layers.effective_config())
+                            .ok()?;
+                    match codex_config::resolve_permission_config(
+                        layers, &cfg, /*sandbox_mode_override*/ None,
+                    )? {
+                        codex_config::PermissionConfig::Legacy { mode, .. } => Some(mode),
+                        codex_config::PermissionConfig::Named { .. } => None,
+                    }
+                }),
+                Some(
+                    codex_protocol::config_types::SandboxMode::DangerFullAccess
+                        | codex_protocol::config_types::SandboxMode::WorkspaceWrite
+                )
+            )
+        {
+            if disable_implicit_project_trust {
+                return Err(invalid_request(
+                    "thread start would implicitly trust the project",
+                ));
+            }
+            let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
+                .await
+                .unwrap_or_else(|| config.cwd.clone());
+            let cli_overrides_with_trust;
+            let cli_overrides_for_reload = if let Err(err) =
+                codex_core::config::set_project_trust_level(
+                    &listener_task_context.codex_home,
+                    trust_target.as_path(),
+                    TrustLevel::Trusted,
+                ) {
+                warn!(
+                    "failed to persist trusted project state for {}; continuing with in-memory trust for this thread: {err}",
+                    trust_target.display()
+                );
+                let mut project = toml::map::Map::new();
+                project.insert(
+                    "trust_level".to_string(),
+                    TomlValue::String("trusted".to_string()),
+                );
+                let mut projects = toml::map::Map::new();
+                projects.insert(
+                    project_trust_key(trust_target.as_path()),
+                    TomlValue::Table(project),
+                );
+                cli_overrides_with_trust = cli_overrides
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once((
+                        "projects".to_string(),
+                        TomlValue::Table(projects),
+                    )))
+                    .collect::<Vec<_>>();
+                cli_overrides_with_trust.as_slice()
+            } else {
+                cli_overrides.as_slice()
+            };
+
+            config = config_manager
+                .load_with_cli_overrides(
+                    cli_overrides_for_reload,
+                    config_overrides,
+                    typesafe_overrides,
+                    /*fallback_cwd*/ None,
+                )
+                .await
+                .map_err(|err| config_load_error(&err))?;
+        }
+
         // Server -c and request config overrides share the session flags layer.
         let explicit = |key: &str| {
             config.config_layer_stack.layers_high_to_low().any(|layer| {
