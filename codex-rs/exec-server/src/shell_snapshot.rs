@@ -87,7 +87,8 @@ struct CachedShellSnapshot {
 
 struct ShellSnapshot {
     prewarmed: bool,
-    state: String,
+    // Directories usually yield identical state, so cached captures share one copy.
+    state: Arc<str>,
     file_source: bool,
     environment: HashMap<String, String>,
 }
@@ -229,12 +230,19 @@ impl ShellSnapshotCache {
                 CapturePurpose::Prewarm => "prewarm",
             };
             let started_at = std::time::Instant::now();
-            let result = capture_snapshot(params, prepared, shell_type, proxy, credential_brokers)
-                .await
-                .map(|mut snapshot| {
-                    snapshot.prewarmed = prewarmed;
-                    snapshot
-                });
+            let mut result =
+                capture_snapshot(params, prepared, shell_type, proxy, credential_brokers).await;
+            if let Ok(snapshot) = &mut result {
+                snapshot.prewarmed = prewarmed;
+                if !protected
+                    && let Some(shared) = self.entries.lock().await.iter().find_map(|entry| {
+                        let cached = entry.snapshot.get()?.as_ref().ok()?;
+                        (cached.state == snapshot.state).then(|| Arc::clone(&cached.state))
+                    })
+                {
+                    snapshot.state = shared;
+                }
+            }
             telemetry.shell_snapshot_captured(
                 started_at.elapsed(),
                 result.as_ref().map(|_| ()).map_err(|(reason, _)| *reason),
@@ -299,7 +307,7 @@ impl ShellSnapshotCache {
         // POSIX sh cannot portably close arbitrary descriptors above 9. Keep its
         // existing replay until the launcher supports remapping child descriptors.
         let reader = if snapshot.file_source {
-            let state = snapshot.state.clone();
+            let state = Arc::clone(&snapshot.state);
             match tokio::task::spawn_blocking(move || {
                 crate::shell_snapshot_file::materialize(shell_type, &state)
             })
@@ -351,7 +359,7 @@ impl ShellSnapshotCache {
         let restore = if let Some(reader) = &reader {
             format!(". /dev/fd/{}", reader.as_raw_fd())
         } else {
-            let mut state = snapshot.state.as_str();
+            let mut state = snapshot.state.as_ref();
             let mut state_variables = Vec::new();
             while !state.is_empty() {
                 let mut end = state.len().min(MAX_SNAPSHOT_ENV_VALUE_BYTES);
@@ -658,7 +666,7 @@ fn parse_snapshot(
 
     Ok(ShellSnapshot {
         prewarmed: false,
-        state,
+        state: state.into(),
         file_source: matches!(replay, SnapshotReplay::File),
         environment,
     })

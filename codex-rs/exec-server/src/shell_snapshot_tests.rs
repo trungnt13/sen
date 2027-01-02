@@ -338,7 +338,7 @@ fn snapshot_filters_profile_exports_after_capture() {
         HashMap::from([("PROFILE_ALLOWED".to_string(), "override".to_string())])
     );
     assert_eq!(
-        snapshot.state,
+        &*snapshot.state,
         "# Snapshot file\nfunction profile_helper() { :; }\nalias profile_alias='profile_helper'\n"
     );
 }

@@ -179,7 +179,6 @@ pub(super) fn shell_snapshot_request(
 ) -> Option<ShellSnapshotRequest> {
     if !context.session.features().enabled(Feature::ShellSnapshotV2)
         || !request.turn_environment.shell_snapshot_v2_supported
-        || request.turn_environment.selection.cwd != request.cwd
         || !request.resolved.shell.is_posix_login()
     {
         return None;
