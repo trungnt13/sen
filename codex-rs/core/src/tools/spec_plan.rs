@@ -2120,7 +2120,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 multi_agent_v2_handler(
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {
-                            available_models: turn_context.available_models.clone(),
+                            available_models: Arc::clone(&turn_context.available_models),
                             model_catalog_details: Arc::clone(
                                 &turn_context.subagent_model_catalog_details,
                             ),

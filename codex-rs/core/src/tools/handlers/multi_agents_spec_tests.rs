@@ -98,7 +98,7 @@ fn spawn_agent_catalog_description_preserves_generated_context(
             "show_in_picker": true,
             "supported_in_api": true
         }))
-        .expect("model preset")],
+        .expect("model preset")].into(),
         agent_type_description: "Available agent roles: default".to_string(),
         expose_spawn_agent_model_overrides: true,
         include_model_catalog_in_spawn_agent_list,

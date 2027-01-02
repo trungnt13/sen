@@ -2,6 +2,7 @@
 use crate::notes::Notes;
 use crate::requests::Namespace;
 use codex_core::ThreadManager;
+use codex_extension_api::ResponsesApiTool;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -20,6 +21,9 @@ pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static 
 
     const NAMESPACE: Namespace;
     const NAME: &'static str;
+
+    /// Returns the tool definition, generated once per process, before catalog overrides.
+    fn bundled_tool() -> &'static ResponsesApiTool;
 }
 
 /// Executes each tool using the wire representation its backend can read. The local backend accepts typed requests.

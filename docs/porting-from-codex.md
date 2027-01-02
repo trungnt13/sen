@@ -190,6 +190,9 @@ NFS can return stale metadata for a certificate file, directory or symlink targe
 
 ### WebSocket startup and warmup
 
+- Keep the Responses WebSocket read buffer at 16 KiB. Tungstenite zero-fills it before every read, and its 128 KiB default costs CPU on small events.
+- Do not send streamed deltas to history. Persist the completed item.
+
 For new ChatGPT threads on the Codex backend with incremental tools, SEN connects while it captures tools. When startup commits to skipping the empty request, SEN prepares the first turn while its socket connects. It waits for the same worker before compaction or sampling. Neither a socket connection nor a non-generating warmup establishes request effort. The first prompt carries instructions and tool declarations. Each child starts a handshake with its own identity and route. It does not borrow a parent socket.
 
 After the first successful app-server initialization on the default ChatGPT route, SEN checks for the account’s Apps cache file without decoding it. If the file is absent, SEN allows one stateless, read-only exchange with the built-in legacy Apps service. It uses cached credentials and stops on an authentication change, at shutdown or after five seconds. An idle server does not decode the tool list or publish a catalog.

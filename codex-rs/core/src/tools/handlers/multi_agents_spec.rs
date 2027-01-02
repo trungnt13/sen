@@ -36,7 +36,7 @@ static INTERRUPT_AGENT_OUTPUT_SCHEMA: LazyLock<ToolOutputSchema> = LazyLock::new
 
 #[derive(Debug, Clone)]
 pub struct SpawnAgentToolOptions {
-    pub available_models: Vec<ModelPreset>,
+    pub available_models: Arc<[ModelPreset]>,
     pub(crate) model_catalog_details: Arc<HashMap<String, String>>,
     pub subagent_model_list: Option<Vec<String>>,
     pub agent_type_description: String,
@@ -55,7 +55,7 @@ pub struct SpawnAgentToolOptions {
 impl Default for SpawnAgentToolOptions {
     fn default() -> Self {
         Self {
-            available_models: Vec::new(),
+            available_models: Arc::default(),
             model_catalog_details: Arc::default(),
             subagent_model_list: None,
             agent_type_description: String::new(),

@@ -3654,6 +3654,17 @@ impl Session {
                 .await
                 .replace(error.clone());
         }
+        // History keeps completed items. Streamed deltas must not wait on its locks or
+        // accumulate in a temporary fork's replay buffer.
+        let persist = persist
+            && !matches!(
+                msg,
+                EventMsg::AgentMessageContentDelta(_)
+                    | EventMsg::PlanDelta(_)
+                    | EventMsg::ReasoningContentDelta(_)
+                    | EventMsg::ReasoningRawContentDelta(_)
+                    | EventMsg::ExecCommandOutputDelta(_)
+            );
         let legacy_source = msg.clone();
         self.services
             .rollout_thread_trace

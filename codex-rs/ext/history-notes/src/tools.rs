@@ -45,6 +45,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 pub(crate) type Executor = Arc<dyn ToolExecutor>;
 
@@ -57,6 +58,11 @@ macro_rules! register_tools {
             type Response = $response;
             const NAMESPACE: Namespace = $namespace;
             const NAME: &'static str = stringify!($name);
+
+            fn bundled_tool() -> &'static ResponsesApiTool {
+                static TOOL: LazyLock<ResponsesApiTool> = LazyLock::new(bundled_tool::<$request>);
+                &TOOL
+            }
         })+)+
 
         pub(crate) fn history_notes_tools<B>(
@@ -116,10 +122,7 @@ pub(crate) fn schema<T: JsonSchema>(option_add_null_type: bool) -> Value {
     clippy::expect_used,
     reason = "the bundled request schemas are derived from fixed, documented types"
 )]
-fn tool_spec<R: Request>(
-    namespace_description: Option<&str>,
-    message: Option<&ToolMessage>,
-) -> ToolSpec {
+fn bundled_tool<R: Request>() -> ResponsesApiTool {
     let mut parameters = parse_tool_input_schema(&schema::<R>(/*option_add_null_type*/ false))
         .expect("valid history and notes request schema");
     // Schemars sorts required keys. The published note write schemas put text before path.
@@ -131,23 +134,33 @@ fn tool_spec<R: Request>(
         .take()
         .expect("history and notes requests have descriptions")
         .into_string();
-    let tool = ResponsesApiTool {
+    ResponsesApiTool {
         name: R::NAME.to_string(),
         description,
         strict: false,
         parameters,
         output_schema: Some(schema::<R::Response>(/*option_add_null_type*/ true).into()),
         defer_loading: None,
-    };
-    let mut tool = with_catalog_tool_message(tool, message);
-    // Catalog overrides can reintroduce the remote transport's encryption markers.
-    for property in tool
-        .parameters
-        .properties
-        .iter_mut()
-        .flat_map(|p| Arc::make_mut(p).values_mut())
-    {
-        property.encrypted = None;
+    }
+}
+
+/// Applies the step's catalog overrides to a schema generated once per process.
+fn tool_spec<R: Request>(
+    namespace_description: Option<&str>,
+    message: Option<&ToolMessage>,
+) -> ToolSpec {
+    let mut tool = R::bundled_tool().clone();
+    if message.is_some() {
+        tool = with_catalog_tool_message(tool, message);
+        // Catalog overrides can reintroduce the remote transport's encryption markers.
+        for property in tool
+            .parameters
+            .properties
+            .iter_mut()
+            .flat_map(|p| Arc::make_mut(p).values_mut())
+        {
+            property.encrypted = None;
+        }
     }
     ToolSpec::Namespace(ResponsesApiNamespace {
         name: R::NAMESPACE.name.to_string(),
