@@ -543,24 +543,29 @@ function proxyTunnel(proxy, target) {
   const headers = { Host: target };
   if (auth) headers["Proxy-Authorization"] = "Basic " + Buffer.from(auth).toString("base64");
   const request = (options.protocol === "https:" ? https : http).request({
-    ...options, method: "CONNECT", path: target, headers, agent: false, timeout: 15_000,
+    ...options, method: "CONNECT", path: target, headers, agent: false,
+    // Node would otherwise check an HTTPS proxy's certificate against the Host header.
+    servername: isIP(options.hostname) ? "" : options.hostname,
   });
-  request.on("timeout", () => request.destroy(
-    new Error("Connection to establish proxy tunnel timed out after 15000ms")));
+  const deadline = setTimeout(() => request.destroy(
+    new Error("Connection to establish proxy tunnel timed out after 15000ms")), 15_000);
   request.on("error", (error) => near.destroy(error));
   request.on("connect", (response, socket, head) => {
     if (response.statusCode !== 200) {
       socket.destroy();
-      near.destroy(new Error("Proxy refused the tunnel"));
+      // The SDK reads this wording and status to decide whether to retry.
+      near.destroy(new Error(
+        "Proxy " + options.hostname + " refused to tunnel to " + target + ": " + response.statusCode));
       return;
     }
-    socket.setTimeout(0);
+    clearTimeout(deadline);
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
     if (head.length) socket.unshift(head);
     pipeline(far, socket, far, (error) => near.destroy(error ?? undefined));
   });
   near.on("close", () => {
+    clearTimeout(deadline);
     request.destroy();
     far.destroy();
   });
