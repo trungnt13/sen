@@ -199,11 +199,11 @@ pub(crate) async fn shutdown(session: &Session) {
             && matches!(runtime.linkage, Linkage::Saved)
             && matches!(runtime.runtime, RuntimeProcess::Cursor(_))
         {
-            // Give an already finishing SDK write a short grace period under the
-            // ownership lock. Never reopen the agent or delay visible completion.
+            // The SDK can save the turn seconds after the visible reply. Stopping it sooner
+            // makes a resumed chat forget that turn. Embedded hosts allow 5 seconds in total.
             let cancel = CancellationToken::new();
             match tokio::time::timeout(
-                std::time::Duration::from_millis(/*millis*/ 250),
+                std::time::Duration::from_secs(/*secs*/ 4),
                 cursor::finalize(&mut runtime, &cancel),
             )
             .await
