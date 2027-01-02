@@ -1800,7 +1800,7 @@ async fn record_frame(
         && frame["type"] == "result"
         && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
     {
-        stream.push_result(frame.clone());
+        stream.results.push(frame.clone());
     }
     match native_runtime {
         NativeRuntime::ClaudeCode => record_assistant_frame(session, turn, frame, stream).await,

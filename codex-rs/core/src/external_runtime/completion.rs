@@ -52,11 +52,11 @@ pub(super) async fn complete_response(
     let cursor_finalizing = cursor && result["finalizing"] == true;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
-        stream.push_result(result.clone());
+        stream.results.push(result.clone());
     }
     let mut budget_error = None;
     let selected = &turn.model_info().slug;
-    for (response, answered_by) in &stream.results {
+    for response in &stream.results {
         let mut by_model = runtime.measure_usage_delta(response).unwrap_or_default();
         let mut usage = (!by_model.is_empty()).then(|| {
             let mut total = TokenUsage::default();
@@ -108,7 +108,11 @@ pub(super) async fn complete_response(
             .map(|(model, usage)| (claude_model_id(selected, &model), usage))
             .collect::<Vec<_>>();
         if records.is_empty() {
-            let model = answered_by.as_deref().unwrap_or("claude-code/unknown");
+            let model = if stream.model_switched {
+                "claude-code/unknown"
+            } else {
+                selected
+            };
             records.extend(usage.clone().map(|usage| (model.to_owned(), usage)));
         }
         for (index, (model, usage)) in records.iter().enumerate() {

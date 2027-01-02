@@ -219,28 +219,16 @@ fn claude_native_model(model: &str) -> String {
 
 /// SEN model ID for a model that Claude reported.
 pub(super) fn claude_model_id(selected: &str, reported: &str) -> String {
-    let reported = reported.strip_suffix("[1m]").unwrap_or(reported);
-    let native = claude_selected_model(selected);
-    let suffix = native.and_then(|native| reported.strip_prefix(native.as_str()));
-    let same = suffix.is_some_and(|date| {
-        date.is_empty()
-            || date
-                .strip_prefix('-')
-                .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-    });
+    let exact = |model: &str| model.strip_suffix("[1m]").unwrap_or(model).to_owned();
+    let reported = exact(reported);
+    let same = NativeRuntime::for_model(selected)
+        .is_some_and(|(_, native)| exact(&claude_native_model(native)) == reported);
     // Claude labels its own error messages "<synthetic>".
     if same || !reported.starts_with("claude-") {
         selected.to_owned()
     } else {
         format!("{}/{reported}", NativeRuntime::ClaudeCode.id())
     }
-}
-
-/// Exact native model selected in SEN. Aliases such as "opus" do not name one.
-pub(super) fn claude_selected_model(selected: &str) -> Option<String> {
-    let model = claude_native_model(NativeRuntime::for_model(selected)?.1);
-    let model = model.strip_suffix("[1m]").unwrap_or(&model);
-    model.starts_with("claude-").then(|| model.to_owned())
 }
 
 fn decode_model_usage(result: &serde_json::Value) -> Option<BTreeMap<String, ModelUsage>> {
