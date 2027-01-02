@@ -562,6 +562,8 @@ fn unneeded_gitdir_restrictions_are_not_saved() {
             .collect::<Vec<_>>(),
         [&deny_glob(&pattern)]
     );
+    // Commands can bind a home-relative glob elsewhere, so the mask must not depend on it.
+    assert!(policy.entries.contains(&skipped(gitdir.into(), Read)));
 }
 
 /// Resolves access once a command binds :tmpdir, which can differ from this process.
@@ -590,9 +592,10 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
     let root = &repository.root;
     // Outside the workspace, so only :tmpdir can make it writable.
     let outside = TempDir::new().expect("outside directory");
-    let outside = canonical(&outside);
+    let denied_parent = canonical(&outside);
+    let outside = denied_parent.join("scratch");
     let gitdir = outside.join("git-data");
-    std::fs::create_dir(gitdir.as_path()).expect("git directory");
+    std::fs::create_dir_all(gitdir.as_path()).expect("git directory");
     std::fs::write(
         repository.nested.join(".git").as_path(),
         format!("gitdir: {}", gitdir.as_path().display()),
@@ -667,21 +670,15 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
     );
 
     // A broader denial does not hold once :tmpdir is bound below it.
-    let pattern = format!("{}/**", outside.as_path().display());
-    for broad in [entry(outside.as_path(), Deny), deny_glob(&pattern)] {
-        let reopened = intersection(
+    let pattern = format!("{}/**", denied_parent.as_path().display());
+    for broad in [entry(denied_parent.as_path(), Deny), deny_glob(&pattern)] {
+        let reduced = intersection(
             &profile(true, &[], std::slice::from_ref(&broad)),
             &profile(true, &["nested"], &[broad]),
             root,
         );
-        let nested_temp = outside.join("git-data");
         assert_ne!(
-            access_with_tmpdir(
-                &reopened,
-                &nested_temp.join("config"),
-                root,
-                Some(&nested_temp)
-            ),
+            access_with_tmpdir(&reduced, &gitdir.join("config"), root, Some(&outside)),
             Write
         );
     }
@@ -705,6 +702,29 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
             .file_system_sandbox_policy()
             .entries
             .contains(&special(Tmpdir, Write))
+    );
+
+    let extra = entry(root.join("git-data").as_path(), Write);
+    let retained = intersection(
+        &profile(false, &["nested"], &[]),
+        &profile(false, &["nested"], &[extra]),
+        root,
+    );
+    assert_eq!(
+        [&gitdir.join("config"), &outside.join("file")].map(|path| {
+            let policy = retained.file_system_sandbox_policy();
+            let root_protects = policy
+                .get_writable_roots_with_cwd(root.as_path())
+                .iter()
+                .any(|root| {
+                    root.read_only_subpaths
+                        .iter()
+                        .any(|protected| path.as_path().starts_with(protected.as_path()))
+                });
+            let access = access_with_tmpdir(&retained, path, root, Some(&outside));
+            access == Write && !root_protects
+        }),
+        [false, true]
     );
 
     // A grant that only one profile has must not become a lasting read.

@@ -218,7 +218,7 @@ pub fn intersect_effective_permission_profiles(
     for path in paths {
         let [left, right] =
             sources.map(|(policy, denies)| effective_access(policy, denies, path.as_path(), cwd));
-        let access = intersect_access(left, right);
+        let mut access = intersect_access(left, right);
         let current = effective_access(
             &intersection,
             intersection_denies.as_ref(),
@@ -238,8 +238,26 @@ pub fn intersect_effective_permission_profiles(
                     && entry_path(entry, cwd).ok().flatten().as_ref() == Some(&path)
             })
         });
-        let optional_read = optional_metadata && access == FileSystemAccessMode::Read;
-        if access == current && !optional_read && !required_restriction {
+        // Commands can bind home-relative globs elsewhere, so a mask must not depend on one.
+        let optional_read = optional_metadata && {
+            let [left, right] = sources.map(|(policy, _)| {
+                effective_access(policy, /*denies*/ None, path.as_path(), cwd)
+            });
+            intersect_access(left, right) == FileSystemAccessMode::Read
+        };
+        if optional_read {
+            access = FileSystemAccessMode::Read;
+        }
+        // A repository root also protects its linked git directory, even inside another root.
+        let shared_repository = access.can_write()
+            && linked_gitdir(&path).is_some()
+            && sources.into_iter().all(|(policy, _)| {
+                policy.entries.iter().any(|entry| {
+                    entry.access.can_write()
+                        && entry_path(entry, cwd).ok().flatten().as_ref() == Some(&path)
+                })
+            });
+        if access == current && !optional_read && !required_restriction && !shared_repository {
             continue;
         }
         let path = if path.as_path().parent().is_none()
@@ -266,15 +284,17 @@ pub fn intersect_effective_permission_profiles(
     // directory has its own restriction or still belongs to a writable repository.
     let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
     let common_temp = common_temp.filter(|_| {
+        let retained: Vec<_> = writable_roots
+            .iter()
+            .filter_map(|root| canonical_gitdir(&root.root))
+            .collect();
         gitdirs.iter().all(|gitdir| {
             let path = FileSystemPath::from(gitdir.clone());
-            intersection
-                .entries
-                .iter()
-                .any(|entry| entry.path == path && !entry.access.can_write())
-                || writable_roots
+            retained.contains(gitdir)
+                || intersection
+                    .entries
                     .iter()
-                    .any(|root| canonical_gitdir(&root.root).as_ref() == Some(gitdir))
+                    .any(|entry| entry.path == path && !entry.access.can_write())
         })
     });
     if let Some(temp) = common_temp {
@@ -292,7 +312,7 @@ pub fn intersect_effective_permission_profiles(
             let mut without = intersection.clone();
             without.entries.retain(|other| *other != entry);
             let [before, after] = [&intersection, &without].map(|policy| {
-                effective_access(policy, intersection_denies.as_ref(), path.as_path(), cwd)
+                effective_access(policy, /*denies*/ None, path.as_path(), cwd)
             });
             if before == after {
                 intersection = without;
