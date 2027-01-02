@@ -439,6 +439,7 @@ pub struct ListThreadsParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadSearchSourceKind {
+    ListedByDefault,
     UserSession,
     Cli,
     VsCode,
@@ -461,7 +462,8 @@ impl ThreadSearchSourceKind {
         cwd: &std::path::Path,
     ) -> bool {
         match self {
-            Self::UserSession => source.is_listed_by_default(thread_source, cwd),
+            Self::ListedByDefault => source.is_listed_by_default(thread_source, cwd),
+            Self::UserSession => source.is_user_session(thread_source),
             Self::Cli => matches!(source, SessionSource::Cli),
             Self::VsCode => matches!(source, SessionSource::VSCode),
             Self::Exec => matches!(source, SessionSource::Exec),

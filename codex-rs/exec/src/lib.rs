@@ -2405,79 +2405,68 @@ async fn resolve_resume_thread_id(
     let model_providers = resume_lookup_model_providers(config, args);
 
     if args.last {
-        // Scanning rollouts is reserved for a complete SQLite miss.
-        for use_state_db_only in [true, false] {
-            if use_state_db_only && state_db.is_none() {
-                continue;
-            }
-            let mut newest: Option<(i64, String)> = None;
-            // Default lists omit headless runs in temporary folders, so look at exec runs too.
-            for source_kinds in [None, Some(vec![ThreadSourceKind::Exec])] {
-                let mut cursor = None;
-                'pages: loop {
-                    let response: ThreadListResponse = send_request_with_response(
-                        client,
-                        ClientRequest::ThreadList {
-                            request_id: RequestId::Integer(0),
-                            params: ThreadListParams {
-                                include_attached_threads: false,
-                                current_account_only: true,
-                                included_thread_ids: None,
-                                excluded_thread_ids: None,
-                                attached_to_thread_id: None,
-                                originators: None,
-                                cursor,
-                                limit: Some(100),
-                                sort_key: Some(ThreadSortKey::UpdatedAt),
-                                sort_direction: None,
-                                model_providers: model_providers.clone(),
-                                source_kinds: source_kinds.clone(),
-                                archived: Some(false),
-                                section_id: None,
-                                project_id: None,
-                                parent_thread_id: None,
-                                ancestor_thread_id: None,
-                                cwd: None,
-                                use_state_db_only,
-                                search_term: None,
-                            },
-                        },
-                        "thread/list",
-                    )
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-                    for thread in response.data {
-                        if newest
-                            .as_ref()
-                            .is_some_and(|(at, _)| *at >= thread.updated_at)
-                        {
-                            break 'pages;
-                        }
-                        if use_state_db_only && let Some(path) = thread.path.as_deref() {
-                            let Ok(session_meta) = read_session_meta_line(path).await else {
-                                continue;
-                            };
-                            if session_meta.meta.id.to_string() != thread.id {
-                                continue;
-                            }
-                        }
-                        let latest_cwd = latest_thread_cwd(&thread).await;
-                        if args.all || cwds_match(config.cwd.as_path(), latest_cwd.as_path()) {
-                            newest = Some((thread.updated_at, thread.id));
-                            break 'pages;
-                        }
-                    }
-                    let Some(next_cursor) = response.next_cursor else {
-                        break;
+        let mut use_state_db_only = state_db.is_some();
+        let mut cursor = None;
+        loop {
+            let response: ThreadListResponse = send_request_with_response(
+                client,
+                ClientRequest::ThreadList {
+                    request_id: RequestId::Integer(0),
+                    params: ThreadListParams {
+                        include_attached_threads: false,
+                        current_account_only: true,
+                        included_thread_ids: None,
+                        excluded_thread_ids: None,
+                        attached_to_thread_id: None,
+                        originators: None,
+                        cursor,
+                        limit: Some(100),
+                        sort_key: Some(ThreadSortKey::UpdatedAt),
+                        sort_direction: None,
+                        model_providers: model_providers.clone(),
+                        // Include headless runs in temporary folders, which default lists omit.
+                        source_kinds: Some(vec![ThreadSourceKind::UserSession]),
+                        archived: Some(false),
+                        section_id: None,
+                        project_id: None,
+                        parent_thread_id: None,
+                        ancestor_thread_id: None,
+                        cwd: None,
+                        use_state_db_only,
+                        search_term: None,
+                    },
+                },
+                "thread/list",
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+            for thread in response.data {
+                if use_state_db_only && let Some(path) = thread.path.as_deref() {
+                    let Ok(session_meta) = read_session_meta_line(path).await else {
+                        continue;
                     };
-                    cursor = Some(next_cursor);
+                    if session_meta.meta.id.to_string() != thread.id {
+                        continue;
+                    }
+                }
+                let latest_cwd = latest_thread_cwd(&thread).await;
+                if args.all || cwds_match(config.cwd.as_path(), latest_cwd.as_path()) {
+                    // A usable SQLite candidate is authoritative. Scanning is reserved for a
+                    // complete miss so successful `--last` lookups avoid auditing every rollout.
+                    return Ok(Some(thread.id));
                 }
             }
-            if let Some((_, id)) = newest {
-                return Ok(Some(id));
-            }
+            let Some(next_cursor) = response.next_cursor else {
+                if use_state_db_only {
+                    // Repair from rollouts before giving up on a missing SQLite match.
+                    use_state_db_only = false;
+                    cursor = None;
+                    continue;
+                }
+                return Ok(None);
+            };
+            cursor = Some(next_cursor);
         }
-        return Ok(None);
     }
 
     let Some(session_id) = args.session_id.as_deref() else {

@@ -7214,6 +7214,7 @@ class ThreadSource(str, Enum):
 
 
 class ThreadSourceKind(Enum):
+    user_session = "userSession"
     cli = "cli"
     vscode = "vscode"
     exec = "exec"

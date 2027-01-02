@@ -25570,6 +25570,7 @@
     },
     "ThreadSourceKind": {
       "enum": [
+        "userSession",
         "cli",
         "vscode",
         "exec",

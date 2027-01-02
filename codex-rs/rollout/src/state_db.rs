@@ -365,7 +365,7 @@ pub async fn list_threads_db(
             sort_key: state_sort_key,
             sort_direction: state_sort_direction,
             search_term,
-            hide_temporary_exec: scope == crate::ThreadListScope::UserSessions,
+            hide_temporary_exec: scope == crate::ThreadListScope::ListedByDefault,
         };
         let page = match relation_filter {
             Some(relation) => {
@@ -387,7 +387,7 @@ pub async fn list_threads_db(
 
         for item in page.items {
             // Refill here so hidden rows never trigger a second filesystem repair scan.
-            if scope == crate::ThreadListScope::UserSessions
+            if scope != crate::ThreadListScope::All
                 && !item
                     .session_source()
                     .is_user_session(item.thread_source.as_ref())

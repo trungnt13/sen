@@ -8,14 +8,18 @@ pub(crate) fn compute_source_filters(
     source_kinds: Option<Vec<ThreadSourceKind>>,
 ) -> (Vec<CoreSessionSource>, Option<Vec<ThreadSearchSourceKind>>) {
     let Some(kinds) = source_kinds.filter(|kinds| !kinds.is_empty()) else {
-        return (Vec::new(), Some(vec![ThreadSearchSourceKind::UserSession]));
+        return (
+            Vec::new(),
+            Some(vec![ThreadSearchSourceKind::ListedByDefault]),
+        );
     };
     let allowed_sources = kinds
         .iter()
         .map(|kind| match kind {
             ThreadSourceKind::Cli => Some(CoreSessionSource::Cli),
             ThreadSourceKind::VsCode => Some(CoreSessionSource::VSCode),
-            ThreadSourceKind::Exec
+            ThreadSourceKind::UserSession
+            | ThreadSourceKind::Exec
             | ThreadSourceKind::AppServer
             | ThreadSourceKind::Unknown
             | ThreadSourceKind::SubAgent
@@ -31,6 +35,7 @@ pub(crate) fn compute_source_filters(
         .map(|kind| match kind {
             ThreadSourceKind::Cli => ThreadSearchSourceKind::Cli,
             ThreadSourceKind::VsCode => ThreadSearchSourceKind::VsCode,
+            ThreadSourceKind::UserSession => ThreadSearchSourceKind::UserSession,
             ThreadSourceKind::Exec => ThreadSearchSourceKind::Exec,
             ThreadSourceKind::AppServer => ThreadSearchSourceKind::AppServer,
             ThreadSourceKind::SubAgent => ThreadSearchSourceKind::SubAgent,
@@ -58,7 +63,7 @@ mod tests {
         let (allowed_sources, filter) = compute_source_filters(/*source_kinds*/ None);
 
         assert_eq!(allowed_sources, Vec::new());
-        assert_eq!(filter, Some(vec![ThreadSearchSourceKind::UserSession]));
+        assert_eq!(filter, Some(vec![ThreadSearchSourceKind::ListedByDefault]));
     }
 
     #[test]
@@ -66,7 +71,7 @@ mod tests {
         let (allowed_sources, filter) = compute_source_filters(Some(Vec::new()));
 
         assert_eq!(allowed_sources, Vec::new());
-        assert_eq!(filter, Some(vec![ThreadSearchSourceKind::UserSession]));
+        assert_eq!(filter, Some(vec![ThreadSearchSourceKind::ListedByDefault]));
     }
 
     #[test]

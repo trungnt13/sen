@@ -185,6 +185,8 @@ pub enum ThreadListScope {
     #[default]
     All,
     UserSessions,
+    /// User sessions without headless runs in temporary folders.
+    ListedByDefault,
 }
 
 #[derive(Clone, Copy)]
@@ -941,13 +943,19 @@ impl SummaryFilters {
     /// Filters only the rollout's first session metadata; copied fork metadata cannot override it.
     fn matches(&self, summary: &HeadTailSummary) -> bool {
         (self.include_attached_threads || summary.attached_to_thread_id.is_none())
-            && (self.scope == ThreadListScope::All
-                || summary.source.as_ref().is_some_and(|source| {
+            && match self.scope {
+                ThreadListScope::All => true,
+                ThreadListScope::UserSessions => summary
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.is_user_session(summary.thread_source.as_ref())),
+                ThreadListScope::ListedByDefault => summary.source.as_ref().is_some_and(|source| {
                     source.is_listed_by_default(
                         summary.thread_source.as_ref(),
                         summary.cwd.as_deref().unwrap_or(Path::new("")),
                     )
-                }))
+                }),
+            }
             && (self.allowed_sources.is_empty()
                 || summary
                     .source

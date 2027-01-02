@@ -507,7 +507,7 @@ impl RolloutRecorder {
             return Ok(ThreadsPage::default());
         }
 
-        let listing_has_metadata_filters = scope == ThreadListScope::UserSessions
+        let listing_has_metadata_filters = scope != ThreadListScope::All
             || !allowed_sources.is_empty()
             || model_providers.is_some()
             || cwd_filters.is_some()
@@ -549,7 +549,7 @@ impl RolloutRecorder {
             SortDirection::Desc => {
                 // A full filesystem page already carries a continuation cursor. Don't
                 // read through a run of workers to fill an unused second page.
-                let scan_size = if scope == ThreadListScope::UserSessions
+                let scan_size = if scope != ThreadListScope::All
                     && search_term.is_none()
                     && sort_key != ThreadSortKey::RecencyAt
                 {
