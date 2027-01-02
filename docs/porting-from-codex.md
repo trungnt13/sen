@@ -158,7 +158,7 @@ On Linux, TUI text copy uses OSC 52 with terminal clipboard support and availabl
 SEN has one permission mode. Every session, worker, command and patch runs with the host account’s privileges, without an execution prompt. SEN has no filesystem sandbox, network sandbox, command rules or execution approvals. OS controls still apply. Project trust, account verification, requests for user input and the V8 sandbox are separate and remain.
 
 - SEN still parses stock permission fields in `config.toml`, rollouts and app-server requests, because Codex and SEN share them. The values do not restrict execution.
-- A command-line option that requests a restriction is an error. Shared config, a saved session or a Desktop request that asks for one runs with Full Access and shows a warning. SEN never ignores a restriction silently.
+- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows a warning. SEN never ignores a restriction silently.
 - SEN does not rewrite shared config or saved records to match. Stock Codex continues to apply its own restrictions to the same files.
 
 ### Upstream changes to skip
