@@ -20,6 +20,8 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -28,6 +30,10 @@ use tokio_util::sync::CancellationToken;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 const FINALIZATION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
+const PREWARM_LIFETIME: Duration = Duration::from_secs(/*secs*/ 300);
+
+/// One helper that has no chat yet. Sharing it bounds memory when many chats are open.
+static PREWARMED: Mutex<Option<ExternalProcess>> = Mutex::new(None);
 
 pub struct CursorOptions {
     pub model: String,
@@ -91,18 +97,60 @@ struct CursorRun {
 impl CursorRuntime {
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: CursorOptions) -> Result<Self> {
-        ensure!(
-            cfg!(any(target_os = "linux", target_os = "macos")),
-            "Cursor runtime currently supports Linux and macOS only"
-        );
-        let api_key = std::env::var("CURSOR_API_KEY")
-            .ok()
-            .filter(|key| !key.trim().is_empty())
-            .context("Set CURSOR_API_KEY in the SEN process environment to use Cursor SDK")?;
+        let api_key = api_key()?;
+        let prewarmed = PREWARMED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|process| matches!(process.try_exit_status(), Ok(None)));
+        let process = match prewarmed {
+            Some(process) => process,
+            None => Self::start_helper(&api_key)?,
+        };
+        Self::initialize(process, options, &api_key).await
+    }
+
+    /// Loads the SDK, signs in and lists models before a chat needs them. A later
+    /// spawn takes the helper even if it is still loading, or reports any failure itself.
+    #[tracing::instrument(skip_all)]
+    pub fn prewarm() {
+        let Ok(api_key) = api_key() else {
+            return;
+        };
+        let mut slot = PREWARMED.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_mut()
+            .is_some_and(|process| matches!(process.try_exit_status(), Ok(None)))
+        {
+            return;
+        }
+        let process = match Self::start_helper(&api_key) {
+            Ok(process) => process,
+            Err(error) => {
+                tracing::debug!(%error, "Cursor SDK helper prewarm failed");
+                return;
+            }
+        };
+        let marker = process.marker.clone();
+        *slot = Some(process);
+        drop(slot);
+        tokio::spawn(async move {
+            tokio::time::sleep(PREWARM_LIFETIME).await;
+            let unused = PREWARMED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_if(|process| process.marker == marker);
+            if let Some(mut process) = unused {
+                process.kill().await;
+            }
+        });
+    }
+
+    fn start_helper(api_key: &str) -> Result<ExternalProcess> {
         let mut command = Command::new("node");
         command
-            .current_dir(&options.bridge_directory)
-            .env("CURSOR_API_KEY", &api_key)
+            // The helper moves to its chat's private directory during setup.
+            .current_dir("/")
+            .env("CURSOR_API_KEY", api_key)
             .env_remove("CURSOR_AUTH_TOKEN")
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
@@ -119,10 +167,8 @@ impl CursorRuntime {
             // Let the bridge validate proxy URLs without Node printing them during startup.
             command.env_remove("NODE_USE_ENV_PROXY");
         }
-        let process =
-            ExternalProcess::spawn(command, FramePolicy::CursorSdk, StderrPolicy::Discard)
-                .context("starting the Cursor SDK helper (requires Node.js)")?;
-        Self::initialize(process, options, &api_key).await
+        ExternalProcess::spawn(command, FramePolicy::CursorSdk, StderrPolicy::Discard)
+            .context("starting the Cursor SDK helper (requires Node.js)")
     }
 
     #[tracing::instrument(skip_all)]
@@ -444,6 +490,17 @@ impl CursorRuntime {
             birth: self.process.birth,
         }
     }
+}
+
+fn api_key() -> Result<String> {
+    ensure!(
+        cfg!(any(target_os = "linux", target_os = "macos")),
+        "Cursor runtime currently supports Linux and macOS only"
+    );
+    std::env::var("CURSOR_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+        .context("Set CURSOR_API_KEY in the SEN process environment to use Cursor SDK")
 }
 
 fn cursor_transport_failed(error: &anyhow::Error) -> bool {

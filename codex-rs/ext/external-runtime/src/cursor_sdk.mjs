@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 const minSdkMinor = 5;
 const minSdkPatch = 2;
 const terminalRunStatuses = new Set(["finished", "error", "cancelled", "expired"]);
+const tokenSharingMs = 5 * 60_000;
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -60,6 +61,8 @@ function errorCode(error) {
 
 function reportFatalError(error) {
   emit({ type: "error", code: errorCode(error) });
+  // A failed prewarm must not look reusable while idle sockets keep Node alive.
+  if (!agent) process.exit(1);
   process.exitCode = 1;
   input.close();
 }
@@ -334,13 +337,14 @@ async function completedCheckpoint(run, result) {
   return root;
 }
 
-async function init(frame) {
+async function loadSdk() {
   emit({ type: "setup_phase", phase: "sdk_import" });
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
   // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
   const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
   if (httpsProxy) configureProxy(httpsProxy);
+  shareTokenExchange();
   const packageDir = join(sdkRoot, "node_modules/@cursor/sdk");
   let sdk;
   try {
@@ -372,8 +376,14 @@ async function init(frame) {
     // Model discovery makes a privacy-mode RPC before it fetches the catalog.
     sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
   }
+  emit({ type: "setup_phase", phase: "model_list" });
+  return { sdk, models: await sdk.Cursor.models.list({ apiKey }) };
+}
 
+async function init(frame) {
+  const { sdk, models } = await loaded;
   emit({ type: "setup_phase", phase: "local_setup" });
+  process.chdir(frame.bridgeDirectory);
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
@@ -395,8 +405,6 @@ async function init(frame) {
   }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
-  emit({ type: "setup_phase", phase: "model_list" });
-  const models = await sdk.Cursor.models.list({ apiKey });
   const id = parsed[1];
   const catalog = models.find((model) => model.id === id) ??
     (id === "auto" ? models.find((model) => model.id === "default") : undefined);
@@ -454,6 +462,31 @@ async function init(frame) {
   if (!isLocalAgentId(agent.agentId) || durableSession?.storeFailed) throw new Rejection("checkpoint");
   if (agent.model?.id !== selection.id) throw new Rejection("invalid_model");
   ready();
+}
+
+// The SDK exchanges the API key again for each internal client. Share each token briefly;
+// it lasts an hour, and the SDK still decides when to ask for a new one.
+function shareTokenExchange() {
+  const fetch = globalThis.fetch;
+  let shared, sharedUntil = 0;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).endsWith("/auth/exchange_user_api_key")) return fetch(url, options);
+    if (Date.now() >= sharedUntil) {
+      sharedUntil = Date.now() + tokenSharingMs;
+      shared = (async () => {
+        try {
+          const response = await fetch(url, { ...options, signal: AbortSignal.timeout(30_000) });
+          if (!response.ok) sharedUntil = 0;
+          return { body: await response.text(), status: response.status, headers: response.headers };
+        } catch (error) {
+          sharedUntil = 0;
+          throw error;
+        }
+      })();
+    }
+    const { body, ...response } = await shared;
+    return new Response(body, response);
+  };
 }
 
 function configureProxy(httpsProxy) {
@@ -664,6 +697,8 @@ async function steer(turn, { runId, steerId, text }) {
   if (active === turn && !turn.ended) emit({ type: "steer_ack", runId, steerId, outcome });
 }
 
+// Nothing here depends on the chat, so SEN can start this helper before the first prompt.
+const loaded = loadSdk();
 try {
   for await (const line of input) {
     const frame = JSON.parse(line);
