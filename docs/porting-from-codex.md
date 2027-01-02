@@ -178,7 +178,7 @@ Always assess these, even when the title or path mentions a permission:
 - Process launch, timeout, cancellation, output and cleanup fixes that also apply without a sandbox.
 - Confirmation for MCP and app tools, sign-in, and requests for user input.
 
-Decide by effect, not by path. Of 4,276 upstream commits from 2026-09-29 to `cfbdbdcc4a`, 392 (9%) changed only these areas by path. Another 430 mention them in the title but also change other code, so they need a short review.
+Decide by effect, not by path. A path and title count of 4,276 upstream commits from 2026-09-29 to `cfbdbdcc4a` gives the scale. It includes all Windows-only code, which SEN does not build. 392 commits (9%) changed only skipped or Windows paths. Another 430 name one of these topics in the title but also change other code, so they need a short review.
 
 ### Catalog-bound model providers
 
