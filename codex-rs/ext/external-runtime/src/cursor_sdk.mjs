@@ -54,6 +54,7 @@ function errorCode(error) {
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
   if (["connection_stalled", "unavailable", "deadline_exceeded", "ECONNRESET"].includes(error?.code) ||
       /^(?:\[internal\] )?Connection to establish proxy tunnel timed out after \d+ms$/.test(message) ||
+      /^(?:\[internal\] )?Proxy \S+ refused to tunnel to \S+: 5\d\d$/.test(message) ||
       message === "[aborted] read ECONNRESET" || message === "read ECONNRESET" ||
       error?.name === "NetworkError" || error?.name === "TimeoutError" ||
       (error?.name === "RetriableError" && error.isTransport === true)) return "network";
