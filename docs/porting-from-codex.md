@@ -160,7 +160,8 @@ On Linux, TUI text copy uses OSC 52 with terminal clipboard support and availabl
 SEN has one permission mode. Every session, worker, command and patch runs with the host account’s privileges, without an execution prompt. SEN has no filesystem sandbox, network sandbox, command rules or execution approvals. OS controls still apply. Project trust, account verification, requests for user input and the V8 sandbox are separate and remain.
 
 - SEN still parses stock permission fields in `config.toml`, rollouts and app-server requests, because Codex and SEN share them. The values do not restrict execution.
-- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows a warning. SEN never ignores a restriction silently.
+- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows one warning per thread. The internal exec-server protocol is the exception: SEN sends it no restrictions, and it does not warn other clients that do.
+- The configured `approval_policy` still controls MCP and app tool confirmation, MCP elicitation and the prompt to install a skill’s MCP server.
 - SEN does not rewrite shared config or saved records to match. Stock Codex continues to apply its own restrictions to the same files.
 
 ### Upstream changes to skip
@@ -177,7 +178,8 @@ Do not port a change, or list it in the backlog, if its only effect is in one of
 Always assess these, even when the title or path mentions a permission:
 
 - Changes to the format of shared config, rollouts or app-server messages. SEN must keep reading what stock Codex writes.
-- Process launch, timeout, cancellation, output and cleanup fixes that also apply without a sandbox.
+- Process launch, timeout, cancellation, output, environment filtering and cleanup fixes that also apply without a sandbox.
+- Project and hook trust, system HTTP proxy support and the destination policy for SEN’s own HTTP clients.
 - Confirmation for MCP and app tools, sign-in, and requests for user input.
 
 Decide by effect, not by path. A path and title count of 4,276 upstream commits from 2026-09-29 to `cfbdbdcc4a` gives the scale. It includes all Windows-only code, which SEN does not build. 392 commits (9%) changed only skipped or Windows paths. Another 430 name one of these topics in the title but also change other code, so they need a short review.
