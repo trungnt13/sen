@@ -173,8 +173,6 @@ int main(void) {
                             ),
                             exec_server_bin=rg_bin,
                             rg_bin=rg_bin,
-                            codex_command_runner_bin=None,
-                            codex_windows_sandbox_setup_bin=None,
                         )
 
                         build_package_dir(package_dir, "1.2.3", variant, spec, inputs)
@@ -227,8 +225,6 @@ int main(void) {
                 code_mode_host_bin=touch_executable(root / "codex-code-mode-host"),
                 exec_server_bin=touch_executable(root / "codex-exec-server"),
                 rg_bin=touch_executable(root / "rg"),
-                codex_command_runner_bin=None,
-                codex_windows_sandbox_setup_bin=None,
             )
 
             build_package_dir(

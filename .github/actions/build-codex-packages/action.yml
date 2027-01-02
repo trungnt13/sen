@@ -24,7 +24,6 @@ runs:
       working-directory: codex-rs
       env:
         BASE_BINARIES: "codex codex-app-server codex-code-mode-host codex-exec-server"
-        WINDOWS_ONLY_BINARIES: "codex-command-runner codex-windows-sandbox-setup codex-windows-sandbox-service"
         BUILD_MODE: ${{ inputs.build-mode }}
         BUILD_SYSTEM: ${{ inputs.build-system }}
         PACKAGE_ACTION_PATH: ${{ github.action_path }}
@@ -33,9 +32,6 @@ runs:
         package_source_root="$(cd "${PACKAGE_ACTION_PATH}/../../.." && pwd)"
         echo "source_root=$package_source_root" >> "$GITHUB_OUTPUT"
         needed_binaries="$BASE_BINARIES"
-        if [[ "$RUNNER_OS" == "Windows" ]]; then
-          needed_binaries+=" $WINDOWS_ONLY_BINARIES"
-        fi
         echo "NEEDED_BINARIES=$needed_binaries" >> "$GITHUB_ENV"
         case "$BUILD_SYSTEM" in
           cargo|bazel) ;;
@@ -149,13 +145,6 @@ runs:
         if [[ "$FAST_COMPRESSION" == "true" ]]; then
           package_args+=(--fast-compression)
         fi
-        if [[ "$RUNNER_OS" == "Windows" ]]; then
-          package_args+=(
-            --codex-command-runner-bin "${release_dir}/codex-command-runner.exe"
-            --codex-windows-sandbox-setup-bin "${release_dir}/codex-windows-sandbox-setup.exe"
-          )
-        fi
-
         python3 "${PACKAGE_SOURCE_ROOT}/scripts/build_codex_package.py" \
           "${package_args[@]}" \
           --variant codex \
@@ -197,8 +186,6 @@ runs:
           exit 1
         fi
 
-        # Windows setup helpers can finish background ACL work after pytest exits.
-        # Separate roots keep the next run from deleting their executables.
         uv run --frozen pytest "${pytest_args[@]}" \
           --basetemp "${GITHUB_WORKSPACE}/codex-rs/target/package-smoke-gzip-tmp" \
           --compression gzip \

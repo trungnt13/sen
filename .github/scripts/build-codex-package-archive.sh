@@ -10,8 +10,6 @@ Usage: build-codex-package-archive.sh \
   --archive-dir <dir> \
   [--code-mode-host-bin <path>] \
   [--rg-bin <path>] \
-  [--codex-command-runner-bin <path>] \
-  [--codex-windows-sandbox-setup-bin <path>] \
   [--voice-release-dir <path> --release-version <release-version>] \
   [--target-suffixed-entrypoint]
 EOF
@@ -24,8 +22,6 @@ archive_dir=""
 target_suffixed_entrypoint="false"
 resource_args=()
 code_mode_host_bin_provided="false"
-command_runner_bin_provided="false"
-sandbox_setup_bin_provided="false"
 voice_release_dir=""
 release_version=""
 
@@ -54,22 +50,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --rg-bin)
       resource_args+=(--rg-bin "${2:?--rg-bin requires a value}")
-      shift 2
-      ;;
-    --codex-command-runner-bin)
-      resource_args+=(
-        --codex-command-runner-bin
-        "${2:?--codex-command-runner-bin requires a value}"
-      )
-      command_runner_bin_provided="true"
-      shift 2
-      ;;
-    --codex-windows-sandbox-setup-bin)
-      resource_args+=(
-        --codex-windows-sandbox-setup-bin
-        "${2:?--codex-windows-sandbox-setup-bin requires a value}"
-      )
-      sandbox_setup_bin_provided="true"
       shift 2
       ;;
     --target-suffixed-entrypoint)
@@ -140,19 +120,6 @@ entrypoint_name="$entrypoint"
 if [[ "$target_suffixed_entrypoint" == "true" ]]; then
   entrypoint_name="${entrypoint_name}-${target}"
 fi
-
-case "$target" in
-  *windows*)
-    command_runner_bin="${entrypoint_dir%/}/codex-command-runner.exe"
-    sandbox_setup_bin="${entrypoint_dir%/}/codex-windows-sandbox-setup.exe"
-    if [[ "$command_runner_bin_provided" == "false" && -f "$command_runner_bin" ]]; then
-      resource_args+=(--codex-command-runner-bin "$command_runner_bin")
-    fi
-    if [[ "$sandbox_setup_bin_provided" == "false" && -f "$sandbox_setup_bin" ]]; then
-      resource_args+=(--codex-windows-sandbox-setup-bin "$sandbox_setup_bin")
-    fi
-    ;;
-esac
 
 repo_root="${GITHUB_WORKSPACE:-}"
 if [[ -z "$repo_root" ]]; then

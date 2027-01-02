@@ -25,7 +25,9 @@ def prepare_winget_package(package: Path) -> None:
     # Keep resources in place for package-aware discovery and provide the root
     # filenames declared by the existing WinGet portable installer manifest.
     for helper in ("codex-command-runner.exe", "codex-windows-sandbox-setup.exe"):
-        shutil.copy2(package / "codex-resources" / helper, package / helper)
+        source = package / "codex-resources" / helper
+        if source.is_file():
+            shutil.copy2(source, package / helper)
     metadata["entrypoint"] = entrypoint
     for path, value in ((metadata_path, metadata), (manifest_path, manifest)):
         path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")

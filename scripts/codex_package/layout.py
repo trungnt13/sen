@@ -74,20 +74,6 @@ def build_package_dir(
         )
         stub.chmod(0o755)
 
-    if inputs.codex_command_runner_bin is not None:
-        copy_executable(
-            inputs.codex_command_runner_bin,
-            resources_dir / "codex-command-runner.exe",
-            is_windows=True,
-        )
-
-    if inputs.codex_windows_sandbox_setup_bin is not None:
-        copy_executable(
-            inputs.codex_windows_sandbox_setup_bin,
-            resources_dir / "codex-windows-sandbox-setup.exe",
-            is_windows=True,
-        )
-
     metadata = {
         "layoutVersion": LAYOUT_VERSION,
         "version": version,
@@ -151,14 +137,6 @@ def validate_package_dir(
             ]
         )
     executable_files = list(required_files)
-
-    if spec.is_windows:
-        required_files.extend(
-            [
-                Path("codex-resources") / "codex-command-runner.exe",
-                Path("codex-resources") / "codex-windows-sandbox-setup.exe",
-            ]
-        )
 
     for relative_file in required_files:
         path = package_dir / relative_file

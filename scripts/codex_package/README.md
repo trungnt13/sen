@@ -23,8 +23,6 @@ The builder creates a canonical Codex package directory:
 │   └── codex-exec-server[.exe]
 ├── codex-resources
 │   ├── bwrap                             # Temporary Linux upgrade marker
-│   ├── codex-command-runner.exe          # Windows only
-│   └── codex-windows-sandbox-setup.exe   # Windows only
 └── codex-path
     └── rg[.exe]
 ```
@@ -58,8 +56,6 @@ override was provided:
 - all targets: the selected entrypoint, unless `--entrypoint-bin` is provided
 - CLI and app-server packages: `codex-code-mode-host`, unless `--code-mode-host-bin` is provided
 - CLI and app-server packages: `codex-exec-server`, unless `--exec-server-bin` is provided
-- Windows targets: `codex-command-runner` and `codex-windows-sandbox-setup`,
-  unless the corresponding prebuilt helper flags are provided
 
 The default cargo profile is `dev-small` because local iteration should favor
 fast, small builds. Release jobs should pass `--cargo-profile release` and an
@@ -86,11 +82,6 @@ strip, or native GNU strip when the host architecture matches. For cross builds,
 install `llvm-strip` or pass `--strip-tool /path/to/target-strip`. Missing tools
 or strip failures fail the build; use `--strip none` to deliberately opt out.
 Third-party resources are copied unchanged.
-
-Release jobs that already built package resource binaries should also pass the
-Windows resource flags, `--codex-command-runner-bin` and
-`--codex-windows-sandbox-setup-bin`. This keeps package archive creation as a pure staging step
-after signing instead of rebuilding resources.
 
 When the builder source-builds an entrypoint for a Darwin or Linux target, it
 downloads and verifies the matching Codex-built V8 release pair before invoking

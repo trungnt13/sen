@@ -19,8 +19,6 @@ class SourceBuildOutputs:
     entrypoint_bin: Path
     code_mode_host_bin: Path | None
     exec_server_bin: Path
-    codex_command_runner_bin: Path | None
-    codex_windows_sandbox_setup_bin: Path | None
 
 
 def build_source_binaries(
@@ -32,23 +30,12 @@ def build_source_binaries(
     entrypoint_bin: Path | None,
     code_mode_host_bin: Path | None,
     exec_server_bin: Path | None,
-    codex_command_runner_bin: Path | None,
-    codex_windows_sandbox_setup_bin: Path | None,
 ) -> SourceBuildOutputs:
-    validate_prebuilt_resource_inputs(
-        spec,
-        codex_command_runner_bin=codex_command_runner_bin,
-        codex_windows_sandbox_setup_bin=codex_windows_sandbox_setup_bin,
-    )
     binaries = source_binaries_for_target(
-        spec,
         variant,
         build_entrypoint=entrypoint_bin is None,
         build_code_mode_host=not variant.executor_only and code_mode_host_bin is None,
         build_exec_server=not variant.executor_only and exec_server_bin is None,
-        build_codex_command_runner=spec.is_windows and codex_command_runner_bin is None,
-        build_codex_windows_sandbox_setup=spec.is_windows
-        and codex_windows_sandbox_setup_bin is None,
     )
     if binaries:
         cmd = [
@@ -100,28 +87,17 @@ def build_source_binaries(
             if exec_server_bin is not None
             else output_dir / f"codex-exec-server{spec.exe_suffix}"
         ),
-        codex_command_runner_bin=resolve_output_path(
-            codex_command_runner_bin,
-            output_dir / "codex-command-runner.exe" if spec.is_windows else None,
-        ),
-        codex_windows_sandbox_setup_bin=resolve_output_path(
-            codex_windows_sandbox_setup_bin,
-            output_dir / "codex-windows-sandbox-setup.exe" if spec.is_windows else None,
-        ),
     )
     validate_source_outputs(outputs)
     return outputs
 
 
 def source_binaries_for_target(
-    spec: TargetSpec,
     variant: PackageVariant,
     *,
     build_entrypoint: bool,
     build_code_mode_host: bool,
     build_exec_server: bool,
-    build_codex_command_runner: bool,
-    build_codex_windows_sandbox_setup: bool,
 ) -> list[str]:
     binaries = []
     if build_entrypoint:
@@ -130,27 +106,7 @@ def source_binaries_for_target(
         binaries.append("codex-code-mode-host")
     if build_exec_server:
         binaries.append("codex-exec-server")
-    if build_codex_command_runner:
-        binaries.append("codex-command-runner")
-    if build_codex_windows_sandbox_setup:
-        binaries.append("codex-windows-sandbox-setup")
     return binaries
-
-
-def validate_prebuilt_resource_inputs(
-    spec: TargetSpec,
-    *,
-    codex_command_runner_bin: Path | None,
-    codex_windows_sandbox_setup_bin: Path | None,
-) -> None:
-    if codex_command_runner_bin is not None and not spec.is_windows:
-        raise RuntimeError(
-            "--codex-command-runner-bin is only supported for Windows targets."
-        )
-    if codex_windows_sandbox_setup_bin is not None and not spec.is_windows:
-        raise RuntimeError(
-            "--codex-windows-sandbox-setup-bin is only supported for Windows targets."
-        )
 
 
 def resolve_output_path(
@@ -192,8 +148,6 @@ def validate_source_outputs(outputs: SourceBuildOutputs) -> None:
         outputs.entrypoint_bin,
         outputs.code_mode_host_bin,
         outputs.exec_server_bin,
-        outputs.codex_command_runner_bin,
-        outputs.codex_windows_sandbox_setup_bin,
     ]:
         if path is not None and not path.is_file():
             raise RuntimeError(f"cargo build did not produce expected binary: {path}")

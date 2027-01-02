@@ -151,24 +151,6 @@ def create_parser() -> argparse.ArgumentParser:
         help="Optional prebuilt codex-exec-server executable. If omitted, build it with Cargo.",
     )
     parser.add_argument(
-        "--codex-command-runner-bin",
-        type=Path,
-        help=(
-            "Optional prebuilt Windows codex-command-runner.exe executable. "
-            "If omitted for Windows targets, codex-command-runner is built "
-            "with Cargo."
-        ),
-    )
-    parser.add_argument(
-        "--codex-windows-sandbox-setup-bin",
-        type=Path,
-        help=(
-            "Optional prebuilt Windows codex-windows-sandbox-setup.exe "
-            "executable. If omitted for Windows targets, "
-            "codex-windows-sandbox-setup is built with Cargo."
-        ),
-    )
-    parser.add_argument(
         "--rg-bin",
         type=Path,
         help=(
@@ -217,24 +199,12 @@ def assemble_package(args: argparse.Namespace) -> Path:
             "prebuilt executor executable",
             "--exec-server-bin",
         ),
-        codex_command_runner_bin=resolve_optional_input_path(
-            args.codex_command_runner_bin,
-            "prebuilt Windows codex-command-runner.exe executable",
-            "--codex-command-runner-bin",
-        ),
-        codex_windows_sandbox_setup_bin=resolve_optional_input_path(
-            args.codex_windows_sandbox_setup_bin,
-            "prebuilt Windows codex-windows-sandbox-setup.exe executable",
-            "--codex-windows-sandbox-setup-bin",
-        ),
     )
     inputs = PackageInputs(
         entrypoint_bin=source_outputs.entrypoint_bin,
         code_mode_host_bin=source_outputs.code_mode_host_bin,
         exec_server_bin=source_outputs.exec_server_bin,
         rg_bin=resolve_rg_bin(spec, args.rg_bin),
-        codex_command_runner_bin=source_outputs.codex_command_runner_bin,
-        codex_windows_sandbox_setup_bin=source_outputs.codex_windows_sandbox_setup_bin,
     )
     prepare_package_dir(package_dir, force=args.force)
     build_package_dir(package_dir, args.package_version, variant, spec, inputs)
