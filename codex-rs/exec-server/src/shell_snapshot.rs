@@ -589,9 +589,15 @@ done
     } else {
         format!("printf '\\0%s\\0%s\\0' '{SOURCE_MARKER}' 0\n{script}")
     };
-    // Each shell reads BASH_ENV itself. An altered directory declines the capture.
+    // An altered directory declines the capture. Each shell reads BASH_ENV itself. A trap
+    // handler would run during capture and replay, so only ignored signals are replayed.
     let decline = if login_only {
-        "${BASH_ENV:+/dev/null}"
+        script.push_str(
+            r#"
+__codex_traps=$(trap -p)
+case ${__codex_traps//"trap -- '' "/} in *"trap -- "*) __codex_traps=/dev/null ;; *) __codex_traps= ;; esac"#,
+        );
+        "${BASH_ENV+/dev/null}$__codex_traps"
     } else {
         ""
     };
@@ -751,7 +757,8 @@ done
         return Err((
             "unsupported_state",
             internal_error(
-                "shell startup set BASH_ENV or changed the working directory".to_string(),
+                "shell startup set BASH_ENV or a trap, or changed the working directory"
+                    .to_string(),
             ),
         ));
     }
