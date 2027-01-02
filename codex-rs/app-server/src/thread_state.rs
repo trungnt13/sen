@@ -104,12 +104,6 @@ pub(crate) enum ThreadListenerCommand {
     },
 }
 
-/// Retained until core resolves or withdraws the prompt, even if the client replies first.
-pub(crate) struct PendingNetworkApproval {
-    pub(crate) request_id: RequestId,
-    pub(crate) permission_guard: crate::thread_status::ThreadWatchActiveGuard,
-}
-
 /// Metadata accumulated for one turn until its terminal notification.
 #[derive(Default, Clone)]
 pub(crate) struct TurnSummary {
@@ -127,7 +121,6 @@ pub(crate) struct ThreadState {
     pub(crate) ephemeral_project_id: Option<String>,
     goal_resume_lock: Arc<Mutex<()>>,
     pub(crate) pending_interrupts: PendingInterruptQueue,
-    pub(crate) network_approvals: HashMap<String, PendingNetworkApproval>,
     // Turn termination cancels client requests before their callbacks have sent
     // serverRequest/resolved through the listener.
     pub(crate) response_tasks: tokio_util::task::TaskTracker,
@@ -160,7 +153,6 @@ impl Default for ThreadState {
             ephemeral_project_id: None,
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),
-            network_approvals: HashMap::new(),
             response_tasks: Default::default(),
             turn_summaries: HashMap::new(),
             last_started_turn_id: None,

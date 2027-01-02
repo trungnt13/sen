@@ -240,7 +240,10 @@ async fn notifications_responses_and_disabled_metrics_do_not_record_attempts() {
         .expect("notification");
     harness
         .client
-        .respond(RequestId::Integer(1), &())
+        .respond_error(
+            RequestId::Integer(1),
+            super::method_not_found("callback".into()),
+        )
         .await
         .expect("response");
     assert_eq!(harness.counts(), BTreeMap::new());

@@ -14,8 +14,8 @@ use tokio::sync::oneshot;
 use super::FileHandleManager;
 use super::FileReadBlock;
 use super::MAX_OPEN_FILES;
-use crate::fs_helper::FsHelperOpenMode;
 use crate::regular_file;
+use crate::regular_file::FileOpenMode;
 
 /// A stalled open must let unrelated handles open and read without waiting for it.
 #[tokio::test]
@@ -115,7 +115,7 @@ fn cancelled_replace_cannot_truncate_a_retry() -> Result<()> {
         let mut open = Box::pin(
             manager
                 .reserve("old".to_string())?
-                .open(regular_file::open(file.path(), FsHelperOpenMode::Replace)),
+                .open(regular_file::open(file.path(), FileOpenMode::Replace)),
         );
         assert!(futures::poll!(open.as_mut()).is_pending());
         manager.close("old");
@@ -126,7 +126,7 @@ fn cancelled_replace_cannot_truncate_a_retry() -> Result<()> {
 
         manager
             .reserve("retry".to_string())?
-            .open(regular_file::open(file.path(), FsHelperOpenMode::Replace))
+            .open(regular_file::open(file.path(), FileOpenMode::Replace))
             .await?;
         manager
             .write_block("retry", /*offset*/ 0, b"retry".to_vec())

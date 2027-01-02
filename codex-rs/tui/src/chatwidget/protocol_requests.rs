@@ -15,35 +15,9 @@ impl ChatWidget {
             return;
         }
 
-        let id = request.id().to_string();
         match request {
-            ServerRequest::CommandExecutionRequestApproval { params, .. } => {
-                let fallback_cwd = self.config.cwd.clone();
-                self.on_exec_approval_request(
-                    id,
-                    exec_approval_request_from_params(params, &fallback_cwd),
-                );
-            }
-            ServerRequest::FileChangeRequestApproval { params, .. } => {
-                self.on_apply_patch_approval_request(
-                    id,
-                    patch_approval_request_from_params(params),
-                );
-            }
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 self.on_elicitation_request(request_id, params);
-            }
-            ServerRequest::PermissionsRequestApproval { request_id, params } => {
-                // TODO(anp): Remove this native-path localization error path once core permission
-                // paths remain PathUri after crossing the app-server boundary.
-                match PermissionsApprovalRequest::from_params(
-                    /*thread_label*/ None, request_id, params,
-                ) {
-                    Ok(event) => self.on_request_permissions(event),
-                    Err(err) => {
-                        self.add_error_message(format!("invalid permission request: {err}"));
-                    }
-                }
             }
             ServerRequest::ToolRequestUserInput { request_id, params } => {
                 let Ok(thread_id) = ThreadId::from_string(&params.thread_id) else {
@@ -60,6 +34,9 @@ impl ChatWidget {
             ServerRequest::DynamicToolCall { .. }
             | ServerRequest::AttestationGenerate { .. }
             | ServerRequest::ChatgptAuthTokensRefresh { .. }
+            | ServerRequest::CommandExecutionRequestApproval { .. }
+            | ServerRequest::FileChangeRequestApproval { .. }
+            | ServerRequest::PermissionsRequestApproval { .. }
             | ServerRequest::ApplyPatchApproval { .. }
             | ServerRequest::ExecCommandApproval { .. } => {
                 if replay_kind.is_none() {

@@ -69,106 +69,6 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
 }
 
 #[tokio::test]
-async fn interactive_named_resume_waits_for_the_source_turn_and_keeps_approvals_live() -> Result<()>
-{
-    // With a remembered directory the first interactive step is folder consent.
-    for settings in ["", "[tui]\nresume_cwd = 'session'\n"] {
-        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-        std::fs::write(&app.local_settings.user_config_path, settings)?;
-        let destination = tempdir()?;
-        crate::legacy_core::config::set_project_trust_level(
-            app.config.codex_home.as_path(),
-            destination.path(),
-            codex_protocol::config_types::TrustLevel::Untrusted,
-        )
-        .map_err(std::io::Error::other)?;
-        let id = crate::tests::write_session_rollout(
-            app.config.codex_home.as_path(),
-            "2025-01-02T10-00-00",
-            "2025-01-02T10:00:00Z",
-            "saved session",
-            &app.config.model_provider_id,
-            destination.path(),
-        )?;
-        let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
-        let mut tui = crate::tui::test_support::make_test_tui()?;
-        let source = ThreadId::new();
-        app.configure_test_session_quiet(test_thread_session(source, app.config.cwd.to_path_buf()));
-        app.chat_widget.handle_server_notification(
-            turn_started_notification(source, "turn"),
-            /*replay_kind*/ None,
-        );
-        app.chat_widget.insert_str("another draft");
-        let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
-        Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
-        assert_eq!(
-            app.chat_widget.thread_id(),
-            Some(source),
-            "settings {settings:?}"
-        );
-        assert_eq!(
-            app.chat_widget.queued_user_message_texts(),
-            [format!("/resume {id}")]
-        );
-        let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100);
-        let queued = rendered
-            .lines()
-            .find(|line| line.contains("/resume"))
-            .expect("queued resume is visible")
-            .trim()
-            .replace(&id.to_string(), "<target>");
-        insta::allow_duplicates! {
-            insta::assert_snapshot!(queued, @"↳ /resume <target>");
-        }
-
-        assert!(app.chat_widget.queue_user_message_with_options(
-            "later message".into(),
-            crate::bottom_pane::QueuedInputAction::Plain,
-            Vec::new(),
-        ));
-        let request = exec_approval_request(source, "turn", "call", /*approval_id*/ None);
-        app.threads
-            .pending_app_server_requests
-            .note_server_request(&request);
-        app.handle_thread_event_now(ThreadBufferedEvent::Request(Box::new(request)));
-        assert!(app.chat_widget.has_active_view());
-        app.chat_widget.handle_key_event(KeyCode::Char('y').into());
-        let response =
-            std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
-                AppEvent::SubmitThreadOp { thread_id, .. } => Some(thread_id),
-                _ => None,
-            });
-        assert_eq!(response, Some(source));
-        app.chat_widget.handle_server_notification(
-            turn_completed_notification(source, "turn", TurnStatus::Completed),
-            /*replay_kind*/ None,
-        );
-        let mut attempts = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            match event {
-                AppEvent::ResumeSessionByIdOrName(target) => {
-                    attempts.push(target);
-                    assert!(!app.chat_widget.maybe_send_next_queued_input());
-                }
-                // No switch on cancellation. Let the scoped release reach the original chat.
-                release @ AppEvent::ResumeQueuedInput(_) => {
-                    Box::pin(app.handle_event(&mut tui, &mut server, release)).await?;
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(attempts, [id.to_string()]);
-        assert!(app.chat_widget.queued_user_message_texts().is_empty());
-        assert_eq!(
-            app.chat_widget.composer_text_with_pending(),
-            "another draft"
-        );
-        server.shutdown().await?;
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn cloud_resume_by_id_points_to_picker_for_unopened_chat() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (client, mut commands, _events) =
@@ -1785,16 +1685,6 @@ async fn start_accepts_a_shared_id_but_resume_requires_the_requested_id() -> Res
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Result<()> {
-    check_resumed_backend_handoff(/*running*/ false).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resumed_backend_handoff_keeps_a_running_source_subscribed() -> Result<()> {
-    check_resumed_backend_handoff(/*running*/ true).await
-}
-
 async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (mut source, source_requests, source_proxy) = start_recording_app_server(
@@ -1873,17 +1763,13 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         .find_map(|row| row.split_once("◌ Opening…"))
         .expect("opening task row");
     insta::assert_snapshot!(opening_task.trim(), @"› ○ Untitled task");
-    let source_approval =
-        exec_approval_request(current, "running", "command", /*approval_id*/ None);
-    let mut resolved_approval =
-        exec_approval_request(current, "running", "resolved", /*approval_id*/ None);
-    if let ServerRequest::CommandExecutionRequestApproval { request_id, .. } =
-        &mut resolved_approval
-    {
-        *request_id = AppServerRequestId::Integer(2);
+    let source_question = request_user_input_request(current, "running", "command");
+    let mut resolved_question = request_user_input_request(current, "running", "resolved");
+    if let ServerRequest::ToolRequestUserInput { request_id, .. } = &mut resolved_question {
+        *request_id = AppServerRequestId::Integer(3);
     }
     if running {
-        for request in [&source_approval, &resolved_approval] {
+        for request in [&source_question, &resolved_question] {
             app.handle_app_server_event(
                 &source,
                 codex_app_server_client::AppServerEvent::ServerRequest(Box::new(request.clone())),
@@ -1891,7 +1777,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
             .await;
         }
     } else {
-        let approval = exec_approval_request(resumed_id, "turn", "call", /*approval_id*/ None);
+        let approval = request_user_input_request(resumed_id, "turn", "call");
         let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
             approval,
             &destination.request_handle(),
@@ -1987,8 +1873,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     assert!(recorded_params(&destination_requests, "thread/unsubscribe").is_empty());
     if running {
         let source_slot = backends.slot(source_id).expect("source backend");
-        let collision =
-            exec_approval_request(resumed_id, "turn", "collision", /*approval_id*/ None);
+        let collision = request_user_input_request(resumed_id, "turn", "collision");
         let (session, parked_inputs) = backends.session_and_parked_inputs(source_slot);
         let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
             collision.clone(),
@@ -2011,7 +1896,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
                     ServerNotification::ServerRequestResolved(
                         codex_app_server_protocol::ServerRequestResolvedNotification {
                             thread_id: current.to_string(),
-                            request_id: AppServerRequestId::Integer(2),
+                            request_id: AppServerRequestId::Integer(3),
                         },
                     ),
                 )),
@@ -2022,7 +1907,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         assert!(
             !app.threads
                 .pending_app_server_requests
-                .contains_server_request(&source_approval)
+                .contains_server_request(&source_question)
         );
         app.chat_widget.insert_str("destination draft");
         let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 80);
@@ -2047,12 +1932,12 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         assert!(
             app.threads
                 .pending_app_server_requests
-                .contains_server_request(&source_approval)
+                .contains_server_request(&source_question)
         );
         assert!(
             !app.threads
                 .pending_app_server_requests
-                .contains_server_request(&resolved_approval)
+                .contains_server_request(&resolved_question)
         );
         assert!(
             !app.threads
@@ -2060,10 +1945,11 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
                 .dispatched_requests
                 .contains_key(&current)
         );
-        let op = AppCommand::ExecApproval {
-            id: "command".into(),
-            turn_id: None,
-            decision: codex_app_server_protocol::CommandExecutionApprovalDecision::Decline,
+        let op = AppCommand::UserInputAnswer {
+            id: AppServerRequestId::Integer(2),
+            response: codex_app_server_protocol::ToolRequestUserInputResponse {
+                answers: Default::default(),
+            },
         };
         assert!(app.try_resolve_app_server_request(current, &op).await?);
         assert!(!app.try_resolve_app_server_request(current, &op).await?);
@@ -2078,13 +1964,23 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
             }
         })
         .await?;
-        assert_eq!(reply, serde_json::json!({"decision":"decline"}));
+        assert_eq!(reply, serde_json::json!({"answers":{}}));
         assert!(recorded_params(&destination_requests, "server/request/response").is_empty());
     }
     backends.shutdown().await?;
     source_proxy.await??;
     destination_proxy.await??;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Result<()> {
+    check_resumed_backend_handoff(/*running*/ false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_backend_handoff_keeps_a_running_source_subscribed() -> Result<()> {
+    check_resumed_backend_handoff(/*running*/ true).await
 }
 
 #[tokio::test]
@@ -3409,5 +3305,105 @@ async fn cloud_switch_wait_displays_pending_submission_hint() -> Result<()> {
             .trim(),
         @"Connecting to Cloud…"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn interactive_named_resume_waits_for_the_source_turn_and_keeps_elicitation_live()
+-> Result<()> {
+    // With a remembered directory the first interactive step is folder consent.
+    for settings in ["", "[tui]\nresume_cwd = 'session'\n"] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        std::fs::write(&app.local_settings.user_config_path, settings)?;
+        let destination = tempdir()?;
+        crate::legacy_core::config::set_project_trust_level(
+            app.config.codex_home.as_path(),
+            destination.path(),
+            codex_protocol::config_types::TrustLevel::Untrusted,
+        )
+        .map_err(std::io::Error::other)?;
+        let id = crate::tests::write_session_rollout(
+            app.config.codex_home.as_path(),
+            "2025-01-02T10-00-00",
+            "2025-01-02T10:00:00Z",
+            "saved session",
+            &app.config.model_provider_id,
+            destination.path(),
+        )?;
+        let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let source = ThreadId::new();
+        app.configure_test_session_quiet(test_thread_session(source, app.config.cwd.to_path_buf()));
+        app.chat_widget.handle_server_notification(
+            turn_started_notification(source, "turn"),
+            /*replay_kind*/ None,
+        );
+        app.chat_widget.insert_str("another draft");
+        let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
+        Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
+        assert_eq!(
+            app.chat_widget.thread_id(),
+            Some(source),
+            "settings {settings:?}"
+        );
+        assert_eq!(
+            app.chat_widget.queued_user_message_texts(),
+            [format!("/resume {id}")]
+        );
+        let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+        let queued = rendered
+            .lines()
+            .find(|line| line.contains("/resume"))
+            .expect("queued resume is visible")
+            .trim()
+            .replace(&id.to_string(), "<target>");
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(queued, @"↳ /resume <target>");
+        }
+
+        assert!(app.chat_widget.queue_user_message_with_options(
+            "later message".into(),
+            crate::bottom_pane::QueuedInputAction::Plain,
+            Vec::new(),
+        ));
+        let request = mcp_approval_request(source, "turn", "call");
+        app.threads
+            .pending_app_server_requests
+            .note_server_request(&request);
+        app.handle_thread_event_now(ThreadBufferedEvent::Request(Box::new(request)));
+        assert!(app.chat_widget.has_active_view());
+        app.chat_widget.handle_key_event(KeyCode::Esc.into());
+        let response =
+            std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+                AppEvent::SubmitThreadOp { thread_id, .. } => Some(thread_id),
+                _ => None,
+            });
+        assert_eq!(response, Some(source));
+        app.chat_widget.handle_server_notification(
+            turn_completed_notification(source, "turn", TurnStatus::Completed),
+            /*replay_kind*/ None,
+        );
+        let mut attempts = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                AppEvent::ResumeSessionByIdOrName(target) => {
+                    attempts.push(target);
+                    assert!(!app.chat_widget.maybe_send_next_queued_input());
+                }
+                // No switch on cancellation. Let the scoped release reach the original chat.
+                release @ AppEvent::ResumeQueuedInput(_) => {
+                    Box::pin(app.handle_event(&mut tui, &mut server, release)).await?;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(attempts, [id.to_string()]);
+        assert!(app.chat_widget.queued_user_message_texts().is_empty());
+        assert_eq!(
+            app.chat_widget.composer_text_with_pending(),
+            "another draft"
+        );
+        server.shutdown().await?;
+    }
     Ok(())
 }

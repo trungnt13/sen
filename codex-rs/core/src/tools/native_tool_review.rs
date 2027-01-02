@@ -9,7 +9,6 @@ use crate::guardian::spawn_approval_decision;
 use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
-use crate::tools::sandboxing::ApprovalRequestReasons;
 use codex_analytics::GuardianApprovalRequestSource;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ReviewDecision;
@@ -64,7 +63,6 @@ pub(crate) async fn review(invocation: &ToolInvocation) -> Result<(), FunctionCa
             id: invocation.call_id.to_string(),
             call: Box::new(item),
         },
-        ApprovalRequestReasons::default(),
         GuardianReviewOptions {
             require_guardian,
             require_synchronous_review: true,

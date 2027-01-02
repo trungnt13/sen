@@ -1,13 +1,10 @@
 use super::*;
 use codex_app_server_protocol::SandboxPolicy;
 use codex_core::exec_env::inject_apply_patch_env;
-use codex_core::windows_sandbox::local_binding_policy_for_sandbox;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
-use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
 
 #[derive(Clone)]
 pub(crate) struct CommandExecRequestProcessor {
-    arg0_paths: Arg0DispatchPaths,
     config: Arc<Config>,
     outgoing: Arc<OutgoingMessageSender>,
     environment_manager: Arc<EnvironmentManager>,
@@ -16,13 +13,11 @@ pub(crate) struct CommandExecRequestProcessor {
 
 impl CommandExecRequestProcessor {
     pub(crate) fn new(
-        arg0_paths: Arg0DispatchPaths,
         config: Arc<Config>,
         outgoing: Arc<OutgoingMessageSender>,
         environment_manager: Arc<EnvironmentManager>,
     ) -> Self {
         Self {
-            arg0_paths,
             config,
             outgoing,
             environment_manager,
@@ -178,7 +173,6 @@ impl CommandExecRequestProcessor {
             },
             None => None,
         };
-        let windows_sandbox_level = WindowsSandboxLevel::from_config(&self.config);
         let output_bytes_cap = if disable_output_cap {
             None
         } else {
@@ -192,11 +186,6 @@ impl CommandExecRequestProcessor {
                 None => ExecExpiration::DefaultTimeout,
             }
         };
-        let capture_policy = if disable_output_cap {
-            ExecCapturePolicy::FullBuffer
-        } else {
-            ExecCapturePolicy::ShellTool
-        };
         if sandbox_policy.is_some_and(|policy| !matches!(policy, SandboxPolicy::DangerFullAccess))
             || permission_profile.as_deref().is_some_and(|id| {
                 id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
@@ -209,81 +198,23 @@ impl CommandExecRequestProcessor {
                 )
                 .await;
         }
-        let network_proxy_spec = self.config.permissions.network.as_ref();
-        let network_proxy_permission_profile = self.config.permissions.permission_profile();
-        let started_network_proxy = match network_proxy_spec.filter(|spec| spec.enabled()) {
-            Some(spec) => match spec
-                .start_proxy(
-                    network_proxy_permission_profile,
-                    managed_proxy_routing_for_windows_sandbox(
-                        self.config.effective_local_windows_sandbox_type(),
-                    ),
-                    local_binding_policy_for_sandbox(
-                        self.config.effective_local_windows_sandbox_type(),
-                        Some(std::env::consts::OS),
-                    ),
-                    /*policy_decider*/ None,
-                    /*blocked_request_observer*/ None,
-                    /*managed_network_requirements_enabled*/ false,
-                    NetworkProxyAuditMetadata::default(),
-                )
-                .await
-            {
-                Ok(started) => Some(started),
-                Err(err) => {
-                    return Err(internal_error(format!(
-                        "failed to start managed network proxy: {err}"
-                    )));
-                }
-            },
-            None => None,
-        };
-        let exec_params = ExecParams {
-            command,
-            cwd: cwd.clone(),
-            expiration,
-            capture_policy,
-            env,
-            network: started_network_proxy
-                .as_ref()
-                .map(codex_core::config::StartedNetworkProxy::proxy),
-            network_environment_id: None,
-            sandbox_permissions: SandboxPermissions::UseDefault,
-            windows_sandbox_level,
-            justification: None,
-            arg0: None,
-        };
-
-        let codex_linux_sandbox_exe = self.arg0_paths.codex_linux_sandbox_exe.clone();
         let outgoing = self.outgoing.clone();
         let request_for_task = request.clone();
-        let started_network_proxy_for_task = started_network_proxy;
-        let use_legacy_landlock = self.config.features.use_legacy_landlock();
         let size = match size.map(crate::command_exec::terminal_size_from_protocol) {
             Some(Ok(size)) => Some(size),
             Some(Err(error)) => return Err(error),
             None => None,
         };
 
-        let exec_request = codex_core::exec::build_exec_request(
-            exec_params,
-            &codex_protocol::models::PermissionProfile::Disabled,
-            &cwd,
-            self.config.effective_workspace_roots().as_slice(),
-            &codex_linux_sandbox_exe,
-            &self.arg0_paths.codex_self_exe,
-            self.config.effective_local_windows_sandbox_type(),
-            use_legacy_landlock,
-        )
-        .await
-        .map_err(|err| internal_error(format!("exec failed: {err}")))?;
         self.command_exec_manager
             .start(StartCommandExecParams {
                 outgoing,
                 request_id: request_for_task,
                 process_id,
-                exec_request,
-                started_network_proxy: started_network_proxy_for_task,
+                command,
+                cwd,
+                env,
+                expiration,
                 tty,
                 stream_stdin,
                 stream_stdout_stderr,

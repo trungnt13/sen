@@ -207,13 +207,7 @@ impl App {
         chat_widget.app_server_path_convention = previous.app_server_path_convention;
         chat_widget.pending_cloud_turn_settings = previous.pending_cloud_turn_settings.clone();
         chat_widget.set_local_worktree_operations(previous.local_worktree_operations);
-        chat_widget.windows_sandbox_local_server = previous.windows_sandbox_local_server;
-        chat_widget.windows_sandbox_host = WindowsSandboxHost::Unknown;
-        #[cfg(any(target_os = "windows", test))]
-        {
-            chat_widget.windows_sandbox_elevated_setup_complete =
-                previous.windows_sandbox_elevated_setup_complete;
-        }
+        chat_widget.environment_host = ThreadEnvironmentHost::Unknown;
         // Different providers can report identical account details.
         let provider_changed = session.is_some_and(|session| {
             let provider = &session.model_provider_id;

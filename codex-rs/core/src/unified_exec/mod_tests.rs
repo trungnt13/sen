@@ -1,10 +1,7 @@
 use super::process::OutputDrainPolicy;
+use super::process_manager::ExecRequest;
 use super::*;
 use crate::codex_thread::BackgroundTerminalInfo;
-use crate::exec::ExecCapturePolicy;
-use crate::exec::ExecExpiration;
-use crate::sandboxing::ExecRequest;
-use crate::sandboxing::SandboxPermissions;
 use crate::session::session::Session;
 use crate::session::tests::make_session_and_context;
 use crate::session::turn_context::TurnContext;
@@ -20,7 +17,7 @@ use codex_exec_server::ReadResponse;
 use codex_exec_server::StartedExecProcess;
 use codex_exec_server::WriteResponse;
 use codex_exec_server::WriteStatus;
-use codex_sandboxing::SandboxType;
+use codex_protocol::sandbox::SandboxType;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_tokens_from_byte_count;
@@ -64,30 +61,18 @@ fn shell_env() -> HashMap<String, String> {
 }
 
 fn test_exec_request(
-    turn: &TurnContext,
     command: Vec<String>,
     cwd: AbsolutePathBuf,
     env: HashMap<String, String>,
 ) -> ExecRequest {
-    let permission_profile = turn.permission_profile();
-    let arg0 = None;
-    ExecRequest::new(
-        command,
-        cwd,
+    ExecRequest {
+        argv: command,
+        cwd: PathUri::from_abs_path(&cwd),
         env,
-        ExecExpiration::DefaultTimeout,
-        ExecCapturePolicy::ShellTool,
-        SandboxType::None,
-        turn.config
-            .effective_workspace_roots()
-            .iter()
-            .map(PathUri::to_abs_path)
-            .collect::<std::io::Result<Vec<_>>>()
-            .expect("test workspace roots are host-native"),
-        turn.windows_sandbox_level,
-        permission_profile,
-        arg0,
-    )
+        arg0: None,
+        exec_server_env_config: None,
+        exec_server_shell_snapshot: None,
+    }
 }
 
 async fn exec_command_with_tty(
@@ -106,7 +91,7 @@ async fn exec_command_with_tty(
         .as_ref()
         .map_or_else(|| turn.cwd.clone(), |workdir| turn.cwd.join(workdir));
     let command = vec!["bash".to_string(), "-lc".to_string(), cmd.to_string()];
-    let request = test_exec_request(turn, command.clone(), cwd.clone(), shell_env());
+    let request = test_exec_request(command.clone(), cwd.clone(), shell_env());
 
     let process = Arc::new(
         manager
@@ -114,7 +99,6 @@ async fn exec_command_with_tty(
                 process_id,
                 &request,
                 /*tool_ctx*/ None,
-                codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
                 codex_exec_server::ExecStartOptions::default(),
                 tty,
                 turn.initial_environments
@@ -123,8 +107,6 @@ async fn exec_command_with_tty(
                     .environment()
                     .as_ref(),
             )
-            .await?
-            .check_for_early_sandbox_denial()
             .await?,
     );
     let context = UnifiedExecContext::new(
@@ -145,17 +127,7 @@ async fn exec_command_with_tty(
             raw_command: cmd.to_string(),
             tty,
             environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            permissions: TerminalPermissions::for_launch(
-                turn.initial_environments
-                    .resolve_env(/*target*/ None)
-                    .expect("turn environment"),
-                turn,
-                TerminalSandboxSource::Native,
-                SandboxPermissions::UseDefault,
-                /*additional_permissions*/ None,
-                /*internal_permissions*/ None,
-            ),
-            network_approval: None,
+
             session: Arc::downgrade(session),
             last_used: started_at,
         };
@@ -290,22 +262,18 @@ async fn blocking_terminate_unified_process(
     allow_terminate: Arc<Notify>,
 ) -> anyhow::Result<Arc<UnifiedExecProcess>> {
     let (wake_tx, _wake_rx) = watch::channel(0);
-    Ok(Arc::new(
-        UnifiedExecProcess::from_exec_server_started(
-            StartedExecProcess {
-                process: Arc::new(BlockingTerminateExecProcess {
-                    process_id: process_id.to_string().into(),
-                    terminate_started,
-                    allow_terminate,
-                    wake_tx,
-                }),
-                sandbox_type: Some(codex_sandboxing::SandboxType::None),
-            },
-            OutputDrainPolicy::WaitForOutputClosure,
-        )
-        .check_for_early_sandbox_denial()
-        .await?,
-    ))
+    Ok(Arc::new(UnifiedExecProcess::from_exec_server_started(
+        StartedExecProcess {
+            process: Arc::new(BlockingTerminateExecProcess {
+                process_id: process_id.to_string().into(),
+                terminate_started,
+                allow_terminate,
+                wake_tx,
+            }),
+            sandbox_type: Some(codex_protocol::sandbox::SandboxType::None),
+        },
+        OutputDrainPolicy::WaitForOutputClosure,
+    )))
 }
 
 async fn write_stdin(
@@ -488,103 +456,6 @@ async fn multi_unified_exec_sessions() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(false; "denied after clearing terminals")]
-#[test_case::test_case(true; "cancelled during approval")]
-#[tokio::test]
-async fn failed_launch_releases_only_its_own_id(drop_launch: bool) -> anyhow::Result<()> {
-    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
-    use crate::state::ActiveTurn;
-    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
-    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
-    use codex_protocol::protocol::AskForApproval;
-    use codex_protocol::protocol::EventMsg;
-    use codex_protocol::protocol::ReviewDecision;
-
-    skip_if_sandbox!(Ok(()));
-    let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
-        codex_login::CodexAuth::from_api_key("Test API Key"),
-        Vec::new(),
-        |config| {
-            config.permissions.approval_policy =
-                crate::config::Constrained::allow_any(AskForApproval::OnRequest);
-            // Full Access, the default, never prompts for escalation.
-            config
-                .permissions
-                .set_permission_profile(
-                    codex_protocol::models::PermissionProfile::workspace_write(),
-                )
-                .expect("restricted profile should be allowed");
-        },
-    )
-    .await;
-    *session.active_turn.lock().await = Some(ActiveTurn::default());
-    let manager = &session.services.unified_exec_manager;
-    let context = UnifiedExecContext::new(
-        Arc::clone(&session),
-        crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
-        CancellationToken::new(),
-        "pending".to_string(),
-    );
-    let environment = turn.initial_environments.resolve_env(/*target*/ None)?;
-    let prepared = ParsedExecCommand::parse(
-        r#"{"cmd":"echo pending","sandbox_permissions":"require_escalated","justification":"test"}"#,
-        &session,
-        &context.step_context,
-        environment,
-    )?.prepare(ExecCommandLifetime::Interactive)?;
-    let request = ExecCommandRequest {
-        prepared,
-        reservation: manager.reserve_process_id().await,
-        network: None,
-    };
-    let pending_id = request.reservation.id;
-    let mut launch = Box::pin(manager.exec_command(request, &context));
-
-    // Leave the first launch queued. In the denial case, reset deterministic
-    // numbering so the next command tries the same ID.
-    if !drop_launch {
-        session.close_unified_exec_processes().await;
-    }
-    let command = r#"read -r code && exit "$code""#;
-    let opened = exec_command(
-        &session, &turn, command, /*yield_time_ms*/ 250, /*workdir*/ None,
-    )
-    .await?;
-    let process_id = opened.process_id.expect("running terminal");
-
-    let approval_id = loop {
-        tokio::select! {
-            result = &mut launch => panic!("launch ended before approval: {result:?}"),
-            event = events.recv() => if let EventMsg::ExecApprovalRequest(approval) = event?.msg {
-                break approval.effective_approval_id();
-            }
-        }
-    };
-    if drop_launch {
-        drop(launch);
-        manager.startup_publications.close();
-        manager.startup_publications.wait().await;
-    } else {
-        session
-            .notify_approval(&approval_id, ReviewDecision::denied("test denial"))
-            .await;
-        let denied = launch.await.unwrap_err();
-        assert!(denied.to_string().contains("test denial"), "{denied}");
-    }
-
-    // A write can yield before the shell reads its input.
-    let mut response = write_stdin(&session, &turn, process_id, "42\n", MIN_YIELD_TIME_MS).await?;
-    while let Some(id) = response.process_id {
-        response = write_stdin(&session, &turn, id, "", MIN_EMPTY_YIELD_TIME_MS).await?;
-    }
-    assert_eq!(response.exit_code, Some(42));
-    assert_ne!(process_id, pending_id);
-    // A production draw of the first ID can now succeed.
-    let store = manager.process_store.lock().await;
-    assert!(store.try_reserve(pending_id).is_some());
-    Ok(())
-}
-
 #[tokio::test]
 async fn unified_exec_timeouts() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));
@@ -753,17 +624,7 @@ async fn terminating_initial_exec_command_rechecks_initial_response_state() -> a
             raw_command: "sleep 60".to_string(),
             tty: true,
             environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            permissions: TerminalPermissions::for_launch(
-                turn.initial_environments
-                    .resolve_env(/*target*/ None)
-                    .expect("turn environment"),
-                &turn,
-                TerminalSandboxSource::Native,
-                SandboxPermissions::UseDefault,
-                /*additional_permissions*/ None,
-                /*internal_permissions*/ None,
-            ),
-            network_approval: None,
+
             session: Arc::downgrade(&session),
             last_used: Instant::now(),
         },
@@ -843,17 +704,7 @@ async fn terminating_during_stdin_poll_returns_exited_response(
             raw_command: "sleep 60".to_string(),
             tty: true,
             environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-            permissions: TerminalPermissions::for_launch(
-                turn.initial_environments
-                    .resolve_env(/*target*/ None)
-                    .expect("turn environment"),
-                &turn,
-                TerminalSandboxSource::Native,
-                SandboxPermissions::UseDefault,
-                /*additional_permissions*/ None,
-                /*internal_permissions*/ None,
-            ),
-            network_approval: None,
+
             session: Arc::downgrade(&session),
             last_used,
         },
@@ -939,58 +790,16 @@ async fn completed_local_commands_preserve_exit_code(tty: bool) -> anyhow::Resul
     #[allow(deprecated)]
     let cwd = turn.cwd.clone();
     let request = test_exec_request(
-        &turn,
         vec!["bash".to_string(), "-lc".to_string(), "exit 17".to_string()],
         cwd.clone(),
         shell_env(),
     );
-    #[cfg(target_os = "linux")]
-    let dir = tempfile::tempdir()?;
-    #[cfg(target_os = "linux")]
-    let request = if tty {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::PermissionsExt;
-        // The probe stands in for the configured helper. The lossy spelling names a different executable.
-        let helper = dir.path().join(OsStr::from_bytes(b"helper-\xff"));
-        std::fs::write(&helper, "#!/bin/sh\nexit 17\n")?;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
-        std::os::unix::fs::symlink("/bin/false", helper.to_string_lossy().as_ref())?;
-        crate::exec::build_exec_request(
-            crate::exec::ExecParams {
-                command: vec!["/bin/false".to_owned()],
-                cwd: cwd.clone(),
-                expiration: request.expiration,
-                capture_policy: request.capture_policy,
-                env: shell_env(),
-                network: None,
-                network_environment_id: None,
-                sandbox_permissions: SandboxPermissions::UseDefault,
-                windows_sandbox_level: turn.windows_sandbox_level,
-                justification: None,
-                arg0: None,
-            },
-            &codex_protocol::models::PermissionProfile::read_only(),
-            &cwd,
-            &[],
-            &Some(helper),
-            /*codex_self_exe*/ &None,
-            SandboxType::None,
-            /*use_legacy_landlock*/ false,
-        )
-        .await?
-        .into_exec_request()
-    } else {
-        request
-    };
-
     let environment = codex_exec_server::Environment::default_for_tests();
     let process = UnifiedExecProcessManager::default()
         .open_session_with_prepared_exec_env(
             /*process_id*/ 1234,
             &request,
             /*tool_ctx*/ None,
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
             codex_exec_server::ExecStartOptions::default(),
             tty,
             &environment,
@@ -1018,9 +827,8 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
     skip_if_no_remote_env!(Ok(()));
 
     let remote_test_env = remote_test_env().await?;
-    let (_, turn) = make_session_and_context().await;
+    let (_, _turn) = make_session_and_context().await;
     let request = test_exec_request(
-        &turn,
         vec!["bash".to_string(), "-i".to_string()],
         remote_test_env.cwd().clone(),
         shell_env(),
@@ -1032,7 +840,6 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
             /*process_id*/ 1234,
             &request,
             /*tool_ctx*/ None,
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
             codex_exec_server::ExecStartOptions::default(),
             /*tty*/ true,
             remote_test_env.environment(),
@@ -1056,239 +863,56 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
 }
 
 #[tokio::test]
-async fn stdin_approval_preserves_the_reviewed_terminal() -> anyhow::Result<()> {
-    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
-    use crate::state::ActiveTurn;
-    use crate::tools::sandboxing::ToolError;
-    use codex_features::Feature;
-    use codex_protocol::config_types::ApprovalsReviewer;
-    use codex_protocol::protocol::AskForApproval;
-    use codex_protocol::protocol::EventMsg;
-    use codex_protocol::protocol::ReviewDecision;
+async fn failed_launch_releases_only_its_own_id() -> anyhow::Result<()> {
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
 
     skip_if_sandbox!(Ok(()));
-    let (session, mut turn, events) = make_session_and_context_with_auth_and_config_and_rx(
-        codex_login::CodexAuth::from_api_key("Test API Key"),
-        Vec::new(),
-        |config| {
-            config.features.enable(Feature::WriteStdinApproval).unwrap();
-            config.permissions.approval_policy =
-                crate::config::Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-        },
-    )
-    .await;
-    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let (session, turn) = test_session_and_turn().await;
     let manager = &session.services.unified_exec_manager;
-    let command = "while IFS= read -r line; do printf 'received:%s\\n' \"$line\"; done";
+    let context = UnifiedExecContext::new(
+        Arc::clone(&session),
+        crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
+        CancellationToken::new(),
+        "failing".to_string(),
+    );
+    let environment = turn.initial_environments.resolve_env(/*target*/ None)?;
+    let prepared = ParsedExecCommand::parse(
+        r#"{"cmd":"echo pending","workdir":"missing-test-directory"}"#,
+        &session,
+        &context.step_context,
+        environment,
+    )?
+    .prepare(ExecCommandLifetime::Interactive)?;
+    let reservation = manager.reserve_process_id().await;
+    let pending_id = reservation.id;
+    let command = r#"read -r code && exit "$code""#;
     let opened = exec_command(
         &session, &turn, command, /*yield_time_ms*/ 250, /*workdir*/ None,
     )
     .await?;
     let process_id = opened.process_id.expect("running terminal");
-    let cwd = PathUri::parse("file:///C:/workspace")?;
-    {
-        let mut store = manager.process_store.lock().await;
-        let entry = store.processes.get_mut(&process_id).unwrap();
-        entry.permissions = TerminalPermissions::for_launch(
-            turn.initial_environments
-                .resolve_env(/*target*/ None)
-                .expect("turn environment"),
-            &turn,
-            TerminalSandboxSource::Native,
-            SandboxPermissions::RequireEscalated,
-            /*additional_permissions*/ None,
-            /*internal_permissions*/ None,
-        );
-        entry.environment_id = "unselected-executor".to_string();
-        entry.cwd = cwd.clone();
-    }
-    let original = manager.resolve_terminal(process_id).await?;
-    assert_eq!(original.environment_id, "unselected-executor");
-    // Empty polling must complete without an approval response.
-    // The test deadline must allow the minimum empty-poll wait.
-    tokio::time::timeout(
-        Duration::from_millis(MIN_EMPTY_YIELD_TIME_MS) + Duration::from_secs(/*secs*/ 5),
-        write_stdin(&session, &turn, process_id, "", /*yield_time_ms*/ 250),
-    )
-    .await??;
-    let input = "rejected\n";
-    let denied = write_stdin(
-        &session, &turn, process_id, input, /*yield_time_ms*/ 250,
-    )
-    .await;
-    assert!(
-        matches!(denied, Err(UnifiedExecError::StdinApproval(ToolError::Rejected(reason)))
-        if reason.contains("select it before retrying"))
-    );
-    Arc::make_mut(&mut Arc::get_mut(&mut turn).unwrap().config).approvals_reviewer =
-        ApprovalsReviewer::User;
-    assert!(matches!(
-        write_stdin(&session, &turn, process_id, input, /*yield_time_ms*/ 250).await,
-        Err(UnifiedExecError::StdinApproval(ToolError::Rejected(reason)))
-            if reason.contains("select it before retrying")
-    ));
-    manager
-        .process_store
-        .lock()
-        .await
-        .processes
-        .get_mut(&process_id)
-        .unwrap()
-        .environment_id = turn
-        .initial_environments
-        .resolve_env(/*target*/ None)
-        .unwrap()
-        .selection
-        .environment_id
-        .clone();
-    for (input, decision) in [
-        ("rejected\n", ReviewDecision::denied("test denial")),
-        ("accepted\n", ReviewDecision::Approved),
-        ("replace\n", ReviewDecision::Approved),
-    ] {
-        let review = async {
-            loop {
-                let EventMsg::ExecApprovalRequest(approval) = events.recv().await?.msg else {
-                    continue;
-                };
-                assert_eq!(
-                    (
-                        approval.call_id.as_str(),
-                        approval.approval_id.as_deref(),
-                        approval.cwd
-                    ),
-                    ("call", Some("write"), cwd.clone().into())
-                );
-                assert!(
-                    original
-                        .process
-                        .interaction_lock()
-                        .try_lock_owned()
-                        .is_err()
-                );
-                if input == "replace\n" {
-                    let replacement = super::process_tests::remote_process(
-                        WriteStatus::Accepted,
-                        /*terminate_error*/ None,
-                        SandboxType::None,
-                    )
-                    .await;
-                    let mut store = manager.process_store.lock().await;
-                    store.processes.get_mut(&process_id).unwrap().process = Arc::new(replacement);
-                }
-                session.notify_approval("write", decision).await;
-                return anyhow::Ok(());
-            }
-        };
-        let (result, reviewed) = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
-            tokio::join!(
-                write_stdin(
-                    &session, &turn, process_id, input, /*yield_time_ms*/ 250
-                ),
-                review
-            )
-        })
-        .await?;
-        reviewed?;
-        match input {
-            "rejected\n" => assert!(matches!(result, Err(UnifiedExecError::StdinApproval(_)))),
-            "accepted\n" => {
-                let output = result?.truncated_output(DEFAULT_MAX_OUTPUT_TOKENS);
-                assert!(output.contains("received:accepted"), "{output}");
-                assert!(!output.contains("received:rejected"), "{output}");
-            }
-            _ => assert!(
-                matches!(result, Err(UnifiedExecError::UnknownProcessId { process_id: id }) if id == process_id)
-            ),
-        }
-        assert!(original.process.interaction_lock().try_lock_owned().is_ok());
-    }
-    // Reusing the numeric ID must also reject a subsequent write to the original terminal.
-    let context = UnifiedExecContext::new(
-        Arc::clone(&session),
-        crate::session::step_context::StepContext::for_test(turn),
-        tokio_util::sync::CancellationToken::new(),
-        "stale".to_string(),
-    );
-    let stale = manager
-        .write_stdin(
-            &context,
-            WriteStdinRequest {
-                terminal: &original,
-                input: "",
-                yield_time_ms: 250,
-                max_output_tokens: None,
-                truncation_policy: TruncationPolicy::Tokens(10_000),
-                interaction_event: None,
+    let failed = manager
+        .exec_command(
+            ExecCommandRequest {
+                prepared,
+                reservation,
             },
+            &context,
         )
         .await;
-    assert!(
-        matches!(stale, Err(UnifiedExecError::UnknownProcessId { process_id: id }) if id == process_id)
-    );
-    original.process.terminate();
-    assert!(session.terminate_background_terminal(process_id).await);
-    Ok(())
-}
-
-/// A queued write observes strict review enabled on its captured step while waiting
-/// for another terminal interaction to finish.
-#[tokio::test]
-async fn stdin_approval_observes_strict_review_enabled_while_queued() -> anyhow::Result<()> {
-    use crate::session::step_context::StepContext;
-    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
-    use crate::tools::sandboxing::ToolError;
-    use codex_features::Feature;
-
-    skip_if_sandbox!(Ok(()));
-    let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
-        codex_login::CodexAuth::from_api_key("Test API Key"),
-        Vec::new(),
-        |config| {
-            config.features.enable(Feature::WriteStdinApproval).unwrap();
-        },
-    )
-    .await;
-    let manager = &session.services.unified_exec_manager;
-    let opened = exec_command(
-        &session, &turn, "cat", /*yield_time_ms*/ 250, /*workdir*/ None,
-    )
-    .await?;
-    let process_id = opened.process_id.expect("running terminal");
-    let terminal = manager.resolve_terminal(process_id).await?;
-    let context = UnifiedExecContext::new(
-        Arc::clone(&session),
-        StepContext::for_test(turn),
-        tokio_util::sync::CancellationToken::new(),
-        "write".to_string(),
-    );
-    let interaction = terminal.process.interaction_lock().lock_owned().await;
-    let mut queued = Box::pin(manager.write_stdin(
-        &context,
-        WriteStdinRequest {
-            terminal: &terminal,
-            // NUL input must be rejected when strict review becomes required.
-            input: "\0",
-            yield_time_ms: 250,
-            max_output_tokens: None,
-            truncation_policy: TruncationPolicy::Tokens(10_000),
-            interaction_event: None,
-        },
-    ));
-    let mut task_context = std::task::Context::from_waker(futures::task::noop_waker_ref());
-    assert!(queued.as_mut().poll(&mut task_context).is_pending());
-    context.step_context.turn.record_granted_permissions(
-        codex_exec_server::LOCAL_ENVIRONMENT_ID,
-        Default::default(),
-        /*strict_auto_review*/ true,
-    );
-    drop(interaction);
     assert!(matches!(
-        queued.await,
-        Err(UnifiedExecError::StdinApproval(ToolError::Rejected(reason)))
-            if reason.contains("NUL byte")
+        failed,
+        Err(UnifiedExecError::CreateProcess { .. })
     ));
-    assert!(session.terminate_background_terminal(process_id).await);
+
+    let mut response = write_stdin(&session, &turn, process_id, "42\n", MIN_YIELD_TIME_MS).await?;
+    while let Some(id) = response.process_id {
+        response = write_stdin(&session, &turn, id, "", MIN_EMPTY_YIELD_TIME_MS).await?;
+    }
+    assert_eq!(response.exit_code, Some(42));
+    assert_ne!(process_id, pending_id);
+    let store = manager.process_store.lock().await;
+    assert!(store.try_reserve(pending_id).is_some());
     Ok(())
 }

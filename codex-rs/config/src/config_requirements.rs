@@ -37,7 +37,6 @@ use crate::ManagedAuthPolicy;
 use crate::ManagedHooksRequirementsToml;
 use crate::McpServerRequirement;
 use crate::PluginRequirementsToml;
-use crate::RequirementsExecPolicy;
 use crate::WorkspaceAnnouncementToml;
 use crate::browser_computer_use_requirements::BrowserUseRequirementsToml;
 use crate::browser_computer_use_requirements::ComputerUseRequirementsToml;
@@ -204,7 +203,6 @@ pub struct ConfigRequirements {
     pub marketplaces: Option<Sourced<MarketplaceRequirementsToml>>,
     // Keep OTEL boxed in both forms so unset values do not inflate ConfigLayerStack/Config stack frames.
     pub otel: Option<Box<Sourced<OtelRequirementsToml>>>,
-    pub exec_policy: Option<Sourced<RequirementsExecPolicy>>,
     pub enforce_residency: ConstrainedWithSource<Option<ResidencyRequirement>>,
     /// Managed network constraints derived from requirements.
     pub network: Option<Sourced<NetworkConstraints>>,
@@ -268,7 +266,6 @@ impl Default for ConfigRequirements {
             plugins: None,
             marketplaces: None,
             otel: None,
-            exec_policy: None,
             enforce_residency: ConstrainedWithSource::new(
                 Constrained::allow_any(/*initial_value*/ None),
                 /*source*/ None,
@@ -328,10 +325,6 @@ impl ConfigRequirements {
                     .collect()
             }),
         }
-    }
-
-    pub fn exec_policy_source(&self) -> Option<&RequirementSource> {
-        self.exec_policy.as_ref().map(|policy| &policy.source)
     }
 }
 
@@ -408,8 +401,8 @@ pub enum NetworkDomainPermissionToml {
 impl NetworkDomainPermissionToml {
     pub(crate) fn canonical_pattern(self, pattern: &str) -> anyhow::Result<String> {
         match self {
-            Self::Allow => codex_network_proxy::canonical_allow_pattern(pattern),
-            Self::Deny => codex_network_proxy::canonical_deny_pattern(pattern),
+            Self::Allow => crate::network_selectors::canonical_allow_pattern(pattern),
+            Self::Deny => crate::network_selectors::canonical_deny_pattern(pattern),
         }
     }
 
@@ -494,7 +487,7 @@ impl NetworkRequirementsToml {
             rule.canonical_pattern(pattern)?;
         }
         for pattern in self.review_domains.iter().flatten() {
-            codex_network_proxy::canonical_review_pattern(pattern)?;
+            crate::network_selectors::canonical_review_pattern(pattern)?;
         }
         Ok(())
     }
@@ -519,7 +512,7 @@ impl NetworkRequirementsToml {
                 patterns
                     .iter()
                     .map(|pattern| {
-                        codex_network_proxy::canonical_review_pattern(pattern)
+                        crate::network_selectors::canonical_review_pattern(pattern)
                             .map_err(|_| pattern.to_owned())
                     })
                     .collect::<BTreeSet<_>>()
@@ -2399,7 +2392,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             marketplaces,
             otel,
             apps: _apps,
-            rules,
+            rules: _,
             enforce_residency,
             network,
             application,
@@ -2633,18 +2626,6 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
                 | None => Ok(()),
             })?;
         }
-        let exec_policy = match rules {
-            Some(Sourced { value, source }) => {
-                let policy = value.to_requirements_policy().map_err(|err| {
-                    ConstraintError::ExecPolicyParse {
-                        requirement_source: source.clone(),
-                        reason: err.to_string(),
-                    }
-                })?;
-                Some(Sourced::new(policy, source))
-            }
-            None => None,
-        };
         let web_search_mode = match allowed_web_search_modes {
             Some(Sourced {
                 value: modes,
@@ -2793,7 +2774,6 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             plugins,
             marketplaces,
             otel,
-            exec_policy,
             enforce_residency,
             network,
             application,

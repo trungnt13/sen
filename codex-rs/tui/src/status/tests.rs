@@ -10,7 +10,6 @@ use super::rate_limits::compose_rate_limit_data_many;
 use crate::clock_format::ClockFormat;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigBuilder;
-use crate::legacy_core::config::PermissionProfileSnapshot;
 use crate::status::StatusAccountDisplay;
 use crate::status::remote_connection::RemoteConnectionStatus;
 use crate::status::remote_connection::remote_connection_status_value;
@@ -25,7 +24,6 @@ use chrono::Duration as ChronoDuration;
 use chrono::Local;
 use chrono::TimeZone;
 use chrono::Utc;
-use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::CreditsSnapshot;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_app_server_protocol::RateLimitWindow;
@@ -38,20 +36,9 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::test_support::construct_model_info_offline_for_tests;
 use codex_models_manager::test_support::get_model_offline_for_tests;
 use codex_protocol::ThreadId;
-use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::ReasoningSummary;
-use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
-use codex_protocol::models::ManagedFileSystemPermissions;
-use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::permissions::FileSystemAccessMode;
-use codex_protocol::permissions::FileSystemPath;
-use codex_protocol::permissions::FileSystemSandboxEntry;
-use codex_protocol::permissions::FileSystemSpecialPath;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path_uri::PathUri;
 use insta::assert_snapshot;
 use pretty_assertions::assert_eq;
 use ratatui::prelude::*;
@@ -91,49 +78,6 @@ fn stale_monthly_limit_marks_fresh_rolling_snapshot_stale() {
     ));
 }
 
-fn app_server_workspace_write_profile(network_enabled: bool) -> PermissionProfile {
-    PermissionProfile::Managed {
-        network: if network_enabled {
-            NetworkSandboxPolicy::Enabled
-        } else {
-            NetworkSandboxPolicy::Restricted
-        },
-        file_system: ManagedFileSystemPermissions::Restricted {
-            entries: vec![
-                FileSystemSandboxEntry {
-                    path: FileSystemPath::Special {
-                        value: FileSystemSpecialPath::Root,
-                    },
-                    access: FileSystemAccessMode::Read,
-                    missing_path_behavior: None,
-                },
-                FileSystemSandboxEntry {
-                    path: FileSystemPath::Special {
-                        value: FileSystemSpecialPath::ProjectRoots { subpath: None },
-                    },
-                    access: FileSystemAccessMode::Write,
-                    missing_path_behavior: None,
-                },
-                FileSystemSandboxEntry {
-                    path: FileSystemPath::Special {
-                        value: FileSystemSpecialPath::SlashTmp,
-                    },
-                    access: FileSystemAccessMode::Write,
-                    missing_path_behavior: None,
-                },
-                FileSystemSandboxEntry {
-                    path: FileSystemPath::Special {
-                        value: FileSystemSpecialPath::Tmpdir,
-                    },
-                    access: FileSystemAccessMode::Write,
-                    missing_path_behavior: None,
-                },
-            ],
-            glob_scan_max_depth: None,
-        },
-    }
-}
-
 async fn test_config(temp_home: &TempDir) -> Config {
     let mut config = ConfigBuilder::default()
         .codex_home(temp_home.path().to_path_buf())
@@ -141,13 +85,6 @@ async fn test_config(temp_home: &TempDir) -> Config {
         .build()
         .await
         .expect("load config");
-    config.approvals_reviewer = ApprovalsReviewer::User;
-    config
-        .permissions
-        .set_permission_profile(app_server_workspace_write_profile(
-            /*network_enabled*/ true,
-        ))
-        .expect("set permission profile");
     set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
     config
 }
@@ -211,45 +148,6 @@ fn reset_at_from(captured_at: &chrono::DateTime<chrono::Local>, seconds: i64) ->
         .timestamp()
 }
 
-fn permissions_text_for(config: &Config) -> Option<String> {
-    permissions_text_for_width(config, /*width*/ 80)
-}
-
-fn permissions_text_for_width(config: &Config, width: u16) -> Option<String> {
-    let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
-    let model_slug = get_model_offline_for_tests(config.model.as_deref());
-    let composite = new_status_output(
-        config,
-        test_status_account_display().as_ref(),
-        /*token_info*/ None,
-        &usage,
-        &None,
-        /*thread_name*/ None,
-        /*forked_from*/ None,
-        /*rate_limits*/ None,
-        /*quota_plan*/ None,
-        captured_at,
-        &model_slug,
-        /*collaboration_mode*/ None,
-        /*reasoning_effort_override*/ None,
-    );
-    render_lines(&composite.display_lines(width))
-        .iter()
-        .find(|line| line.contains("Permissions:"))
-        .and_then(|line| {
-            line.split("Permissions:")
-                .nth(1)
-                .map(str::trim)
-                .map(|text| text.trim_end_matches('│'))
-                .map(str::trim)
-                .map(ToString::to_string)
-        })
-}
-
 #[tokio::test]
 async fn status_snapshot_includes_reasoning_details() {
     let temp_home = TempDir::new().expect("temp home");
@@ -258,16 +156,6 @@ async fn status_snapshot_includes_reasoning_details() {
     config.model_provider_id = "openai".to_string();
     config.model_reasoning_summary = Some(ReasoningSummary::Detailed);
     set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile(PermissionProfile::workspace_write())
-        .expect("set permission profile");
-
     let account_display = test_status_account_display();
     let usage = TokenUsage {
         input_tokens: 1_200,
@@ -442,321 +330,6 @@ async fn status_snapshot_shows_chatgpt_plan_without_email() {
 }
 
 #[tokio::test]
-async fn status_permissions_non_default_workspace_write_uses_workspace_label() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config.model = Some("gpt-5.1-codex-max".to_string());
-    config.model_provider_id = "openai".to_string();
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config
-        .permissions
-        .set_permission_profile(app_server_workspace_write_profile(
-            /*network_enabled*/ true,
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Custom (workspace with network access, Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_named_read_only_profile_shows_builtin_label() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::read_only(),
-            ActivePermissionProfile::read_only(),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Read Only (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_read_only_profile_shows_additional_writable_roots() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    let extra_root = test_path_buf("/workspace/extra").abs();
-    let file_system_policy = PermissionProfile::read_only()
-        .file_system_sandbox_policy()
-        .with_additional_writable_roots(config.cwd.as_path(), std::slice::from_ref(&extra_root));
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::from_runtime_permissions(
-                &file_system_policy,
-                NetworkSandboxPolicy::Restricted,
-            ),
-            ActivePermissionProfile::read_only(),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Read Only (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_named_workspace_profile_shows_builtin_label() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write(),
-            ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_WORKSPACE),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Workspace (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_workspace_auto_review_shows_reviewer_label() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write(),
-            ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_WORKSPACE),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Workspace (Approve for me)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_named_profile_shows_additional_writable_roots() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    let extra_root = test_path_buf("/workspace/extra").abs();
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write_with(
-                std::slice::from_ref(&extra_root),
-                NetworkSandboxPolicy::Restricted,
-                /*exclude_tmpdir_env_var*/ false,
-                /*exclude_slash_tmp*/ false,
-            ),
-            ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_WORKSPACE),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Workspace (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_workspace_roots_show_additional_directories() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    let extra_root = test_path_buf("/workspace/extra").abs();
-    config.workspace_roots = vec![config.cwd.clone(), extra_root.clone()];
-    config
-        .permissions
-        .set_workspace_roots(config.workspace_roots.clone());
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write(),
-            ActivePermissionProfile::new(":workspace"),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config),
-        Some(format!(
-            "Workspace [{}] (Ask for approval)",
-            extra_root.display()
-        ))
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_workspace_roots_include_profile_defined_directories() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    let profile_root = test_path_buf("/workspace/shared").abs();
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(
-            PermissionProfileSnapshot::active_with_profile_workspace_roots(
-                PermissionProfile::workspace_write_with(
-                    std::slice::from_ref(&profile_root),
-                    NetworkSandboxPolicy::Restricted,
-                    /*exclude_tmpdir_env_var*/ false,
-                    /*exclude_slash_tmp*/ false,
-                ),
-                ActivePermissionProfile::new(":workspace"),
-                vec![profile_root.clone().into()],
-            ),
-        )
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config),
-        Some(format!(
-            "Workspace [{}] (Ask for approval)",
-            profile_root.display()
-        ))
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_broadened_workspace_profile_shows_builtin_label() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write_with(
-                &[],
-                NetworkSandboxPolicy::Enabled,
-                /*exclude_tmpdir_env_var*/ false,
-                /*exclude_slash_tmp*/ false,
-            ),
-            ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_WORKSPACE),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Workspace with network access (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_user_defined_profile_shows_name() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::read_only(),
-            ActivePermissionProfile::new("locked"),
-        ))
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Profile locked (Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_snapshot_shows_active_user_defined_profile() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config.model = Some("gpt-5.1-codex-max".to_string());
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::read_only(),
-            ActivePermissionProfile::new("locked"),
-        ))
-        .expect("set permission profile");
-
-    let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
-    let model_slug = get_model_offline_for_tests(config.model.as_deref());
-    let token_info = token_info_for(&model_slug, &config, &usage);
-
-    let composite = new_status_output(
-        &config,
-        test_status_account_display().as_ref(),
-        Some(&token_info),
-        &usage,
-        &None,
-        /*thread_name*/ None,
-        /*forked_from*/ None,
-        /*rate_limits*/ None,
-        /*quota_plan*/ None,
-        captured_at,
-        &model_slug,
-        /*collaboration_mode*/ None,
-        /*reasoning_effort_override*/ None,
-    );
-    let mut rendered_lines = render_lines(&composite.display_lines(/*width*/ 80));
-    if cfg!(windows) {
-        for line in &mut rendered_lines {
-            *line = line.replace('\\', "/");
-        }
-    }
-    let sanitized = sanitize_directory(rendered_lines).join("\n");
-    assert_snapshot!(sanitized);
-}
-
-#[tokio::test]
 async fn status_uses_server_provider_id_and_auth_requirement() {
     let temp_home = TempDir::new().expect("temp home");
     let mut config = test_config(&temp_home).await;
@@ -785,7 +358,6 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
     let composite = StatusReport::new(
         &config,
         config.model.clone().unwrap_or_default(),
-        /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ false,
         Some("server-ollama"),
         /*remote_connection*/ None,
@@ -819,7 +391,6 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
     let composite = StatusReport::new(
         &config,
         config.model.clone().unwrap_or_default(),
-        /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ true,
         Some("server-openai"),
         /*remote_connection*/ None,
@@ -846,100 +417,6 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
     assert_eq!(
         composite.usage_url(),
         Some("https://chatgpt.com/settings/usage")
-    );
-}
-
-#[tokio::test]
-async fn status_snapshot_shows_auto_review_permissions() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config.model = Some("gpt-5.1-codex-max".to_string());
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::workspace_write(),
-            ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_WORKSPACE),
-        ))
-        .expect("set permission profile");
-
-    let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
-    let model_slug = get_model_offline_for_tests(config.model.as_deref());
-    let token_info = token_info_for(&model_slug, &config, &usage);
-
-    let composite = new_status_output(
-        &config,
-        test_status_account_display().as_ref(),
-        Some(&token_info),
-        &usage,
-        &None,
-        /*thread_name*/ None,
-        /*forked_from*/ None,
-        /*rate_limits*/ None,
-        /*quota_plan*/ None,
-        captured_at,
-        &model_slug,
-        /*collaboration_mode*/ None,
-        /*reasoning_effort_override*/ None,
-    );
-    let mut rendered_lines = render_lines(&composite.display_lines(/*width*/ 80));
-    if cfg!(windows) {
-        for line in &mut rendered_lines {
-            *line = line.replace('\\', "/");
-        }
-    }
-    let sanitized = sanitize_directory(rendered_lines).join("\n");
-    assert_snapshot!(sanitized);
-}
-
-#[tokio::test]
-async fn status_permissions_full_disk_managed_with_network_is_danger_full_access() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile(PermissionProfile::Managed {
-            network: NetworkSandboxPolicy::Enabled,
-            file_system: ManagedFileSystemPermissions::Unrestricted,
-        })
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Custom (danger-full-access, Ask for approval)")
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_full_disk_managed_without_network_is_external_sandbox() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    config
-        .permissions
-        .set_permission_profile(PermissionProfile::Managed {
-            network: NetworkSandboxPolicy::Restricted,
-            file_system: ManagedFileSystemPermissions::Unrestricted,
-        })
-        .expect("set permission profile");
-
-    assert_eq!(
-        permissions_text_for(&config).as_deref(),
-        Some("Custom (external-sandbox, Ask for approval)")
     );
 }
 
@@ -1413,7 +890,6 @@ async fn status_wraps_long_paths_and_session_ids_without_losing_text() {
     let status = StatusReport::new(
         &config,
         config.model.clone().unwrap_or_default(),
-        /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ true,
         /*model_provider_id*/ None,
         /*remote_connection*/ None,
@@ -1683,7 +1159,6 @@ async fn status_snapshot_uses_default_reasoning_when_config_empty() {
         let composite = StatusReport::new(
             &config,
             config.model.clone().unwrap_or_default(),
-            /*confirmed_permissions*/ None,
             /*requires_openai_auth*/ true,
             /*model_provider_id*/ None,
             remote_connection.as_ref(),
@@ -2194,39 +1669,6 @@ async fn status_context_window_uses_last_usage() {
     assert!(
         !context_line.contains("102K"),
         "context line should not use total aggregated tokens, got: {context_line}"
-    );
-}
-
-#[tokio::test]
-async fn status_permissions_include_executor_profile_root() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/repo").abs());
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())
-        .expect("set approval policy");
-    let root = PathUri::parse("file://server/share/foreign").expect("executor URI");
-    config
-        .permissions
-        .set_permission_profile_from_session_snapshot(
-            PermissionProfileSnapshot::active_with_profile_workspace_roots(
-                PermissionProfile::workspace_write_with_path_uris(
-                    std::slice::from_ref(&root),
-                    NetworkSandboxPolicy::Restricted,
-                    /*exclude_tmpdir_env_var*/ true,
-                    /*exclude_slash_tmp*/ true,
-                ),
-                ActivePermissionProfile::new("executor"),
-                vec![root.into()],
-            ),
-        )
-        .expect("set permission snapshot");
-
-    assert_snapshot!(
-        permissions_text_for_width(&config, /*width*/ 160).expect("permissions line"),
-        @r"Profile executor (workspace roots [\\server\share\foreign], Ask for approval)"
     );
 }
 

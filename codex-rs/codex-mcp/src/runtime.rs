@@ -115,7 +115,6 @@ pub struct McpToolCallResult {
 #[derive(Clone)]
 pub struct McpRuntimeInput {
     /// Policy source captured with the configuration and connections in this publication.
-    pub network_policy_metadata: Option<Arc<dyn crate::NetworkPolicyMetadataProvider>>,
     pub startup_policy: McpStartupPolicy,
     pub config: Arc<McpConfig>,
     pub plugins_available: bool,
@@ -1915,10 +1914,7 @@ mod tests {
             Some("HTTP headers helper for MCP server `http` requires a local runtime")
         );
 
-        let paths = codex_exec_server::ExecServerRuntimeOptions::new(
-            std::env::current_exe()?,
-            /*codex_linux_sandbox_exe*/ None,
-        )?;
+        let paths = codex_exec_server::ExecServerRuntimeOptions::new(std::env::current_exe()?)?;
         let remote_only = EnvironmentManager::create_for_tests(Some(remote_url), Some(paths)).await;
         assert!(remote_only.try_local_environment().is_none());
         for manager in [EnvironmentManager::default_for_tests(), remote_only] {

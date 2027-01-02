@@ -115,8 +115,7 @@ async fn readable_path(turn: &TurnContext, path: &PathUri, markdown: &str) -> Op
         return None;
     }
 
-    let grants = turn.granted_permissions(&environment.selection().environment_id);
-    let fs = environment.fs_accessor(grants);
+    let fs = environment.fs_accessor();
     let metadata = fs
         .get_metadata(
             path,

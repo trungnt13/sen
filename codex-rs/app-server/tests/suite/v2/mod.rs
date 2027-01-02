@@ -95,7 +95,6 @@ mod mcp_tool;
 mod memory_read;
 mod memory_reset;
 mod misalignment_policy;
-mod model_auto_review;
 mod model_list;
 mod model_list_requirements_tests;
 mod model_provider_capabilities_read;
@@ -126,7 +125,6 @@ mod recommended_plugins;
 mod remote_control;
 #[cfg(debug_assertions)]
 mod remote_thread_store;
-mod request_permissions;
 mod request_user_input;
 mod request_validation;
 mod residency;
@@ -181,7 +179,6 @@ mod turn_start;
 mod turn_steer;
 mod view_image;
 mod web_search;
-mod windows_sandbox_setup;
 mod workspace_routing;
 
 mod user_verification;

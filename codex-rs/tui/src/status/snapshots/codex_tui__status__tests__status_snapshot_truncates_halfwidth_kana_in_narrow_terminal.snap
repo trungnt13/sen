@@ -13,10 +13,7 @@ expression: sanitized
                        none, summaries
                        auto)
   Directory:           [[workspace]]
-  Permissions:         Custom (workspace
-                       with network
-                       access, Ask for
-                       approval)
+  Permissions:         Full Access
   Agents.md:           <none>
   Account:             ｶﾞﾊﾟｶﾞﾊﾟｶﾞﾊﾟ
                        @example.com (ｶﾞﾊﾟ

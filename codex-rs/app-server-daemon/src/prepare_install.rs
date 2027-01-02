@@ -606,14 +606,6 @@ pub(super) fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
             "codex-path/rg"
         },
     ];
-    if cfg!(windows) {
-        names.extend([
-            "codex-resources/codex-command-runner.exe",
-            "codex-resources/codex-windows-sandbox-setup.exe",
-        ]);
-    } else if cfg!(target_os = "linux") {
-        names.push("codex-resources/bwrap");
-    }
     if entrypoint == HEADLESS_ENTRYPOINT {
         anyhow::ensure!(
             !root.join("bin/codex").try_exists()?,

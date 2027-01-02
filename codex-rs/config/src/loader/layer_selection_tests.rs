@@ -128,25 +128,6 @@ invalid = ["#,
     Ok(())
 }
 
-#[tokio::test]
-async fn ignore_rules_marks_config_stack_for_exec_policy_rule_skip() -> std::io::Result<()> {
-    let tmp = tempdir().expect("tempdir");
-    let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-
-    let layers = load_layers(
-        tmp.path(),
-        cwd,
-        LoaderOverrides {
-            ignore_user_and_project_exec_policy_rules: true,
-            ..LoaderOverrides::without_managed_config_for_tests()
-        },
-    )
-    .await?;
-
-    assert!(layers.ignore_user_and_project_exec_policy_rules());
-    Ok(())
-}
-
 #[cfg(windows)]
 #[test]
 fn windows_codex_system_dir_uses_expected_suffix() {

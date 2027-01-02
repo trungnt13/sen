@@ -51,7 +51,6 @@ async fn workspace_roots_test(server: &MockServer) -> Result<TestCodex> {
                 .abs();
         }
         config.workspace_roots = vec![config.cwd.clone()];
-        config.set_windows_sandbox_enabled(/*value*/ true);
     });
     builder.build_with_auto_env(server).await
 }
@@ -234,8 +233,6 @@ async fn workspace_roots_allow_file_and_command_writes_in_secondary_root(
             if !owner_resolved_roots {
                 config.workspace_roots.push(secondary_root);
             }
-            // Owner-provided sandbox settings must work independently of thread defaults.
-            config.set_windows_sandbox_enabled(!owner_resolved_roots);
         })
         .with_workspace_setup(|cwd, fs| async move {
             let secondary_root = cwd
@@ -281,7 +278,6 @@ async fn workspace_roots_allow_file_and_command_writes_in_secondary_root(
                     windows_sandbox_level: WindowsSandboxLevel::RestrictedToken,
                     windows_sandbox_type: SandboxType::WindowsRestrictedToken,
                     use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                    exec_policy: None,
                     plugins: Default::default(),
                     mcp_policy: None,
                     network_policy: None,
@@ -339,167 +335,5 @@ async fn workspace_roots_allow_file_and_command_writes_in_secondary_root(
             /*sandbox*/ None,
         )
         .await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn workspace_roots_allow_patches_but_protect_metadata_directories() -> Result<()> {
-    const PATCH_CONTENTS: &str = "workspace root patch access";
-    const PROTECTED_METADATA_DIRECTORIES: [&str; 4] = [".git", ".agents", ".codex", ".aws"];
-
-    skip_if_wine_exec!(
-        Ok(()),
-        "Wine does not emulate Windows restricted-token and ACL sandbox semantics"
-    );
-
-    let server = start_mock_server().await;
-    let test = workspace_roots_test(&server).await?;
-    let cwd = PathUri::from_abs_path(&test.config.cwd);
-    let allowed_path = cwd.join("workspace-root-allowed-patch.txt")?;
-    for directory in PROTECTED_METADATA_DIRECTORIES {
-        test.fs()
-            .create_directory(
-                &cwd.join(directory)?,
-                CreateDirectoryOptions {
-                    recursive: true,
-                    follow_symlinks: true,
-                },
-                /*sandbox*/ None,
-            )
-            .await?;
-    }
-
-    let allowed_patch = format!(
-        "*** Begin Patch\n*** Add File: workspace-root-allowed-patch.txt\n+{PATCH_CONTENTS}\n*** End Patch\n"
-    );
-    let mut patch_calls = vec![
-        ev_response_created("resp-1"),
-        ev_apply_patch_custom_tool_call(PATCH_CALL_ID, &allowed_patch),
-    ];
-    for directory in PROTECTED_METADATA_DIRECTORIES {
-        let call_id = format!("workspace-root-protected-{directory}");
-        let patch = format!(
-            "*** Begin Patch\n*** Add File: {directory}/protected.txt\n+metadata write\n*** End Patch\n"
-        );
-        patch_calls.push(ev_apply_patch_custom_tool_call(&call_id, &patch));
-    }
-    patch_calls.push(ev_completed("resp-1"));
-    let response_mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(patch_calls),
-            sse(vec![
-                ev_response_created("resp-2"),
-                ev_assistant_message("msg-1", "done"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await;
-
-    submit_workspace_turn(&test, "patch the workspace and protected metadata").await?;
-
-    let request = response_mock
-        .last_request()
-        .context("model should receive every workspace-root patch result")?;
-    let (_, patch_success) = request
-        .custom_tool_call_output_content_and_success(PATCH_CALL_ID)
-        .context("workspace patch result should be present")?;
-    assert_ne!(patch_success, Some(false));
-    assert_eq!(
-        read_file(&test, &allowed_path).await?,
-        format!("{PATCH_CONTENTS}\n")
-    );
-
-    for directory in PROTECTED_METADATA_DIRECTORIES {
-        let call_id = format!("workspace-root-protected-{directory}");
-        let (output, success) = request
-            .custom_tool_call_output_content_and_success(&call_id)
-            .with_context(|| format!("{directory} patch result should be present"))?;
-        assert_ne!(success, Some(true));
-        assert!(
-            output
-                .as_deref()
-                .is_some_and(|output| output.contains("outside of the project")),
-            "{directory} patch should be denied, got {output:?}"
-        );
-        let protected_path = cwd.join(directory)?.join("protected.txt")?;
-        let error = test
-            .fs()
-            .get_metadata(&protected_path, Default::default(), /*sandbox*/ None)
-            .await
-            .expect_err("protected metadata file should not be created");
-        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-    }
-
-    remove_files(&test, &[&allowed_path]).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn workspace_roots_deny_file_and_command_writes_outside_roots() -> Result<()> {
-    const PATCH_CONTENTS: &str = "outside workspace root patch";
-    const COMMAND_CONTENTS: &str = "outside workspace root command";
-
-    skip_if_wine_exec!(
-        Ok(()),
-        "Wine does not emulate Windows restricted-token and ACL sandbox semantics"
-    );
-
-    let server = start_mock_server().await;
-    let test = workspace_roots_test(&server).await?;
-    let patch_path = outside_workspace_path(&test, "outside-patch.txt")?;
-    let command_path = outside_workspace_path(&test, "outside-command.txt")?;
-    let patch_relative_path = format!(
-        "../{}",
-        patch_path
-            .basename()
-            .context("outside patch path should have a file name")?
-    );
-    let command_path_display = command_path.inferred_native_path_string();
-    let patch = format!(
-        "*** Begin Patch\n*** Add File: {patch_relative_path}\n+{PATCH_CONTENTS}\n*** End Patch\n"
-    );
-
-    let response_mock =
-        mount_patch_and_command_calls(&server, &patch, &command_path_display, COMMAND_CONTENTS)
-            .await?;
-    submit_workspace_turn(&test, "try to write files outside the workspace roots").await?;
-
-    let request = response_mock
-        .last_request()
-        .context("model should receive both denied tool results")?;
-    let (patch_output, patch_success) = request
-        .custom_tool_call_output_content_and_success(PATCH_CALL_ID)
-        .context("denied patch result should be present")?;
-    assert_ne!(patch_success, Some(true));
-    assert!(
-        patch_output
-            .as_deref()
-            .is_some_and(|output| output.contains("outside of the project")),
-        "patch should be denied outside the workspace roots, got {patch_output:?}"
-    );
-
-    let (command_output, _) = request
-        .function_call_output_content_and_success(COMMAND_CALL_ID)
-        .context("denied command result should be present")?;
-    let command_output = command_output.context("denied command output should be present")?;
-    assert!(
-        command_output.contains("Access is denied")
-            || command_output.contains(&command_path_display),
-        "outside command should be denied, got {command_output:?}"
-    );
-    assert!(
-        test.fs()
-            .read_file(&patch_path, Default::default(), /*sandbox*/ None)
-            .await
-            .is_err()
-    );
-    assert!(
-        test.fs()
-            .read_file(&command_path, Default::default(), /*sandbox*/ None)
-            .await
-            .is_err()
-    );
-
     Ok(())
 }

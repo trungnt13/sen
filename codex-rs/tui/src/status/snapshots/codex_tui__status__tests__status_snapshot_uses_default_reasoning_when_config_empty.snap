@@ -9,7 +9,7 @@ expression: sanitized
 
   Model:           gpt-5.1-codex-max (reasoning medium, summaries auto)
   Directory:       [[workspace]]
-  Permissions:     Unknown
+  Permissions:     Full Access
   Agents.md:       <none>
 
   Token usage:     750 total  (500 input + 250 output)

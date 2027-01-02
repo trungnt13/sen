@@ -10,12 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use arc_swap::ArcSwapOption;
 use codex_exec_server_protocol::JSONRPCNotification;
-use codex_network_proxy::NetworkPolicyDecider;
-use codex_network_proxy::NetworkProxyAuditMetadata;
-use codex_network_proxy::NetworkRequestCancellation;
-use codex_network_proxy::NetworkRequestCancellationReason;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -120,8 +115,6 @@ use crate::protocol::INITIALIZE_METHOD;
 use crate::protocol::INITIALIZED_METHOD;
 use crate::protocol::InitializeParams;
 use crate::protocol::InitializeResponse;
-use crate::protocol::NETWORK_POLICY_DECISION_METHOD;
-use crate::protocol::NetworkPolicyDecisionNotification;
 use crate::protocol::ProcessOutputChunk;
 use crate::protocol::ProcessSandboxType;
 use crate::protocol::ProcessSignal;
@@ -146,14 +139,12 @@ use crate::rpc::RpcCallError;
 use crate::rpc::RpcCallTimeout;
 use crate::rpc::RpcClient;
 use crate::rpc::SESSION_ALREADY_ATTACHED_ERROR_CODE;
-use crate::rpc_server_requests::MAX_IN_FLIGHT_SERVER_CALLS;
 use codex_http_client::HttpClientFactory;
 
 #[path = "client/accepted.rs"]
 pub(crate) mod accepted;
 pub(crate) mod file_read;
 pub(crate) mod http_client;
-mod network_policy_audit;
 #[cfg(test)]
 #[path = "../tests/unit/client_provisioning_tests.rs"]
 mod provisioning_tests;
@@ -236,25 +227,6 @@ pub(crate) struct SessionState {
     ordered_events: StdMutex<OrderedSessionEvents>,
     recoverable: AtomicBool,
     next_write_id: AtomicU64,
-    network_policy: NetworkPolicyState,
-}
-
-struct NetworkPolicyState {
-    controller: ArcSwapOption<NetworkPolicyDecisionController>,
-    cancelled: CancellationToken,
-    cancellation: NetworkRequestCancellation,
-    audit: Option<NetworkPolicyAuditContext>,
-}
-
-#[derive(Clone)]
-struct NetworkPolicyDecisionController {
-    decider: Arc<dyn NetworkPolicyDecider>,
-    timeout: Duration,
-}
-
-struct NetworkPolicyAuditContext {
-    metadata: NetworkProxyAuditMetadata,
-    execution_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -302,7 +274,6 @@ struct Inner {
     // Stalled opens can outlive their callers. Leave RPC slots for other work.
     file_open_slots: Arc<Semaphore>,
     // Keep admission shared while recovered transports finish older requests.
-    rpc_inbound_request_slots: Arc<Semaphore>,
     session_id: OnceLock<String>,
     retired: CancellationToken,
     /// Caches metadata from initialization or the first successful info request for this client's lifetime.
@@ -942,32 +913,7 @@ impl ExecServerClient {
     }
 
     pub async fn exec(&self, params: ExecParams) -> Result<ExecResponse, ExecServerError> {
-        self.ensure_network_proxy_capabilities(&params).await?;
         self.call(EXEC_METHOD, &params).await
-    }
-
-    async fn ensure_network_proxy_capabilities(
-        &self,
-        params: &ExecParams,
-    ) -> Result<(), ExecServerError> {
-        let proxy = params.network_proxy.as_ref().map(|launch| &launch.proxy);
-        let needs_review = proxy.is_some_and(|proxy| !proxy.review_domains.is_empty());
-        let needs_capture = params.requests_transparent_tcp();
-        if !needs_review && !needs_capture {
-            return Ok(());
-        }
-        let info = self.environment_info().await?;
-        if needs_review && !info.capabilities.network_proxy_review_domains {
-            return Err(ExecServerError::Protocol(
-                "selected exec-server does not support managed network review domains".to_string(),
-            ));
-        }
-        if needs_capture && !info.capabilities.network_proxy_transparent_tcp {
-            return Err(ExecServerError::Protocol(
-                "selected exec-server does not support transparent TCP".to_string(),
-            ));
-        }
-        Ok(())
     }
 
     /// Returns shared cached executor metadata, fetching it lazily if initialization omitted it.
@@ -1087,13 +1033,6 @@ impl ExecServerClient {
         &self,
         process_id: &ProcessId,
     ) -> Result<TerminateResponse, ExecServerError> {
-        // A close notification may arrive before the termination response.
-        if let Some(session) = self.inner.get_session(process_id) {
-            session
-                .network_policy
-                .cancellation
-                .record(NetworkRequestCancellationReason::ProcessCancelled);
-        }
         self.call_for_cleanup(
             EXEC_TERMINATE_METHOD,
             &TerminateParams {
@@ -1278,30 +1217,6 @@ impl ExecServerClient {
         params: ExecParams,
         options: crate::ExecStartOptions,
     ) -> Result<Session, ExecServerError> {
-        self.ensure_network_proxy_capabilities(&params).await?;
-        let policy_decision_timeout_ms = params
-            .network_proxy
-            .as_ref()
-            .and_then(|launch| launch.policy_decision_timeout_ms);
-        let network_policy_controller = match (
-            options.network_policy_decider.as_ref(),
-            policy_decision_timeout_ms,
-        ) {
-            (None, None) => None,
-            (Some(decider), Some(timeout_ms)) if timeout_ms > 0 => {
-                Some(NetworkPolicyDecisionController {
-                    decider: Arc::clone(decider),
-                    timeout: Duration::from_millis(timeout_ms),
-                })
-            }
-            _ => {
-                return Err(ExecServerError::Protocol(
-                    "network policy decision callback timeout must match the configured decider and be nonzero"
-                        .to_string(),
-                ));
-            }
-        };
-
         loop {
             let rpc_client = self.rpc_client().await?;
             if !self.inner.begin_process_start(&rpc_client) {
@@ -1309,22 +1224,7 @@ impl ExecServerClient {
             }
 
             let process_id = params.process_id.clone();
-            let mut state = SessionState::new(/*recoverable*/ false);
-            state.network_policy.audit =
-                params
-                    .network_proxy
-                    .as_ref()
-                    .map(|launch| NetworkPolicyAuditContext {
-                        metadata: launch.audit_metadata.clone(),
-                        execution_id: launch.execution_id.clone(),
-                    });
-            let state = Arc::new(state);
-            if let Some(controller) = network_policy_controller.as_ref() {
-                state
-                    .network_policy
-                    .controller
-                    .store(Some(Arc::new(controller.clone())));
-            }
+            let state = Arc::new(SessionState::new(/*recoverable*/ false));
             if let Err(error) = self.inner.insert_session(&process_id, Arc::clone(&state)) {
                 self.inner.finish_process_start();
                 return Err(error);
@@ -1512,7 +1412,6 @@ impl ExecServerClient {
             http_body_stream_byte_budget: Arc::new(Semaphore::new(MAX_QUEUED_HTTP_BODY_BYTES)),
             http_body_stream_next_id: AtomicU64::new(1),
             file_open_slots: Arc::new(Semaphore::new(MAX_OPEN_FILES)),
-            rpc_inbound_request_slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT_SERVER_CALLS)),
             session_id,
             retired: CancellationToken::new(),
             environment_info: OnceCell::new(),
@@ -1685,12 +1584,6 @@ impl SessionState {
             ordered_events: StdMutex::new(OrderedSessionEvents::default()),
             recoverable: AtomicBool::new(recoverable),
             next_write_id: AtomicU64::new(1),
-            network_policy: NetworkPolicyState {
-                controller: ArcSwapOption::empty(),
-                cancelled: CancellationToken::new(),
-                cancellation: NetworkRequestCancellation::default(),
-                audit: None,
-            },
         }
     }
 
@@ -1759,11 +1652,6 @@ impl SessionState {
             let is_closed = matches!(&event, ExecProcessEvent::Closed { .. });
             ordered_events.closed_published |= is_closed;
             published_closed |= is_closed;
-            if is_closed && ordered_events.exit_published {
-                self.network_policy
-                    .cancellation
-                    .record(NetworkRequestCancellationReason::ProcessFinished);
-            }
             self.events.publish(event);
         }
         published_closed
@@ -1968,16 +1856,10 @@ impl Session {
 
     pub(crate) async fn terminate(&self) -> Result<(), ExecServerError> {
         self.client.terminate(&self.process_id).await?;
-        self.cancel_network_policy_decisions();
         Ok(())
     }
 
     pub(crate) async fn terminate_gracefully(&self) -> Result<(), ExecServerError> {
-        self.state
-            .network_policy
-            .cancellation
-            .record(NetworkRequestCancellationReason::ProcessCancelled);
-
         let params = TerminateParams {
             process_id: self.process_id.clone(),
             graceful: true,
@@ -1994,22 +1876,12 @@ impl Session {
         if stop().await.is_err() {
             stop().await?;
         }
-        self.cancel_network_policy_decisions();
         Ok(())
     }
 
     pub(crate) async fn abandon_start(&self) {
-        self.cancel_network_policy_decisions();
         self.state.recoverable.store(false, Ordering::Release);
         cleanup_process_start(&self.client, &self.process_id, &self.state).await;
-    }
-
-    pub(crate) fn cancel_network_policy_decisions(&self) {
-        self.state
-            .network_policy
-            .cancellation
-            .record(NetworkRequestCancellationReason::ProcessCancelled);
-        self.state.network_policy.cancelled.cancel();
     }
 
     pub(crate) async fn unregister(&self) {
@@ -2066,12 +1938,6 @@ impl Inner {
         let mut next_sessions = sessions.as_ref().clone();
         next_sessions.remove(process_id);
         self.sessions.store(Arc::new(next_sessions));
-        expected
-            .network_policy
-            .cancellation
-            .record(NetworkRequestCancellationReason::ProcessCancelled);
-        expected.network_policy.cancelled.cancel();
-        expected.network_policy.controller.store(None);
     }
 
     fn take_all_sessions(&self) -> HashMap<ProcessId, Arc<SessionState>> {
@@ -2110,12 +1976,6 @@ fn fail_all_sessions(inner: &Arc<Inner>, message: String) {
     let sessions = inner.take_all_sessions();
 
     for (_, session) in sessions {
-        session
-            .network_policy
-            .cancellation
-            .record(NetworkRequestCancellationReason::ConnectionClosed);
-        session.network_policy.cancelled.cancel();
-        session.network_policy.controller.store(None);
         // Sessions synthesize a closed read response and emit a pushed Failed
         // event. That covers both polling consumers and streaming consumers
         // such as environment-backed MCP stdio.
@@ -2184,24 +2044,6 @@ async fn handle_server_notification(
             inner
                 .handle_http_body_delta_notification(notification.params)
                 .await?;
-        }
-        NETWORK_POLICY_DECISION_METHOD => {
-            let Ok(params) = serde_json::from_value::<NetworkPolicyDecisionNotification>(
-                notification.params.unwrap_or(Value::Null),
-            ) else {
-                debug!("ignoring malformed exec-server network policy decision notification");
-                return Ok(());
-            };
-            let Some(session) = inner.get_session(&params.process_id) else {
-                debug!("ignoring network policy decision for an unknown exec-server process");
-                return Ok(());
-            };
-            let Some(context) = session.network_policy.audit.as_ref() else {
-                return Ok(());
-            };
-            if !network_policy_audit::emit_network_policy_decision(context, &params) {
-                debug!("ignoring invalid exec-server network policy decision notification");
-            }
         }
         other => {
             debug!("ignoring unknown exec-server notification: {other}");
@@ -4153,5 +3995,5 @@ mod tests {
 
     mod config_timeout_tests;
     mod file_open_tests;
-    mod network_policy_tests;
+    mod process_start_tests;
 }

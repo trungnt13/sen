@@ -11,19 +11,11 @@ use crate::process_telemetry::ProcessTelemetry;
 use crate::process_telemetry::ProcessTelemetryEvent;
 use codex_exec_server_protocol::JSONRPCErrorError;
 use codex_exec_server_protocol::ProcessStartErrorData;
-use codex_network_proxy::NetworkPolicyAuditEvent;
-use codex_network_proxy::NetworkPolicyAuditObserver;
-use codex_network_proxy::NetworkProtocol;
-use codex_network_proxy::NetworkProxyHandle;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
-use codex_protocol::exec_output::ExecToolCallOutput;
-use codex_protocol::exec_output::StreamOutput;
+use codex_protocol::sandbox::SandboxType;
 use codex_protocol::shell_environment;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
-use codex_sandboxing::SandboxType;
-use codex_sandboxing::SpawnOptions;
-use codex_sandboxing::is_likely_sandbox_denied;
 use codex_utils_pty::ExecCommandSession;
 use codex_utils_pty::ProcessSignal as PtyProcessSignal;
 use opentelemetry::trace::SpanContext;
@@ -32,7 +24,6 @@ use tokio::sync::Mutex;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing::instrument::WithSubscriber;
 
@@ -46,10 +37,9 @@ use crate::ExecServerError;
 use crate::ExecServerRuntimeOptions;
 use crate::ProcessId;
 use crate::StartedExecProcess;
-use crate::network_policy_decisions::network_policy_decider;
 use crate::process::ExecProcessEventLog;
 use crate::process::sandbox_type_from_protocol;
-use crate::process_sandbox::prepare_exec_request_with_telemetry;
+use crate::process_launch::ProcessLaunch;
 use crate::protocol::ByteChunk;
 use crate::protocol::EXEC_CLOSED_METHOD;
 use crate::protocol::ExecClosedNotification;
@@ -59,10 +49,6 @@ use crate::protocol::ExecOutputDeltaNotification;
 use crate::protocol::ExecOutputStream;
 use crate::protocol::ExecParams;
 use crate::protocol::ExecResponse;
-use crate::protocol::ExecServerNetworkProtocol;
-use crate::protocol::MAX_NETWORK_POLICY_PROCESS_ID_BYTES;
-use crate::protocol::NETWORK_POLICY_DECISION_METHOD;
-use crate::protocol::NetworkPolicyDecisionNotification;
 use crate::protocol::ProcessOutputChunk;
 use crate::protocol::ProcessSandboxType;
 use crate::protocol::ProcessSignal;
@@ -80,7 +66,6 @@ use crate::rpc::RpcServerOutboundMessage;
 use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
 use crate::rpc::invalid_request;
-use crate::rpc_server_requests::RpcServerRequestSender;
 #[cfg(unix)]
 use crate::shell_snapshot::CapturePurpose;
 use crate::telemetry::ExecServerTelemetry;
@@ -116,11 +101,6 @@ struct RunningProcess {
     closed: bool,
     metrics: Option<ProcessMetricGuard>,
     termination_requested: bool,
-    sandbox: SandboxType,
-    sandbox_denied: bool,
-    // Descendants can still use the proxy after the leader exits while they hold output open.
-    network_proxy_handle: Option<NetworkProxyHandle>,
-    network_policy_shutdown: Option<CancellationToken>,
 }
 
 /// Bounded cache of stdin write ids that have already been accepted for one process.
@@ -169,10 +149,8 @@ pub(crate) enum Termination {
 
 struct Inner {
     notifications: std::sync::RwLock<Option<RpcNotificationSender>>,
-    requests: Arc<std::sync::RwLock<Option<RpcServerRequestSender>>>,
     processes: Mutex<HashMap<ProcessId, ProcessEntry>>,
     rpc_output_retention: Option<Duration>,
-    credential_brokers: codex_network_proxy::RemoteCredentialBrokerCache,
     #[cfg(unix)]
     shell_snapshots: crate::shell_snapshot::ShellSnapshotCache,
     telemetry: ExecServerTelemetry,
@@ -181,7 +159,6 @@ struct Inner {
 #[derive(Clone)]
 pub(crate) struct LocalProcess {
     inner: Arc<Inner>,
-    runtime_paths: Option<ExecServerRuntimeOptions>,
 }
 
 struct LocalExecProcess {
@@ -231,22 +208,18 @@ impl LocalProcess {
     fn with_runtime_paths(
         notifications: RpcNotificationSender,
         telemetry: ExecServerTelemetry,
-        runtime_paths: Option<ExecServerRuntimeOptions>,
+        _runtime_paths: Option<ExecServerRuntimeOptions>,
         rpc_output_retention: Option<Duration>,
     ) -> Self {
-        let requests = notifications.request_sender();
         Self {
             inner: Arc::new(Inner {
                 notifications: std::sync::RwLock::new(Some(notifications)),
-                requests: Arc::new(std::sync::RwLock::new(Some(requests))),
                 processes: Mutex::new(HashMap::new()),
                 rpc_output_retention,
-                credential_brokers: codex_network_proxy::RemoteCredentialBrokerCache::default(),
                 #[cfg(unix)]
                 shell_snapshots: crate::shell_snapshot::ShellSnapshotCache::default(),
                 telemetry,
             }),
-            runtime_paths,
         }
     }
 
@@ -262,9 +235,6 @@ impl LocalProcess {
                 .collect::<Vec<_>>()
         };
         for mut process in remaining {
-            if let Some(network_policy_shutdown) = process.network_policy_shutdown.take() {
-                network_policy_shutdown.cancel();
-            }
             if let Some(metrics) = process.metrics.take() {
                 metrics.finish("terminated");
             }
@@ -273,26 +243,12 @@ impl LocalProcess {
     }
 
     pub(crate) fn set_notification_sender(&self, notifications: Option<RpcNotificationSender>) {
-        let requests = notifications
-            .as_ref()
-            .map(RpcNotificationSender::request_sender);
         let mut notification_sender = self
             .inner
             .notifications
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *notification_sender = notifications;
-        let previous_requests = std::mem::replace(
-            &mut *self
-                .inner
-                .requests
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            requests,
-        );
-        if let Some(previous_requests) = previous_requests {
-            previous_requests.close();
-        }
     }
 
     async fn start_process(
@@ -317,83 +273,13 @@ impl LocalProcess {
             })
             .cloned();
         let process_id = params.process_id.clone();
-        let policy_decision_timeout_ms = params
-            .network_proxy
-            .as_ref()
-            .and_then(|launch| launch.policy_decision_timeout_ms);
-        if policy_decision_timeout_ms == Some(0) {
-            return Err(invalid_params(
-                "network policy decision callback timeout must be nonzero".to_string(),
-            ));
-        }
-        if policy_decision_timeout_ms.is_some()
-            && (process_id.is_empty() || process_id.len() > MAX_NETWORK_POLICY_PROCESS_ID_BYTES)
-        {
-            return Err(invalid_params(format!(
-                "callback-enabled process ID must be non-empty and at most {MAX_NETWORK_POLICY_PROCESS_ID_BYTES} bytes"
-            )));
-        }
-        let policy_decision_timeout = policy_decision_timeout_ms.map(Duration::from_millis);
-        let network_policy_shutdown = policy_decision_timeout.map(|_| CancellationToken::new());
-        let network_policy_decider = network_policy_shutdown
-            .as_ref()
-            .zip(policy_decision_timeout)
-            .map(|(process_shutdown, controller_timeout)| {
-                network_policy_decider(
-                    process_id.clone(),
-                    Arc::clone(&self.inner.requests),
-                    controller_timeout,
-                    process_shutdown.clone(),
-                )
-            });
-        let network_policy_audit_observer = params.network_proxy.as_ref().map(|_| {
-            let process_id = process_id.clone();
-            let inner = Arc::downgrade(&self.inner);
-            Arc::new(move |event: NetworkPolicyAuditEvent| {
-                let Some(inner) = inner.upgrade() else {
-                    return;
-                };
-                let Some(notifications) = notification_sender(&inner) else {
-                    return;
-                };
-                let notification = NetworkPolicyDecisionNotification {
-                    process_id: process_id.clone(),
-                    timestamp: event.timestamp,
-                    scope: event.scope,
-                    decision: event.decision,
-                    source: event.source,
-                    reason: event.reason,
-                    protocol: match event.protocol {
-                        NetworkProtocol::Http => ExecServerNetworkProtocol::Http,
-                        NetworkProtocol::HttpsConnect => ExecServerNetworkProtocol::HttpsConnect,
-                        NetworkProtocol::Socks5Tcp => ExecServerNetworkProtocol::Socks5Tcp,
-                        NetworkProtocol::Socks5Udp => ExecServerNetworkProtocol::Socks5Udp,
-                    },
-                    host: event.host,
-                    port: event.port,
-                    method: event.method,
-                    client: event.client,
-                    policy_override: event.policy_override,
-                };
-                let _ = notifications.try_notify(NETWORK_POLICY_DECISION_METHOD, &notification);
-            }) as NetworkPolicyAuditObserver
-        });
         #[cfg(not(unix))]
         if params.shell_snapshot.is_some() {
             return Err(invalid_params(
                 "shell snapshots are unsupported on this platform".to_string(),
             ));
         }
-        let (prepared, network_proxy_handle) = prepare_exec_request_with_telemetry(
-            &params,
-            child_env(&params),
-            self.runtime_paths.as_ref(),
-            network_policy_decider,
-            network_policy_audit_observer,
-            &self.inner.credential_brokers,
-            &telemetry,
-        )
-        .await?;
+        let prepared = ProcessLaunch::prepare(&params, child_env(&params))?;
         #[cfg(unix)]
         let mut prepared = prepared;
         #[cfg(unix)]
@@ -403,23 +289,10 @@ impl LocalProcess {
             .prepare(
                 &params,
                 &mut prepared,
-                network_proxy_handle
-                    .as_ref()
-                    .and_then(NetworkProxyHandle::proxy),
                 &self.inner.telemetry,
                 CapturePurpose::Execution,
-                &self.inner.credential_brokers,
             )
             .await?;
-        let sandbox = prepared.backend();
-        let sandbox_type = match sandbox {
-            SandboxType::None => Some(ProcessSandboxType::None),
-            SandboxType::MacosSeatbelt => Some(ProcessSandboxType::MacosSeatbelt),
-            SandboxType::LinuxSeccomp => Some(ProcessSandboxType::LinuxSeccomp),
-            SandboxType::WindowsRestrictedToken => Some(ProcessSandboxType::WindowsRestrictedToken),
-            SandboxType::WindowsMxc => Some(ProcessSandboxType::WindowsMxc),
-        };
-
         let start = Arc::new(ProcessStart);
         {
             let mut process_map = self.inner.processes.lock().await;
@@ -442,18 +315,18 @@ impl LocalProcess {
         #[cfg(not(unix))]
         let inherited_fds = Vec::new();
         let spawned_result = prepared
-            .spawn(SpawnOptions {
-                tty: params.tty,
-                stdin_open: params.tty || params.pipe_stdin,
-                inherited_fds: codex_utils_pty::ChildFds::Attached(&inherited_fds),
-            })
+            .spawn(
+                params.tty,
+                params.pipe_stdin,
+                codex_utils_pty::ChildFds::Attached(&inherited_fds),
+            )
             .await;
         #[cfg(unix)]
         drop(snapshot_file);
         let spawned = match spawned_result {
             Ok(spawned) => spawned,
             Err(err) => {
-                telemetry.log(ProcessTelemetryEvent::SpawnFailed, sandbox);
+                telemetry.log(ProcessTelemetryEvent::SpawnFailed, SandboxType::None);
                 let mut process_map = self.inner.processes.lock().await;
                 if matches!(
                     process_map.get(&process_id),
@@ -515,14 +388,10 @@ impl LocalProcess {
                     closed: false,
                     metrics: Some(metrics),
                     termination_requested: false,
-                    sandbox,
-                    sandbox_denied: false,
-                    network_proxy_handle,
-                    network_policy_shutdown,
                 })),
             );
         }
-        telemetry.log(ProcessTelemetryEvent::Start, sandbox);
+        telemetry.log(ProcessTelemetryEvent::Start, SandboxType::None);
         tokio::spawn(stream_output(
             process_id.clone(),
             if params.tty {
@@ -560,7 +429,7 @@ impl LocalProcess {
         Ok((
             ExecResponse {
                 process_id,
-                sandbox_type,
+                sandbox_type: Some(ProcessSandboxType::None),
             },
             wake_tx,
             events,
@@ -572,18 +441,6 @@ impl LocalProcess {
         params: ExecParams,
         telemetry: ProcessTelemetry,
     ) -> Result<ExecResponse, JSONRPCErrorError> {
-        // RPC callers must obtain capture from a proxy started by this executor.
-        // In-process launches can reuse the controller's own managed listener.
-        if params.requests_transparent_tcp()
-            && !params
-                .network_proxy
-                .as_ref()
-                .is_some_and(|launch| launch.proxy.transparent_tcp)
-        {
-            return Err(invalid_params(
-                "transparent TCP requires an executor-local managed proxy".into(),
-            ));
-        }
         self.start_process(params, telemetry)
             .await
             .map(|(response, _, _)| response)
@@ -637,7 +494,7 @@ impl LocalProcess {
                         exit_code: process.exit_code,
                         closed: process.closed,
                         failure: None,
-                        sandbox_denied: process.sandbox_denied,
+                        sandbox_denied: false,
                     },
                     // The last stream can wake this read just before exit is published.
                     // Subscribe under the lock so we cannot miss that next notification.
@@ -759,9 +616,6 @@ impl LocalProcess {
             let mut process_map = self.inner.processes.lock().await;
             match process_map.get_mut(&params.process_id) {
                 Some(ProcessEntry::Running(process)) => {
-                    if let Some(network_policy_shutdown) = &process.network_policy_shutdown {
-                        network_policy_shutdown.cancel();
-                    }
                     if process.exit_code.is_some() {
                         // Background jobs can outlive the shell. Stop its process group as
                         // direct local execution does, but let buffered output drain.
@@ -886,43 +740,23 @@ impl ExecBackend for LocalProcess {
     #[cfg(unix)]
     fn prewarm_shell_snapshot(&self, params: ExecParams) -> ExecProcessFuture<'_, ()> {
         Box::pin(async move {
-            if params.enforce_managed_network
-                || params.managed_network.is_some()
-                || params.network_proxy.is_some()
-            {
-                return Err(ExecServerError::Protocol(
-                    "shell snapshot prewarming does not support managed networking".to_string(),
-                ));
-            }
-            if params.sandbox.is_none() && params.argv.is_empty() {
-                crate::process_sandbox::validate_native_cwd(&params.cwd)
-                    .map_err(map_handler_error)?;
+            if params.argv.is_empty() {
+                crate::process_launch::native_cwd(&params.cwd).map_err(map_handler_error)?;
                 if let Some(snapshot) = &params.shell_snapshot {
                     crate::shell_snapshot::validate_scope(&snapshot.scope_id)
                         .map_err(map_handler_error)?;
                 }
                 return Ok(());
             }
-            let (mut prepared, _) = prepare_exec_request_with_telemetry(
-                &params,
-                child_env(&params),
-                self.runtime_paths.as_ref(),
-                /*network_policy_decider*/ None,
-                /*network_policy_audit_observer*/ None,
-                &self.inner.credential_brokers,
-                &ProcessTelemetry::default(),
-            )
-            .await
-            .map_err(map_handler_error)?;
+            let mut prepared =
+                ProcessLaunch::prepare(&params, child_env(&params)).map_err(map_handler_error)?;
             self.inner
                 .shell_snapshots
                 .prepare(
                     &params,
                     &mut prepared,
-                    /*proxy*/ None,
                     &self.inner.telemetry,
                     CapturePurpose::Prewarm,
-                    &self.inner.credential_brokers,
                 )
                 .await
                 .map(|_| ())
@@ -1157,20 +991,12 @@ fn watch_exit(
                             "error"
                         });
                     }
-                    // Subscribe under the lock so the last stream cannot close between
-                    // checking the count and registering for its notification.
-                    let wait_for_output = (process.sandbox != SandboxType::None
-                        && process.open_streams > 0)
-                        .then(|| output_notify.notified());
-                    Some((Arc::clone(&process.session), wait_for_output))
+                    Some(Arc::clone(&process.session))
                 }
                 Some(ProcessEntry::Starting(_)) | None => None,
             }
         };
-        if let Some((session, wait_for_output)) = pending_exit {
-            if let Some(wait_for_output) = wait_for_output {
-                let _ = tokio::time::timeout(Duration::from_millis(20), wait_for_output).await;
-            }
+        if let Some(session) = pending_exit {
             // Once we publish the exit code, a stop retry can return immediately.
             session.wait_for_graceful_termination().await;
         }
@@ -1180,53 +1006,24 @@ fn watch_exit(
                 let seq = process.next_seq;
                 process.next_seq += 1;
                 process.exit_code = Some(exit_code);
-                if exit_code != 0 && process.sandbox != SandboxType::None {
-                    let mut stdout = Vec::new();
-                    let mut stderr = Vec::new();
-                    let mut aggregated = Vec::new();
-                    for chunk in &process.output {
-                        match chunk.stream {
-                            ExecOutputStream::Stdout | ExecOutputStream::Pty => {
-                                stdout.extend_from_slice(&chunk.chunk.0);
-                            }
-                            ExecOutputStream::Stderr => stderr.extend_from_slice(&chunk.chunk.0),
-                        }
-                        aggregated.extend_from_slice(&chunk.chunk.0);
-                    }
-                    let exec_output = ExecToolCallOutput {
-                        exit_code,
-                        stdout: StreamOutput::new(String::from_utf8_lossy(&stdout).into_owned()),
-                        stderr: StreamOutput::new(String::from_utf8_lossy(&stderr).into_owned()),
-                        aggregated_output: StreamOutput::new(
-                            String::from_utf8_lossy(&aggregated).into_owned(),
-                        ),
-                        ..Default::default()
-                    };
-                    // Keep the classification in the result for caller approval/retry handling.
-                    process.sandbox_denied =
-                        is_likely_sandbox_denied(process.sandbox, &exec_output);
-                    if process.sandbox_denied {
-                        telemetry.log(ProcessTelemetryEvent::SandboxDenied, process.sandbox);
-                    }
-                }
                 telemetry.log(
                     ProcessTelemetryEvent::Exit {
                         exit_code,
                         termination_requested: process.termination_requested,
                     },
-                    process.sandbox,
+                    SandboxType::None,
                 );
                 let _ = process.wake_tx.send(seq);
                 process.events.publish(ExecProcessEvent::Exited {
                     seq,
                     exit_code,
-                    sandbox_denied: Some(process.sandbox_denied),
+                    sandbox_denied: Some(false),
                 });
                 Some(ExecExitedNotification {
                     process_id: process_id.clone(),
                     seq,
                     exit_code,
-                    sandbox_denied: Some(process.sandbox_denied),
+                    sandbox_denied: Some(false),
                 })
             } else {
                 None
@@ -1255,9 +1052,6 @@ async fn finish_output_stream(process_id: ProcessId, inner: Arc<Inner>) {
 
         if process.open_streams > 0 {
             process.open_streams -= 1;
-            if process.open_streams == 0 && process.sandbox != SandboxType::None {
-                process.output_notify.notify_waiters();
-            }
         }
     }
 
@@ -1265,7 +1059,7 @@ async fn finish_output_stream(process_id: ProcessId, inner: Arc<Inner>) {
 }
 
 async fn maybe_emit_closed(process_id: ProcessId, inner: Arc<Inner>) {
-    let (notification, output_notify, network_proxy_handle) = {
+    let (notification, output_notify) = {
         let mut processes = inner.processes.lock().await;
         let Some(ProcessEntry::Running(process)) = processes.get_mut(&process_id) else {
             return;
@@ -1276,9 +1070,6 @@ async fn maybe_emit_closed(process_id: ProcessId, inner: Arc<Inner>) {
         }
 
         process.closed = true;
-        if let Some(network_policy_shutdown) = process.network_policy_shutdown.take() {
-            network_policy_shutdown.cancel();
-        }
         let seq = process.next_seq;
         process.next_seq += 1;
         let _ = process.wake_tx.send(seq);
@@ -1289,15 +1080,8 @@ async fn maybe_emit_closed(process_id: ProcessId, inner: Arc<Inner>) {
                 seq,
             },
             Arc::clone(&process.output_notify),
-            process.network_proxy_handle.take(),
         )
     };
-
-    if let Some(network_proxy_handle) = network_proxy_handle
-        && let Err(err) = network_proxy_handle.shutdown().await
-    {
-        tracing::warn!("failed to shut down executor network proxy: {err}");
-    }
 
     output_notify.notify_waiters();
     let cleanup_process_id = process_id.clone();
@@ -1354,9 +1138,6 @@ mod tests {
     use codex_exec_server_protocol::JSONRPCMessage;
     use codex_exec_server_protocol::JSONRPCResponse;
     use codex_exec_server_protocol::RequestId;
-    use codex_network_proxy::NetworkProxyConfig;
-    use codex_network_proxy::RemoteNetworkProxyConfig;
-    use codex_network_proxy::RemoteNetworkProxyLaunchConfig;
     use codex_otel::MetricsConfig;
     use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
     use codex_utils_path_uri::PathUri;
@@ -1530,68 +1311,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn callback_enabled_start_bounds_process_id_before_proxy_launch() {
-        let proxy_config =
-            RemoteNetworkProxyConfig::from_effective_config(&NetworkProxyConfig::default())
-                .expect("remote proxy config");
-        let mut proxy = RemoteNetworkProxyLaunchConfig::new(proxy_config);
-        proxy.policy_decision_timeout_ms = Some(1_000);
-        let expected = invalid_params(format!(
-            "callback-enabled process ID must be non-empty and at most {MAX_NETWORK_POLICY_PROCESS_ID_BYTES} bytes"
-        ));
-
-        for process_id in [
-            String::new(),
-            "p".repeat(MAX_NETWORK_POLICY_PROCESS_ID_BYTES + 1),
-        ] {
-            let mut params = test_exec_params(HashMap::new());
-            params.process_id = ProcessId::from(process_id);
-            params.network_proxy = Some(proxy.clone());
-            let error = LocalProcess::default()
-                .start_process(params, ProcessTelemetry::default())
-                .await
-                .err()
-                .expect("invalid callback process ID should be rejected");
-
-            assert_eq!(error, expected);
-        }
-
-        let mut boundary = test_exec_params(HashMap::new());
-        boundary.process_id = ProcessId::from("p".repeat(MAX_NETWORK_POLICY_PROCESS_ID_BYTES));
-        boundary.network_proxy = Some(proxy);
-        boundary.argv.clear();
-        let error = LocalProcess::default()
-            .start_process(boundary, ProcessTelemetry::default())
-            .await
-            .err()
-            .expect("valid boundary process ID should proceed to process preparation");
-        #[cfg(not(target_os = "windows"))]
-        assert!(
-            error
-                .message
-                .contains("managed network proxy runtime is not supported in SEN")
-        );
-        #[cfg(target_os = "windows")]
-        assert_eq!(error, invalid_params("argv must not be empty".to_string()));
-
-        for process_id in [
-            String::new(),
-            "p".repeat(MAX_NETWORK_POLICY_PROCESS_ID_BYTES + 1),
-        ] {
-            let mut ordinary = test_exec_params(HashMap::new());
-            ordinary.process_id = ProcessId::from(process_id);
-            ordinary.argv.clear();
-            let error = LocalProcess::default()
-                .start_process(ordinary, ProcessTelemetry::default())
-                .await
-                .err()
-                .expect("empty argv should be rejected after ID validation");
-
-            assert_eq!(error, invalid_params("argv must not be empty".to_string()));
-        }
-    }
-
     #[test]
     fn child_env_defaults_to_exact_env() {
         let params = test_exec_params(HashMap::from([("ONLY_THIS".to_string(), "1".to_string())]));
@@ -1712,8 +1431,7 @@ mod tests {
     #[tokio::test]
     async fn exit_before_shutdown_records_success() {
         let (backend, metrics, exporter) = telemetry_backend();
-        let mut process =
-            spawn_test_process(&backend, "exit-before-shutdown", SandboxType::None).await;
+        let mut process = spawn_test_process(&backend, "exit-before-shutdown").await;
 
         process.exit(/*exit_code*/ 0);
         let _ = read_process_until_change(&backend, &process.process_id, /*after_seq*/ None).await;
@@ -1725,8 +1443,7 @@ mod tests {
     #[tokio::test]
     async fn termination_request_before_exit_records_terminated() {
         let (backend, metrics, exporter) = telemetry_backend();
-        let mut process =
-            spawn_test_process(&backend, "terminate-before-exit", SandboxType::None).await;
+        let mut process = spawn_test_process(&backend, "terminate-before-exit").await;
 
         assert_eq!(
             backend
@@ -1746,49 +1463,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn termination_request_after_exit_cancels_network_policy_decisions() {
-        let backend = LocalProcess::default();
-        let mut process =
-            spawn_test_process(&backend, "terminate-after-exit", SandboxType::None).await;
-        let network_policy_shutdown = CancellationToken::new();
-        {
-            let mut processes = backend.inner.processes.lock().await;
-            let Some(ProcessEntry::Running(running)) = processes.get_mut(&process.process_id)
-            else {
-                panic!("test process should be running");
-            };
-            running.network_policy_shutdown = Some(network_policy_shutdown.clone());
-        }
-
-        process.exit(/*exit_code*/ 0);
-        let response =
-            read_process_until_change(&backend, &process.process_id, /*after_seq*/ None).await;
-        assert!(response.exited);
-        assert!(!response.closed);
-        assert!(!network_policy_shutdown.is_cancelled());
-        assert_eq!(
-            backend
-                .terminate_process(TerminateParams {
-                    process_id: process.process_id.clone(),
-                    graceful: false,
-                })
-                .await
-                .expect("terminate exited process"),
-            TerminateResponse { running: false },
-        );
-        assert!(network_policy_shutdown.is_cancelled());
-
-        drop(process.stdout_tx);
-        drop(process.stderr_tx);
-        let _ = read_process_until_closed(&backend, &process.process_id).await;
-        backend.shutdown().await;
-    }
-
-    #[tokio::test]
     async fn shutdown_before_exit_records_terminated() {
         let (backend, metrics, exporter) = telemetry_backend();
-        let mut process =
-            spawn_test_process(&backend, "shutdown-before-exit", SandboxType::None).await;
+        let mut process = spawn_test_process(&backend, "shutdown-before-exit").await;
 
         backend.shutdown().await;
         process.exit(/*exit_code*/ 0);
@@ -1799,7 +1476,7 @@ mod tests {
     #[tokio::test]
     async fn exited_process_retains_late_output_past_retention() {
         let backend = LocalProcess::default();
-        let mut process = spawn_test_process(&backend, "proc-late-output", SandboxType::None).await;
+        let mut process = spawn_test_process(&backend, "proc-late-output").await;
 
         process.exit(/*exit_code*/ 0);
         let exit_response =
@@ -1861,7 +1538,7 @@ mod tests {
     #[tokio::test]
     async fn process_read_replay_is_bounded_by_chunk_count() {
         let backend = LocalProcess::default();
-        let process = spawn_test_process(&backend, "proc-chunk-count", SandboxType::None).await;
+        let process = spawn_test_process(&backend, "proc-chunk-count").await;
         let retained_chunk_count = RETAINED_OUTPUT_CHUNKS_PER_PROCESS as u64;
 
         {
@@ -1954,8 +1631,7 @@ mod tests {
     #[tokio::test]
     async fn closed_process_is_evicted_after_retention() {
         let backend = LocalProcess::default();
-        let mut process =
-            spawn_test_process(&backend, "proc-closed-eviction", SandboxType::None).await;
+        let mut process = spawn_test_process(&backend, "proc-closed-eviction").await;
         let process_id = process.process_id.clone();
 
         process.exit(/*exit_code*/ 0);
@@ -2003,11 +1679,7 @@ mod tests {
         }
     }
 
-    async fn spawn_test_process(
-        backend: &LocalProcess,
-        process_id: &str,
-        sandbox: SandboxType,
-    ) -> TestProcess {
+    async fn spawn_test_process(backend: &LocalProcess, process_id: &str) -> TestProcess {
         let process_id = ProcessId::from(process_id);
         let (stdout_tx, stdout_rx) = mpsc::channel(16);
         let (stderr_tx, stderr_rx) = mpsc::channel(16);
@@ -2038,10 +1710,6 @@ mod tests {
                 closed: false,
                 metrics: Some(backend.inner.telemetry.process_started(&process_id)),
                 termination_requested: false,
-                sandbox,
-                sandbox_denied: false,
-                network_proxy_handle: None,
-                network_policy_shutdown: None,
             })),
         );
         assert!(previous.is_none());

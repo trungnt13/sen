@@ -41,7 +41,7 @@ async fn setup() -> anyhow::Result<(tempfile::TempDir, Arc<CapabilityManager>)> 
         "---\nname: demo\ndescription: original\n---\nbody never cached",
     )?;
     let request = request(&std::fs::canonicalize(directory.path())?)?;
-    let file_system = LocalFileSystem::unsandboxed();
+    let file_system = LocalFileSystem;
     let manager = CapabilityManager::new(file_system);
     manager.seed_prewarmed_locations(request).await?;
     capability_watchers::tests::stop_listener(&manager).await?;

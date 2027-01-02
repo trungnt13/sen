@@ -371,10 +371,8 @@ pub(super) async fn run_main_inner(
         .clone()
         .filter(|_| matches!(app_server_target, AppServerTarget::Remote { .. }));
 
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(arg0_paths.codex_self_exe.clone())?;
     // The pre-paint bootstrap used these same local/remote config inputs. Reuse it here;
     // implicit daemon discovery above changes transport, not the client configuration cwd.
     let screen_reader_result = if !loader_overrides.ignore_user_config {
@@ -409,7 +407,6 @@ pub(super) async fn run_main_inner(
         sandbox_mode,
         cwd: cwd_override,
         codex_self_exe: arg0_paths.codex_self_exe.clone(),
-        codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
         bypass_hook_trust: cli.bypass_hook_trust.then_some(true),
         additional_writable_roots: additional_dirs,
         ..Default::default()
@@ -573,10 +570,6 @@ pub(super) async fn run_main_inner(
                 )
             })
         });
-    #[cfg(target_os = "macos")]
-    let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
-        codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
-    );
     // MCP can send sensitive headers independently of the server's model provider.
     let http = local_settings
         .http_client_factory(&config.application_network_policy)

@@ -19,10 +19,10 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::ApprovalContext;
 use crate::tools::ApprovalResolution;
 use crate::tools::ApprovalResolutionSource;
+use crate::tools::approvals::McpApprovalAction;
 use crate::tools::context::ToolCallOrigin;
+use crate::tools::context::ToolError;
 use crate::tools::lifecycle::process_mcp_tool_result;
-use crate::tools::sandboxing::ApprovalAction;
-use crate::tools::sandboxing::ToolError;
 use crate::turn_metadata::ExecutionMetadata;
 use crate::turn_milestones::DirectToolStartCandidate;
 use anyhow::Context;
@@ -1140,7 +1140,6 @@ async fn augment_mcp_tool_request_meta_with_sandbox_state(
             &mut meta,
             SandboxState {
                 permission_profile: prepared_call.permission_profile().clone(),
-                codex_linux_sandbox_exe: prepared_call.config().codex_linux_sandbox_exe.clone(),
                 sandbox_cwd,
                 use_legacy_landlock: prepared_call.config().use_legacy_landlock,
                 use_mxc: prepared_call
@@ -1337,15 +1336,13 @@ impl McpToolApprovalPolicy {
     fn current_store(
         &self,
         sess: &Session,
-        turn: &TurnContext,
+        _turn: &TurnContext,
     ) -> anyhow::Result<&dyn McpToolApprovalStore> {
         let store = self.conversation_store.as_ref().filter(|original| {
-            !turn.strict_auto_review_enabled()
-                && sess
-                    .services
-                    .thread_extension_data
-                    .get::<Arc<dyn McpToolApprovalStore>>()
-                    .is_some_and(|current| Arc::ptr_eq(*original, current.as_ref()))
+            sess.services
+                .thread_extension_data
+                .get::<Arc<dyn McpToolApprovalStore>>()
+                .is_some_and(|current| Arc::ptr_eq(*original, current.as_ref()))
         });
         store
             .map(Arc::as_ref)
@@ -1757,7 +1754,7 @@ enum McpToolApprovalRequirement {
     Remembered,
     Required {
         grant: Option<Box<McpToolApprovalKey>>,
-        action: Box<ApprovalAction>,
+        action: Box<McpApprovalAction>,
         strict_auto_review: bool,
     },
 }
@@ -1777,7 +1774,7 @@ async fn prepare_mcp_tool_approval(
     requested_reviewer: ApprovalsReviewer,
 ) -> McpToolApprovalRequirement {
     let turn_context = &step_context.turn;
-    let strict_auto_review = turn_context.strict_auto_review_enabled();
+    let strict_auto_review = false;
     if !strict_auto_review
         && mcp_permission_prompt_is_auto_approved(
             config.approval_policy.value(),
@@ -1815,7 +1812,7 @@ async fn prepare_mcp_tool_approval(
         Some(step_context.settings.model_info.slug.as_str()),
         || policy.configured_reviewer,
     );
-    let action = ApprovalAction::McpToolCall {
+    let action = McpApprovalAction {
         id: call_id.to_string(),
         environment_id: environment_id.to_owned(),
         server: invocation.server.clone(),
@@ -1913,15 +1910,11 @@ async fn maybe_request_mcp_tool_approval(
         } => (*action, strict_auto_review, grant),
     };
     let approval_context = ApprovalContext {
-        exec_requirement: None,
         review_context: GuardianReviewContext::from(step_context),
         cancellation_token: Some(cancellation_token.clone()),
         call_id: call_id.to_string(),
         tool_name: invocation_tool_name.clone(),
         strict_auto_review,
-        approval_reason: None,
-        retry_reason: None,
-        network_approval_context: None,
     };
     // The user prompt is polled only after reviewer policy allows it.
     let mut restored = false;
@@ -1959,10 +1952,10 @@ pub(crate) async fn request_mcp_tool_user_approval(
     sess: &Session,
     turn_context: &TurnContext,
     call_id: &str,
-    action: &ApprovalAction,
+    action: &McpApprovalAction,
     allow_conversation_grant: bool,
 ) -> ApprovalResolution {
-    let ApprovalAction::McpToolCall {
+    let McpApprovalAction {
         id,
         environment_id,
         server,
@@ -1980,10 +1973,7 @@ pub(crate) async fn request_mcp_tool_user_approval(
         allow_session_remember,
         allow_persistent_approval,
         ..
-    } = action
-    else {
-        unreachable!("only MCP actions can request MCP tool approval");
-    };
+    } = action;
 
     if *approval_policy == AskForApproval::Never {
         return ApprovalResolution {

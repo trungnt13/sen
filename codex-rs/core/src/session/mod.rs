@@ -37,7 +37,6 @@ use crate::context::DeveloperInstructions;
 use crate::context::ManagedDeveloperInstructions;
 use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
-use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
 use crate::context::TokenBudgetContext;
 use crate::context::world_state::AgentsMdState;
@@ -53,9 +52,6 @@ use crate::context::world_state::split_prefix_updates;
 use crate::current_time::TimeProvider;
 use crate::environment_selection::EnvironmentStatusMode;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::exec_policy::BANNED_PREFIX_SUGGESTIONS;
-use crate::exec_policy::ExecPolicyManager;
-use crate::exec_policy::default_policy_path;
 use crate::image_preparation::ImagePreparationMode;
 use crate::image_preparation::ImageResizeNoticeMode;
 use crate::image_preparation::prepare_response_items as prepare_image_response_items;
@@ -82,7 +78,6 @@ use codex_connectors::connector_runtime_context_key;
 use codex_context_fragments::RenderedFragment;
 use codex_environment_id::EnvironmentNames;
 use codex_exec_server::EnvironmentManager;
-use codex_execpolicy::prefix_rule_migration;
 use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ConversationHistorySnapshot;
 use codex_extension_api::ExtensionDataInit;
@@ -107,9 +102,6 @@ use codex_mcp::McpRuntimeInput;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
-use codex_network_proxy::NetworkProxy;
-use codex_network_proxy::NetworkProxyAuditMetadata;
-use codex_network_proxy::normalize_host;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_otel::current_span_trace_id;
 use codex_otel::current_span_w3c_trace_context;
@@ -120,9 +112,6 @@ use codex_protocol::ResponseUsageMetadata;
 use codex_protocol::ThreadId;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::approvals::ElicitationRequestEvent;
-use codex_protocol::approvals::ExecPolicyAmendment;
-use codex_protocol::approvals::NetworkPolicyAmendment;
-use codex_protocol::approvals::NetworkPolicyRuleAction;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
@@ -133,11 +122,9 @@ use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::items::EnteredReviewModeItem;
 use codex_protocol::items::MessageFileEnvironment;
-use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
 use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::ContentItem;
@@ -153,8 +140,6 @@ use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_protocol::permissions::FileSystemSandboxPolicyContext;
-use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::HasLegacyEvent;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ItemCompletedEvent;
@@ -178,21 +163,14 @@ use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_protocol::protocol::W3cTraceContext;
 use codex_protocol::protocol::WorldStateItem;
-use codex_protocol::request_permissions::PermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsEvent;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputArgs;
 use codex_protocol::request_user_input::RequestUserInputResponse;
+use codex_protocol::sandbox::SandboxType;
 use codex_rmcp_client::ElicitationResponse;
 use codex_rollout::state_db;
 use codex_rollout_trace::CompactionTraceContext;
 use codex_rollout_trace::ThreadStartedTraceMetadata;
 use codex_rollout_trace::ThreadTraceContext;
-use codex_sandboxing::SandboxType;
-use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
-use codex_sandboxing::policy_transforms::intersect_permission_profiles_with_context;
-use codex_shell_command::parse_command::parse_command;
 use codex_state::SessionModelIdMapping;
 use codex_terminal_detection::user_agent;
 use codex_thread_store::CreateThreadParams;
@@ -217,7 +195,6 @@ use rmcp::model::RequestId;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::sync::MutexGuard;
-use tokio::sync::RwLock;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -241,7 +218,6 @@ use crate::config::ConstraintResult;
 use crate::config::PermissionProfileSnapshot;
 use crate::config::PermissionProfileState;
 use crate::config::RecentNotes;
-use crate::config::StartedNetworkProxy;
 use crate::config::resolve_web_search_mode_for_turn;
 use crate::context_manager::ContextManager;
 use crate::context_manager::HistoryReplacement;
@@ -306,7 +282,6 @@ mod rollout_reconstruction;
 mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
-pub(crate) mod command_approval;
 pub(crate) mod idle_reset;
 mod provider_window;
 #[allow(clippy::module_inception)]
@@ -368,8 +343,6 @@ use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
 
-use self::prompts::PendingRequestPermissions;
-use crate::exec_policy::ExecPolicyUpdateError;
 use crate::guardian::GuardianReviewSessionManager;
 use crate::mcp::McpEnvironmentScope;
 use crate::mcp::McpManager;
@@ -378,7 +351,6 @@ use crate::rollout::map_session_init_error;
 use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
 use crate::shell;
 use crate::state::AutoCompactWindowIds;
-use crate::state::PendingApproval;
 use crate::state::SessionServices;
 use crate::state::SessionState;
 use crate::state::TaskKind;
@@ -387,22 +359,14 @@ use crate::stream_events_utils::HandleOutputCtx;
 #[cfg(test)]
 use crate::stream_events_utils::handle_output_item_done;
 use crate::tasks::ReviewTask;
-use crate::tools::ApprovalContext;
-use crate::tools::handlers::PreparedPermissionRequest;
-use crate::tools::network_approval::NetworkApprovalService;
-use crate::tools::network_approval::build_blocked_request_observer;
-use crate::tools::network_approval::build_network_policy_decider;
+use crate::tools::approvals::ApprovalStore;
 #[cfg(test)]
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolSuggestCandidates;
-use crate::tools::sandboxing::ApprovalStore;
 use crate::tools::spec_plan::tool_suggest_enabled;
 use crate::turn_timing::TurnTimingState;
 use crate::turn_timing::record_turn_ttfm_metric;
 use crate::unified_exec::UnifiedExecProcessManager;
-use crate::windows_sandbox::WindowsSandboxLevelExt;
-use crate::windows_sandbox::local_binding_policy_for_sandbox;
-use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::PluginsManager;
 use codex_git_utils::get_git_repo_root;
 use codex_history::CodexHarnessMetadata;
@@ -423,7 +387,6 @@ use codex_otel::THREAD_STARTED_METRIC;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::ContextWindowId;
 use codex_protocol::ResponseItemId;
-use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
@@ -434,19 +397,16 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::OPENAI_STANDARD_FORM_INPUT_EXTENSION_ID;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
-use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::DeprecationNoticeEvent;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::ExecApprovalRequestEvent;
 use codex_protocol::protocol::ModelRerouteEvent;
 use codex_protocol::protocol::ModelRerouteReason;
 use codex_protocol::protocol::ModelVerification;
 use codex_protocol::protocol::ModelVerificationEvent;
-use codex_protocol::protocol::NetworkApprovalContext;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::RawResponseCompletedEvent;
@@ -454,7 +414,6 @@ use codex_protocol::protocol::RequestUserInputEvent;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::SessionConfiguredEvent;
-use codex_protocol::protocol::SessionNetworkProxyRuntime;
 use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::TokenCountEvent;
@@ -469,7 +428,6 @@ use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::HostSkillsService;
-use codex_tools::ToolName;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -487,13 +445,6 @@ pub(crate) enum TokenUsageContext {
     SpendingOnly,
     /// Spending from cumulative counters without a latest request measurement.
     AggregateSpending,
-}
-
-/// Which active turn can service a network approval.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NetworkApprovalTurn {
-    Originating,
-    AnyActive,
 }
 
 enum DurableRecord<'a> {
@@ -609,7 +560,6 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) agent_control: AgentControlInit,
     pub(crate) dynamic_tools: Vec<DynamicToolSpec>,
     pub(crate) metrics_service_name: Option<String>,
-    pub(crate) inherited_exec_policy: Option<Arc<ExecPolicyManager>>,
     pub(crate) inherited_environments: Option<TurnEnvironmentSnapshot>,
     pub(crate) inherited_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
     /// Parent rollout trace used only to derive fresh spawned child traces.
@@ -629,8 +579,6 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) attestation_provider: Option<Arc<dyn AttestationProvider>>,
     pub(crate) external_time_provider: Option<Arc<dyn TimeProvider>>,
     pub(crate) inherited_multi_agent_version: Option<MultiAgentVersion>,
-    pub(crate) windows_sandbox_proxy_settings_mode:
-        codex_sandboxing::WindowsSandboxProxySettingsMode,
 }
 
 pub(crate) fn resolve_multi_agent_version(
@@ -853,15 +801,13 @@ impl Session {
     pub(crate) async fn validate_agy_turn(
         &self,
         turn: &TurnContext,
-    ) -> anyhow::Result<(AbsolutePathBuf, bool)> {
+    ) -> anyhow::Result<AbsolutePathBuf> {
         let environments = turn.initial_environments.refresh_readiness();
         let environment = environments
             .resolve_env(/*target*/ None)
             .ok()
             .filter(|environment| !environment.environment().is_remote())
             .context("Antigravity requires one ready local environment")?;
-        let full_access = turn.initial_settings.approval_policy() == AskForApproval::Never
-            && environment.permission_profile() == &PermissionProfile::Disabled;
         let thread_owned = environment.config_origin
             == crate::environment_selection::EnvironmentConfigOrigin::Thread;
         if let Some(parent_id) = turn.session_source.parent_thread_id() {
@@ -894,7 +840,7 @@ impl Session {
         }
         let cwd = environment.selection.cwd.to_abs_path()?;
         let cwd = AbsolutePathBuf::try_from(tokio::fs::canonicalize(cwd.as_path()).await?)?;
-        Ok((cwd, full_access))
+        Ok(cwd)
     }
 
     fn compaction_resume_metadata(
@@ -1102,7 +1048,7 @@ impl Session {
                 ),
             );
         }
-        args.config.validate_windows_mxc_requirement()?;
+
         let SessionSpawnArgs {
             attached_thread,
             startup,
@@ -1138,7 +1084,6 @@ impl Session {
             dynamic_tools,
             metrics_service_name,
             user_shell_override,
-            inherited_exec_policy,
             inherited_environments,
             inherited_model_id_mapping,
             parent_rollout_thread_trace,
@@ -1153,7 +1098,6 @@ impl Session {
             attestation_provider,
             external_time_provider,
             inherited_multi_agent_version,
-            windows_sandbox_proxy_settings_mode,
         } = args;
         let (tx_sub, rx_sub) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
         let (tx_event, rx_event) = async_channel::unbounded();
@@ -1195,49 +1139,6 @@ impl Session {
         } else {
             instructions
         };
-        let exec_policy = if isolation != codex_extension_api::SessionIsolation::Inherit {
-            let source_requirements = config
-                .config_layer_stack
-                .requirements()
-                .exec_policy
-                .as_deref()
-                .cloned()
-                .map(Arc::new);
-            let managed_policy = source_requirements
-                .as_deref()
-                .map_or_else(codex_execpolicy::Policy::empty, |policy| {
-                    policy.as_ref().clone()
-                });
-            Arc::new(ExecPolicyManager::from_snapshot(
-                Arc::new(managed_policy),
-                source_requirements,
-            ))
-        } else if let Some(exec_policy) = &inherited_exec_policy {
-            Arc::clone(exec_policy)
-        } else {
-            if !config
-                .config_layer_stack
-                .ignore_user_and_project_exec_policy_rules()
-            {
-                let codex_home = config.codex_home.clone();
-                let policy_path = default_policy_path(codex_home.as_path());
-                if let Err(err) = prefix_rule_migration(
-                    codex_home.as_path(),
-                    policy_path.as_path(),
-                    BANNED_PREFIX_SUGGESTIONS,
-                )
-                .await
-                {
-                    tracing::warn!(error = %err, "failed to run prefix rule migration");
-                }
-            }
-            Arc::new(
-                ExecPolicyManager::load(&config.config_layer_stack)
-                    .await
-                    .map_err(|err| CodexErr::Fatal(format!("failed to load rules: {err}")))?,
-            )
-        };
-
         let saved_settings = conversation_history.resumed_thread_settings().cloned();
         let saved_settings = saved_settings.as_ref();
         let requested_child_tier =
@@ -1654,8 +1555,8 @@ impl Session {
             permission_profile_state: session_permission_profile_state_from_config(&config)?,
             allow_login_shell: config.permissions.allow_login_shell,
             shell_environment_policy: config.permissions.shell_environment_policy.clone(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
-            windows_sandbox_type: config.effective_local_windows_sandbox_type(),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
+            windows_sandbox_type: SandboxType::None,
             use_legacy_landlock: config.features.use_legacy_landlock(),
             legacy_fallback_cwd: config.cwd.clone(),
             runtime_workspace_roots: config.workspace_roots.clone(),
@@ -1699,7 +1600,6 @@ impl Session {
         session_configuration
             .validate(&environment_selections)
             .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-        crate::windows_sandbox::log_windows_sandbox_startup(&config);
         if native_runtime == Some(NativeRuntime::CursorAgent) {
             codex_external_runtime::CursorRuntime::prewarm();
         }
@@ -1721,7 +1621,6 @@ impl Session {
             runtime_auth,
             models_manager.clone(),
             model_info,
-            exec_policy,
             tx_event.clone(),
             agent_status_tx.clone(),
             conversation_history,
@@ -1748,7 +1647,6 @@ impl Session {
             attestation_provider,
             external_time_provider,
             multi_agent_version,
-            windows_sandbox_proxy_settings_mode,
         ))
         .await
         .map_err(|e| {
@@ -2057,159 +1955,6 @@ async fn prepare_tool_contributor_for_step(
 }
 
 impl Session {
-    fn managed_network_proxy_active_for_permission_profile(
-        permission_profile: &PermissionProfile,
-    ) -> bool {
-        !matches!(permission_profile, PermissionProfile::Disabled)
-    }
-
-    /// Builds the `x-codex-beta-features` header value for this session.
-    ///
-    /// `ModelClient` is session-scoped and intentionally does not depend on the full `Config`, so
-    /// we precompute the comma-separated list of enabled experimental feature keys at session
-    /// creation time and thread it into the client. Remote compaction stays advertised unconditionally.
-    fn build_model_client_beta_features_header(config: &Config) -> Option<String> {
-        Some(
-            FEATURES
-                .iter()
-                .filter(|spec| {
-                    spec.id == Feature::RemoteCompactionV2
-                        || (spec.stage.experimental_menu_description().is_some()
-                            && config.features.enabled(spec.id))
-                })
-                .map(|spec| spec.key)
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn start_managed_network_proxy(
-        spec: &crate::config::NetworkProxySpec,
-        exec_policy: &codex_execpolicy::Policy,
-        permission_profile: &PermissionProfile,
-        windows_sandbox_type: SandboxType,
-        network_policy_decider: Option<Arc<dyn codex_network_proxy::NetworkPolicyDecider>>,
-        blocked_request_observer: Option<Arc<dyn codex_network_proxy::BlockedRequestObserver>>,
-        managed_network_requirements_enabled: bool,
-        audit_metadata: NetworkProxyAuditMetadata,
-    ) -> anyhow::Result<(StartedNetworkProxy, SessionNetworkProxyRuntime)> {
-        let spec = spec
-            .with_exec_policy_network_rules(exec_policy)
-            .map_err(|err| {
-                tracing::warn!(
-                    "failed to apply execpolicy network rules to managed proxy; continuing with configured network policy: {err}"
-                );
-                err
-            })
-            .unwrap_or_else(|_| spec.clone());
-        let network_proxy = spec
-            .start_proxy(
-                permission_profile,
-                managed_proxy_routing_for_windows_sandbox(windows_sandbox_type),
-                local_binding_policy_for_sandbox(windows_sandbox_type, Some(std::env::consts::OS)),
-                network_policy_decider,
-                blocked_request_observer,
-                managed_network_requirements_enabled,
-                audit_metadata,
-            )
-            .await
-            .map_err(|err| anyhow::anyhow!("failed to start managed network proxy: {err}"))?;
-        let session_network_proxy = {
-            let proxy = network_proxy.proxy();
-            SessionNetworkProxyRuntime {
-                http_addr: proxy.http_addr().to_string(),
-                socks_addr: proxy.socks_addr().to_string(),
-            }
-        };
-        Ok((network_proxy, session_network_proxy))
-    }
-
-    async fn refresh_managed_network_proxy_for_current_permission_profile(&self) {
-        let Ok(_refresh_guard) = self.managed_network_proxy_refresh_lock.acquire().await else {
-            error!("managed network proxy refresh semaphore closed");
-            return;
-        };
-        let session_configuration = {
-            let state = self.state.lock().await;
-            state.session_configuration.clone()
-        };
-        let Some(spec) = session_configuration
-            .original_config_do_not_use
-            .permissions
-            .network
-            .as_ref()
-            .cloned()
-        else {
-            self.services.network_proxy.store(None);
-            return;
-        };
-
-        let spec = match spec
-            .recompute_for_permission_profile(&session_configuration.permission_profile())
-        {
-            Ok(spec) => spec,
-            Err(err) => {
-                warn!("failed to rebuild managed network proxy policy for sandbox change: {err}");
-                return;
-            }
-        };
-        let current_exec_policy = self.services.exec_policy.current();
-        let spec = match spec.with_exec_policy_network_rules(current_exec_policy.as_ref()) {
-            Ok(spec) => spec,
-            Err(err) => {
-                warn!(
-                    "failed to apply execpolicy network rules while refreshing managed network proxy: {err}"
-                );
-                spec
-            }
-        };
-        // Disabled specs still carry managed requirements and constraints, but they do not have
-        // listeners and must not be exposed as active managed proxy runtimes.
-        if !spec.enabled() {
-            self.services.network_proxy.store(None);
-            return;
-        }
-        let managed_proxy_routing =
-            managed_proxy_routing_for_windows_sandbox(session_configuration.windows_sandbox_type);
-        let started_proxy = self.services.network_proxy.load_full();
-        let network_policy_decider = started_proxy
-            .as_ref()
-            .and_then(|started_proxy| started_proxy.network_policy_decider());
-        if let Some(started_proxy) = started_proxy
-            && started_proxy.proxy().managed_proxy_routing() == managed_proxy_routing
-        {
-            if let Err(err) = spec.apply_to_started_proxy(started_proxy.as_ref()).await {
-                warn!("failed to refresh managed network proxy for sandbox change: {err}");
-            }
-            return;
-        }
-
-        match Self::start_managed_network_proxy(
-            &spec,
-            current_exec_policy.as_ref(),
-            &session_configuration.permission_profile(),
-            session_configuration.windows_sandbox_type,
-            network_policy_decider,
-            Some(build_blocked_request_observer(Arc::clone(
-                &self.services.network_approval,
-            ))),
-            self.services.managed_network_requirements_configured,
-            self.services.network_proxy_audit_metadata.clone(),
-        )
-        .await
-        {
-            Ok((started_proxy, _session_network_proxy)) => {
-                self.services
-                    .network_proxy
-                    .store(Some(Arc::new(started_proxy)));
-            }
-            Err(err) => {
-                warn!("failed to start managed network proxy for sandbox change: {err}");
-            }
-        }
-    }
-
     #[cfg(test)]
     pub(crate) async fn codex_home(&self) -> AbsolutePathBuf {
         let state = self.state.lock().await;
@@ -2282,6 +2027,26 @@ impl Session {
         if let Err(e) = self.try_ensure_rollout_materialized(context).await {
             warn!("failed to materialize thread persistence: {e}");
         }
+    }
+
+    /// Builds the `x-codex-beta-features` header value for this session.
+    ///
+    /// `ModelClient` is session-scoped and intentionally does not depend on the full `Config`, so
+    /// we precompute the comma-separated list of enabled experimental feature keys at session
+    /// creation time and thread it into the client. Remote compaction stays advertised unconditionally.
+    fn build_model_client_beta_features_header(config: &Config) -> Option<String> {
+        Some(
+            FEATURES
+                .iter()
+                .filter(|spec| {
+                    spec.id == Feature::RemoteCompactionV2
+                        || (spec.stage.experimental_menu_description().is_some()
+                            && config.features.enabled(spec.id))
+                })
+                .map(|spec| spec.key)
+                .collect::<Vec<_>>()
+                .join(","),
+        )
     }
 
     fn next_internal_sub_id(&self) -> String {
@@ -2952,15 +2717,7 @@ impl Session {
         should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
-        let windows_sandbox_changed;
-        let (
-            commit,
-            previous_config,
-            new_config,
-            refresh_network_proxy,
-            mcp_inputs_changed,
-            credential_masking_warning,
-        ) = {
+        let (commit, previous_config, new_config, mcp_inputs_changed) = {
             let mut state = self.state.lock().await;
             let updated = match self.prepare_settings(&state.session_configuration, &updates) {
                 Ok(updated) => updated,
@@ -2974,49 +2731,8 @@ impl Session {
                 return Ok(None);
             }
 
-            let credential_masking_warning = updated
-                .original_config_do_not_use
-                .credential_masking_warning(&updated.permission_profile())
-                .filter(|warning| {
-                    Some(*warning)
-                        != state
-                            .session_configuration
-                            .original_config_do_not_use
-                            .credential_masking_warning(
-                                &state.session_configuration.permission_profile(),
-                            )
-                });
             let previous_config = notify_config_contributors
                 .then(|| Self::build_effective_session_config(&state.session_configuration));
-            let current = &state.session_configuration;
-            let refresh_network_proxy = current.permission_profile()
-                != updated.permission_profile()
-                || current.original_config_do_not_use.permissions.network
-                    != updated.original_config_do_not_use.permissions.network;
-            if refresh_network_proxy
-                && let Some(spec) = updated
-                    .original_config_do_not_use
-                    .permissions
-                    .network
-                    .as_ref()
-            {
-                let network_error =
-                    |err: std::io::Error| crate::config::ConstraintError::InvalidValue {
-                        field_name: "network.enabled",
-                        candidate: "true".to_string(),
-                        allowed: format!("false ({err})"),
-                        requirement_source: codex_config::RequirementSource::Unknown,
-                    };
-                if spec
-                    .recompute_for_permission_profile(&updated.permission_profile())
-                    .map_err(network_error)?
-                    .enabled()
-                {
-                    return Err(network_error(
-                        codex_network_proxy::managed_proxy_unsupported(),
-                    ));
-                }
-            }
             let root_service_tier_changed = updated.parent_thread_id.is_none()
                 && state.session_configuration.step_settings.service_tier
                     != updated.step_settings.service_tier;
@@ -3025,8 +2741,6 @@ impl Session {
                 self.mark_mcp_runtime_dirty(McpRefreshReason::SessionMcpInputsChanged);
             }
             // Save new environment defaults for future turns. The running turn keeps its own.
-            windows_sandbox_changed =
-                state.session_configuration.windows_sandbox_level != updated.windows_sandbox_level;
             self.services
                 .turn_environments
                 .set_configured_thread_defaults(updated.inferred_environment_config());
@@ -3078,37 +2792,9 @@ impl Session {
                     .thread_settings_snapshot(&state.session_configuration.environments),
                 host_acceptance,
             };
-            (
-                commit,
-                previous_config,
-                new_config,
-                refresh_network_proxy,
-                mcp_inputs_changed,
-                credential_masking_warning,
-            )
+            (commit, previous_config, new_config, mcp_inputs_changed)
         };
-        if windows_sandbox_changed {
-            crate::windows_sandbox::log_windows_sandbox_change(
-                commit.configuration.codex_home.as_path(),
-                commit.configuration.windows_sandbox_type,
-                commit.configuration.windows_sandbox_level,
-            );
-        }
         self.emit_config_changed_contributors(previous_config.as_ref(), new_config.as_ref());
-        if refresh_network_proxy {
-            self.refresh_managed_network_proxy_for_current_permission_profile()
-                .await;
-        }
-        if let Some(message) = credential_masking_warning {
-            warn!("{message}");
-            self.send_event_raw(Event {
-                id: INITIAL_SUBMIT_ID.to_owned(),
-                msg: EventMsg::Warning(WarningEvent {
-                    message: message.to_string(),
-                }),
-            })
-            .await;
-        }
         if mcp_inputs_changed {
             self.schedule_mcp_prewarm();
         }
@@ -4108,110 +3794,6 @@ impl Session {
         }
     }
 
-    /// Adds an execpolicy amendment to both the in-memory and on-disk policies so future
-    /// commands can use the newly approved prefix.
-    pub(crate) async fn persist_execpolicy_amendment(
-        &self,
-        amendment: &ExecPolicyAmendment,
-    ) -> Result<(), ExecPolicyUpdateError> {
-        let codex_home = self
-            .state
-            .lock()
-            .await
-            .session_configuration
-            .codex_home()
-            .clone();
-
-        self.services
-            .exec_policy
-            .append_amendment_and_update(&codex_home, amendment)
-            .await?;
-
-        Ok(())
-    }
-
-    pub(crate) async fn turn_context_for_sub_id(&self, sub_id: &str) -> Option<Arc<TurnContext>> {
-        let active = self.active_turn.lock().await;
-        active
-            .as_ref()
-            .and_then(ActiveTurn::task)
-            .filter(|task| task.turn_context.sub_id == sub_id)
-            .map(|task| Arc::clone(&task.turn_context))
-    }
-
-    async fn active_turn_context_and_cancellation_token(
-        &self,
-    ) -> Option<(Arc<TurnContext>, CancellationToken)> {
-        let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task()?;
-        Some((
-            Arc::clone(&task.turn_context),
-            task.cancellation_token.child_token(),
-        ))
-    }
-
-    pub(crate) async fn persist_network_policy_amendment(
-        &self,
-        amendment: &NetworkPolicyAmendment,
-        network_approval_context: &NetworkApprovalContext,
-        on_policy_applied: impl FnOnce() + Send,
-    ) -> anyhow::Result<()> {
-        let _refresh_guard = self
-            .managed_network_proxy_refresh_lock
-            .acquire()
-            .await
-            .map_err(|_| anyhow::anyhow!("managed network proxy refresh semaphore closed"))?;
-        let host =
-            Self::validated_network_policy_amendment_host(amendment, network_approval_context)?;
-        let codex_home = self
-            .state
-            .lock()
-            .await
-            .session_configuration
-            .codex_home()
-            .clone();
-        let started_proxy = self.services.network_proxy.load_full();
-        let proxy = started_proxy.as_deref().map(StartedNetworkProxy::proxy);
-        self.services
-            .exec_policy
-            .apply_network_rule_and_persist(
-                &codex_home,
-                &host,
-                amendment,
-                network_approval_context,
-                proxy.as_ref(),
-                on_policy_applied,
-            )
-            .await
-    }
-
-    fn validated_network_policy_amendment_host(
-        amendment: &NetworkPolicyAmendment,
-        network_approval_context: &NetworkApprovalContext,
-    ) -> anyhow::Result<String> {
-        let approved_host = normalize_host(&network_approval_context.host);
-        let amendment_host = normalize_host(&amendment.host);
-        if amendment_host != approved_host {
-            return Err(anyhow::anyhow!(
-                "network policy amendment host '{}' does not match approved host '{}'",
-                amendment.host,
-                network_approval_context.host
-            ));
-        }
-        Ok(approved_host)
-    }
-
-    pub(crate) async fn record_network_policy_amendment_message(
-        &self,
-        sub_id: &str,
-        amendment: &NetworkPolicyAmendment,
-    ) {
-        let message: ResponseItem = ContextualUserFragment::into(NetworkRuleSaved::new(amendment));
-        let turn_context = self.turn_context_for_sub_id(sub_id).await;
-        self.inject_no_new_turn(vec![message], turn_context.as_deref())
-            .await;
-    }
-
     fn user_wait_timing_owner(
         &self,
         turn_context: &TurnContext,
@@ -4253,427 +3835,6 @@ impl Session {
     }
 
     /// Keep tool results paused and attribute a queued network prompt to its triggering call.
-    pub(crate) fn hold_queued_network_approval(
-        &self,
-        turn: &TurnContext,
-        call_id: Option<&str>,
-    ) -> (
-        crate::elicitation::ElicitationRegistration,
-        Option<codex_direct_tool_timing::ToolBlockingTimingGuard>,
-    ) {
-        let owner = self.user_wait_timing_owner(turn, call_id);
-        (
-            self.services.elicitations.register(),
-            self.start_user_wait_timing(turn, owner.as_deref()),
-        )
-    }
-
-    /// Emit an exec approval request event and await the user's decision.
-    ///
-    /// The request is keyed by `call_id` + `approval_id` so matching responses
-    /// are delivered to the correct in-flight turn. If the pending approval is
-    /// cleared before a response arrives, treat it as an abort so interrupted
-    /// turns do not continue on a synthetic denial.
-    ///
-    /// Note that if `available_decisions` is `None`, then the other fields will
-    /// be used to derive the available decisions via
-    /// [ExecApprovalRequestEvent::default_available_decisions].
-    #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
-    pub(crate) async fn request_command_approval(
-        self: &Arc<Self>,
-        turn_context: &Arc<TurnContext>,
-        kind: ExecApprovalKind,
-        model_context: ModelInvocationContext,
-        call_id: String,
-        timing_call_id: Option<&str>,
-        approval_id: Option<String>,
-        environment_id: Option<String>,
-        command: Vec<String>,
-        cwd: PathUri,
-        reason: Option<String>,
-        network_approval: Option<(NetworkApprovalContext, NetworkApprovalTurn)>,
-        proposed_execpolicy_amendment: Option<ExecPolicyAmendment>,
-        additional_permissions: Option<AdditionalPermissionProfile>,
-        available_decisions: Option<Vec<ReviewDecision>>,
-        command_environment: Option<&TurnEnvironment>,
-        mut command_approval: Option<&mut command_approval::CommandApproval>,
-    ) -> ReviewDecision {
-        let (network_approval_context, turn_binding) = network_approval.unzip();
-        let user_wait_owner = self.user_wait_timing_owner(turn_context, timing_call_id);
-        let elicitations = &self.services.elicitations;
-        let _delivery = elicitations.tool_results.register();
-        let pause_timeouts = || elicitations.command_timeouts.register();
-        // An approval for a running process (e.g. network access) can block it
-        // throughout the request. A proposed command only needs the prompt's pause.
-        let proposing_command = command_approval.is_some();
-        let _execution_pause = (!proposing_command).then(pause_timeouts);
-        // Retries, managed approvals, subcommands and stdin writes use a
-        // separate callback ID while retaining the command's call ID.
-        let effective_approval_id = approval_id.clone().unwrap_or_else(|| call_id.clone());
-        let parsed_cmd = parse_command(&command);
-        let proposed_network_policy_amendments = network_approval_context.as_ref().map(|context| {
-            vec![
-                NetworkPolicyAmendment {
-                    host: context.host.clone(),
-                    action: NetworkPolicyRuleAction::Allow,
-                },
-                NetworkPolicyAmendment {
-                    host: context.host.clone(),
-                    action: NetworkPolicyRuleAction::Deny,
-                },
-            ]
-        });
-        let available_decisions = available_decisions.unwrap_or_else(|| {
-            ExecApprovalRequestEvent::default_available_decisions(
-                network_approval_context.as_ref(),
-                proposed_execpolicy_amendment.as_ref(),
-                proposed_network_policy_amendments.as_deref(),
-                additional_permissions.as_ref(),
-            )
-        });
-        let plugin_attribution = if let Some(environment) =
-            command_environment.filter(|env| env.environment().is_remote())
-        {
-            turn_context
-                .plugin_attribution_for_remote_approval(&command, &cwd, environment)
-                .await
-        } else {
-            cwd.to_abs_path()
-                .ok()
-                .and_then(|cwd| turn_context.plugin_attribution_for_command(&command, &cwd))
-        };
-        let (plugin_id, script_path) = plugin_attribution
-            .as_ref()
-            .map(PluginCommandAttribution::serialized_fields)
-            .unzip();
-        let request = ExecApprovalRequestEvent {
-            model_context: Some(model_context),
-            kind,
-            call_id,
-            plugin_id,
-            script_path,
-            approval_id,
-            turn_id: turn_context.sub_id.clone(),
-            environment_id,
-            started_at_ms: now_unix_timestamp_ms(),
-            command,
-            cwd: cwd.clone().into(),
-            reason,
-            network_approval_context,
-            proposed_execpolicy_amendment,
-            proposed_network_policy_amendments,
-            additional_permissions,
-            available_decisions: Some(available_decisions),
-            parsed_cmd,
-        };
-        // The pending approval owns the proposal during review. An accepted
-        // reply transfers it back to the invocation for setup and sandbox retries.
-        let mut command = command_approval
-            .as_deref_mut()
-            .map(std::mem::take)
-            .unwrap_or_default();
-        let serving_turn = if proposing_command && request.starts_command() {
-            let Some(state) = self
-                .active_turn
-                .lock()
-                .await
-                .as_ref()
-                .map(|turn| Arc::clone(&turn.turn_state))
-            else {
-                return ReviewDecision::Abort;
-            };
-            if command
-                .start(self, turn_context, &request, cwd)
-                .await
-                .is_err()
-            {
-                return ReviewDecision::Abort;
-            }
-            Some(state)
-        } else {
-            None
-        };
-        // Add the tx_approve callback to the map before sending the request.
-        let (tx_approve, rx_approve) = oneshot::channel();
-        let (prev_entry, mut prompt) = {
-            let mut active = self.active_turn.lock().await;
-            // The proxy reviews with the active turn's settings. A sandbox retry
-            // keeps its originating step's settings even after a background cell yields.
-            if let Some(binding) = turn_binding
-                && active
-                    .as_ref()
-                    .and_then(ActiveTurn::task)
-                    .is_none_or(|task| {
-                        binding == NetworkApprovalTurn::Originating
-                            && !task.turn_context.same_execution(turn_context)
-                    })
-            {
-                return ReviewDecision::Abort;
-            }
-            match active.as_mut() {
-                Some(at) => {
-                    // Publishing item/started can outlive the turn servicing this prompt.
-                    if serving_turn.is_some_and(|state| !Arc::ptr_eq(&state, &at.turn_state)) {
-                        return ReviewDecision::Abort;
-                    }
-                    let mut ts = at.turn_state.lock().await;
-                    let prev = ts.insert_pending_approval(
-                        effective_approval_id.clone(),
-                        PendingApproval {
-                            sender: tx_approve,
-                            kind,
-                            turn_id: turn_context.sub_id.clone(),
-                            execution: Arc::downgrade(&turn_context.extension_data),
-                            command,
-                        },
-                        proposing_command.then(pause_timeouts),
-                    );
-                    let prompt = ts.track_prompt(
-                        request
-                            .network_approval_context
-                            .as_ref()
-                            .map(|_| &self.tx_event),
-                        rx_approve,
-                        &turn_context.sub_id,
-                        &effective_approval_id,
-                    );
-                    (prev, prompt)
-                }
-                // Without an active turn there is no owner to receive a reply.
-                None => return ReviewDecision::Abort,
-            }
-        };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending approval for call_id: {effective_approval_id}");
-        }
-
-        let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
-        self.send_event(turn_context, EventMsg::ExecApprovalRequest(request))
-            .await;
-        let Ok((decision, command)) = (&mut prompt.reply).await else {
-            return ReviewDecision::Abort;
-        };
-        if let Some(owner) = command_approval {
-            *owner = command;
-        }
-        decision
-    }
-
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
-    pub async fn request_patch_approval(
-        &self,
-        turn_context: &TurnContext,
-        call_id: String,
-        changes: HashMap<String, FileChange>,
-        environment_cwd: Option<codex_utils_path_uri::RegisteredPath>,
-        reason: Option<String>,
-        grant_root: Option<PathBuf>,
-    ) -> ReviewDecision {
-        let user_wait_owner = self.user_wait_timing_owner(turn_context, Some(&call_id));
-        let _elicitation = self.services.elicitations.register();
-        // Add the tx_approve callback to the map before sending the request.
-        let (tx_approve, rx_approve) = oneshot::channel();
-        let approval_id = call_id.clone();
-        let prev_entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_approval(
-                        approval_id.clone(),
-                        PendingApproval {
-                            sender: tx_approve,
-                            kind: ExecApprovalKind::Command,
-                            turn_id: turn_context.sub_id.clone(),
-                            execution: Arc::downgrade(&turn_context.extension_data),
-                            command: Default::default(),
-                        },
-                        /*timeout_pause*/ None,
-                    )
-                }
-                None => None,
-            }
-        };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending approval for call_id: {approval_id}");
-        }
-
-        let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
-            call_id,
-            turn_id: turn_context.sub_id.clone(),
-            started_at_ms: now_unix_timestamp_ms(),
-            changes,
-            environment_cwd,
-            reason,
-            grant_root,
-        });
-        let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
-        self.send_event(turn_context, event).await;
-        rx_approve
-            .await
-            .map(|(decision, _)| decision)
-            .unwrap_or(ReviewDecision::Abort)
-    }
-
-    pub(crate) async fn request_permissions_for_environment(
-        self: &Arc<Self>,
-        step_context: &Arc<StepContext>,
-        call_id: String,
-        request: PreparedPermissionRequest,
-        cancellation_token: CancellationToken,
-    ) -> Option<RequestPermissionsResponse> {
-        let turn_context = &step_context.turn;
-        let user_wait_owner = self.user_wait_timing_owner(turn_context, Some(&call_id));
-        let approval_policy = step_context.settings.approval_policy();
-        let Some(environment) = step_context
-            .environments
-            .turn_environments()
-            .find(|candidate| candidate.selection.environment_id == request.environment_id)
-            .cloned()
-        else {
-            return Some(RequestPermissionsResponse {
-                permissions: RequestPermissionProfile::default(),
-                scope: PermissionGrantScope::Turn,
-                strict_auto_review: false,
-            });
-        };
-        let cwd = environment.cwd();
-        match approval_policy {
-            AskForApproval::Never => {
-                return Some(RequestPermissionsResponse {
-                    permissions: RequestPermissionProfile::default(),
-                    scope: PermissionGrantScope::Turn,
-                    strict_auto_review: false,
-                });
-            }
-            AskForApproval::Granular(granular_config)
-                if !granular_config.allows_request_permissions() =>
-            {
-                return Some(RequestPermissionsResponse {
-                    permissions: RequestPermissionProfile::default(),
-                    scope: PermissionGrantScope::Turn,
-                    strict_auto_review: false,
-                });
-            }
-            AskForApproval::OnRequest
-            | AskForApproval::UnlessTrusted
-            | AskForApproval::Granular(_) => {}
-        }
-
-        let action = request.approval_action(&call_id, &turn_context.sub_id);
-        let requested_permissions = request.permissions;
-        let sandbox_context = environment.sandbox_context(/*additional_permissions*/ None);
-        let context = sandbox_context.policy_context();
-        {
-            let approval_context = ApprovalContext {
-                exec_requirement: None,
-                review_context: crate::guardian::GuardianReviewContext::from(step_context),
-                cancellation_token: Some(cancellation_token.clone()),
-                call_id: call_id.clone(),
-                tool_name: ToolName::plain("request_permissions"),
-                strict_auto_review: false,
-                approval_reason: None,
-                retry_reason: None,
-                network_approval_context: None,
-            };
-            let decision = tokio::select! {
-                biased;
-                _ = cancellation_token.cancelled() => return None,
-                decision = self.request_guardian_approval(
-                    action,
-                    &approval_context,
-                ) => decision,
-            };
-            if let Some(decision) = decision {
-                let (permissions, scope) = match decision {
-                    ReviewDecision::Approved
-                    | ReviewDecision::ApprovedExecpolicyAmendment { .. }
-                    | ReviewDecision::NetworkPolicyAmendment {
-                        network_policy_amendment:
-                            NetworkPolicyAmendment {
-                                action: NetworkPolicyRuleAction::Allow,
-                                ..
-                            },
-                    } => (requested_permissions.clone(), PermissionGrantScope::Turn),
-                    ReviewDecision::ApprovedForSession => {
-                        (requested_permissions.clone(), PermissionGrantScope::Session)
-                    }
-                    ReviewDecision::ApprovedMcpPolicyAmendment
-                    | ReviewDecision::NetworkPolicyAmendment {
-                        network_policy_amendment:
-                            NetworkPolicyAmendment {
-                                action: NetworkPolicyRuleAction::Deny,
-                                ..
-                            },
-                    }
-                    | ReviewDecision::Abort
-                    | ReviewDecision::Denied { .. }
-                    | ReviewDecision::TimedOut => (
-                        RequestPermissionProfile::default(),
-                        PermissionGrantScope::Turn,
-                    ),
-                };
-                let response = RequestPermissionsResponse {
-                    permissions,
-                    scope,
-                    strict_auto_review: false,
-                };
-                let response = Self::normalize_request_permissions_response(
-                    requested_permissions,
-                    response,
-                    &context,
-                );
-                self.record_granted_request_permissions_for_turn(
-                    &response,
-                    &environment.selection.environment_id,
-                    turn_context,
-                );
-                return Some(response);
-            }
-        }
-
-        let _elicitation = self.services.elicitations.register();
-        let registration = self
-            .active_turn
-            .lock()
-            .await
-            .as_ref()?
-            .prompts
-            .permissions
-            .register(|tx_response| PendingRequestPermissions {
-                tx_response,
-                cancellation: cancellation_token.clone(),
-                requested_permissions: requested_permissions.clone(),
-                environment: environment.clone(),
-                turn_context: Arc::clone(turn_context),
-            });
-
-        let event = EventMsg::RequestPermissions(RequestPermissionsEvent {
-            reply_id: Some(registration.id),
-            call_id,
-            turn_id: turn_context.sub_id.clone(),
-            environment_id: Some(environment.selection.environment_id.clone()),
-            started_at_ms: now_unix_timestamp_ms(),
-            reason: request.reason,
-            permissions: requested_permissions,
-            cwd: Some(cwd.clone().into()),
-        });
-        let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
-        self.send_event(turn_context, event).await;
-        tokio::select! {
-            biased;
-            _ = cancellation_token.cancelled() => None,
-            response = registration.recv(self, |p| &p.permissions) => response,
-        }
-    }
-
     pub(crate) async fn request_user_input(
         &self,
         turn_context: &TurnContext,
@@ -4721,85 +3882,24 @@ impl Session {
         }
     }
 
-    async fn answer_permissions(&self, id: Uuid, response: RequestPermissionsResponse) {
-        let entry = self
-            .active_turn
-            .lock()
-            .await
+    pub(crate) async fn turn_context_for_sub_id(&self, sub_id: &str) -> Option<Arc<TurnContext>> {
+        let active = self.active_turn.lock().await;
+        active
             .as_ref()
-            .and_then(|turn| turn.prompts.take_permissions(id));
-        let Some(entry) = entry else { return };
-        let sandbox_context = entry
-            .environment
-            .sandbox_context(/*additional_permissions*/ None);
-        let response = Self::normalize_request_permissions_response(
-            entry.requested_permissions,
-            response,
-            &sandbox_context.policy_context(),
-        );
-        self.record_granted_request_permissions_for_turn(
-            &response,
-            &entry.environment.selection.environment_id,
-            &entry.turn_context,
-        );
-        let _ = entry.tx_response.send(response);
+            .and_then(ActiveTurn::task)
+            .filter(|task| task.turn_context.sub_id == sub_id)
+            .map(|task| Arc::clone(&task.turn_context))
     }
 
-    fn normalize_request_permissions_response(
-        requested_permissions: RequestPermissionProfile,
-        response: RequestPermissionsResponse,
-        context: &FileSystemSandboxPolicyContext<'_>,
-    ) -> RequestPermissionsResponse {
-        if response.strict_auto_review && matches!(response.scope, PermissionGrantScope::Session) {
-            return RequestPermissionsResponse {
-                permissions: RequestPermissionProfile::default(),
-                scope: PermissionGrantScope::Turn,
-                strict_auto_review: false,
-            };
-        }
-
-        if response.permissions.is_empty() {
-            return response;
-        }
-
-        RequestPermissionsResponse {
-            permissions: intersect_permission_profiles_with_context(
-                requested_permissions.into(),
-                response.permissions.into(),
-                context,
-            )
-            .into(),
-            scope: response.scope,
-            strict_auto_review: response.strict_auto_review,
-        }
-    }
-
-    fn record_granted_request_permissions_for_turn(
+    async fn active_turn_context_and_cancellation_token(
         &self,
-        response: &RequestPermissionsResponse,
-        environment_id: &str,
-        turn_context: &TurnContext,
-    ) {
-        if response.permissions.is_empty() {
-            return;
-        }
-        match response.scope {
-            PermissionGrantScope::Turn => {
-                let permissions: AdditionalPermissionProfile = response.permissions.clone().into();
-                turn_context.record_granted_permissions(
-                    environment_id,
-                    permissions,
-                    response.strict_auto_review,
-                );
-            }
-            PermissionGrantScope::Session => {
-                self.services.record_granted_permissions(
-                    environment_id,
-                    response.permissions.clone().into(),
-                );
-                self.mark_mcp_runtime_dirty(McpRefreshReason::SessionPermissionsGranted);
-            }
-        }
+    ) -> Option<(Arc<TurnContext>, CancellationToken)> {
+        let active = self.active_turn.lock().await;
+        let task = active.as_ref()?.task()?;
+        Some((
+            Arc::clone(&task.turn_context),
+            task.cancellation_token.child_token(),
+        ))
     }
 
     pub(crate) async fn active_turn_context_and_strict_auto_review(
@@ -4815,7 +3915,7 @@ impl Session {
         let task = active.task()?;
         let turn_context = Arc::clone(&task.turn_context);
         let settings = turn_context.next_step_settings.load_full();
-        let strict_auto_review = turn_context.strict_auto_review_enabled();
+        let strict_auto_review = false;
         let environments = self.services.turn_environments.snapshot_now();
         Some((turn_context, settings, environments, strict_auto_review))
     }
@@ -4846,38 +3946,6 @@ impl Session {
             None => {
                 warn!("No pending dynamic tool call found for call_id: {call_id}");
             }
-        }
-    }
-
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
-    async fn take_pending_approval(
-        &self,
-        approval_id: &str,
-        expected_turn_id: Option<&str>,
-    ) -> Option<(PendingApproval, Option<Arc<TurnContext>>)> {
-        let active = self.active_turn.lock().await;
-        let turn = active.as_ref()?;
-        let pending = turn
-            .take_pending_approval(approval_id, expected_turn_id)
-            .await?;
-        // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
-        let serving = turn.task().map(|task| Arc::clone(&task.turn_context));
-        Some((pending, serving))
-    }
-
-    pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
-        if let Some((mut pending, _)) = self
-            .take_pending_approval(approval_id, /*expected_turn_id*/ None)
-            .await
-        {
-            let decision = pending.validate(decision);
-            pending.resolve_command(&decision).await;
-            pending.reply(decision);
-        } else {
-            warn!("No pending approval found for call_id: {approval_id}");
         }
     }
 
@@ -5668,40 +4736,6 @@ impl Session {
             }) {
                 extension_data.insert(codex_skills_extension::CompressSkillPaths);
             }
-            // Only skill discovery may use a turn's temporary file access. Plugin servers and
-            // hooks use the session inventory because they can outlive the step.
-            let turn_skill_discovery =
-                if let Some(grants) = turn_context.turn_skill_filesystem_grants(&environments) {
-                    if turn_context
-                        .config
-                        .features
-                        .enabled(Feature::SkillCatalogDeltas)
-                        || turn_context
-                            .config
-                            .uses_grouped_skill_catalog(&settings.model_info)
-                    {
-                        extension_data.insert(grants);
-                    }
-                    let (v2, _) = self
-                        .executor_capability_discovery_for_step_v2(
-                            &turn_context.config,
-                            &environments,
-                            Some(&turn_context),
-                        )
-                        .await;
-                    let (v1, _) = self
-                        .executor_capability_discovery_for_step(
-                            &turn_context.config,
-                            &selected_capability_roots,
-                            &environments,
-                            v2.as_deref(),
-                            Some(&turn_context),
-                        )
-                        .await;
-                    Some((v1, v2))
-                } else {
-                    None
-                };
             if let Some(messages) = settings
                 .model_info
                 .model_messages
@@ -5773,41 +4807,22 @@ impl Session {
                     &turn_context.disabled_plugin_ids,
                 )
             };
-            // Resolve skill ownership from the same inventory as skill discovery.
-            let (skill_discovery, skill_discovery_v2) = match &turn_skill_discovery {
-                Some((v1, v2)) => (v1.as_deref(), v2.as_deref()),
-                None => (
-                    executor_capability_discovery.as_deref(),
-                    executor_capability_discovery_v2.as_deref(),
-                ),
-            };
-            let selected_plugins = select_plugins(skill_discovery, skill_discovery_v2).await;
-            // V2 hooks match accepted installations from the session inventory. V1 hooks
-            // only need the explicit disabled IDs, already present in selected_plugins.
-            let session_plugins =
-                if turn_skill_discovery.is_some() && executor_capability_discovery_v2.is_some() {
-                    Some(
-                        select_plugins(
-                            executor_capability_discovery.as_deref(),
-                            executor_capability_discovery_v2.as_deref(),
-                        )
-                        .await,
-                    )
-                } else {
-                    None
-                };
-            extension_data.insert(selected_capability_roots);
+            let selected_plugins = select_plugins(
+                executor_capability_discovery.as_deref(),
+                executor_capability_discovery_v2.as_deref(),
+            )
+            .await;
             let executor_hook_sources = crate::hook_runtime::prepare_executor_hook_sources(
                 &mcp,
-                session_plugins.as_ref().unwrap_or(&selected_plugins),
+                &selected_plugins,
                 executor_capability_discovery.as_deref(),
                 executor_capability_discovery_v2.as_deref(),
             );
+            extension_data.insert(selected_capability_roots);
             let mut filesystem_access = HashMap::new();
             for environment in environments.turn_environments() {
                 let environment_id = &environment.selection.environment_id;
-                let grants = turn_context.granted_permissions(environment_id);
-                filesystem_access.insert(environment_id, environment.fs_accessor(grants));
+                filesystem_access.insert(environment_id, environment.fs_accessor());
             }
             let accessed_roots = ready_selected_capability_roots
                 .iter()
@@ -5828,8 +4843,9 @@ impl Session {
                     codex_extension_api::StepPreparationInput {
                         turn_id: &turn_context.sub_id,
                         ready_selected_capability_roots: &accessed_roots,
-                        executor_capability_discovery: skill_discovery,
-                        executor_capability_discovery_v2: skill_discovery_v2,
+                        executor_capability_discovery: executor_capability_discovery.as_deref(),
+                        executor_capability_discovery_v2: executor_capability_discovery_v2
+                            .as_deref(),
                         selected_plugins: &selected_plugins,
                         session_store: &self.services.session_extension_data,
                         thread_store: &self.services.thread_extension_data,

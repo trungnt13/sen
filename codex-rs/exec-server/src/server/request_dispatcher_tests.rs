@@ -194,16 +194,12 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
     let telemetry = ExecServerTelemetry::new(metrics.clone());
     let (outgoing_tx, mut outgoing_rx) = mpsc::channel(/*buffer*/ 1);
     let notifications = RpcNotificationSender::new(outgoing_tx.clone());
-    let requests = notifications.request_sender();
     let handler = Arc::new(ExecServerHandler::new(
         SessionRegistry::new(telemetry.clone()),
         CapabilityManager::new(crate::LocalFileSystem::default()),
         notifications,
-        ExecServerRuntimeOptions::new(
-            std::env::current_exe().expect("current executable"),
-            /*codex_linux_sandbox_exe*/ None,
-        )
-        .expect("runtime paths"),
+        ExecServerRuntimeOptions::new(std::env::current_exe().expect("current executable"))
+            .expect("runtime paths"),
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
     ));
     let mut router = RpcRouter::new();
@@ -232,7 +228,6 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
         handler,
         outgoing_tx,
         disconnected_rx,
-        requests,
         telemetry,
         RequestDispatchMode::Concurrent {
             max_concurrent_requests: ConcurrentRequestLimit::new(
@@ -411,16 +406,12 @@ fn dispatcher_fixture(
     let telemetry = ExecServerTelemetry::new(metrics.clone());
     let (outgoing_tx, outgoing_rx) = mpsc::channel(/*buffer*/ 1);
     let notifications = RpcNotificationSender::new(outgoing_tx.clone());
-    let requests = notifications.request_sender();
     let handler = Arc::new(ExecServerHandler::new(
         SessionRegistry::new(telemetry.clone()),
         CapabilityManager::new(crate::LocalFileSystem::default()),
         notifications,
-        ExecServerRuntimeOptions::new(
-            std::env::current_exe().expect("current executable"),
-            /*codex_linux_sandbox_exe*/ None,
-        )
-        .expect("runtime paths"),
+        ExecServerRuntimeOptions::new(std::env::current_exe().expect("current executable"))
+            .expect("runtime paths"),
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
     ));
     let (disconnected_tx, disconnected_rx) = watch::channel(/*init*/ false);
@@ -429,7 +420,6 @@ fn dispatcher_fixture(
         handler,
         outgoing_tx,
         disconnected_rx,
-        requests,
         telemetry,
         mode,
     );

@@ -60,7 +60,6 @@ codex-plugin = { workspace = true }
 codex-protocol = { workspace = true }
 futures = { workspace = true }
 codex-rollout = { workspace = true }
-codex-sandboxing = { workspace = true }
 codex-shell-command = { workspace = true }
 codex-skills = { workspace = true }
 codex-state = { workspace = true }

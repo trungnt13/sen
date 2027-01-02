@@ -18,8 +18,5 @@ mod output_last_message;
 mod output_schema;
 mod prompt_stdin;
 mod resume;
-mod sandbox;
-#[cfg(target_os = "macos")]
-mod seatbelt;
 mod server_error_exit;
 mod worktree;

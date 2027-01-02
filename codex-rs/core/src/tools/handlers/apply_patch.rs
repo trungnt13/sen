@@ -1,55 +1,40 @@
 use std::collections::HashMap;
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::apply_patch;
 use crate::apply_patch::convert_apply_patch_to_protocol;
 use crate::environment_selection::ResolveEnvError;
 use crate::function_tool::FunctionCallError;
-use crate::safety::PatchPolicyMatcher;
-use crate::safety::PatchSandboxRoute;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::context::ApplyPatchToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
+use crate::tools::context::ToolCtx;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::events::ToolEmitter;
 use crate::tools::events::ToolEventCtx;
-use crate::tools::handlers::apply_granted_turn_permissions;
 use crate::tools::handlers::apply_patch_spec::create_apply_patch_freeform_tool;
 use crate::tools::handlers::selected_executor;
-use crate::tools::orchestrator::ToolOrchestrator;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::runtimes::apply_patch::ApplyPatchRequest;
-use crate::tools::runtimes::apply_patch::ApplyPatchRuntime;
-use crate::tools::sandboxing::ExecApprovalRequirement;
-use crate::tools::sandboxing::ToolCtx;
-use crate::windows_sandbox::windows_sandbox_level_for_legacy_checks;
-use codex_apply_patch::ApplyPatchAction;
+use crate::tools::runtimes::apply_patch::apply_patch;
 use codex_apply_patch::ApplyPatchArgs;
-use codex_apply_patch::ApplyPatchFileChange;
 use codex_apply_patch::Hunk;
 use codex_apply_patch::StreamingPatchParser;
 use codex_async_utils::OrCancelExt;
 use codex_features::Feature;
-use codex_protocol::models::AdditionalPermissionProfile;
-use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::PatchApplyUpdatedEvent;
-use codex_sandboxing::policy_transforms::effective_file_system_sandbox_policy;
-use codex_sandboxing::policy_transforms::normalize_additional_permissions;
-use codex_sandboxing::policy_transforms::normalize_additional_permissions_with_context;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_utils_path_uri::PathUri;
@@ -224,71 +209,6 @@ fn format_update_chunks_for_progress(chunks: &[codex_apply_patch::UpdateFileChun
     unified_diff
 }
 
-fn file_paths_for_action(action: &ApplyPatchAction) -> Vec<PathUri> {
-    let mut keys = Vec::new();
-    for (path, change) in action.changes() {
-        keys.push(path.clone());
-
-        if let ApplyPatchFileChange::Update { move_path, .. } = change
-            && let Some(dest) = move_path
-        {
-            keys.push(dest.clone());
-        }
-    }
-
-    keys
-}
-
-fn write_permissions_for_paths(
-    file_paths: &[PathUri],
-    matching: &PatchPolicyMatcher<'_>,
-) -> io::Result<Option<AdditionalPermissionProfile>> {
-    let sandbox_route = matching.sandbox_route;
-    let context = &matching.context;
-    let mut write_paths = Vec::new();
-    for path in file_paths {
-        // Skip already-writable targets before deriving parent permissions.
-        // Otherwise, a writable directory could grant access to its parent.
-        if matching.can_write_path(path)? {
-            continue;
-        }
-        let parent = path
-            .parent()
-            .or_else(|| match sandbox_route {
-                PatchSandboxRoute::Platform(_) => {
-                    // Host path rules can recover parents of opaque local paths.
-                    // `to_abs_path` verifies that the target round-trips losslessly.
-                    path.to_abs_path().ok()?.parent().map(PathUri::from)
-                }
-                PatchSandboxRoute::ExecutorManaged => None,
-            })
-            .unwrap_or_else(|| path.clone());
-        if !matching.can_write_path(&parent)? {
-            write_paths.push(parent);
-        }
-    }
-    write_paths.sort_by_key(PathUri::to_string);
-    write_paths.dedup();
-
-    if write_paths.is_empty() {
-        return Ok(None);
-    }
-    let permissions = AdditionalPermissionProfile {
-        file_system: Some(FileSystemPermissions::from_read_write_path_uris(
-            Some(vec![]),
-            Some(write_paths),
-        )),
-        ..Default::default()
-    };
-
-    Ok(match sandbox_route {
-        PatchSandboxRoute::Platform(_) => normalize_additional_permissions(permissions).ok(),
-        PatchSandboxRoute::ExecutorManaged => {
-            normalize_additional_permissions_with_context(permissions, context).ok()
-        }
-    })
-}
-
 impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
     fn tool_name(&self) -> ToolName {
         ToolName::plain("apply_patch")
@@ -326,7 +246,7 @@ impl ApplyPatchHandler {
             ));
         };
         let turn_environment = selected_executor(&environments, &step_context)?;
-        let request = prepare_patch_request(&patch_input, turn_environment, &step_context).await?;
+        let request = prepare_patch_request(&patch_input, turn_environment).await?;
         let tool_ctx = ToolCtx {
             session,
             step_context,
@@ -448,106 +368,53 @@ async fn prepare_intercepted_patch(
         ));
     }
     let fs = turn_environment.environment().get_filesystem();
-    let grants = tool_ctx
-        .step_context
-        .turn
-        .granted_permissions(&turn_environment.selection.environment_id);
-    let sandbox = turn_environment.sandbox_context(grants);
-    let (patch_cwd, physical_cwd) =
-        codex_apply_patch::checked_patch_cwd(cwd, workdir.as_deref(), fs.as_ref(), Some(&sandbox))
-            .await
-            .map_err(patch_verification_error)?;
-    args.check_patch_parents(&patch_cwd, &physical_cwd, fs.as_ref(), Some(&sandbox))
-        .await
-        .map_err(patch_verification_error)?;
-    prepare_parsed_patch(args, &patch_cwd, turn_environment, &tool_ctx.step_context)
+    let (patch_cwd, physical_cwd) = codex_apply_patch::checked_patch_cwd(
+        cwd,
+        workdir.as_deref(),
+        fs.as_ref(),
+        /*sandbox*/ None,
+    )
+    .await
+    .map_err(patch_verification_error)?;
+    args.check_patch_parents(
+        &patch_cwd,
+        &physical_cwd,
+        fs.as_ref(),
+        /*sandbox*/ None,
+    )
+    .await
+    .map_err(patch_verification_error)?;
+    prepare_parsed_patch(args, &patch_cwd, turn_environment)
         .await
         .map(Some)
 }
 
-pub(crate) async fn prepare_patch_request(
+async fn prepare_patch_request(
     patch_input: &str,
     turn_environment: &TurnEnvironment,
-    step_context: &StepContext,
 ) -> Result<ApplyPatchRequest, FunctionCallError> {
     let args = codex_apply_patch::parse_patch(patch_input).map_err(patch_verification_error)?;
-    prepare_parsed_patch(args, turn_environment.cwd(), turn_environment, step_context).await
+    prepare_parsed_patch(args, turn_environment.cwd(), turn_environment).await
 }
 
 async fn prepare_parsed_patch(
     args: ApplyPatchArgs,
     cwd: &PathUri,
     turn_environment: &TurnEnvironment,
-    step_context: &StepContext,
 ) -> Result<ApplyPatchRequest, FunctionCallError> {
     let fs = turn_environment.environment().get_filesystem();
-    let sandbox = turn_environment.sandbox_context(/*additional_permissions*/ None);
-    let action = codex_apply_patch::verify_apply_patch_args(args, cwd, fs.as_ref(), Some(&sandbox))
-        .await
-        .map_err(patch_verification_error)?;
-    prepare_verified_patch(action, turn_environment.clone(), step_context)
-}
-
-fn prepare_verified_patch(
-    action: ApplyPatchAction,
-    turn_environment: TurnEnvironment,
-    step_context: &StepContext,
-) -> Result<ApplyPatchRequest, FunctionCallError> {
-    let sandbox_context = turn_environment.sandbox_context(/*additional_permissions*/ None);
-    let policy_context = sandbox_context.policy_context();
-    let sandbox_route = if turn_environment.environment().is_remote() {
-        PatchSandboxRoute::ExecutorManaged
-    } else {
-        PatchSandboxRoute::Platform(windows_sandbox_level_for_legacy_checks(
-            turn_environment.config().windows_sandbox_type,
-            turn_environment.config().windows_sandbox_level,
-        ))
-    };
-    let environment_id = turn_environment.selection.environment_id.as_str();
-    let file_paths = file_paths_for_action(&action);
-    let granted_permissions = step_context.turn.granted_permissions(environment_id);
-    let base_file_system_sandbox_policy = turn_environment
-        .permission_profile()
-        .file_system_sandbox_policy();
-    let file_system_sandbox_policy = effective_file_system_sandbox_policy(
-        &base_file_system_sandbox_policy,
-        granted_permissions.as_ref(),
-    );
-    let matching = sandbox_route
-        .prepare_matching(&file_system_sandbox_policy, &policy_context)
-        .map_err(|error| {
-            FunctionCallError::RespondToModel(format!(
-                "failed to prepare patch permissions: {error}"
-            ))
-        })?;
-    let additional_permissions =
-        write_permissions_for_paths(&file_paths, &matching).map_err(|error| {
-            FunctionCallError::RespondToModel(format!("failed to check patch permissions: {error}"))
-        })?;
-    let effective_additional_permissions = apply_granted_turn_permissions(
-        step_context,
-        &turn_environment,
-        turn_environment.cwd(),
-        crate::sandboxing::SandboxPermissions::UseDefault,
-        additional_permissions,
-    );
-    let exec_approval_requirement = apply_patch::patch_approval_requirement(
-        step_context,
-        &turn_environment,
-        &matching,
-        &action,
-    )?;
+    let action =
+        codex_apply_patch::verify_apply_patch_args(args, cwd, fs.as_ref(), /*sandbox*/ None)
+            .await
+            .map_err(patch_verification_error)?;
     let changes = convert_apply_patch_to_protocol(&action)?;
     Ok(ApplyPatchRequest {
-        turn_environment,
+        turn_environment: turn_environment.clone(),
         action,
-        file_paths,
         changes: Arc::new(changes),
-        exec_approval_requirement,
-        additional_permissions: effective_additional_permissions.additional_permissions,
-        permissions_preapproved: effective_additional_permissions.permissions_preapproved,
     })
 }
+
 async fn execute_prepared_patch(
     request: &ApplyPatchRequest,
     tracker: Option<&SharedTurnDiffTracker>,
@@ -572,10 +439,7 @@ async fn execute_prepared_patch(
 
     let emitter = ToolEmitter::ApplyPatch {
         changes: Arc::clone(&request.changes),
-        auto_approved: matches!(
-            request.exec_approval_requirement,
-            ExecApprovalRequirement::Skip { .. }
-        ),
+        auto_approved: true,
         cwd: RegisteredPath::new(environment_id.clone(), request.action.cwd.clone()),
     };
     let event_ctx = ToolEventCtx::new(
@@ -587,17 +451,8 @@ async fn execute_prepared_patch(
     );
     emitter.begin(event_ctx).await;
 
-    let mut orchestrator = ToolOrchestrator::new();
-    let mut runtime = ApplyPatchRuntime::new();
-    let result = orchestrator
-        .run(&mut runtime, request, &tool_ctx)
-        .await
-        .map(|result| result.output);
-    let (result, delta) = match result {
-        Ok(output) => (Ok(output.exec_output), Some(output.delta)),
-        Err(error) => (Err(error), Some(runtime.committed_delta().clone())),
-    };
-    emitter.finish(event_ctx, result, delta.as_ref()).await
+    let (output, delta) = apply_patch(request, &tool_ctx.step_context).await;
+    emitter.finish(event_ctx, Ok(output), Some(&delta)).await
 }
 
 #[cfg(test)]

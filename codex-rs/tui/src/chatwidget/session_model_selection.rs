@@ -233,7 +233,9 @@ impl ChatWidget {
             NativeRuntime::for_model(&model),
             Some((NativeRuntime::Agy, _))
         ) {
-            subtitle.push_str(" Antigravity requires Full Access. Its built-in tools run outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policies.");
+            subtitle.push_str(
+                " Antigravity uses its own tools outside SEN Code Mode Only and project trust.",
+            );
         }
         let (title, action) = if self.active_side_conversation {
             ("Switch model in this Side chat?", "Switch model")

@@ -814,13 +814,6 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return false;
         }
-        if self.windows_sandbox_blocks_thread_switch() {
-            self.chat_widget.add_info_message(
-                "Finish Windows sandbox setup before switching threads.".to_string(),
-                /*hint*/ None,
-            );
-            return false;
-        }
         true
     }
 
@@ -1823,8 +1816,7 @@ impl App {
             {
                 continue;
             }
-            self.handle_thread_event_now_recovering_file_changes(event)
-                .await;
+            self.handle_thread_event_now(event);
         }
         self.chat_widget
             .set_thread_switch_pending(/*pending*/ false);
@@ -2173,13 +2165,6 @@ impl App {
             }
             self.repaint_agents_overview();
             tui.frame_requester().schedule_frame();
-            return Ok(AppRunControl::Continue);
-        }
-        if self.windows_sandbox_blocks_thread_switch() {
-            self.chat_widget.add_info_message(
-                "Finish Windows sandbox setup before switching threads.".to_string(),
-                /*hint*/ None,
-            );
             return Ok(AppRunControl::Continue);
         }
 

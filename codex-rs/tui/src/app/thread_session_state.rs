@@ -80,7 +80,7 @@ impl App {
                 confirmed_permissions: None,
                 default_environment_cwd: None,
                 daybreak_enabled: false,
-                windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+                environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
                 thread_id,
                 forked_from_id: None,
                 fork_parent_title: None,
@@ -115,8 +115,8 @@ impl App {
             session.default_environment_cwd =
                 crate::session_state::default_environment_cwd(environments);
         }
-        session.windows_sandbox_host =
-            crate::windows_sandbox::host_from_environments(thread.environments.as_deref());
+        session.environment_host =
+            crate::thread_environment_host::host_from_environments(thread.environments.as_deref());
         session.thread_id = thread_id;
         session.agent_role = thread.agent_role.clone();
         session.thread_source = thread.thread_source.clone().map(Into::into);
@@ -201,7 +201,7 @@ mod tests {
             )),
             default_environment_cwd: None,
             daybreak_enabled: false,
-            windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+            environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
             thread_id,
             forked_from_id: None,
             fork_parent_title: None,

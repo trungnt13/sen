@@ -33,7 +33,6 @@ pub(crate) struct TrustDirectoryWidget {
     pub cancel: TrustCancelAction,
     pub cwd: PathBuf,
     pub trust_target: PathBuf,
-    pub show_windows_create_sandbox_hint: bool,
     pub should_quit: bool,
     pub selection: Option<TrustDirectorySelection>,
     pub highlighted: TrustDirectorySelection,
@@ -123,11 +122,7 @@ impl WidgetRef for &TrustDirectoryWidget {
 
         let mut hints = Line::from(vec![
             keys::CONFIRM[0].into(),
-            if self.show_windows_create_sandbox_hint && !self.restricted {
-                " continue and create sandbox".dim()
-            } else {
-                " continue".dim()
-            },
+            " continue".dim(),
             " · ".dim(),
             keys::CANCEL[0].into(),
             match self.cancel {
@@ -296,7 +291,6 @@ mod tests {
             cancel: TrustCancelAction::Quit,
             cwd: PathBuf::from("/workspace/project"),
             trust_target: PathBuf::from("/workspace/project"),
-            show_windows_create_sandbox_hint: false,
             should_quit: false,
             selection: None,
             highlighted: TrustDirectorySelection::Trust,
@@ -312,7 +306,6 @@ mod tests {
             cancel: TrustCancelAction::Quit,
             cwd: PathBuf::from("."),
             trust_target: PathBuf::from("."),
-            show_windows_create_sandbox_hint: false,
             should_quit: false,
             selection: None,
             highlighted: TrustDirectorySelection::Quit,
@@ -359,7 +352,6 @@ mod tests {
         let mut widget = widget(/*error*/ None);
         widget.cwd = PathBuf::from(r"C:\Example\Project");
         widget.trust_target = widget.cwd.clone();
-        widget.show_windows_create_sandbox_hint = true;
 
         let mut terminal =
             Terminal::new(VT100Backend::new(/*width*/ 70, /*height*/ 14)).expect("terminal");

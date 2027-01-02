@@ -1,6 +1,5 @@
 ---
 source: tui/src/status/tests.rs
-assertion_line: 1825
 expression: sanitized
 ---
   >_ SEN (v<VERSION>)
@@ -13,7 +12,7 @@ expression: sanitized
 
   Model:           gpt-5.1-codex-max (reasoning medium)
   Directory:       [[workspace]]
-  Permissions:     Unknown
+  Permissions:     Full Access
   Agents.md:       <none>
 
   Token usage:     750 total  (500 input + 250 output)

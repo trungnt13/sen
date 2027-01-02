@@ -6,7 +6,6 @@ use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
-use app_test_support::create_escalated_command_execution_sse_response;
 use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_sequence;
 use app_test_support::create_mock_responses_server_sequence_unchecked;
@@ -15,8 +14,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::JSONRPCError;
@@ -146,7 +143,7 @@ async fn queue_crud_preserves_identity_order_and_notifications() -> Result<()> {
         .await?
         .thread
         .id;
-    let (_, approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
+    let (_, input_id) = start_blocked_turn(&mut app, &thread_id).await?;
     let first = queue_item(
         &mut app,
         ThreadQueueAddParams {
@@ -273,7 +270,7 @@ async fn queue_crud_preserves_identity_order_and_notifications() -> Result<()> {
         }
     );
 
-    decline_approval(&mut app, approval_id).await?;
+    answer_pending_input(&mut app, input_id).await?;
     for _ in 0..2 {
         let _: TurnCompletedNotification =
             timeout(READ_TIMEOUT, app.read_notification("turn/completed")).await??;
@@ -674,7 +671,7 @@ async fn interrupt_preserves_queue_and_queue_start_can_resume_a_non_head_item() 
         .await?
         .thread
         .id;
-    let (active_turn_id, _approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
+    let (active_turn_id, _input_id) = start_blocked_turn(&mut app, &thread_id).await?;
 
     let first = queue_item(&mut app, submission(&thread_id, "first queued message")).await?;
     let second = queue_item(
@@ -814,7 +811,7 @@ async fn queue_start_while_active_returns_busy_and_preserves_the_queue() -> Resu
         .await?
         .thread
         .id;
-    let (_, approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
+    let (_, input_id) = start_blocked_turn(&mut app, &thread_id).await?;
     let queued = queue_item(
         &mut app,
         ThreadQueueAddParams {
@@ -839,7 +836,7 @@ async fn queue_start_while_active_returns_busy_and_preserves_the_queue() -> Resu
         "thread already has an active or pending turn"
     );
     assert_eq!(list_queue(&mut app, &thread_id).await?.data, vec![queued]);
-    decline_approval(&mut app, approval_id).await?;
+    answer_pending_input(&mut app, input_id).await?;
 
     let started_item = loop {
         let started_item: ItemStartedNotification =
@@ -897,7 +894,7 @@ async fn queue_start_without_id_starts_the_head_when_idle(
         .await?
         .thread
         .id;
-    let (active_turn_id, _approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
+    let (active_turn_id, _input_id) = start_blocked_turn(&mut app, &thread_id).await?;
     let first = queue_item(&mut app, submission(&thread_id, "first queued message")).await?;
     // The first message starts manually after the toggle changes. The second drains on idle.
     let _: ThreadMetadataUpdateResponse = app
@@ -1005,7 +1002,7 @@ async fn a_new_turn_preserves_queued_messages_until_it_completes() -> Result<()>
         .await?
         .thread
         .id;
-    let (active_turn_id, _approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
+    let (active_turn_id, _input_id) = start_blocked_turn(&mut app, &thread_id).await?;
 
     let first = queue_item(
         &mut app,
@@ -1044,24 +1041,25 @@ async fn a_new_turn_preserves_queued_messages_until_it_completes() -> Result<()>
                 thread_id: thread_id.clone(),
                 input: first.input.clone(),
                 client_user_message_id: Some(first.client_user_message_id.clone()),
+                collaboration_mode: Some(blocking_input_mode()),
                 ..Default::default()
             },
         })
         .await?;
-    let approval = timeout(READ_TIMEOUT, app.read_stream_until_request_message()).await??;
-    let ServerRequest::CommandExecutionRequestApproval {
-        request_id: new_approval_id,
+    let input_request = timeout(READ_TIMEOUT, app.read_stream_until_request_message()).await??;
+    let ServerRequest::ToolRequestUserInput {
+        request_id: new_input_id,
         ..
-    } = approval
+    } = input_request
     else {
-        anyhow::bail!("matching ordinary turn did not request command approval");
+        anyhow::bail!("matching ordinary turn did not request user input");
     };
     assert_eq!(
         vec![first, second],
         list_queue(&mut app, &thread_id).await?.data
     );
 
-    decline_approval(&mut app, new_approval_id).await?;
+    answer_pending_input(&mut app, new_input_id).await?;
     for _ in 0..3 {
         let completed: TurnCompletedNotification =
             timeout(READ_TIMEOUT, app.read_notification("turn/completed")).await??;
@@ -1208,9 +1206,7 @@ async fn queue_app(responses: Vec<String>) -> Result<(TestAppServer, TempDir, Mo
 
 async fn queue_app_with_server(server: MockServer) -> Result<(TestAppServer, TempDir, MockServer)> {
     let codex_home = TempDir::new()?;
-    let config = MockResponsesConfig::new(&server.uri())
-        .with_approval_policy("on-request")
-        .with_root_config(r#"approvals_reviewer = "user""#);
+    let config = MockResponsesConfig::new(&server.uri());
     config.write(codex_home.path())?;
     let app = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1221,25 +1217,18 @@ async fn queue_app_with_server(server: MockServer) -> Result<(TestAppServer, Tem
 }
 
 fn blocked_turn_response() -> Result<String> {
-    #[cfg(target_os = "windows")]
-    let shell_command = vec![
-        "powershell".to_string(),
-        "-Command".to_string(),
-        "Start-Sleep -Seconds 10".to_string(),
-    ];
-    #[cfg(not(target_os = "windows"))]
-    let shell_command = vec![
-        "python3".to_string(),
-        "-c".to_string(),
-        "import time; time.sleep(10)".to_string(),
-    ];
+    super::request_user_input::create_request_user_input_sse_response("queue-blocking-input")
+}
 
-    create_escalated_command_execution_sse_response(
-        shell_command,
-        /*workdir*/ None,
-        /*timeout_ms*/ Some(10_000),
-        "queue-blocked-command",
-    )
+fn blocking_input_mode() -> codex_protocol::config_types::CollaborationMode {
+    codex_protocol::config_types::CollaborationMode {
+        mode: codex_protocol::config_types::ModeKind::Plan,
+        settings: codex_protocol::config_types::Settings {
+            model: "mock-model".to_string(),
+            reasoning_effort: None,
+            developer_instructions: None,
+        },
+    }
 }
 
 async fn start_blocked_turn(
@@ -1251,14 +1240,15 @@ async fn start_blocked_turn(
             request_id,
             params: TurnStartParams {
                 thread_id: thread_id.to_string(),
-                input: vec![text("start an approval-blocked turn")],
+                input: vec![text("start an input-blocked turn")],
+                collaboration_mode: Some(blocking_input_mode()),
                 ..Default::default()
             },
         })
         .await?;
-    let approval = timeout(READ_TIMEOUT, app.read_stream_until_request_message()).await??;
-    let ServerRequest::CommandExecutionRequestApproval { request_id, .. } = approval else {
-        anyhow::bail!("active turn did not request command approval");
+    let input_request = timeout(READ_TIMEOUT, app.read_stream_until_request_message()).await??;
+    let ServerRequest::ToolRequestUserInput { request_id, .. } = input_request else {
+        anyhow::bail!("active turn did not request user input");
     };
     Ok((started.turn.id, request_id))
 }
@@ -1298,12 +1288,10 @@ async fn list_queue(app: &mut TestAppServer, thread_id: &str) -> Result<ThreadQu
     }
 }
 
-async fn decline_approval(app: &mut TestAppServer, request_id: RequestId) -> Result<()> {
+async fn answer_pending_input(app: &mut TestAppServer, request_id: RequestId) -> Result<()> {
     app.send_response(
         request_id,
-        serde_json::to_value(CommandExecutionRequestApprovalResponse {
-            decision: CommandExecutionApprovalDecision::Decline,
-        })?,
+        json!({"answers": {"confirm_path": {"answers": ["No"]}}}),
     )
     .await
 }

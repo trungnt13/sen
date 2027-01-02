@@ -738,12 +738,6 @@ impl PreparedMcpCall {
                 }
                 None => ToolCallTimeout::Overall(None),
             };
-            let policy_meta = self.connections.network_policy_meta_for_call(
-                client,
-                Some(self.permission_profile()),
-                self.server_environment_id(),
-                meta,
-            );
             // Keep the catalog pinned through every tools/call attempt. Once the
             // server accepts a task, polling by ID no longer uses its tool definition.
             let observes_delivery = dispatch.is_some();
@@ -769,7 +763,7 @@ impl PreparedMcpCall {
                 .call_tool(
                     tool_name.clone(),
                     remote_arguments,
-                    policy_meta,
+                    move |_| Ok(meta.clone()),
                     options,
                     &admit_remote,
                 )

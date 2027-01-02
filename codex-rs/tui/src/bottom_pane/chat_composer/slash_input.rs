@@ -204,7 +204,6 @@ impl<'a> SlashInput<'a> {
                 persistent_command_description: self.command_flags.persistent_command_description,
                 voice_command_enabled: self.command_flags.voice_command_enabled,
                 worktrees_enabled: self.command_flags.worktrees_enabled,
-                windows_degraded_sandbox_active: self.command_flags.allow_elevate_sandbox,
                 side_conversation_active: self.command_flags.side_conversation_active,
             },
             self.service_tier_commands.to_vec(),
@@ -278,7 +277,6 @@ impl ChatComposer {
             persistent_command_description: self.persistent_command_description,
             voice_command_enabled: self.voice_command_enabled,
             worktrees_enabled: self.worktrees_enabled,
-            allow_elevate_sandbox: self.windows_degraded_sandbox_active,
             side_conversation_active: self.side_conversation_active,
         }
     }

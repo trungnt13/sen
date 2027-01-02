@@ -9,7 +9,6 @@ use crate::bottom_pane::TranscriptFooter;
 use crate::key_hint::KeyBindingListExt;
 use crate::keymap::ListAction;
 use crate::keymap::RuntimeKeymap;
-use codex_protocol::ThreadId;
 use crossterm::event::KeyEvent;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
@@ -21,7 +20,6 @@ pub(super) struct Disclosure {
     // Key by members, not just the first call: pagination can change the leader.
     expanded_groups: HashSet<String>,
     pub(super) focused: Option<(EntryKey, Vec<String>)>,
-    pub(super) resume_after_approval: Option<(ThreadId, String)>,
     // Resolve against the next layout, once a toggled live row has also been rebuilt.
     pub(super) anchor_control: Option<(EntryKey, usize)>,
     pub(super) live_ids: Vec<String>,
@@ -34,7 +32,6 @@ impl Default for Disclosure {
             expanded: HashSet::new(),
             expanded_groups: HashSet::new(),
             focused: None,
-            resume_after_approval: None,
             anchor_control: None,
             live_ids: Vec::new(),
             keymap: RuntimeKeymap::defaults(),
@@ -80,14 +77,6 @@ impl Disclosure {
 }
 
 impl TranscriptView {
-    pub(crate) fn sync_patch_approval(&mut self, current: Option<(ThreadId, &str)>) {
-        if let Some((thread_id, id)) = &self.disclosure.resume_after_approval
-            && current != Some((*thread_id, id.as_str()))
-        {
-            self.jump_to_latest();
-        }
-    }
-
     pub(crate) fn is_activity_focused(&self) -> bool {
         self.disclosure.focused.is_some() && !self.detailed && self.mode == HistoryRenderMode::Rich
     }

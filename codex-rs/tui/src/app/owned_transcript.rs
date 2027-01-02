@@ -1756,13 +1756,9 @@ impl App {
             TuiEvent::Key(key) => thread_view
                 .transcript_view
                 .handle_key(*key, &thread_view.transcript_cells),
-            TuiEvent::Mouse(mouse) if modal_transcript_mouse => {
-                thread_view.transcript_view.handle_selection_mouse(
-                    *mouse,
-                    &thread_view.transcript_cells,
-                    thread_view.chat_widget.current_patch_approval(),
-                )
-            }
+            TuiEvent::Mouse(mouse) if modal_transcript_mouse => thread_view
+                .transcript_view
+                .handle_selection_mouse(*mouse, &thread_view.transcript_cells),
             TuiEvent::Mouse(mouse) => thread_view
                 .transcript_view
                 .handle_mouse(*mouse, &thread_view.transcript_cells),

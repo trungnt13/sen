@@ -21,7 +21,6 @@ codex-exec-server = { workspace = true }
 codex-http-client = { workspace = true }
 codex-http-headers-helper = { workspace = true }
 codex-keyring-store = { workspace = true }
-codex-network-proxy = { workspace = true }
 codex-otel = { workspace = true }
 codex-protocol = { workspace = true }
 codex-secrets = { workspace = true }

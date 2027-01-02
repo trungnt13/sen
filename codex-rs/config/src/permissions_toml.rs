@@ -2,16 +2,6 @@ use crate::toml_decode::decode_toml;
 use std::collections::BTreeMap;
 
 use crate::merge::merge_toml_values;
-use codex_network_proxy::InjectedHeaderConfig;
-use codex_network_proxy::MitmHookActionsConfig;
-use codex_network_proxy::MitmHookBodyConfig;
-use codex_network_proxy::MitmHookConfig;
-use codex_network_proxy::MitmHookMatchConfig;
-use codex_network_proxy::NetworkDomainPermission as ProxyNetworkDomainPermission;
-use codex_network_proxy::NetworkMode;
-use codex_network_proxy::NetworkProxyConfig;
-use codex_network_proxy::NetworkUnixSocketPermission as ProxyNetworkUnixSocketPermission;
-use codex_network_proxy::normalize_host;
 use codex_protocol::permissions::FileSystemAccessMode;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -211,7 +201,12 @@ fn normalize_profile_network_domains(profile: &mut PermissionProfileToml) {
     let entries = std::mem::take(&mut domains.entries);
     domains.entries = entries
         .into_iter()
-        .map(|(pattern, permission)| (normalize_host(&pattern), permission))
+        .map(|(pattern, permission)| {
+            (
+                pattern.trim_end_matches('.').to_ascii_lowercase(),
+                permission,
+            )
+        })
         .collect();
 }
 
@@ -348,7 +343,7 @@ pub struct NetworkToml {
     pub dangerously_allow_non_loopback_proxy: Option<bool>,
     pub dangerously_allow_all_unix_sockets: Option<bool>,
     #[schemars(with = "Option<NetworkModeSchema>")]
-    pub mode: Option<NetworkMode>,
+    pub mode: Option<NetworkModeSchema>,
     pub domains: Option<NetworkDomainPermissionsToml>,
     pub unix_sockets: Option<NetworkUnixSocketPermissionsToml>,
     /// Permits local servers and direct host-loopback connections and skips the proxy's
@@ -394,13 +389,13 @@ pub struct NetworkMitmHookToml {
     #[serde(default)]
     pub headers: BTreeMap<String, Vec<String>>,
     #[schemars(with = "Option<MitmHookBodyConfigSchema>")]
-    pub body: Option<MitmHookBodyConfig>,
+    pub body: Option<serde_json::Value>,
     pub action: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum NetworkModeSchema {
+pub enum NetworkModeSchema {
     Limited,
     Full,
 }
@@ -408,8 +403,8 @@ enum NetworkModeSchema {
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetworkMitmActionToml {
-    pub body_secret_substitution: Option<codex_network_proxy::BodySecretSubstitutionConfig>,
-    pub aws_sigv4: Option<codex_network_proxy::AwsSigV4Config>,
+    pub body_secret_substitution: Option<BodySecretSubstitutionConfig>,
+    pub aws_sigv4: Option<AwsSigV4Config>,
     pub strip_request_headers: Vec<String>,
     pub inject_request_headers: Vec<NetworkMitmInjectedHeaderToml>,
 }
@@ -520,21 +515,6 @@ impl NetworkMitmToml {
 
         Ok(())
     }
-
-    pub fn to_runtime_hooks(
-        &self,
-        actions_by_name: Option<&IndexMap<String, NetworkMitmActionToml>>,
-    ) -> Vec<MitmHookConfig> {
-        self.hooks
-            .as_ref()
-            .map(|hooks| {
-                hooks
-                    .values()
-                    .map(|hook| hook.to_runtime(actions_by_name))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
 }
 
 impl NetworkMitmActionToml {
@@ -546,149 +526,52 @@ impl NetworkMitmActionToml {
     }
 }
 
-impl NetworkToml {
-    pub fn apply_to_network_proxy_config(&self, config: &mut NetworkProxyConfig) {
-        if let Some(enabled) = self.enabled {
-            config.enabled = enabled;
-        }
-        if let Some(proxy_url) = self.proxy_url.as_ref() {
-            config.proxy_url = proxy_url.clone();
-        }
-        if let Some(transparent_tcp) = self.transparent_tcp {
-            config.transparent_tcp = transparent_tcp;
-        }
-        if let Some(enable_socks5) = self.enable_socks5 {
-            config.enable_socks5 = enable_socks5;
-        }
-        if let Some(socks_url) = self.socks_url.as_ref() {
-            config.socks_url = socks_url.clone();
-        }
-        if let Some(enable_socks5_udp) = self.enable_socks5_udp {
-            config.enable_socks5_udp = enable_socks5_udp;
-        }
-        if let Some(allow_upstream_proxy) = self.allow_upstream_proxy {
-            config.allow_upstream_proxy = allow_upstream_proxy;
-        }
-        if let Some(dangerously_allow_non_loopback_proxy) =
-            self.dangerously_allow_non_loopback_proxy
-        {
-            config.dangerously_allow_non_loopback_proxy = dangerously_allow_non_loopback_proxy;
-        }
-        if let Some(dangerously_allow_all_unix_sockets) = self.dangerously_allow_all_unix_sockets {
-            config.dangerously_allow_all_unix_sockets = Some(dangerously_allow_all_unix_sockets);
-        }
-        if let Some(mode) = self.mode {
-            config.mode = mode;
-        }
-        if let Some(domains) = self.domains.as_ref() {
-            overlay_network_domain_permissions(config, domains);
-        }
-        if let Some(unix_sockets) = self.unix_sockets.as_ref() {
-            let mut proxy_unix_sockets = config.unix_sockets.take().unwrap_or_default();
-            for (path, permission) in &unix_sockets.entries {
-                let permission = match permission {
-                    NetworkUnixSocketPermissionToml::Allow => {
-                        ProxyNetworkUnixSocketPermission::Allow
-                    }
-                    NetworkUnixSocketPermissionToml::Deny => ProxyNetworkUnixSocketPermission::Deny,
-                };
-                proxy_unix_sockets.entries.insert(path.clone(), permission);
-            }
-            config.unix_sockets = Some(proxy_unix_sockets);
-        }
-        if let Some(allow_local_binding) = self.allow_local_binding {
-            config.allow_local_binding = Some(allow_local_binding);
-        }
-        if let Some(mitm) = self.mitm.as_ref() {
-            config.mitm_hooks = mitm.to_runtime_hooks(mitm.actions.as_ref());
-        }
-        config.mitm = config.mode == NetworkMode::Limited || !config.mitm_hooks.is_empty();
-    }
-
-    pub fn to_network_proxy_config(&self) -> NetworkProxyConfig {
-        let mut config = NetworkProxyConfig::default();
-        self.apply_to_network_proxy_config(&mut config);
-        config
-    }
+/// A credential source in the trusted proxy process, never in the executor environment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxySecretSource {
+    EnvVar(String),
+    File(String),
 }
 
-impl NetworkMitmHookToml {
-    fn to_runtime(
-        &self,
-        actions_by_name: Option<&IndexMap<String, NetworkMitmActionToml>>,
-    ) -> MitmHookConfig {
-        MitmHookConfig {
-            host: self.host.clone(),
-            matcher: MitmHookMatchConfig {
-                schemes: self.schemes.clone(),
-                ports: self.ports.clone(),
-                methods: self.methods.clone(),
-                path_prefixes: self.path_prefixes.clone(),
-                query: self.query.clone(),
-                headers: self.headers.clone(),
-                body: self.body.clone(),
-            },
-            actions: self.selected_actions(actions_by_name),
-        }
-    }
-
-    fn selected_actions(
-        &self,
-        actions_by_name: Option<&IndexMap<String, NetworkMitmActionToml>>,
-    ) -> MitmHookActionsConfig {
-        let Some(actions_by_name) = actions_by_name else {
-            return MitmHookActionsConfig::default();
-        };
-
-        let mut selected = MitmHookActionsConfig::default();
-        for action_name in &self.action {
-            if let Some(action) = actions_by_name.get(action_name) {
-                if action.body_secret_substitution.is_some() {
-                    selected.body_secret_substitution = action.body_secret_substitution.clone();
-                }
-                if action.aws_sigv4.is_some() {
-                    selected.aws_sigv4 = action.aws_sigv4.clone();
-                }
-                selected
-                    .strip_request_headers
-                    .extend(action.strip_request_headers.clone());
-                selected.inject_request_headers.extend(
-                    action
-                        .inject_request_headers
-                        .iter()
-                        .map(NetworkMitmInjectedHeaderToml::to_runtime),
-                );
-            }
-        }
-        selected
-    }
+/// AWS SigV4 action selected by an exact-host, method, and path MITM hook.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AwsSigV4Config {
+    /// Nonsecret access key ID installed in the guest AWS profile.
+    pub placeholder_access_key_id: String,
+    pub region: String,
+    pub service: String,
+    pub access_key_id: ProxySecretSource,
+    pub secret_access_key: ProxySecretSource,
+    pub session_token: Option<ProxySecretSource>,
+    #[serde(default = "https_port")]
+    pub port: u16,
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
 }
 
-impl NetworkMitmInjectedHeaderToml {
-    fn to_runtime(&self) -> InjectedHeaderConfig {
-        InjectedHeaderConfig {
-            placeholder: self.placeholder.clone(),
-            name: self.name.clone(),
-            secret_env_var: self.secret_env_var.clone(),
-            secret_file: self.secret_file.clone(),
-            prefix: self.prefix.clone(),
-        }
-    }
+pub(crate) fn https_port() -> u16 {
+    443
+}
+pub(crate) fn default_max_body_bytes() -> usize {
+    8 * 1024 * 1024
 }
 
-pub fn overlay_network_domain_permissions(
-    config: &mut NetworkProxyConfig,
-    domains: &NetworkDomainPermissionsToml,
-) {
-    for (pattern, permission) in &domains.entries {
-        let permission = match permission {
-            NetworkDomainPermissionToml::Allow => ProxyNetworkDomainPermission::Allow,
-            NetworkDomainPermissionToml::Deny => ProxyNetworkDomainPermission::Deny,
-        };
-        config.upsert_domain_permission(pattern.clone(), permission, normalize_host);
-    }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodySecretReplacement {
+    pub placeholder: String,
+    pub secret: ProxySecretSource,
 }
 
-#[cfg(test)]
-#[path = "permissions_toml_tests.rs"]
-mod tests;
+/// Exact opaque placeholders scoped by their enclosing host/method/path MITM hook.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodySecretSubstitutionConfig {
+    pub replacements: Vec<BodySecretReplacement>,
+    #[serde(default = "https_port")]
+    pub port: u16,
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
+}

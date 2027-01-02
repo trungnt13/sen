@@ -66,7 +66,6 @@ pub struct LoaderOverrides {
     pub use_memories: Option<bool>,
     /// Skip project-root discovery and all project configuration layers.
     pub ignore_project_config: bool,
-    pub ignore_user_and_project_exec_policy_rules: bool,
     //TODO(gt): Add a macos_ prefix to this field and remove the target_os check.
     #[cfg(target_os = "macos")]
     pub managed_preferences_base64: Option<String>,
@@ -95,7 +94,6 @@ impl LoaderOverrides {
             ignore_user_config: false,
             use_memories: None,
             ignore_project_config: false,
-            ignore_user_and_project_exec_policy_rules: false,
             #[cfg(target_os = "macos")]
             managed_preferences_base64: Some(String::new()),
             macos_managed_config_requirements_base64: Some(String::new()),
@@ -292,7 +290,6 @@ pub struct ConfigLayerStack {
     requirements_toml: Arc<ConfigRequirementsToml>,
 
     /// Whether execpolicy should skip `.rules` files from user and project config-layer folders.
-    ignore_user_and_project_exec_policy_rules: bool,
 
     /// Startup warnings discovered while building this stack.
     ///
@@ -316,7 +313,6 @@ impl PartialEq for ConfigLayerStack {
             guardian_binding: _,
             requirements,
             requirements_toml,
-            ignore_user_and_project_exec_policy_rules,
             startup_warnings,
             is_projectless,
             project_trust,
@@ -326,8 +322,6 @@ impl PartialEq for ConfigLayerStack {
             && layers == &other.layers
             && requirements == &other.requirements
             && requirements_toml == &other.requirements_toml
-            && *ignore_user_and_project_exec_policy_rules
-                == other.ignore_user_and_project_exec_policy_rules
             && startup_warnings == &other.startup_warnings
             && is_projectless == &other.is_projectless
             && project_trust == &other.project_trust
@@ -361,7 +355,7 @@ impl ConfigLayerStack {
         let model_provider_requirements = Some(crate::model_provider_requirements::to_config(
             &requirements_toml,
         )?);
-        let stack = Self {
+        Ok(Self {
             startup_plugin_scan: Weak::new(),
             cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
@@ -371,47 +365,10 @@ impl ConfigLayerStack {
             layers: layers.into_iter().map(Arc::new).collect(),
             requirements: Arc::new(requirements),
             requirements_toml: Arc::new(requirements_toml),
-            ignore_user_and_project_exec_policy_rules: false,
             startup_warnings: None,
             is_projectless: false,
             project_trust: None,
-        };
-        stack.validate_project_mitm_profiles()?;
-        Ok(stack)
-    }
-
-    /// Recheck project provenance after combining layer snapshots as well as on initial load.
-    pub fn validate_project_mitm_profiles(&self) -> std::io::Result<()> {
-        crate::loader::validate_project_mitm_profiles(
-            self.layers_low_to_high()
-                .map(|layer| (&layer.name, &layer.config)),
-            self.requirements_toml
-                .permissions
-                .iter()
-                .flat_map(|permissions| permissions.profiles.iter())
-                .map(|(name, profile)| {
-                    (
-                        name.clone(),
-                        profile.extends.clone(),
-                        profile
-                            .network
-                            .as_ref()
-                            .is_some_and(|network| network.mitm.is_some()),
-                    )
-                }),
-        )
-    }
-
-    pub fn with_user_and_project_exec_policy_rules_ignored(
-        mut self,
-        ignore_user_and_project_exec_policy_rules: bool,
-    ) -> Self {
-        self.ignore_user_and_project_exec_policy_rules = ignore_user_and_project_exec_policy_rules;
-        self
-    }
-
-    pub fn ignore_user_and_project_exec_policy_rules(&self) -> bool {
-        self.ignore_user_and_project_exec_policy_rules
+        })
     }
 
     pub fn with_cloud_config_binding(
@@ -658,8 +615,6 @@ impl ConfigLayerStack {
             guardian_binding: self.guardian_binding.clone(),
             requirements: self.requirements.clone(),
             requirements_toml: self.requirements_toml.clone(),
-            ignore_user_and_project_exec_policy_rules: self
-                .ignore_user_and_project_exec_policy_rules,
             startup_warnings: self.startup_warnings.clone(),
             is_projectless: self.is_projectless,
             project_trust: self.project_trust.clone(),
@@ -679,7 +634,6 @@ impl ConfigLayerStack {
             )),
         );
         validate_enabled_config_layers(self.all_layers_low_to_high())?;
-        self.validate_project_mitm_profiles()?;
         Ok(self)
     }
 
@@ -864,8 +818,6 @@ impl ConfigLayerStack {
             guardian_binding: self.guardian_binding.clone(),
             requirements: self.requirements.clone(),
             requirements_toml: self.requirements_toml.clone(),
-            ignore_user_and_project_exec_policy_rules: self
-                .ignore_user_and_project_exec_policy_rules,
             startup_warnings: self.startup_warnings.clone(),
             is_projectless: self.is_projectless,
             project_trust: self.project_trust.clone(),

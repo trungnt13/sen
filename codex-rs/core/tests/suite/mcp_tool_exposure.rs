@@ -6,7 +6,6 @@ use codex_core::EnvironmentConfig;
 use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
 use codex_core::config::Config;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_extension_api::CloudCatalogRefreshOutcome;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -935,10 +934,9 @@ async fn root_reconciliation_reuses_pending_apps_startup() -> Result<()> {
                     test.config.permissions.permission_profile().clone(),
                 ),
                 shell_environment_policy: Default::default(),
-                windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+                windows_sandbox_level: WindowsSandboxLevel::Disabled,
                 windows_sandbox_type: test.config.permissions.windows_sandbox_type,
                 use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                exec_policy: None,
                 plugins: Default::default(),
                 mcp_policy: None,
                 network_policy: None,

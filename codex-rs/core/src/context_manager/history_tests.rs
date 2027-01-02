@@ -1,6 +1,4 @@
 use super::*;
-use crate::context::APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX;
-use crate::context::ApprovedCommandPrefixSaved;
 use crate::context::ContextualUserFragment;
 use crate::context::UserInstructions;
 use crate::context::world_state::SectionTransition;
@@ -2815,8 +2813,8 @@ fn drop_last_n_user_turns_preserves_annotations_for_surviving_developer_fragment
     );
 }
 
-#[test_case::test_case(APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX, None; "legacy")]
-#[test_case::test_case("Saved for this session", Some(crate::context::SAVED_PREFIX_KIND); "catalog")]
+#[test_case::test_case("Approved command prefix saved:", None; "legacy")]
+#[test_case::test_case("Saved for this session", Some("permissions.approved_command_prefix_saved"); "catalog")]
 #[test_case::test_case("Saved for this session", None; "catalog_without_metadata")]
 #[tokio::test]
 async fn drop_last_n_user_turns_trims_saved_prefix_update_above_rolled_back_turn(
@@ -2827,9 +2825,8 @@ async fn drop_last_n_user_turns_trims_saved_prefix_update_above_rolled_back_turn
     // prefix-based classification of notifications written by this client.
     let text = match kind {
         Some(_) => format!("{heading}\n- [\"touch\"]"),
-        None => ApprovedCommandPrefixSaved::new("- [\"touch\"]".to_string(), Some(heading))
-            .render()
-            .expect_text(),
+        None if heading == "Approved command prefix saved:" => format!("{heading}\n- [\"touch\"]"),
+        None => format!("Approved command prefix saved:\n{heading}\n- [\"touch\"]"),
     };
     let mut notification = developer_msg(&text);
     if let Some(kind) = kind

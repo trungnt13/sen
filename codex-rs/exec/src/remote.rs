@@ -10,7 +10,6 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
     anyhow::ensure!(
         !cli.trust
             && !cli.ignore_user_config
-            && !cli.ignore_rules
             && !cli.strict_config
             && !cli.ephemeral
             && cli.thread_source.is_none()

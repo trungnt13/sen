@@ -171,12 +171,6 @@ impl ChatWidget {
     }
 
     pub(super) fn on_modal_or_popup_closed(&mut self) {
-        if self.apply_pending_permission_profile() {
-            return;
-        }
-        if self.cancel_pending_permission_profile_selection() {
-            return;
-        }
         if self.input_queue.suppress_queue_autosend {
             self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
         } else if self.input_queue.wait_for_picker && self.has_queued_follow_up_messages() {

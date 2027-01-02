@@ -249,7 +249,7 @@ build:release --@rules_rust//rust/settings:extra_exec_rustc_flag=-Cdebug-asserti
 # Opt in for target and host dependencies; normal Bazel builds keep defaults.
 build:release --features=cargo-release-profile
 build:release --host_features=cargo-release-profile
-# Bubblewrap and voice set release options on their own native rules.
+# Voice sets release options on their own native rules.
 
 # Optional per-user local overrides.
 try-import %workspace%/user.bazelrc

@@ -92,7 +92,7 @@ async fn discovery_preserves_inventory_and_v1_metadata() -> anyhow::Result<()> {
             SKILL,
         )?;
     }
-    let file_system = LocalFileSystem::unsandboxed();
+    let file_system = LocalFileSystem;
     let plugin_root = request.codex_home.join("plugins/cache/test/demo/local")?;
     let v1 = discover_root(
         &file_system,
@@ -257,12 +257,8 @@ async fn discovery_reports_location_failures_without_paths() -> anyhow::Result<(
         PathUri::from_host_native_path(temp.path().join("project"))?,
     );
     for sandbox in [None, Some(&sandbox)] {
-        let response = super::load_capability_discoveries(
-            &LocalFileSystem::unsandboxed(),
-            &locations,
-            sandbox,
-        )
-        .await?;
+        let response =
+            super::load_capability_discoveries(&LocalFileSystem, &locations, sandbox).await?;
         assert_eq!(
             *response,
             crate::DiscoverV2CapabilitiesResponse {
@@ -341,7 +337,7 @@ policy:
                 write(temp.path(), &format!("{root}/agents/openai.yaml"), yaml)?;
             }
         }
-        let manager = CapabilityManager::new(LocalFileSystem::unsandboxed());
+        let manager = CapabilityManager::new(LocalFileSystem);
         manager.seed_prewarmed_locations(request.clone()).await?;
         let response = manager
             .get_or_refresh_discovery(DiscoverV2CapabilitiesRequest {
@@ -395,7 +391,7 @@ async fn standalone_skills_retain_their_search_roots() -> anyhow::Result<()> {
             expected.push(skill);
         }
     }
-    let manager = CapabilityManager::new(LocalFileSystem::unsandboxed());
+    let manager = CapabilityManager::new(LocalFileSystem);
     manager.seed_prewarmed_locations(request.clone()).await?;
     let query = DiscoverV2CapabilitiesRequest {
         force_reload: false,

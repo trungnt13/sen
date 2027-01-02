@@ -17,14 +17,9 @@ pub enum SlashCommand {
     Presets,
     Daybreak,
     Ide,
-    Permissions,
     Keymap,
     Vim,
-    #[strum(serialize = "setup-default-sandbox")]
-    ElevateSandbox,
     Experimental,
-    #[strum(to_string = "approve")]
-    AutoReview,
     Memories,
     Skills,
     Hooks,
@@ -85,7 +80,6 @@ pub enum SlashCommand {
     #[strum(to_string = "stop", serialize = "clean")]
     Stop,
     Clear,
-    TestApproval,
     #[strum(serialize = "subagents")]
     MultiAgents,
     // Debugging commands.
@@ -163,12 +157,9 @@ impl SlashCommand {
             SlashCommand::Agents => "open the agent command center",
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => "start a side conversation",
-            SlashCommand::Permissions => "choose what SEN is allowed to do",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
-            SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
             SlashCommand::Experimental => "toggle experimental features",
-            SlashCommand::AutoReview => "approve one retry of a recent auto-review denial",
             SlashCommand::Memories => "configure memory use and generation",
             SlashCommand::Mcp => {
                 "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]"
@@ -180,7 +171,6 @@ impl SlashCommand {
             SlashCommand::Plugins => "browse plugins",
             SlashCommand::Logout => "log out of SEN",
             SlashCommand::Rollout => "print the rollout file path",
-            SlashCommand::TestApproval => "test approval request",
         }
     }
 
@@ -196,7 +186,6 @@ impl SlashCommand {
             self,
             SlashCommand::Review
                 | SlashCommand::Model
-                | SlashCommand::Permissions
                 | SlashCommand::Title
                 | SlashCommand::Statusline
                 | SlashCommand::Rename
@@ -309,7 +298,6 @@ impl SlashCommand {
             | SlashCommand::Plan
             | SlashCommand::Init => DuringTask::Queue,
             SlashCommand::Worktree
-            | SlashCommand::ElevateSandbox
             | SlashCommand::Refresh
             | SlashCommand::Cd
             | SlashCommand::MemoryDrop
@@ -328,7 +316,6 @@ impl SlashCommand {
             | SlashCommand::System1
             | SlashCommand::Presets
             | SlashCommand::Daybreak
-            | SlashCommand::Permissions
             | SlashCommand::Keymap
             | SlashCommand::Vim
             | SlashCommand::Experimental
@@ -360,7 +347,6 @@ impl SlashCommand {
             | SlashCommand::Plugins
             | SlashCommand::Title
             | SlashCommand::Statusline
-            | SlashCommand::AutoReview
             | SlashCommand::Feedback
             | SlashCommand::Ide
             | SlashCommand::Quit
@@ -368,7 +354,6 @@ impl SlashCommand {
             | SlashCommand::Side
             | SlashCommand::Btw
             | SlashCommand::Rollout
-            | SlashCommand::TestApproval
             | SlashCommand::Agents
             | SlashCommand::MultiAgents
             | SlashCommand::Config
@@ -382,7 +367,7 @@ impl SlashCommand {
             SlashCommand::Copy | SlashCommand::CopyId => !cfg!(target_os = "android"),
             SlashCommand::App => cfg!(any(target_os = "macos", target_os = "windows")),
             SlashCommand::Voice => true,
-            SlashCommand::Rollout | SlashCommand::TestApproval => cfg!(debug_assertions),
+            SlashCommand::Rollout => cfg!(debug_assertions),
             _ => true,
         }
     }
@@ -430,14 +415,5 @@ mod tests {
         assert!(SlashCommand::System1.supports_inline_args());
         assert!(SlashCommand::Raw.supports_inline_args());
         assert!(SlashCommand::App.available_during_task());
-    }
-
-    #[test]
-    fn auto_review_command_is_approve() {
-        assert_eq!(SlashCommand::AutoReview.command(), "approve");
-        assert_eq!(
-            SlashCommand::from_str("approve"),
-            Ok(SlashCommand::AutoReview)
-        );
     }
 }

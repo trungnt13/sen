@@ -41,7 +41,6 @@
 //codex-rs/cli:cli-doctor_path_safety-test-windows-cross	47
 //codex-rs/cli:cli-exec_server-test-windows-cross	39
 //codex-rs/cli:cli-exec_server_websocket_auth-test-windows-cross	4
-//codex-rs/cli:cli-execpolicy-test-windows-cross	2
 //codex-rs/cli:cli-features-test-windows-cross	3
 //codex-rs/cli:cli-login-test-windows-cross	4
 //codex-rs/cli:cli-marketplace_add-test-windows-cross	2
@@ -166,10 +165,6 @@
 //codex-rs/model-provider-info:model-provider-info-unit-tests	63
 //codex-rs/model-provider:model-provider-unit-tests	64
 //codex-rs/models-manager:models-manager-unit-tests	35
-//codex-rs/mxc-sandbox:mxc-sandbox-unit-tests	36
-//codex-rs/network-proxy:codex-network-proxy-bin-unit-tests	48
-//codex-rs/network-proxy:network-proxy-unit-tests	85
-//codex-rs/network-proxy:network-proxy-windows_stable_ingress-test-windows-cross	37
 //codex-rs/ollama:ollama-unit-tests	1
 //codex-rs/otel:otel-tests-test-windows-cross	17
 //codex-rs/otel:otel-unit-tests	48
@@ -206,7 +201,6 @@
 //codex-rs/rmcp-client:test_streamable_http_server-bin-unit-tests	40
 //codex-rs/rollout-trace:rollout-trace-unit-tests	76
 //codex-rs/rollout:rollout-unit-tests	56
-//codex-rs/sandboxing:sandboxing-unit-tests	74
 //codex-rs/secrets:secrets-unit-tests	57
 //codex-rs/shell-command:shell-command-unit-tests	60
 //codex-rs/skills:skills-unit-tests	59

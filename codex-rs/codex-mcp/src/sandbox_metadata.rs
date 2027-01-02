@@ -9,7 +9,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value;
-use std::path::PathBuf;
 
 use crate::McpConfig;
 use crate::McpServerKey;
@@ -35,7 +34,6 @@ pub const MCP_SANDBOX_LAUNCHER_META_KEY: &str = "codex/sandbox-launcher";
 #[serde(rename_all = "camelCase")]
 pub struct SandboxState {
     pub permission_profile: PermissionProfile,
-    pub codex_linux_sandbox_exe: Option<PathBuf>,
     pub sandbox_cwd: PathUri,
     #[serde(default)]
     pub use_legacy_landlock: bool,

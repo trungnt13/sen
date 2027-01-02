@@ -646,14 +646,9 @@ impl Session {
     pub(super) fn discovery_sandbox(
         &self,
         environment: &super::turn_context::TurnEnvironment,
-        skill_turn: Option<&TurnContext>,
+        _skill_turn: Option<&TurnContext>,
     ) -> codex_exec_server::FileSystemSandboxContext {
-        let id = &environment.selection.environment_id;
-        let grants = skill_turn.map_or_else(
-            || self.services.granted_permissions(id),
-            |turn| turn.granted_permissions(id),
-        );
-        environment.sandbox_context(grants)
+        environment.sandbox_context()
     }
 
     #[tracing::instrument(
@@ -1137,31 +1132,7 @@ async fn review_guardian_mcp_elicitation(
                 mcp_config.permission_source_for_server(&request.server_key)?,
             )
         });
-    let full_access = if scoped {
-        let policy = approval_context
-            .as_ref()
-            .filter(|context| context.environment_permissions.is_some())
-            .map_or(mcp_config.approval_policy.value(), |context| {
-                context.review_context.approval_policy
-            });
-        let permissions = environment_permissions
-            .as_ref()
-            .map(|(_, sandbox)| &sandbox.permissions)
-            .or_else(|| mcp_config.permission_profile_for_server(&request.server_key));
-        permissions.is_some_and(|permissions| {
-            codex_protocol::protocol::has_full_access(policy, permissions, std::iter::empty())
-        })
-    } else {
-        turn_context.initial_environments.has_full_access(
-            turn_context.approval_policy(),
-            &turn_context
-                .config
-                .permissions
-                .effective_permission_profile(),
-        )
-    };
-    // Full Access skips inference, not the active-turn and cancellation checks.
-    if (user_cua_execution || full_access)
+    if user_cua_execution
         && matches!(
             &request.elicitation,
             Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
@@ -1378,10 +1349,6 @@ async fn review_guardian_mcp_elicitation(
         review_context,
         crate::guardian::new_guardian_review_id(),
         guardian_request,
-        crate::tools::sandboxing::ApprovalRequestReasons {
-            approval: None,
-            retry: None,
-        },
         crate::guardian::GuardianReviewOptions {
             require_guardian: false,
             plugin_attribution_override: None,

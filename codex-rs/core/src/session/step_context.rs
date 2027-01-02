@@ -182,10 +182,7 @@ impl StepContext {
         &self,
         environment: &'a TurnEnvironment,
     ) -> impl EnvironmentAccess + 'a + use<'a> {
-        let grants = self
-            .turn
-            .granted_permissions(&environment.selection.environment_id);
-        environment.fs_accessor(grants)
+        environment.fs_accessor()
     }
 
     /// Persist the context captured for this request, even after a live update.

@@ -64,7 +64,7 @@ async fn browser_login_bootstraps_through_system_proxy() -> Result<()> {
         for mode in ["bootstrap-only", "cloud-enables-proxy"] {
             let mut command = Command::new(std::env::current_exe()?);
             command.arg("--exact").arg(TEST_NAME);
-            for key in codex_network_proxy::PROXY_ENV_KEYS {
+            for key in codex_http_client::PROXY_ENV_KEYS {
                 command.env_remove(key);
             }
             let output = timeout(

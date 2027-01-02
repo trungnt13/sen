@@ -48,10 +48,8 @@ pub async fn build_prompt_input(
             .await
             .map_err(|err| CodexErr::Fatal(err.to_string()))?;
 
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        config.codex_self_exe.clone(),
-        config.codex_linux_sandbox_exe.clone(),
-    )?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(config.codex_self_exe.clone())?;
 
     let thread_store = ThreadStoreBuilder::from_config(&config, state_db.clone()).build();
     let installation_id = resolve_installation_id(&config.codex_home).await?;

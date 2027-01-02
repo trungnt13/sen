@@ -54,8 +54,6 @@ use codex_app_server_transport::daemon_recovery_file_path;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLoadError;
 use codex_config::TextRange as CoreTextRange;
-use codex_core::ExecPolicyError;
-use codex_core::check_execpolicy_for_warnings;
 use codex_core::config::find_codex_home;
 use codex_exec_server::EnvironmentManager;
 use codex_exec_server::ExecServerRuntimeOptions;
@@ -346,38 +344,6 @@ fn config_error_location(err: &std::io::Error) -> Option<(String, AppTextRange)>
         })
 }
 
-fn exec_policy_warning_location(err: &ExecPolicyError) -> (Option<String>, Option<AppTextRange>) {
-    match err {
-        ExecPolicyError::ParsePolicy { path, source } => {
-            if let Some(location) = source.location() {
-                let range = AppTextRange {
-                    start: AppTextPosition {
-                        line: location.range.start.line,
-                        column: location.range.start.column,
-                    },
-                    end: AppTextPosition {
-                        line: location.range.end.line,
-                        column: location.range.end.column,
-                    },
-                };
-                return (Some(location.path), Some(range));
-            }
-            (Some(path.clone()), None)
-        }
-        _ => (None, None),
-    }
-}
-
-fn exec_policy_config_warning(err: &ExecPolicyError) -> ConfigWarningNotification {
-    let (path, range) = exec_policy_warning_location(err);
-    ConfigWarningNotification {
-        summary: "Error parsing rules; custom rules not applied.".to_string(),
-        details: Some(err.to_string()),
-        path,
-        range,
-    }
-}
-
 fn app_text_range(range: &CoreTextRange) -> AppTextRange {
     AppTextRange {
         start: AppTextPosition {
@@ -534,8 +500,6 @@ pub async fn run_main_with_transport_options(
         }
         None => None,
     };
-    #[cfg(target_os = "windows")]
-    let _registered_core = codex_windows_sandbox::registered_core_requested();
     let managed_daemon = matches!(&transport, AppServerTransport::UnixSocket { .. })
         && runtime_options.managed_daemon;
     #[cfg(unix)]
@@ -564,10 +528,8 @@ pub async fn run_main_with_transport_options(
     #[cfg(target_os = "linux")]
     tokio::task::spawn_blocking(codex_login::default_client::preload_user_agent_os_info);
     let startup_cwd = std::env::current_dir().ok();
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(arg0_paths.codex_self_exe.clone())?;
     let ignore_user_config = loader_overrides.ignore_user_config;
     let config_manager = ConfigManager::new(
         codex_home.to_path_buf(),
@@ -605,7 +567,7 @@ pub async fn run_main_with_transport_options(
             })?
         }
     };
-    config.validate_windows_mxc_requirement()?;
+
     config.auth_config().validate()?;
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
@@ -616,10 +578,6 @@ pub async fn run_main_with_transport_options(
         .sync_default_client_residency_requirement()
         .await;
 
-    #[cfg(target_os = "macos")]
-    let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
-        codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
-    );
     let code_mode_session_provider: Option<Arc<dyn CodeModeSessionProvider>> =
         match &runtime_options.code_mode_host_transport {
             CodeModeHostTransport::Local => None,
@@ -693,10 +651,6 @@ pub async fn run_main_with_transport_options(
         config_warnings.push(recovery_notice.config_warning());
     }
 
-    if let Ok(Some(err)) = check_execpolicy_for_warnings(&config.config_layer_stack).await {
-        config_warnings.push(exec_policy_config_warning(&err));
-    }
-
     if let Some(warning) = project_config_warning(&config) {
         config_warnings.push(warning);
     }
@@ -708,18 +662,6 @@ pub async fn run_main_with_transport_options(
             range: None,
         });
     }
-    if let Some(warning) = codex_core::config::system_bwrap_warning(
-        &config.permissions.effective_permission_profile(),
-        &config.cwd,
-    ) {
-        config_warnings.push(ConfigWarningNotification {
-            summary: warning,
-            details: None,
-            path: None,
-            range: None,
-        });
-    }
-
     let runtime_auth_slot = config
         .features
         .enabled(Feature::RuntimeAgentInstances)
@@ -1018,7 +960,6 @@ pub async fn run_main_with_transport_options(
         let mut processor = MessageProcessor::new(MessageProcessorArgs {
             cloud_skill_provider,
             outgoing: outgoing_message_sender,
-            arg0_paths,
             config: Arc::new(config),
             startup_cwd,
             config_manager,

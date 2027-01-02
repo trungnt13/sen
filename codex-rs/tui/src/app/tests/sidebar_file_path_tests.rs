@@ -32,7 +32,7 @@ async fn split_links(remote: Option<PaneFocus>) -> Result<SplitLinks> {
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut main = server.start_thread(&app.config).await?;
     if remote == Some(PaneFocus::Main) {
-        main.session.windows_sandbox_host = WindowsSandboxHost::Remote;
+        main.session.environment_host = ThreadEnvironmentHost::Remote;
         main.session
             .default_environment_cwd
             .as_mut()
@@ -62,7 +62,7 @@ async fn split_links(remote: Option<PaneFocus>) -> Result<SplitLinks> {
     std::fs::write(side_config.cwd.join("first.md"), "Side file")?;
     let mut side = server.start_thread(&side_config).await?;
     if remote == Some(PaneFocus::Sidebar) {
-        side.session.windows_sandbox_host = WindowsSandboxHost::Remote;
+        side.session.environment_host = ThreadEnvironmentHost::Remote;
         side.session
             .default_environment_cwd
             .as_mut()

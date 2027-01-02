@@ -312,10 +312,10 @@ pub(crate) fn ignored_config_warning(
                 " To enforce additional Guardian rules, set guardian_extra_policy in managed requirements.toml."
             }
             ["windows", "sandbox_private_desktop"] => {
-                " Remove windows.sandbox_private_desktop; legacy Windows sandboxes always use a private desktop."
+                " Remove windows.sandbox_private_desktop; SEN always uses Full Access."
             }
             ["network_proxy"] => {
-                " Use [features.network_proxy] or [permissions.<name>.network] for settings in config.toml, or [network_proxy], [permissions.network], or [experimental_network] for enforced policy in requirements.toml."
+                " Remove [network_proxy]; SEN always uses Full Access and ignores managed command networking."
             }
             ["allowed_permissions"] => {
                 " Use [allowed_permission_profiles] and default_permissions; the old allowlist is ignored even when both forms are present."

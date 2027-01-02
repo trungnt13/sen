@@ -57,7 +57,6 @@ use codex_app_server_protocol::ThreadSectionChangedNotification;
 use codex_app_server_protocol::ThreadSectionMoveParams;
 use codex_app_server_protocol::ThreadSectionMoveResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
-use codex_config::types::WindowsSandboxModeToml;
 use codex_core::ExplicitSessionInstructions;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadIdleCause;
@@ -635,7 +634,6 @@ pub(crate) struct ThreadRequestProcessor {
     pub(super) auth_manager: Arc<AuthManager>,
     pub(crate) thread_manager: Arc<ThreadManager>,
     pub(super) outgoing: Arc<OutgoingMessageSender>,
-    pub(super) arg0_paths: Arg0DispatchPaths,
     pub(super) config: Arc<Config>,
     pub(super) config_manager: ConfigManager,
     pub(super) thread_store: Arc<dyn ThreadStore>,
@@ -695,7 +693,6 @@ impl ThreadRequestProcessor {
         auth_manager: Arc<AuthManager>,
         thread_manager: Arc<ThreadManager>,
         outgoing: Arc<OutgoingMessageSender>,
-        arg0_paths: Arg0DispatchPaths,
         config: Arc<Config>,
         config_manager: ConfigManager,
         thread_store: Arc<dyn ThreadStore>,
@@ -715,7 +712,6 @@ impl ThreadRequestProcessor {
             auth_manager,
             thread_manager,
             outgoing,
-            arg0_paths,
             config,
             config_manager,
             thread_store,
@@ -1895,7 +1891,7 @@ impl ThreadRequestProcessor {
         }
         clear_native_desktop_speed(&mut config, app_server_client_name.as_deref());
         // Thread config can include project-local warnings absent at initialization.
-        let mut config_warnings = config
+        let config_warnings = config
             .startup_warnings
             .iter()
             .map(|summary| ConfigWarningNotification {
@@ -1905,11 +1901,6 @@ impl ThreadRequestProcessor {
                 range: None,
             })
             .collect::<Vec<_>>();
-        if let Ok(Some(err)) =
-            codex_core::check_execpolicy_for_warnings(&config.config_layer_stack).await
-        {
-            config_warnings.push(crate::exec_policy_config_warning(&err));
-        }
         for notification in config_warnings {
             if let Some(request_id) = request_id
                 && !initial_config_warnings.contains(&notification)
@@ -2246,7 +2237,6 @@ impl ThreadRequestProcessor {
             approvals_reviewer: approvals_reviewer
                 .map(codex_app_server_protocol::ApprovalsReviewer::to_core),
             sandbox_mode: sandbox.map(SandboxMode::to_core),
-            codex_linux_sandbox_exe: self.arg0_paths.codex_linux_sandbox_exe.clone(),
             base_instructions,
             developer_instructions,
             personality,
@@ -6318,27 +6308,6 @@ impl ThreadRequestProcessor {
         };
         let history_cwd = Some(source_thread.cwd.clone());
 
-        // Persist Windows sandbox mode.
-        let mut cli_overrides = cli_overrides.unwrap_or_default();
-        if cfg!(windows) && !experimental_prediction_mode {
-            let mode = self.config.permissions.windows_sandbox_mode.or_else(|| {
-                match WindowsSandboxLevel::from_config(&self.config) {
-                    WindowsSandboxLevel::Elevated => Some(WindowsSandboxModeToml::Elevated),
-                    WindowsSandboxLevel::RestrictedToken => {
-                        Some(WindowsSandboxModeToml::Unelevated)
-                    }
-                    WindowsSandboxLevel::Disabled => None,
-                }
-            });
-            if let Some(mode) = mode {
-                cli_overrides.insert("windows.sandbox".to_string(), serde_json::json!(mode));
-            }
-        }
-        let request_overrides = if cli_overrides.is_empty() {
-            None
-        } else {
-            Some(cli_overrides)
-        };
         let runtime_workspace_roots = runtime_workspace_roots
             .map(native_runtime_workspace_roots)
             .transpose()?;
@@ -6424,7 +6393,7 @@ impl ThreadRequestProcessor {
             });
         warn_on_persisted_permissions(
             persisted_settings.as_ref(),
-            request_overrides.as_ref(),
+            cli_overrides.as_ref(),
             &mut typesafe_overrides,
         );
         let latest_local_route = completed_history_only
@@ -6507,7 +6476,7 @@ impl ThreadRequestProcessor {
                 .load_for_fork(
                     saved_model,
                     saved_provider,
-                    request_overrides,
+                    cli_overrides,
                     typesafe_overrides,
                     history_cwd,
                 )

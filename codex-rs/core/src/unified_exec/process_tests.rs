@@ -3,7 +3,6 @@
 use super::process::OutputDrainPolicy;
 use super::process::UnifiedExecProcess;
 use crate::unified_exec::UnifiedExecError;
-use codex_exec_server::ExecOutputStream;
 use codex_exec_server::ExecProcess;
 use codex_exec_server::ExecProcessEventReceiver;
 use codex_exec_server::ExecProcessFuture;
@@ -105,7 +104,7 @@ impl ExecProcess for MockExecProcess {
 fn remote_start(
     write_status: WriteStatus,
     terminate_error: Option<String>,
-    sandbox_type: impl Into<Option<codex_sandboxing::SandboxType>>,
+    sandbox_type: impl Into<Option<codex_protocol::sandbox::SandboxType>>,
 ) -> (StartedExecProcess, mpsc::UnboundedReceiver<Cleanup>) {
     let (wake_tx, _wake_rx) = watch::channel(0);
     let (cleanup, observed) = mpsc::unbounded_channel();
@@ -129,7 +128,7 @@ fn remote_start(
 pub(super) async fn remote_process(
     write_status: WriteStatus,
     terminate_error: Option<String>,
-    sandbox_type: impl Into<Option<codex_sandboxing::SandboxType>>,
+    sandbox_type: impl Into<Option<codex_protocol::sandbox::SandboxType>>,
 ) -> UnifiedExecProcess {
     remote_process_with_cleanup(write_status, terminate_error, sandbox_type)
         .await
@@ -139,21 +138,18 @@ pub(super) async fn remote_process(
 pub(super) async fn remote_process_with_cleanup(
     write_status: WriteStatus,
     terminate_error: Option<String>,
-    sandbox_type: impl Into<Option<codex_sandboxing::SandboxType>>,
+    sandbox_type: impl Into<Option<codex_protocol::sandbox::SandboxType>>,
 ) -> (UnifiedExecProcess, mpsc::UnboundedReceiver<Cleanup>) {
     let (started, observed) = remote_start(write_status, terminate_error, sandbox_type);
     let process = UnifiedExecProcess::from_exec_server_started(
         started,
         OutputDrainPolicy::WaitForOutputClosure,
-    )
-    .check_for_early_sandbox_denial()
-    .await
-    .expect("remote process should start");
+    );
     (process, observed)
 }
 
 #[tokio::test]
-async fn dropping_remote_start_during_exit_grace_abandons_it_once() {
+async fn dropping_unpublished_remote_start_abandons_it_once() {
     let (started, mut observed) = remote_start(
         WriteStatus::Accepted,
         /*terminate_error*/ None,
@@ -163,9 +159,7 @@ async fn dropping_remote_start_during_exit_grace_abandons_it_once() {
         started,
         OutputDrainPolicy::WaitForOutputClosure,
     );
-    let mut starting = Box::pin(process.check_for_early_sandbox_denial());
-    assert!(futures::poll!(&mut starting).is_pending());
-    drop(starting);
+    drop(process);
 
     assert_eq!(observed.recv().await, Some(Cleanup::AbandonStart));
     assert_eq!(observed.recv().await, None);
@@ -191,7 +185,7 @@ async fn remote_write_unknown_process_marks_process_exited() {
     let process = remote_process(
         WriteStatus::UnknownProcess,
         /*terminate_error*/ None,
-        codex_sandboxing::SandboxType::None,
+        codex_protocol::sandbox::SandboxType::None,
     )
     .await;
 
@@ -209,7 +203,7 @@ async fn remote_write_closed_stdin_marks_process_exited() {
     let process = remote_process(
         WriteStatus::StdinClosed,
         /*terminate_error*/ None,
-        codex_sandboxing::SandboxType::None,
+        codex_protocol::sandbox::SandboxType::None,
     )
     .await;
 
@@ -227,7 +221,7 @@ async fn fail_and_terminate_preserves_failure_message() {
     let process = remote_process(
         WriteStatus::StdinClosed,
         /*terminate_error*/ None,
-        codex_sandboxing::SandboxType::None,
+        codex_protocol::sandbox::SandboxType::None,
     )
     .await;
 
@@ -281,13 +275,10 @@ async fn remote_lifecycle_updates_preserve_recovered_exit_state(
                 wake_tx,
                 cleanup: mpsc::unbounded_channel().0,
             }),
-            sandbox_type: Some(codex_sandboxing::SandboxType::None),
+            sandbox_type: Some(codex_protocol::sandbox::SandboxType::None),
         },
         OutputDrainPolicy::WaitForOutputClosure,
-    )
-    .check_for_early_sandbox_denial()
-    .await
-    .expect("remote process should start");
+    );
 
     // A rejected write first reports exit without a status. The final read then
     // recovers the executor's actual exit code and sandbox-denial classification.
@@ -329,7 +320,7 @@ async fn remote_terminate_confirmed_updates_state_on_success_only() {
     let process = remote_process(
         WriteStatus::Accepted,
         Some("terminate unavailable".to_string()),
-        codex_sandboxing::SandboxType::None,
+        codex_protocol::sandbox::SandboxType::None,
     )
     .await;
 
@@ -344,7 +335,7 @@ async fn remote_terminate_confirmed_updates_state_on_success_only() {
     let process = remote_process(
         WriteStatus::Accepted,
         /*terminate_error*/ None,
-        codex_sandboxing::SandboxType::None,
+        codex_protocol::sandbox::SandboxType::None,
     )
     .await;
 
@@ -358,7 +349,7 @@ async fn remote_terminate_confirmed_updates_state_on_success_only() {
 
 #[tokio::test]
 async fn remote_process_preserves_executor_sandbox_type() {
-    use codex_sandboxing::SandboxType;
+    use codex_protocol::sandbox::SandboxType;
     for sandbox_type in [
         None,
         Some(SandboxType::None),
@@ -372,90 +363,4 @@ async fn remote_process_preserves_executor_sandbox_type() {
         .await;
         assert_eq!(process.sandbox_type(), sandbox_type);
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn closed_output_is_classified_without_waiting_for_more_output() {
-    use codex_sandboxing::SandboxType;
-    for sandbox_type in [SandboxType::None, SandboxType::LinuxSeccomp] {
-        let process = remote_process(
-            WriteStatus::Accepted,
-            /*terminate_error*/ None,
-            sandbox_type,
-        )
-        .await;
-        let output = process.output_handles();
-        output
-            .output_buffer
-            .lock()
-            .await
-            .push_chunk(ExecOutputStream::Stderr, b"permission denied");
-        process.terminate_confirmed().await.expect("terminate");
-        output.output_closed.cancelled().await;
-
-        let start = tokio::time::Instant::now();
-        let result = process.check_for_sandbox_denial().await;
-        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
-        if sandbox_type == SandboxType::None {
-            result.expect("unsandboxed failure is not a sandbox denial");
-        } else {
-            assert!(matches!(
-                result,
-                Err(UnifiedExecError::SandboxDenied { .. })
-            ));
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn output_closing_during_denial_check_wakes_without_timeout() {
-    use codex_sandboxing::SandboxType;
-    for sandbox_type in [SandboxType::None, SandboxType::LinuxSeccomp] {
-        let process = remote_process(
-            WriteStatus::Accepted,
-            /*terminate_error*/ None,
-            sandbox_type,
-        )
-        .await;
-        process
-            .output_handles()
-            .output_buffer
-            .lock()
-            .await
-            .push_chunk(ExecOutputStream::Stderr, b"permission denied");
-
-        let check = process.check_for_sandbox_denial();
-        tokio::pin!(check);
-        let start = tokio::time::Instant::now();
-        assert!(futures::poll!(check.as_mut()).is_pending());
-        process.terminate_confirmed().await.expect("terminate");
-
-        let result = check.await;
-        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
-        if sandbox_type == SandboxType::None {
-            result.expect("unsandboxed failure is not a sandbox denial");
-        } else {
-            assert!(matches!(
-                result,
-                Err(UnifiedExecError::SandboxDenied { .. })
-            ));
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn open_output_preserves_denial_context_timeout() {
-    let process = remote_process(
-        WriteStatus::Accepted,
-        /*terminate_error*/ None,
-        codex_sandboxing::SandboxType::None,
-    )
-    .await;
-
-    let start = tokio::time::Instant::now();
-    process
-        .check_for_sandbox_denial()
-        .await
-        .expect("running process is not a sandbox denial");
-    assert_eq!(start.elapsed(), std::time::Duration::from_millis(20));
 }

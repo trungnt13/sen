@@ -9,7 +9,6 @@ use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::LiveEnvironmentResolver;
 use crate::tools::registry::ToolExecutor;
-use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
 use crate::unified_exec::DEFAULT_EMPTY_YIELD_TIME_MS;
 use crate::unified_exec::MIN_YIELD_TIME_MS;
@@ -155,16 +154,9 @@ impl WriteStdinHandler {
                 return Ok(boxed_tool_output(AbortedToolOutput::user(secs)));
             }
             Err(err) => {
-                let message = match err {
-                    UnifiedExecError::StdinApproval(ToolError::Rejected(reason)) => {
-                        format!("write_stdin rejected: {reason}")
-                    }
-                    UnifiedExecError::StdinApproval(ToolError::Codex(err)) => {
-                        format!("write_stdin approval failed: {err}")
-                    }
-                    err => format!("write_stdin failed: {err}"),
-                };
-                return Err(FunctionCallError::RespondToModel(message));
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "write_stdin failed: {err}"
+                )));
             }
         };
 

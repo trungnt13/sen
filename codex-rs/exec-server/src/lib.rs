@@ -19,19 +19,15 @@ mod environment_registry;
 mod environment_toml;
 mod file_handle;
 mod forward;
-mod fs_helper;
-mod fs_helper_main;
-mod fs_sandbox;
 mod local_file_system;
 mod local_file_system_read;
 mod local_process;
-mod network_policy_decisions;
 mod no_follow;
 mod noise_channel;
 mod noise_relay;
 mod plugin_reconcile;
 mod process;
-mod process_sandbox;
+mod process_launch;
 mod process_telemetry;
 mod regular_file;
 mod relay;
@@ -41,14 +37,9 @@ mod remote_file_system;
 mod remote_process;
 mod resolved_capability;
 mod rpc;
-mod rpc_server_requests;
 mod rpc_timing;
 mod runtime_options;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-mod sandbox_integrity;
-mod sandbox_selection;
-mod sandboxed_file_open;
-mod sandboxed_file_system;
 mod server;
 #[cfg(unix)]
 mod shell_snapshot;
@@ -58,6 +49,7 @@ mod shell_snapshot_file;
 mod shell_snapshot_process;
 pub mod startup_telemetry;
 mod telemetry;
+mod terminal_queries;
 mod trace_context;
 mod websocket_pong_watchdog;
 
@@ -121,7 +113,6 @@ pub use codex_file_system::WalkOptions;
 pub use codex_file_system::WalkOutcome;
 pub use codex_file_system::WindowsSandboxSelection;
 pub use codex_file_system::WriteFileOptions;
-pub use codex_network_proxy::TcpUpstreamProxy;
 pub use codex_protocol::shell_environment::CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN_ENV_VAR;
 pub use environment::CODEX_EXEC_SERVER_NOISE_CHATGPT_ACCOUNT_ID_ENV_VAR;
 pub use environment::CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID_ENV_VAR;
@@ -150,8 +141,6 @@ pub use environment_registry::EnvironmentRegistryHarnessKeyValidationRequest;
 pub use environment_registry::EnvironmentRegistryHarnessKeyValidationResponse;
 pub use environment_registry::EnvironmentRegistryRegistrationRequest;
 pub use environment_registry::EnvironmentRegistryRegistrationResponse;
-pub use fs_helper::CODEX_FS_HELPER_ARG1;
-pub use fs_helper_main::main as run_fs_helper_main;
 pub use local_file_system::LOCAL_FS;
 pub use local_file_system::LocalFileSystem;
 pub use no_follow::BoundOutput;
@@ -275,9 +264,3 @@ pub use server::RequestDispatchMode;
 pub use server::run_main;
 pub use server::run_main_with_telemetry;
 pub use telemetry::ExecServerTelemetry;
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub use sandbox_integrity::run_integrity_checks;
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub async fn run_integrity_checks(_request: codex_sandboxing::SandboxIntegrityRequest<'_>) {}

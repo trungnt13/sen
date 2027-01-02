@@ -117,7 +117,7 @@ async fn git_token_for_origin(
     )
     .await
     .map_err(|_| anyhow::anyhow!("Codex authentication is unavailable"))?;
-    // Git runs inside the execution sandbox, which cannot persist a rotated login.
+    // The Git credential helper uses the cached login without rotating it.
     let Some(auth) = manager
         .auth_cached()
         .filter(|auth| !auth.is_fedramp_account())

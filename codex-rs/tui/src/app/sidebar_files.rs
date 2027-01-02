@@ -496,7 +496,7 @@ impl App {
                 entries[start..].reverse();
             }
             let file_preview_unavailable =
-                if session.windows_sandbox_host != WindowsSandboxHost::Local {
+                if session.environment_host != ThreadEnvironmentHost::Local {
                     Some("Requires workspace on server host")
                 } else if server.app_server_platform_family() == Some("windows")
                     || (cfg!(windows) && !server.uses_remote_workspace())

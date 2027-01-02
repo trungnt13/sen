@@ -10,11 +10,11 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::Semaphore;
 
 use super::ExecServerHandler;
-use crate::fs_helper::FsHelperOpenMode;
 use crate::protocol::EnvironmentConfigReadParams;
 use crate::protocol::FileReadContext;
 use crate::protocol::FsCanonicalizeParams;
 use crate::protocol::FsReadFileParams;
+use crate::regular_file::FileOpenMode;
 use crate::rpc::binary_response::MAX_STREAMS;
 use crate::rpc::binary_response::ResponseStream;
 use crate::rpc::binary_response::wait_for_capacity;
@@ -130,7 +130,7 @@ impl ExecServerHandler {
         stream: &ResponseStream,
         params: FsReadFileParams,
     ) -> Result<(), JSONRPCErrorError> {
-        let (Some(false), Some(sandbox)) = (params.follow_symlinks, params.sandbox) else {
+        let (Some(false), Some(_)) = (params.follow_symlinks, params.sandbox) else {
             return Err(invalid_params(
                 "streaming fs/readFile requires a sandbox and followSymlinks=false".into(),
             ));
@@ -141,7 +141,7 @@ impl ExecServerHandler {
         let (file, size) = io
             .run(async move {
                 let file = file_system
-                    .open_file(&params.path, FsHelperOpenMode::ReadNoFollow, Some(&sandbox))
+                    .open_file(&params.path, FileOpenMode::ReadNoFollow)
                     .await
                     .map_err(unavailable)?;
                 let size = file.metadata().await.map_err(unavailable)?.len();

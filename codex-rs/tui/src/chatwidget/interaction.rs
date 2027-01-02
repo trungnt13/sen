@@ -21,11 +21,6 @@ pub(crate) enum KeyEventAction {
 }
 
 impl ChatWidget {
-    pub(crate) fn current_patch_approval(&self) -> Option<(ThreadId, &str)> {
-        let patch = self.bottom_pane.current_patch_approval()?;
-        Some((patch.thread_id, &patch.id))
-    }
-
     pub(crate) fn clear_composer_selection(&mut self) {
         self.bottom_pane.clear_composer_selection();
     }
@@ -342,7 +337,7 @@ impl ChatWidget {
             return KeyEventAction::None;
         }
 
-        if self.handle_reasoning_shortcut(key_event) || self.handle_permission_shortcut(key_event) {
+        if self.handle_reasoning_shortcut(key_event) {
             self.bottom_pane.clear_quit_shortcut_hint();
             self.quit_shortcut_expires_at = None;
             self.quit_shortcut_key = None;

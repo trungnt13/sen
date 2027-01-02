@@ -1,208 +1,17 @@
-use super::session_lifecycle_requests::recorded_params;
-use super::session_lifecycle_requests::start_recording_remote_app_server;
 use super::*;
 use crate::ThreadParamsMode;
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::BottomPane;
 use crate::bottom_pane::BottomPaneParams;
 use crate::tui::FrameRequester;
-use app_test_support::create_fake_parented_rollout_with_source;
 use codex_app_server_protocol::ToolRequestUserInputOption;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
-use codex_utils_approval_presets::builtin_approval_presets;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::unbounded_channel;
-
-#[tokio::test]
-async fn windows_sandbox_setup_uses_local_app_server_connection() {
-    let mut app = make_test_app().await;
-    app.chat_widget.windows_sandbox_local_server = true;
-    assert!(app.windows_sandbox_setup_is_local());
-
-    let endpoint = crate::RemoteAppServerEndpoint::WebSocket {
-        websocket_url: "ws://127.0.0.1:4500".to_string(),
-        auth_token: None,
-    };
-    app.app_server_target = crate::AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: endpoint.clone(),
-    };
-    assert!(app.windows_sandbox_setup_is_local());
-
-    app.app_server_target = crate::AppServerTarget::Remote { endpoint };
-    assert!(!app.windows_sandbox_setup_is_local());
-}
-
-#[tokio::test]
-async fn windows_sandbox_setup_uses_observed_thread_host() {
-    let mut app = make_test_app().await;
-    app.chat_widget.windows_sandbox_local_server = true;
-    app.chat_widget.windows_sandbox_elevated_setup_complete = true;
-    for (ids, expected) in [
-        (None, WindowsSandboxHost::Unknown),
-        (Some(vec![]), WindowsSandboxHost::Unknown),
-        (
-            Some(vec![codex_exec_server::LOCAL_ENVIRONMENT_ID]),
-            WindowsSandboxHost::Local,
-        ),
-        (Some(vec!["remote"]), WindowsSandboxHost::Remote),
-        (
-            Some(vec!["remote", codex_exec_server::LOCAL_ENVIRONMENT_ID]),
-            WindowsSandboxHost::Mixed,
-        ),
-    ] {
-        let environments = ids.map(|ids| {
-            ids.into_iter()
-                .map(|id| codex_app_server_protocol::ThreadEnvironment {
-                    environment_id: id.to_string(),
-                    cwd: codex_utils_absolute_path::AbsolutePathBuf::try_from(std::env::temp_dir())
-                        .unwrap()
-                        .into(),
-                    runtime_workspace_roots: Vec::new(),
-                })
-                .collect::<Vec<_>>()
-        });
-        let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-        session.windows_sandbox_host =
-            crate::windows_sandbox::host_from_environments(environments.as_deref());
-        app.configure_test_session(session);
-        assert!(app.chat_widget.windows_sandbox_elevated_setup_complete);
-        assert_eq!(app.windows_sandbox_host(), expected);
-        assert_eq!(
-            app.windows_sandbox_setup_is_local(),
-            expected == WindowsSandboxHost::Local
-        );
-    }
-    app.chat_widget.windows_sandbox_host = WindowsSandboxHost::Local;
-    app.chat_widget.windows_sandbox_local_server = false;
-    assert!(!app.windows_sandbox_setup_is_local());
-}
-
-#[tokio::test]
-async fn uncertain_windows_sandbox_setup_keeps_intent_and_input_locked() {
-    use crate::app_event::WindowsSandboxEnableMode;
-    use codex_app_server_protocol::WindowsSandboxSetupStartResponse;
-    let preset = builtin_approval_presets()
-        .into_iter()
-        .find(|preset| preset.id == "auto")
-        .expect("auto preset");
-
-    for response in [
-        Ok(Err(TypedRequestError::Transport {
-            method: "windowsSandbox/setupStart".to_string(),
-            source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "connection closed"),
-        })),
-        tokio::time::timeout(
-            Duration::ZERO,
-            std::future::pending::<
-                std::result::Result<WindowsSandboxSetupStartResponse, TypedRequestError>,
-            >(),
-        )
-        .await,
-    ] {
-        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-        while events.try_recv().is_ok() {}
-        app.windows_sandbox.pending_setup =
-            Some((WindowsSandboxEnableMode::Elevated, preset.clone(), None));
-        app.windows_sandbox.setup_started_at = Some(Instant::now());
-        app.chat_widget.show_windows_sandbox_setup_status();
-        let transport_error = matches!(&response, Ok(Err(TypedRequestError::Transport { .. })));
-
-        app.finish_windows_sandbox_setup_start(response);
-
-        assert!(app.windows_sandbox.pending_setup.is_some());
-        app.chat_widget
-            .handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        assert!(app.chat_widget.composer_text_with_pending().is_empty());
-        let cell = match events.try_recv() {
-            Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-            other => panic!("expected setup error message, got {other:?}"),
-        };
-        let rendered = lines_to_single_string(&cell.display_lines(/*width*/ 160));
-        if transport_error {
-            insta::assert_snapshot!(rendered, @"■ Windows sandbox setup response was lost. Waiting for completion or reconnection.");
-        } else {
-            insta::assert_snapshot!(rendered, @"■ Windows sandbox setup request timed out. Waiting for completion; restart Codex if it does not finish.");
-        }
-    }
-}
-
-#[tokio::test]
-async fn windows_sandbox_setup_completion_requires_matching_pending_mode() -> Result<()> {
-    use crate::app_event::WindowsSandboxEnableMode;
-    use codex_app_server_protocol::WindowsSandboxSetupCompletedNotification;
-    use codex_app_server_protocol::WindowsSandboxSetupMode;
-
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-    app.chat_widget.windows_sandbox_local_server = true;
-    while events.try_recv().is_ok() {}
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let preset = builtin_approval_presets()
-        .into_iter()
-        .find(|preset| preset.id == "auto")
-        .expect("auto preset");
-    app.windows_sandbox.pending_setup = Some((WindowsSandboxEnableMode::Elevated, preset, None));
-    app.windows_sandbox.setup_started_at = Some(Instant::now());
-    app.chat_widget.select_permission_profile(":workspace");
-    let AppEvent::FetchPermissionProfiles { request_id, .. } = events.try_recv()? else {
-        panic!("expected profile discovery");
-    };
-    let thread_view = app.thread_views.current_mut();
-    thread_view.chat_widget.on_permission_profiles_loaded(
-        request_id,
-        Ok(crate::permission_discovery::PermissionDiscovery::local(
-            thread_view.chat_widget.config_ref(),
-        )),
-    );
-    while events.try_recv().is_ok() {}
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-
-    for mode in [
-        WindowsSandboxSetupMode::Unelevated,
-        WindowsSandboxSetupMode::Elevated,
-    ] {
-        app.handle_app_server_event(
-            &app_server,
-            codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
-                ServerNotification::WindowsSandboxSetupCompleted(
-                    WindowsSandboxSetupCompletedNotification {
-                        mode,
-                        success: true,
-                        error: None,
-                    },
-                ),
-            )),
-        )
-        .await;
-        assert!(app.windows_sandbox.pending_setup.is_some());
-    }
-    assert!(!app.chat_widget.windows_sandbox_elevated_setup_complete);
-    assert!(app.windows_sandbox_blocks_thread_switch());
-    assert!(matches!(
-        events.try_recv(),
-        Ok(AppEvent::EnableWindowsSandboxForAgentMode {
-            mode: WindowsSandboxEnableMode::Elevated,
-            ..
-        })
-    ));
-    assert!(events.try_recv().is_err());
-
-    // Completion can overtake this close event; selection still belongs to the queued handler.
-    app.handle_event(&mut tui, &mut app_server, AppEvent::SettingsSelectionClosed)
-        .await?;
-    assert!(
-        app.chat_widget
-            .inline_permission_profile_selection_pending()
-    );
-
-    app_server.shutdown().await?;
-    Ok(())
-}
 
 fn startup_bottom_pane() -> (BottomPane, UnboundedReceiver<AppEvent>) {
     let (app_event_tx, app_event_rx) = unbounded_channel();
@@ -257,37 +66,6 @@ async fn late_startup_palette_refreshes_only_automatic_theme() {
         app.apply_startup_palette();
         assert_eq!(render_markdown_text("Use `codex`"), mocha);
     });
-}
-
-#[tokio::test]
-async fn terminal_color_probe_waits_for_startup_sandbox_choice() {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    while app_event_rx.try_recv().is_ok() {}
-
-    assert!(app.ready_for_terminal_color_probe(/*has_pending_app_events*/ false));
-    assert!(!app.ready_for_terminal_color_probe(/*has_pending_app_events*/ true));
-
-    let preset = builtin_approval_presets()
-        .into_iter()
-        .find(|preset| preset.id == "auto")
-        .expect("auto preset");
-    app.chat_widget
-        .open_windows_sandbox_enable_prompt(preset, /*profile_selection*/ None);
-
-    assert!(!app.ready_for_terminal_color_probe(/*has_pending_app_events*/ false));
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
-    assert!(!app.ready_for_terminal_color_probe(/*has_pending_app_events*/ false));
-    assert!(app_event_rx.try_recv().is_err());
-
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(
-        app_event_rx.try_recv(),
-        Ok(AppEvent::BeginWindowsSandboxLegacySetup { .. })
-    ));
-    assert!(app.ready_for_terminal_color_probe(/*has_pending_app_events*/ false));
 }
 
 #[test]
@@ -438,7 +216,7 @@ fn startup_waiting_gate_not_applied_for_resume_or_fork_session_selection() {
 
 #[tokio::test]
 async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> Result<()> {
-    for user_input in [false, true] {
+    {
         let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
         app.startup_protected_input_boundary = true;
         let thread_id = ThreadId::new();
@@ -458,11 +236,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
         assert!(!app.has_queued_startup_protected_request());
 
-        let request = if user_input {
-            request_user_input_request(thread_id, "turn-1", "call-1")
-        } else {
-            exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None)
-        };
+        let request = request_user_input_request(thread_id, "turn-1", "call-1");
         let _ = app
             .threads
             .pending_app_server_requests
@@ -477,10 +251,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
         while let Ok(op) = op_rx.try_recv() {
             assert!(
-                !matches!(
-                    op,
-                    Op::UserTurn { .. } | Op::ExecApproval { .. } | Op::UserInputAnswer { .. }
-                ),
+                !matches!(op, Op::UserTurn { .. } | Op::UserInputAnswer { .. }),
                 "terminal input must not submit or answer the queued protected request: {op:?}"
             );
         }
@@ -498,8 +269,8 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
 
         app.startup_protected_input_boundary = false;
-        app.enqueue_primary_thread_request(exec_approval_request(
-            thread_id, "turn-2", "call-2", /*approval_id*/ None,
+        app.enqueue_primary_thread_request(request_user_input_request(
+            thread_id, "turn-2", "call-2",
         ))
         .await?;
         assert!(
@@ -508,599 +279,6 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         );
     }
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn queued_startup_requests_block_draft_restore_until_drained() -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    let thread_id = ThreadId::new();
-    let request = exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&request);
-    app.enqueue_primary_thread_request(request).await?;
-
-    assert!(app.has_queued_startup_protected_request());
-
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-    while app_event_rx.try_recv().is_ok() {}
-    assert!(app.has_queued_startup_protected_request());
-
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.set_composer_text("draft".to_string(), Vec::new(), Vec::new());
-    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
-    if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
-        app.chat_widget
-            .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    }
-
-    assert!(pending_startup_draft.is_some());
-    assert!(app.chat_widget.composer_is_empty());
-
-    let event = app
-        .pop_active_thread_event()
-        .expect("protected request should be queued on the active thread");
-    app.handle_thread_event_now(event);
-
-    assert!(!app.has_queued_startup_protected_request());
-    assert!(app.chat_widget.has_active_view());
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    assert!(pending_startup_draft.is_some());
-    assert!(app.chat_widget.composer_is_empty());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn startup_draft_handoff_keeps_approval_shortcuts_in_recently_active_composer() -> Result<()>
-{
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-
-    assert!(pending_startup_draft.is_none());
-    assert_eq!(app.chat_widget.composer_text_with_pending(), "x");
-
-    let approval_request =
-        exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
-    let approval_event = app
-        .pop_active_thread_event()
-        .expect("approval should be queued on the active thread");
-    app.handle_thread_event_now(approval_event);
-
-    assert!(!app.chat_widget.has_active_view());
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.chat_widget.composer_text_with_pending(), "xy");
-
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(event, AppEvent::SubmitThreadOp { .. }),
-            "startup typeahead should not approve a newly buffered request: {event:?}"
-        );
-    }
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn startup_draft_delayed_approval_becomes_protected_on_redraw() -> Result<()> {
-    let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    let thread_id = ThreadId::new();
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    app.app_server_target = AppServerTarget::Remote {
-        endpoint: crate::RemoteAppServerEndpoint::WebSocket {
-            websocket_url: "ws://127.0.0.1:1".into(),
-            auth_token: None,
-        },
-    };
-    app.begin_reconnect();
-    assert!(app.startup_protected_input_boundary);
-    // The replacement connection replays the protected request after the old request was dropped.
-    app.reconnect.offline = false;
-
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.set_composer_text("draft".to_string(), Vec::new(), Vec::new());
-    let mut draft = startup_pane.composer_draft_snapshot();
-    draft.last_composer_activity_at = Some(Instant::now() - Duration::from_millis(/*millis*/ 950));
-    let mut pending_startup_draft = Some(draft);
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    // The warning panel owns input but must not mask a later protected modal.
-    app.chat_widget.open_warnings(&[]);
-
-    let approval_request =
-        exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
-    let approval_event = app
-        .pop_active_thread_event()
-        .expect("approval should be queued on the active thread");
-    app.handle_thread_event_now(approval_event);
-    assert!(app.chat_widget.has_active_view());
-    assert!(!app.chat_widget.has_active_modal());
-    assert!(app.startup_pending_protected_request);
-
-    app.handle_tui_event(
-        &mut tui,
-        &mut app_server,
-        TuiEvent::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
-    )
-    .await?;
-    assert!(app.startup_protected_input_boundary);
-    assert!(app.startup_pending_protected_request);
-
-    tokio::time::sleep(Duration::from_millis(/*millis*/ 1100)).await;
-    let redraw_result = app
-        .handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
-        .await;
-
-    assert!(app.chat_widget.has_active_modal());
-    assert!(!tui.terminal.viewport_area.is_empty());
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(event, AppEvent::SubmitThreadOp { .. }),
-            "revealing a delayed startup approval must not submit a decision: {event:?}"
-        );
-    }
-    while let Ok(op) = op_rx.try_recv() {
-        assert!(
-            !matches!(op, Op::ExecApproval { .. } | Op::UserInputAnswer { .. }),
-            "revealing a delayed startup approval must not answer it: {op:?}"
-        );
-    }
-    if let Err(error) = redraw_result {
-        tracing::debug!(error = %error, "test terminal cannot quarantine interactive input");
-    } else {
-        assert!(!app.startup_pending_protected_request);
-    }
-
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn remotely_resolved_startup_approvals_release_the_draft_after_the_last_request() -> Result<()>
-{
-    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    let thread_id = ThreadId::new();
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-    let app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    app.chat_widget.handle_paste("x".to_string());
-
-    for (request_id, item_id) in [(1, "call-1"), (2, "call-2")] {
-        let mut request =
-            exec_approval_request(thread_id, "turn-1", item_id, /*approval_id*/ None);
-        let ServerRequest::CommandExecutionRequestApproval {
-            request_id: approval_request_id,
-            ..
-        } = &mut request
-        else {
-            unreachable!("exec approval helper should return an exec approval");
-        };
-        *approval_request_id = AppServerRequestId::Integer(request_id);
-        let _ = app
-            .threads
-            .pending_app_server_requests
-            .note_server_request(&request);
-        app.handle_thread_event_now(ThreadBufferedEvent::Request(Box::new(request)));
-    }
-
-    assert!(!app.chat_widget.has_active_view());
-    assert!(app.startup_pending_protected_request);
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.set_composer_text("startup draft".to_string(), Vec::new(), Vec::new());
-    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    assert!(pending_startup_draft.is_some());
-
-    for (request_id, still_pending) in [(1, true), (2, false)] {
-        app.handle_app_server_event(
-            &app_server,
-            codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
-                ServerNotification::ServerRequestResolved(
-                    codex_app_server_protocol::ServerRequestResolvedNotification {
-                        thread_id: thread_id.to_string(),
-                        request_id: AppServerRequestId::Integer(request_id),
-                    },
-                ),
-            )),
-        )
-        .await;
-
-        assert_eq!(app.startup_pending_protected_request, still_pending);
-        app.chat_widget
-            .restore_startup_draft_when_ready(&mut pending_startup_draft);
-        assert_eq!(pending_startup_draft.is_some(), still_pending);
-    }
-
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "x\nstartup draft"
-    );
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn later_thread_approval_preserves_input_after_startup_boundary_ends() -> Result<()> {
-    let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-
-    assert!(!app.startup_protected_input_boundary);
-    app.chat_widget
-        .apply_external_edit("keep this draft".to_string());
-    let approval_request =
-        exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
-    let approval_event = app
-        .pop_active_thread_event()
-        .expect("approval should be queued on the active thread");
-    assert!(!app.chat_widget.has_active_view());
-
-    app.handle_active_thread_event(&mut tui, &mut app_server, approval_event)
-        .await?;
-
-    assert!(app.chat_widget.has_active_view());
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "keep this draft"
-    );
-    assert!(tui.terminal.viewport_area.is_empty());
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(event, AppEvent::SubmitThreadOp { .. }),
-            "a later protected request must not consume existing input: {event:?}"
-        );
-    }
-    while let Ok(op) = op_rx.try_recv() {
-        assert!(
-            !matches!(op, Op::ExecApproval { .. } | Op::UserInputAnswer { .. }),
-            "a later protected request must not submit an answer: {op:?}"
-        );
-    }
-
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
-    use std::os::fd::FromRawFd;
-    use std::process::Command;
-    use std::process::Stdio;
-
-    // Isolate crossterm's global parser and give its input poll a real terminal, as in
-    // tui_startup_tests. No key is delivered to the app before the approval.
-    if std::env::var_os("CODEX_UNATTENDED_MODALS_PTY").is_none() {
-        let mut master = -1;
-        let mut slave = -1;
-        // Safety: openpty initializes both file descriptors on success.
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            },
-            0,
-        );
-        // Safety: openpty transferred ownership of these descriptors.
-        let _master = unsafe { std::fs::File::from_raw_fd(master) };
-        let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-        let output = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "app::tests::startup::unattended_modals_survive_unfinished_terminal_input",
-                "--nocapture",
-            ])
-            .env("CODEX_UNATTENDED_MODALS_PTY", "1")
-            .stdin(Stdio::from(slave))
-            .output()?;
-        assert!(
-            output.status.success(),
-            "PTY child failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        return Ok(());
-    }
-
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    let thread_id = ThreadId::new();
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
-    while app_event_rx.try_recv().is_ok() {}
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    // A rewind must not advertise an editable prompt while typeahead is still draining.
-    crossterm::event::buffer_input(b"\x1b[200~unfinished")?;
-    let transition = ThreadTransition::PromptReverted(thread_id);
-    app.finish_thread_input_drain(&mut tui, transition);
-    assert!(!app.can_read_terminal_after_thread_switch(&tui, &app_event_rx));
-    assert!(
-        !std::iter::from_fn(|| app_event_rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::InsertHistoryCell(_))),
-        "premature rewind notice"
-    );
-    crossterm::event::buffer_input(b"\x1b[201~\r")?;
-    app.finish_thread_input_drain(&mut tui, transition);
-    assert!(
-        std::iter::from_fn(|| app_event_rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::InsertHistoryCell(_))),
-        "missing rewind notice"
-    );
-    assert!(app.can_read_terminal_after_thread_switch(&tui, &app_event_rx));
-
-    crossterm::event::buffer_input(b"\x1b]10;")?;
-    let request = exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&request);
-    app.enqueue_primary_thread_request(request).await?;
-    let event = app.pop_active_thread_event().expect("queued event");
-    app.handle_active_thread_event(&mut tui, &mut app_server, event)
-        .await?;
-    assert!(app.chat_widget.has_active_modal());
-
-    // A separate tracked request may resolve while the visible approval's input is quarantined.
-    let mut other = exec_approval_request(
-        ThreadId::new(),
-        "turn-2",
-        "call-2",
-        /*approval_id*/ None,
-    );
-    let ServerRequest::CommandExecutionRequestApproval { request_id, params } = &mut other else {
-        unreachable!("exec approval helper returns an exec approval");
-    };
-    *request_id = AppServerRequestId::Integer(2);
-    let resolved = codex_app_server_protocol::ServerRequestResolvedNotification {
-        thread_id: params.thread_id.clone(),
-        request_id: request_id.clone(),
-    };
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&other);
-    app.handle_app_server_event(
-        &app_server,
-        codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
-            ServerNotification::ServerRequestResolved(resolved),
-        )),
-    )
-    .await;
-
-    // Action keys inside the unfinished sequence and immediately after its terminator are
-    // still typeahead. Even the first decoded key must retry the drain, not accept the prompt.
-    crossterm::event::buffer_input(b"1y\r\x1b\\y\r")?;
-    let crossterm::event::Event::Key(key) = crossterm::event::read()? else {
-        panic!("expected queued approval shortcut");
-    };
-    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(key))
-        .await?;
-    assert!(app.chat_widget.has_active_modal());
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(event, AppEvent::SubmitThreadOp { .. }),
-            "typeahead answered unattended approval: {event:?}"
-        );
-    }
-
-    let snapshot = app.threads.thread_event_channels[&thread_id]
-        .store
-        .lock()
-        .await
-        .snapshot();
-    // After the drain has settled a fresh explicit decision works normally.
-    app.handle_tui_event(
-        &mut tui,
-        &mut app_server,
-        TuiEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-    )
-    .await?;
-    assert!(!app.chat_widget.has_active_modal());
-
-    app.startup_protected_input_boundary = false;
-    // Denying permissions can expose another approval. The old prompt's input
-    // must not approve that command, even if the next draw wins the race.
-    app.chat_widget
-        .push_approval_request(ApprovalRequest::Permissions(PermissionsApprovalRequest {
-            thread_id,
-            thread_label: None,
-            request_id: AppServerRequestId::Integer(3),
-            environment_id: None,
-            reason: None,
-            permissions: Default::default(),
-        }));
-    app.chat_widget.handle_server_request(
-        exec_approval_request(thread_id, "turn-1", "next", /*approval_id*/ None),
-        /*replay_kind*/ None,
-    );
-    let esc = TuiEvent::Key(KeyCode::Esc.into());
-    app.handle_tui_event(&mut tui, &mut app_server, esc).await?;
-    crossterm::event::buffer_input(b"y")?;
-    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
-        .await?;
-    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
-    let repeat = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
-    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(repeat))
-        .await?;
-    assert!(app.chat_widget.has_active_modal());
-    let accept = TuiEvent::Key(KeyCode::Char('y').into());
-    app.handle_tui_event(&mut tui, &mut app_server, accept)
-        .await?;
-    assert!(!app.chat_widget.has_active_modal());
-
-    // Replay the cached request with the startup boundary already ended.
-    while app_event_rx.try_recv().is_ok() {}
-    app.config.features.enable(Feature::TuiWorkspace)?;
-    app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
-    tui.set_owned_screen(/*owned*/ true)?;
-    crossterm::event::buffer_input(b"\rya")?;
-    app.render_thread_snapshot(
-        &mut tui,
-        &mut app_server,
-        thread_id,
-        snapshot,
-        /*selection*/ None,
-    )
-    .await?;
-    assert!(app.chat_widget.has_active_modal());
-    let before = tui.terminal.previous_buffer().clone();
-    let cursor = tui.terminal.last_known_cursor_pos;
-    loop {
-        app.render_startup_frame(&mut tui, &app_event_rx)?;
-        assert_eq!(tui.terminal.previous_buffer(), &before);
-        assert_eq!(tui.terminal.last_known_cursor_pos, cursor);
-        let event = app_event_rx.try_recv()?;
-        let finished = matches!(event, AppEvent::SideReplayFinished(id) if id == thread_id);
-        boxed_future!(app.handle_event(&mut tui, &mut app_server, event)).await?;
-        if finished {
-            break;
-        }
-    }
-    assert!(crossterm::event::poll(std::time::Duration::ZERO)?);
-    app.render_startup_frame(&mut tui, &app_event_rx)?;
-    assert!(buffer_text(tui.terminal.previous_buffer()).contains("echo hello"));
-    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
-    tui.set_owned_screen(/*owned*/ false)?;
-
-    // Overview can open before the first real input, and survives a server reconnect.
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.startup_protected_input_boundary = true;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    app.app_server_target = AppServerTarget::Remote {
-        endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
-    };
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        super::disconnect::serve_reconnect_requests(
-            tokio_tungstenite::accept_async(stream).await?,
-            |request| {
-                std::future::ready(Some(match request.method.as_str() {
-                    "thread/list" | "thread/loaded/list" => {
-                        serde_json::json!({"result": {"data": [], "nextCursor": null}})
-                    }
-                    method => panic!("unexpected overview reconnect request: {method}"),
-                }))
-            },
-        )
-        .await
-    });
-    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
-    app.chat_widget.show_bottom_pane_view(Box::new(view));
-    crossterm::event::buffer_input(b"\x1b]10;")?;
-    app.render_startup_frame(&mut tui, &app_event_rx)?;
-    assert!(app.begin_reconnect());
-    let connected = super::super::reconnect::reconnect(
-        app_server.backend_id(),
-        app.app_server_target.clone(),
-        app.config.clone(),
-        app.local_settings.clone(),
-        /*thread_id*/ None,
-        /*remote_cwd*/ None,
-        app_server.thread_tool_transport(),
-        super::super::reconnect::ReconnectPresentation::Overview,
-    )
-    .await?;
-    app.finish_reconnect(
-        &mut tui,
-        &mut app_server,
-        &mut app_event_rx,
-        connected,
-        CODEX_CLI_VERSION,
-    )
-    .await?;
-
-    crossterm::event::buffer_input(b"1n\r\x1b\\n\r")?;
-    let crossterm::event::Event::Key(key) = crossterm::event::read()? else {
-        panic!("expected queued overview shortcut");
-    };
-    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(key))
-        .await?;
-    assert!(
-        !std::iter::from_fn(|| app_event_rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::NewAgentsOverviewSession { .. })),
-        "typeahead created a task in restored Overview"
-    );
-    app.handle_tui_event(
-        &mut tui,
-        &mut app_server,
-        TuiEvent::Key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)),
-    )
-    .await?;
-    assert!(
-        std::iter::from_fn(|| app_event_rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::NewAgentsOverviewSession { .. })),
-        "fresh Overview shortcut should create a task"
-    );
-    app_server.shutdown().await?;
-    server.await??;
     Ok(())
 }
 
@@ -1227,138 +405,6 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         );
     }
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() -> Result<()> {
-    let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
-    app.pending_startup_thread_start = true;
-    let thread_id = ThreadId::new();
-    let approval_request =
-        exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
-    let _ = app
-        .threads
-        .pending_app_server_requests
-        .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
-
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
-    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
-    let mut waiting_for_initial_session_configured =
-        App::should_wait_for_initial_session(&SessionSelection::StartFresh);
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let backend_id = app_server.backend_id();
-
-    let control = Box::pin(app.handle_event(
-        &mut tui,
-        &mut app_server,
-        AppEvent::StartupThreadStarted {
-            backend_id,
-            cloud_environment: None,
-            result: Ok(AppServerStartedThread {
-                session: test_thread_session(thread_id, test_path_buf("/tmp/project")),
-                turns: Vec::new(),
-                blocks_direct_input: false,
-                task_tools_available: false,
-            }),
-        },
-    ))
-    .await?;
-
-    assert!(matches!(control, AppRunControl::Continue));
-    assert!(app.has_queued_thread_events());
-    assert!(!app.chat_widget.has_active_view());
-
-    if App::should_stop_waiting_for_initial_session(
-        waiting_for_initial_session_configured,
-        app.primary_thread_id,
-    ) {
-        waiting_for_initial_session_configured = false;
-        app.drain_active_thread_events(&mut tui).await?;
-    }
-
-    assert!(!waiting_for_initial_session_configured);
-    assert!(app.chat_widget.has_active_view());
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    assert_eq!(
-        pending_startup_draft
-            .as_ref()
-            .map(|draft| draft.text.as_str()),
-        Some("inspect @src")
-    );
-    assert!(app.chat_widget.composer_is_empty());
-    while let Ok(op) = op_rx.try_recv() {
-        assert!(
-            !matches!(op, Op::ExecApproval { .. } | Op::UserInputAnswer { .. }),
-            "showing a protected startup approval must not answer it: {op:?}"
-        );
-    }
-
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(
-                event,
-                AppEvent::StartFileSearch(_) | AppEvent::SubmitThreadOp { .. }
-            ),
-            "fresh startup approval must own input before draft side effects: {event:?}"
-        );
-    }
-
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn queued_startup_app_event_owns_protected_view_before_draft_restore() -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    while app_event_rx.try_recv().is_ok() {}
-
-    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
-    startup_pane.set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
-    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
-    app.app_event_tx.send(AppEvent::OpenApprovalsPopup);
-
-    if app_event_rx.is_empty() {
-        app.chat_widget
-            .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    }
-    assert!(pending_startup_draft.is_some());
-    assert!(app.chat_widget.composer_is_empty());
-
-    let event = app_event_rx
-        .try_recv()
-        .expect("protected startup app event should be queued");
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    assert!(!app.chat_widget.has_active_view());
-    let control = Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
-
-    assert!(matches!(control, AppRunControl::Continue));
-    assert!(app.chat_widget.has_active_view());
-    app.chat_widget
-        .restore_startup_draft_when_ready(&mut pending_startup_draft);
-    assert_eq!(
-        pending_startup_draft
-            .as_ref()
-            .map(|draft| draft.text.as_str()),
-        Some("inspect @src")
-    );
-    assert!(app.chat_widget.composer_is_empty());
-
-    while let Ok(event) = app_event_rx.try_recv() {
-        assert!(
-            !matches!(event, AppEvent::StartFileSearch(_)),
-            "protected startup app event must own input before draft side effects: {event:?}"
-        );
-    }
-
-    app_server.shutdown().await?;
     Ok(())
 }
 
@@ -1636,221 +682,6 @@ async fn remote_overview_startup_hides_disabled_older_server_notice() -> Result<
     Ok(())
 }
 
-#[tokio::test]
-async fn startup_thread_started_discards_another_threads_buffered_events() {
-    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.pending_startup_thread_start = true;
-    let other_thread_id = ThreadId::new();
-    app.enqueue_primary_thread_notification(ServerNotification::McpServerStatusUpdated(
-        McpServerStatusUpdatedNotification {
-            environment_id: None,
-            thread_id: Some(other_thread_id.to_string()),
-            name: "other".to_string(),
-            status: McpServerStartupState::Starting,
-            duration_ms: None,
-            error: None,
-            failure_reason: None,
-        },
-    ))
-    .await
-    .expect("foreign notification should be buffered");
-
-    let request = ServerRequest::CommandExecutionRequestApproval {
-        request_id: AppServerRequestId::Integer(1),
-        params: CommandExecutionRequestApprovalParams {
-            kind: Default::default(),
-            thread_id: other_thread_id.to_string(),
-            turn_id: "turn-1".to_string(),
-            item_id: "item-1".to_string(),
-            started_at_ms: 0,
-            approval_id: None,
-            environment_id: None,
-            reason: None,
-            network_approval_context: None,
-            command: None,
-            cwd: None,
-            command_actions: None,
-            additional_permissions: None,
-            proposed_execpolicy_amendment: None,
-            proposed_network_policy_amendments: None,
-            available_decisions: None,
-        },
-    };
-    app.threads
-        .pending_app_server_requests
-        .note_server_request(&request);
-    app.enqueue_primary_thread_request(request)
-        .await
-        .expect("foreign request should be buffered");
-
-    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
-        app.chat_widget.config_ref(),
-    ))
-    .await
-    .expect("embedded app server");
-    let thread_id = ThreadId::new();
-    app.handle_startup_thread_started(
-        &mut app_server,
-        Ok(AppServerStartedThread {
-            session: test_thread_session(thread_id, test_path_buf("/tmp/project")),
-            turns: Vec::new(),
-            blocks_direct_input: false,
-            task_tools_available: false,
-        }),
-    )
-    .await
-    .expect("startup thread should attach");
-
-    assert!(app.startup_events.is_empty());
-    assert!(!app.has_queued_thread_events());
-}
-
-#[tokio::test]
-async fn startup_thread_started_does_not_replay_resolved_approval() -> Result<()> {
-    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    app.pending_startup_thread_start = true;
-    let app_server =
-        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let thread_id = ThreadId::new();
-    let request = exec_approval_request(thread_id, "turn-1", "item-1", /*approval_id*/ None);
-    let request_id = request.id().clone();
-
-    app.handle_app_server_event(
-        &app_server,
-        codex_app_server_client::AppServerEvent::ServerRequest(Box::new(request.clone())),
-    )
-    .await;
-    app.handle_app_server_event(
-        &app_server,
-        codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
-            ServerNotification::ServerRequestResolved(
-                codex_app_server_protocol::ServerRequestResolvedNotification {
-                    thread_id: thread_id.to_string(),
-                    request_id,
-                },
-            ),
-        )),
-    )
-    .await;
-
-    let mut app_server = app_server;
-    app.handle_startup_thread_started(
-        &mut app_server,
-        Ok(AppServerStartedThread {
-            session: test_thread_session(thread_id, test_path_buf("/tmp/project")),
-            turns: Vec::new(),
-            blocks_direct_input: false,
-            task_tools_available: false,
-        }),
-    )
-    .await?;
-
-    assert!(
-        !app.threads
-            .pending_app_server_requests
-            .contains_server_request(&request)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn subagent_approval_respects_root_ownership() -> Result<()> {
-    check_subagent_approval_routing(ApprovalRouting::OwnedApprovalFirst).await?;
-    check_subagent_approval_routing(ApprovalRouting::OwnedAfterMcp).await?;
-    check_subagent_approval_routing(ApprovalRouting::ForeignAfterMcp).await
-}
-
-enum ApprovalRouting {
-    OwnedApprovalFirst,
-    OwnedAfterMcp,
-    ForeignAfterMcp,
-}
-
-async fn check_subagent_approval_routing(routing: ApprovalRouting) -> Result<()> {
-    let owned_parent = !matches!(&routing, ApprovalRouting::ForeignAfterMcp);
-    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let codex_home = tempdir()?;
-    app.config.codex_home = codex_home.path().to_path_buf().abs();
-    app.config.sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
-    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let parent = app_server.start_thread(&app.config).await?;
-    let parent_thread_id = if owned_parent {
-        parent.session.thread_id
-    } else {
-        app_server
-            .start_thread(&app.config)
-            .await?
-            .session
-            .thread_id
-    };
-    app.enqueue_primary_thread_session(parent.session, parent.turns)
-        .await?;
-    let child_thread_id = ThreadId::from_string(
-        &create_fake_parented_rollout_with_source(
-            codex_home.path(),
-            "2026-01-01T00-00-01",
-            "2026-01-01T00:00:01Z",
-            "child task",
-            Some(app.config.model_provider_id.as_str()),
-            /*git_info*/ None,
-            RolloutSessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                parent_thread_id,
-                depth: 1,
-                agent_path: None,
-                agent_nickname: None,
-                agent_role: None,
-            }),
-            parent_thread_id.into(),
-            parent_thread_id,
-        )
-        .expect("create child rollout"),
-    )?;
-    app_server
-        .resume_thread(
-            &app.local_settings,
-            app.config.clone(),
-            child_thread_id,
-            crate::app_server_session::ResumeModelSettings::RestoreFromThread,
-        )
-        .await?;
-    let request = exec_approval_request(
-        child_thread_id,
-        "turn-1",
-        "item-1",
-        /*approval_id*/ None,
-    );
-
-    if matches!(&routing, ApprovalRouting::ForeignAfterMcp) {
-        send_failed_mcp_startup(&mut app, &app_server, parent_thread_id).await;
-    }
-    if !matches!(&routing, ApprovalRouting::OwnedApprovalFirst) {
-        send_failed_mcp_startup(&mut app, &app_server, child_thread_id).await;
-        let has_channel = app
-            .threads
-            .thread_event_channels
-            .contains_key(&child_thread_id);
-        assert_eq!(has_channel, owned_parent);
-    }
-
-    app.handle_app_server_event(
-        &app_server,
-        codex_app_server_client::AppServerEvent::ServerRequest(Box::new(request.clone())),
-    )
-    .await;
-
-    let requests = &app.threads.pending_app_server_requests;
-    assert_eq!(requests.contains_server_request(&request), owned_parent);
-    assert_eq!(app.chat_widget.has_active_view(), owned_parent);
-    if !owned_parent {
-        let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
-        let approval = popup
-            .lines()
-            .find(|line| line.contains("Would you like to run"));
-        insta::assert_snapshot!(approval.unwrap_or_default(), @"");
-    }
-    Ok(())
-}
-
 async fn send_failed_mcp_startup(
     app: &mut App,
     app_server: &AppServerSession,
@@ -2108,72 +939,6 @@ async fn read_only_startup_keeps_initial_prompt_as_draft() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn windows_sandbox_config_refresh_uses_connected_server() -> Result<()> {
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-    let (server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
-    std::fs::write(
-        app.config.codex_home.join("config.toml"),
-        "[windows]\nsandbox = \"unelevated\"\n",
-    )?;
-    app.chat_widget.windows_sandbox_config.mode =
-        Some(codex_app_server_protocol::WindowsSandboxSetupMode::Elevated);
-    assert!(app.refresh_windows_sandbox_config(&server).await);
-    let loaded_config = crate::windows_sandbox::WindowsSandboxConfig {
-        mxc_selected: false,
-        mode: Some(codex_app_server_protocol::WindowsSandboxSetupMode::Unelevated),
-        requirements: Some(None),
-    };
-    assert_eq!(app.chat_widget.windows_sandbox_config, loaded_config);
-    assert_eq!(
-        recorded_params(&requests, "config/read")[0]["cwd"],
-        app.config.cwd.display().to_string()
-    );
-    assert_eq!(
-        recorded_params(&requests, "configRequirements/read").len(),
-        1
-    );
-    proxy.abort();
-    let _ = proxy.await;
-    set_test_initial_prompt(&mut app, "keep this draft".to_string());
-    app.chat_widget.windows_sandbox_elevated_setup_complete = true;
-    while events.try_recv().is_ok() {}
-    assert!(!app.refresh_windows_sandbox_config(&server).await);
-    let cell = match events.try_recv()? {
-        AppEvent::InsertHistoryCell(cell) => cell,
-        other => panic!("expected configuration error message, got {other:?}"),
-    };
-    insta::assert_snapshot!(lines_to_single_string(&cell.display_lines(/*width*/ 160)), @"■ Could not read Windows sandbox configuration and requirements from the app server.");
-    assert!(app.chat_widget.windows_sandbox_elevated_setup_complete);
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "keep this draft"
-    );
-    assert!(app.chat_widget.initial_user_message.is_none());
-    let mut recovered = crate::start_embedded_app_server_for_picker(&app.config).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.chat_widget.windows_sandbox_local_server = true;
-    app.chat_widget.windows_sandbox_host = WindowsSandboxHost::Local;
-    while events.try_recv().is_ok() {}
-    Box::pin(app.handle_event(
-        &mut tui,
-        &mut recovered,
-        AppEvent::ResolvePermissionProfile {
-            profile_id: codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY.to_string(),
-        },
-    ))
-    .await?;
-    assert_eq!(app.chat_widget.windows_sandbox_config, loaded_config);
-    assert!(app.chat_widget.has_active_view());
-    assert!(matches!(
-        events.try_recv(),
-        Ok(AppEvent::FetchPermissionProfiles { .. })
-    ));
-    recovered.shutdown().await?;
-    server.shutdown().await?;
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 enum ProviderResumeRoute {
     SameThread,
@@ -2318,5 +1083,426 @@ async fn cloud_switch_wait_applies_navigation_before_polling_terminal_input() ->
         assert!(!app.can_read_terminal_after_thread_switch(&tui, &events));
         assert!(events.try_recv().is_ok());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_startup_requests_block_draft_restore_until_drained() -> Result<()> {
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    app.startup_protected_input_boundary = true;
+    let thread_id = ThreadId::new();
+    let request = request_user_input_request(thread_id, "turn-1", "call-1");
+    let _ = app
+        .threads
+        .pending_app_server_requests
+        .note_server_request(&request);
+    app.enqueue_primary_thread_request(request).await?;
+
+    assert!(app.has_queued_startup_protected_request());
+
+    app.enqueue_primary_thread_session(
+        test_thread_session(thread_id, test_path_buf("/tmp/project")),
+        Vec::new(),
+    )
+    .await?;
+    while app_event_rx.try_recv().is_ok() {}
+    assert!(app.has_queued_startup_protected_request());
+
+    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
+    startup_pane.set_composer_text("draft".to_string(), Vec::new(), Vec::new());
+    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
+    if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
+        app.chat_widget
+            .restore_startup_draft_when_ready(&mut pending_startup_draft);
+    }
+
+    assert!(pending_startup_draft.is_some());
+    assert!(app.chat_widget.composer_is_empty());
+
+    let event = app
+        .pop_active_thread_event()
+        .expect("protected request should be queued on the active thread");
+    app.handle_thread_event_now(event);
+
+    assert!(!app.has_queued_startup_protected_request());
+    assert!(app.chat_widget.has_active_view());
+    app.chat_widget
+        .restore_startup_draft_when_ready(&mut pending_startup_draft);
+    assert!(pending_startup_draft.is_some());
+    assert!(app.chat_widget.composer_is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_startup_app_event_owns_protected_view_before_draft_restore() -> Result<()> {
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    while app_event_rx.try_recv().is_ok() {}
+
+    let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
+    startup_pane.set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
+    let mut pending_startup_draft = Some(startup_pane.composer_draft_snapshot());
+    app.app_event_tx.send(AppEvent::OpenAllModelsPopup);
+
+    if app_event_rx.is_empty() {
+        app.chat_widget
+            .restore_startup_draft_when_ready(&mut pending_startup_draft);
+    }
+    assert!(pending_startup_draft.is_some());
+    assert!(app.chat_widget.composer_is_empty());
+
+    let event = app_event_rx
+        .try_recv()
+        .expect("protected startup app event should be queued");
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut app_server =
+        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
+    assert!(!app.chat_widget.has_active_view());
+    let control = Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
+
+    assert!(matches!(control, AppRunControl::Continue));
+    assert!(app.chat_widget.has_active_view());
+    app.chat_widget
+        .restore_startup_draft_when_ready(&mut pending_startup_draft);
+    assert_eq!(
+        pending_startup_draft
+            .as_ref()
+            .map(|draft| draft.text.as_str()),
+        Some("inspect @src")
+    );
+    assert!(app.chat_widget.composer_is_empty());
+
+    while let Ok(event) = app_event_rx.try_recv() {
+        assert!(
+            !matches!(event, AppEvent::StartFileSearch(_)),
+            "protected startup app event must own input before draft side effects: {event:?}"
+        );
+    }
+
+    app_server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_thread_started_discards_another_threads_buffered_events() {
+    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    app.pending_startup_thread_start = true;
+    let other_thread_id = ThreadId::new();
+    app.enqueue_primary_thread_notification(ServerNotification::McpServerStatusUpdated(
+        McpServerStatusUpdatedNotification {
+            environment_id: None,
+            thread_id: Some(other_thread_id.to_string()),
+            name: "other".to_string(),
+            status: McpServerStartupState::Starting,
+            duration_ms: None,
+            error: None,
+            failure_reason: None,
+        },
+    ))
+    .await
+    .expect("foreign notification should be buffered");
+
+    let request = request_user_input_request(other_thread_id, "turn-1", "item-1");
+    app.threads
+        .pending_app_server_requests
+        .note_server_request(&request);
+    app.enqueue_primary_thread_request(request)
+        .await
+        .expect("foreign request should be buffered");
+
+    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
+        app.chat_widget.config_ref(),
+    ))
+    .await
+    .expect("embedded app server");
+    let thread_id = ThreadId::new();
+    app.handle_startup_thread_started(
+        &mut app_server,
+        Ok(AppServerStartedThread {
+            session: test_thread_session(thread_id, test_path_buf("/tmp/project")),
+            turns: Vec::new(),
+            blocks_direct_input: false,
+            task_tools_available: false,
+        }),
+    )
+    .await
+    .expect("startup thread should attach");
+
+    assert!(app.startup_events.is_empty());
+    assert!(!app.has_queued_thread_events());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
+    use std::os::fd::FromRawFd;
+    use std::process::Command;
+    use std::process::Stdio;
+
+    // Isolate crossterm's global parser and give its input poll a real terminal, as in
+    // tui_startup_tests. No key is delivered to the app before the approval.
+    if std::env::var_os("CODEX_UNATTENDED_MODALS_PTY").is_none() {
+        let mut master = -1;
+        let mut slave = -1;
+        // Safety: openpty initializes both file descriptors on success.
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+        );
+        // Safety: openpty transferred ownership of these descriptors.
+        let _master = unsafe { std::fs::File::from_raw_fd(master) };
+        let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "app::tests::startup::unattended_modals_survive_unfinished_terminal_input",
+                "--nocapture",
+            ])
+            .env("CODEX_UNATTENDED_MODALS_PTY", "1")
+            .stdin(Stdio::from(slave))
+            .output()?;
+        assert!(
+            output.status.success(),
+            "PTY child failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return Ok(());
+    }
+
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    app.startup_protected_input_boundary = true;
+    let thread_id = ThreadId::new();
+    app.enqueue_primary_thread_session(
+        test_thread_session(thread_id, test_path_buf("/tmp/project")),
+        Vec::new(),
+    )
+    .await?;
+    while app_event_rx.try_recv().is_ok() {}
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut app_server =
+        crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
+    // A rewind must not advertise an editable prompt while typeahead is still draining.
+    crossterm::event::buffer_input(b"\x1b[200~unfinished")?;
+    let transition = ThreadTransition::PromptReverted(thread_id);
+    app.finish_thread_input_drain(&mut tui, transition);
+    assert!(!app.can_read_terminal_after_thread_switch(&tui, &app_event_rx));
+    assert!(
+        !std::iter::from_fn(|| app_event_rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::InsertHistoryCell(_))),
+        "premature rewind notice"
+    );
+    crossterm::event::buffer_input(b"\x1b[201~\r")?;
+    app.finish_thread_input_drain(&mut tui, transition);
+    assert!(
+        std::iter::from_fn(|| app_event_rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::InsertHistoryCell(_))),
+        "missing rewind notice"
+    );
+    assert!(app.can_read_terminal_after_thread_switch(&tui, &app_event_rx));
+
+    crossterm::event::buffer_input(b"\x1b]10;")?;
+    let request = mcp_approval_request(thread_id, "turn-1", "call-1");
+    let _ = app
+        .threads
+        .pending_app_server_requests
+        .note_server_request(&request);
+    app.enqueue_primary_thread_request(request).await?;
+    let event = app.pop_active_thread_event().expect("queued event");
+    app.handle_active_thread_event(&mut tui, &mut app_server, event)
+        .await?;
+    assert!(app.chat_widget.has_active_modal());
+
+    // A separate tracked request may resolve while the visible approval's input is quarantined.
+    let mut other = mcp_approval_request(ThreadId::new(), "turn-2", "call-2");
+    let ServerRequest::McpServerElicitationRequest { request_id, params } = &mut other else {
+        unreachable!("exec approval helper returns an exec approval");
+    };
+    *request_id = AppServerRequestId::Integer(2);
+    let resolved = codex_app_server_protocol::ServerRequestResolvedNotification {
+        thread_id: params.thread_id.clone(),
+        request_id: request_id.clone(),
+    };
+    let _ = app
+        .threads
+        .pending_app_server_requests
+        .note_server_request(&other);
+    app.handle_app_server_event(
+        &app_server,
+        codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
+            ServerNotification::ServerRequestResolved(resolved),
+        )),
+    )
+    .await;
+
+    // Action keys inside the unfinished sequence and immediately after its terminator are
+    // still typeahead. Even the first decoded key must retry the drain, not accept the prompt.
+    crossterm::event::buffer_input(b"1y\r\x1b\\y\r")?;
+    let crossterm::event::Event::Key(key) = crossterm::event::read()? else {
+        panic!("expected queued approval shortcut");
+    };
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(key))
+        .await?;
+    assert!(app.chat_widget.has_active_modal());
+    while let Ok(event) = app_event_rx.try_recv() {
+        assert!(
+            !matches!(event, AppEvent::SubmitThreadOp { .. }),
+            "typeahead answered unattended approval: {event:?}"
+        );
+    }
+
+    let snapshot = app.threads.thread_event_channels[&thread_id]
+        .store
+        .lock()
+        .await
+        .snapshot();
+    // After the drain has settled a fresh explicit decision works normally.
+    app.handle_tui_event(
+        &mut tui,
+        &mut app_server,
+        TuiEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
+    )
+    .await?;
+    assert!(!app.chat_widget.has_active_modal());
+
+    app.startup_protected_input_boundary = false;
+    // Denying permissions can expose another approval. The old prompt's input
+    // must not approve that command, even if the next draw wins the race.
+    app.chat_widget.handle_server_request(
+        mcp_approval_request(thread_id, "turn-1", "first"),
+        /*replay_kind*/ None,
+    );
+    app.chat_widget.handle_server_request(
+        mcp_approval_request(thread_id, "turn-1", "next"),
+        /*replay_kind*/ None,
+    );
+    let esc = TuiEvent::Key(KeyCode::Esc.into());
+    app.handle_tui_event(&mut tui, &mut app_server, esc).await?;
+    crossterm::event::buffer_input(b"y")?;
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
+        .await?;
+    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
+    let repeat = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(repeat))
+        .await?;
+    assert!(app.chat_widget.has_active_modal());
+    let accept = TuiEvent::Key(KeyCode::Char('y').into());
+    app.handle_tui_event(&mut tui, &mut app_server, accept)
+        .await?;
+    assert!(!app.chat_widget.has_active_modal());
+
+    // Replay the cached request with the startup boundary already ended.
+    while app_event_rx.try_recv().is_ok() {}
+    app.config.features.enable(Feature::TuiWorkspace)?;
+    app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+    tui.set_owned_screen(/*owned*/ true)?;
+    crossterm::event::buffer_input(b"\rya")?;
+    app.render_thread_snapshot(
+        &mut tui,
+        &mut app_server,
+        thread_id,
+        snapshot,
+        /*selection*/ None,
+    )
+    .await?;
+    assert!(app.chat_widget.has_active_modal());
+    let before = tui.terminal.previous_buffer().clone();
+    let cursor = tui.terminal.last_known_cursor_pos;
+    loop {
+        app.render_startup_frame(&mut tui, &app_event_rx)?;
+        assert_eq!(tui.terminal.previous_buffer(), &before);
+        assert_eq!(tui.terminal.last_known_cursor_pos, cursor);
+        let event = app_event_rx.try_recv()?;
+        let finished = matches!(event, AppEvent::SideReplayFinished(id) if id == thread_id);
+        boxed_future!(app.handle_event(&mut tui, &mut app_server, event)).await?;
+        if finished {
+            break;
+        }
+    }
+    assert!(crossterm::event::poll(std::time::Duration::ZERO)?);
+    app.render_startup_frame(&mut tui, &app_event_rx)?;
+    assert!(buffer_text(tui.terminal.previous_buffer()).contains("Confirm call-1"));
+    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
+    tui.set_owned_screen(/*owned*/ false)?;
+
+    // Overview can open before the first real input, and survives a server reconnect.
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    app.startup_protected_input_boundary = true;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    app.app_server_target = AppServerTarget::Remote {
+        endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
+    };
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        super::disconnect::serve_reconnect_requests(
+            tokio_tungstenite::accept_async(stream).await?,
+            |request| {
+                std::future::ready(Some(match request.method.as_str() {
+                    "thread/list" | "thread/loaded/list" => {
+                        serde_json::json!({"result": {"data": [], "nextCursor": null}})
+                    }
+                    method => panic!("unexpected overview reconnect request: {method}"),
+                }))
+            },
+        )
+        .await
+    });
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    app.chat_widget.show_bottom_pane_view(Box::new(view));
+    crossterm::event::buffer_input(b"\x1b]10;")?;
+    app.render_startup_frame(&mut tui, &app_event_rx)?;
+    assert!(app.begin_reconnect());
+    let connected = super::super::reconnect::reconnect(
+        app_server.backend_id(),
+        app.app_server_target.clone(),
+        app.config.clone(),
+        app.local_settings.clone(),
+        /*thread_id*/ None,
+        /*remote_cwd*/ None,
+        app_server.thread_tool_transport(),
+        super::super::reconnect::ReconnectPresentation::Overview,
+    )
+    .await?;
+    app.finish_reconnect(
+        &mut tui,
+        &mut app_server,
+        &mut app_event_rx,
+        connected,
+        CODEX_CLI_VERSION,
+    )
+    .await?;
+
+    crossterm::event::buffer_input(b"1n\r\x1b\\n\r")?;
+    let crossterm::event::Event::Key(key) = crossterm::event::read()? else {
+        panic!("expected queued overview shortcut");
+    };
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(key))
+        .await?;
+    assert!(
+        !std::iter::from_fn(|| app_event_rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::NewAgentsOverviewSession { .. })),
+        "typeahead created a task in restored Overview"
+    );
+    app.handle_tui_event(
+        &mut tui,
+        &mut app_server,
+        TuiEvent::Key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)),
+    )
+    .await?;
+    assert!(
+        std::iter::from_fn(|| app_event_rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::NewAgentsOverviewSession { .. })),
+        "fresh Overview shortcut should create a task"
+    );
+    app_server.shutdown().await?;
+    server.await??;
     Ok(())
 }

@@ -185,8 +185,6 @@ pub(super) fn validate_api_key_remote_host(base_url: &str) -> anyhow::Result<()>
 pub(super) struct ExecutorConfig {
     pub auth: AuthConfig,
     pub http_client_factory: HttpClientFactory,
-    #[cfg(target_os = "macos")]
-    pub allowed_symlinked_codex_home: Option<AbsolutePathBuf>,
     pub managed_otel: Option<codex_config::OtelRequirementsToml>,
     pub otel: OtelConfig,
     pub diagnostic_log_capture: bool,
@@ -329,11 +327,6 @@ pub(super) async fn load_exec_server_config(
     Ok(ExecutorConfig {
         auth,
         http_client_factory: factory,
-        #[cfg(target_os = "macos")]
-        allowed_symlinked_codex_home: codex_config::allowed_symlinked_codex_home(
-            &loaded.config_layer_stack,
-            &codex_home,
-        ),
         managed_otel,
         otel: codex_exec_server::startup_telemetry::resolve_config(otel, &mut Vec::new()),
         diagnostic_log_capture: loaded

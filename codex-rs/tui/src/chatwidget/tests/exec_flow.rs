@@ -1354,7 +1354,7 @@ async fn bang_shell_enter_while_task_running_submits_run_user_shell_command() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1473,198 +1473,14 @@ async fn disabled_slash_command_while_task_running_snapshot() {
 //
 // Synthesizes an exec approval request to trigger the approval modal
 // and snapshots the visual output using the ratatui TestBackend.
-#[tokio::test]
-async fn approval_modal_exec_snapshot() -> anyhow::Result<()> {
-    // Build a chat widget with manual channels to avoid spawning the agent.
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    // Ensure policy allows surfacing approvals explicitly (not strictly required for direct event).
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-    // Inject an exec approval request to display the approval modal.
-    let ev = ExecApprovalRequestEvent {
-        kind: Default::default(),
-        call_id: "call-approve-cmd".into(),
-        approval_id: Some("call-approve-cmd".into()),
-        turn_id: "turn-approve-cmd".into(),
-        environment_id: None,
-        command: vec!["bash".into(), "-lc".into(), "echo hello world".into()],
-        cwd: AbsolutePathBuf::current_dir().expect("current dir"),
-        reason: Some(
-            "this is a test reason such as one that would be produced by the model".into(),
-        ),
-        network_approval_context: None,
-        proposed_execpolicy_amendment: Some(ExecPolicyAmendment {
-            command: vec!["echo".into(), "hello".into(), "world".into()],
-        }),
-        proposed_network_policy_amendments: None,
-        additional_permissions: None,
-        available_decisions: None,
-    };
-    handle_exec_approval_request(&mut chat, "sub-approve", ev);
-    // Render to a fixed-size test terminal and snapshot.
-    // Call desired_height first and use that exact height for rendering.
-    let width = 100;
-    let height = chat.desired_height(width);
-    let mut terminal =
-        crate::custom_terminal::Terminal::with_options(VT100Backend::new(width, height))
-            .expect("create terminal");
-    let viewport = Rect::new(0, 0, width, height);
-    terminal.set_viewport_area(viewport);
-
-    terminal
-        .draw(|f| chat.render(f.area(), f.buffer_mut()))
-        .expect("draw approval modal");
-    assert!(
-        terminal
-            .backend()
-            .vt100()
-            .screen()
-            .contents()
-            .contains("echo hello world")
-    );
-    assert_chatwidget_snapshot!(
-        "approval_modal_exec",
-        terminal.backend().vt100().screen().contents()
-    );
-
-    Ok(())
-}
 
 // Snapshot test: command approval modal without a reason
 // Ensures spacing looks correct when no reason text is provided.
-#[tokio::test]
-async fn approval_modal_exec_without_reason_snapshot() -> anyhow::Result<()> {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-
-    let ev = ExecApprovalRequestEvent {
-        kind: Default::default(),
-        call_id: "call-approve-cmd-noreason".into(),
-        approval_id: Some("call-approve-cmd-noreason".into()),
-        turn_id: "turn-approve-cmd-noreason".into(),
-        environment_id: None,
-        command: vec!["bash".into(), "-lc".into(), "echo hello world".into()],
-        cwd: AbsolutePathBuf::current_dir().expect("current dir"),
-        reason: None,
-        network_approval_context: None,
-        proposed_execpolicy_amendment: Some(ExecPolicyAmendment {
-            command: vec!["echo".into(), "hello".into(), "world".into()],
-        }),
-        proposed_network_policy_amendments: None,
-        additional_permissions: None,
-        available_decisions: None,
-    };
-    handle_exec_approval_request(&mut chat, "sub-approve-noreason", ev);
-
-    let width = 100;
-    let height = chat.desired_height(width);
-    let mut terminal =
-        ratatui::Terminal::new(VT100Backend::new(width, height)).expect("create terminal");
-    terminal
-        .draw(|f| chat.render(f.area(), f.buffer_mut()))
-        .expect("draw approval modal (no reason)");
-    assert_chatwidget_snapshot!(
-        "approval_modal_exec_no_reason",
-        terminal.backend().vt100().screen().contents()
-    );
-
-    Ok(())
-}
 
 // Snapshot test: approval modal with a proposed execpolicy prefix that is multi-line;
 // we should not offer adding it to execpolicy.
-#[tokio::test]
-async fn approval_modal_exec_multiline_prefix_hides_execpolicy_option_snapshot()
--> anyhow::Result<()> {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-
-    let script = "python - <<'PY'\nprint('hello')\nPY".to_string();
-    let command = vec!["bash".into(), "-lc".into(), script];
-    let ev = ExecApprovalRequestEvent {
-        kind: Default::default(),
-        call_id: "call-approve-cmd-multiline-trunc".into(),
-        approval_id: Some("call-approve-cmd-multiline-trunc".into()),
-        turn_id: "turn-approve-cmd-multiline-trunc".into(),
-        environment_id: None,
-        command: command.clone(),
-        cwd: AbsolutePathBuf::current_dir().expect("current dir"),
-        reason: None,
-        network_approval_context: None,
-        proposed_execpolicy_amendment: Some(ExecPolicyAmendment { command }),
-        proposed_network_policy_amendments: None,
-        additional_permissions: None,
-        available_decisions: None,
-    };
-    handle_exec_approval_request(&mut chat, "sub-approve-multiline-trunc", ev);
-
-    let width = 100;
-    let height = chat.desired_height(width);
-    let mut terminal =
-        ratatui::Terminal::new(VT100Backend::new(width, height)).expect("create terminal");
-    terminal
-        .draw(|f| chat.render(f.area(), f.buffer_mut()))
-        .expect("draw approval modal (multiline prefix)");
-    let contents = terminal.backend().vt100().screen().contents();
-    assert!(!contents.contains("don't ask again"));
-    assert_chatwidget_snapshot!(
-        "approval_modal_exec_multiline_prefix_no_execpolicy",
-        contents
-    );
-
-    Ok(())
-}
 
 // Snapshot test: patch approval modal
-#[tokio::test]
-async fn approval_modal_patch_snapshot() -> anyhow::Result<()> {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.config.cwd = test_path_buf("/tmp/project").abs();
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-
-    // Build a small changeset and a reason/grant_root to exercise the prompt text.
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("README.md"),
-        FileChange::Add {
-            content: "hello\nworld\n".into(),
-        },
-    );
-    let ev = ApplyPatchApprovalRequestEvent {
-        call_id: "call-approve-patch".into(),
-        turn_id: "turn-approve-patch".into(),
-        changes: codex_app_server_protocol::convert_patch_changes(
-            &changes, /*environment_cwd*/ None,
-        ),
-        reason: Some("The model wants to apply changes".into()),
-        grant_root: Some(test_path_buf("/tmp/project")),
-    };
-    handle_apply_patch_approval_request(&mut chat, "sub-approve-patch", ev);
-
-    // Render at the widget's desired height and snapshot.
-    let height = chat.desired_height(/*width*/ 80);
-    let mut terminal =
-        ratatui::Terminal::new(VT100Backend::new(/*width*/ 80, height)).expect("create terminal");
-    terminal
-        .draw(|f| chat.render(f.area(), f.buffer_mut()))
-        .expect("draw patch approval modal");
-    let contents = terminal.backend().vt100().screen().contents();
-    assert!(!contents.contains("$ apply_patch"));
-    assert_chatwidget_snapshot!("approval_modal_patch", normalize_snapshot_paths(contents));
-
-    Ok(())
-}
 
 #[tokio::test]
 async fn interrupt_preserves_unified_exec_processes() {
@@ -1759,30 +1575,7 @@ async fn turn_complete_keeps_unified_exec_processes() {
 async fn apply_patch_events_emit_history_cells() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    // 1) Approval request -> proposed patch summary cell
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("foo.txt"),
-        FileChange::Add {
-            content: (1..=16).map(|line| format!("line {line}\n")).collect(),
-        },
-    );
-    let ev = ApplyPatchApprovalRequestEvent {
-        call_id: "c1".into(),
-        turn_id: "turn-c1".into(),
-        changes: codex_app_server_protocol::convert_patch_changes(
-            &changes, /*environment_cwd*/ None,
-        ),
-        reason: None,
-        grant_root: None,
-    };
-    handle_apply_patch_approval_request(&mut chat, "s1", ev);
-    assert!(
-        drain_insert_history(&mut rx).is_empty(),
-        "expected approval request to surface via modal without emitting history cells"
-    );
-
-    // 2) Begin apply -> per-file apply block cell (no global header)
+    // Begin apply -> per-file apply block cell (no global header)
     let mut changes2 = HashMap::new();
     changes2.insert(
         PathBuf::from("foo.txt"),
@@ -1814,7 +1607,7 @@ async fn apply_patch_events_emit_history_cells() {
         16 +line 16
     ");
 
-    // 3) End apply success -> success cell
+    // End apply success -> success cell
     let mut end_changes = HashMap::new();
     end_changes.insert(
         PathBuf::from("foo.txt"),
@@ -1837,81 +1630,9 @@ async fn apply_patch_events_emit_history_cells() {
 }
 
 #[tokio::test]
-async fn apply_patch_manual_approval_adjusts_header() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    let mut proposed_changes = HashMap::new();
-    proposed_changes.insert(
-        PathBuf::from("foo.txt"),
-        FileChange::Add {
-            content: "hello\n".to_string(),
-        },
-    );
-    handle_apply_patch_approval_request(
-        &mut chat,
-        "s1",
-        ApplyPatchApprovalRequestEvent {
-            call_id: "c1".into(),
-            turn_id: "turn-c1".into(),
-            changes: codex_app_server_protocol::convert_patch_changes(
-                &proposed_changes,
-                /*environment_cwd*/ None,
-            ),
-            reason: None,
-            grant_root: None,
-        },
-    );
-    drain_insert_history(&mut rx);
-
-    let mut apply_changes = HashMap::new();
-    apply_changes.insert(
-        PathBuf::from("foo.txt"),
-        FileChange::Add {
-            content: "hello\n".to_string(),
-        },
-    );
-    handle_patch_apply_begin(&mut chat, "c1", "turn-c1", apply_changes);
-
-    let cells = drain_insert_history(&mut rx);
-    assert!(!cells.is_empty(), "expected apply block cell to be sent");
-    let blob = lines_to_single_string(cells.last().unwrap());
-    assert!(
-        blob.contains("Added foo.txt") || blob.contains("Edited foo.txt"),
-        "expected apply summary header for foo.txt: {blob:?}"
-    );
-}
-
-#[tokio::test]
 async fn apply_patch_manual_flow_snapshot() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    let mut proposed_changes = HashMap::new();
-    proposed_changes.insert(
-        PathBuf::from("foo.txt"),
-        FileChange::Add {
-            content: "hello\n".to_string(),
-        },
-    );
-    handle_apply_patch_approval_request(
-        &mut chat,
-        "s1",
-        ApplyPatchApprovalRequestEvent {
-            call_id: "c1".into(),
-            turn_id: "turn-c1".into(),
-            changes: codex_app_server_protocol::convert_patch_changes(
-                &proposed_changes,
-                /*environment_cwd*/ None,
-            ),
-            reason: Some("Manual review required".into()),
-            grant_root: None,
-        },
-    );
-    let history_before_apply = drain_insert_history(&mut rx);
-    assert!(
-        history_before_apply.is_empty(),
-        "expected approval modal to defer history emission"
-    );
-
     let mut apply_changes = HashMap::new();
     apply_changes.insert(
         PathBuf::from("foo.txt"),
@@ -1920,113 +1641,21 @@ async fn apply_patch_manual_flow_snapshot() {
         },
     );
     handle_patch_apply_begin(&mut chat, "c1", "turn-c1", apply_changes);
-    let approved_lines = drain_insert_history(&mut rx)
+    let applied_lines = drain_insert_history(&mut rx)
         .pop()
-        .expect("approved patch cell");
+        .expect("applied patch cell");
 
     assert_chatwidget_snapshot!(
         "apply_patch_manual_flow_history_approved",
-        lines_to_single_string(&approved_lines)
+        lines_to_single_string(&applied_lines)
     );
-}
-
-#[tokio::test]
-async fn apply_patch_approval_sends_op_with_call_id() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    // Simulate receiving an approval request with a distinct event id and call id.
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("file.rs"),
-        FileChange::Add {
-            content: "fn main(){}\n".into(),
-        },
-    );
-    let ev = ApplyPatchApprovalRequestEvent {
-        call_id: "call-999".into(),
-        turn_id: "turn-999".into(),
-        changes: codex_app_server_protocol::convert_patch_changes(
-            &changes, /*environment_cwd*/ None,
-        ),
-        reason: None,
-        grant_root: None,
-    };
-    handle_apply_patch_approval_request(&mut chat, "sub-123", ev);
-
-    // Approve via key press 'y'
-    chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-
-    // Expect a thread-scoped PatchApproval op carrying the call id.
-    let mut found = false;
-    while let Ok(app_ev) = rx.try_recv() {
-        if let AppEvent::SubmitThreadOp {
-            op: Op::PatchApproval { id, decision },
-            ..
-        } = app_ev
-        {
-            assert_eq!(id, "call-999");
-            assert_matches!(
-                decision,
-                codex_app_server_protocol::FileChangeApprovalDecision::Accept
-            );
-            found = true;
-            break;
-        }
-    }
-    assert!(found, "expected PatchApproval op to be sent");
 }
 
 #[tokio::test]
 async fn apply_patch_full_flow_integration_like() {
-    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    // 1) Backend requests approval
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("pkg.rs"),
-        FileChange::Add { content: "".into() },
-    );
-    handle_apply_patch_approval_request(
-        &mut chat,
-        "sub-xyz",
-        ApplyPatchApprovalRequestEvent {
-            call_id: "call-1".into(),
-            turn_id: "turn-call-1".into(),
-            changes: codex_app_server_protocol::convert_patch_changes(
-                &changes, /*environment_cwd*/ None,
-            ),
-            reason: None,
-            grant_root: None,
-        },
-    );
-
-    // 2) User approves via 'y' and App receives a thread-scoped op
-    chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    let mut maybe_op: Option<Op> = None;
-    while let Ok(app_ev) = rx.try_recv() {
-        if let AppEvent::SubmitThreadOp { op, .. } = app_ev {
-            maybe_op = Some(op);
-            break;
-        }
-    }
-    let op = maybe_op.expect("expected thread-scoped op after key press");
-
-    // 3) App forwards to widget.submit_op, which pushes onto codex_op_tx
-    chat.submit_op(op);
-    let forwarded = op_rx
-        .try_recv()
-        .expect("expected op forwarded to codex channel");
-    match forwarded {
-        Op::PatchApproval { id, decision } => {
-            assert_eq!(id, "call-1");
-            assert_matches!(
-                decision,
-                codex_app_server_protocol::FileChangeApprovalDecision::Accept
-            );
-        }
-        other => panic!("unexpected op forwarded: {other:?}"),
-    }
-
-    // 4) Simulate patch begin/end events from backend; ensure history cells are emitted
+    // Simulate patch begin/end events from backend; ensure history cells are emitted
     let mut changes2 = HashMap::new();
     changes2.insert(
         PathBuf::from("pkg.rs"),
@@ -2045,112 +1674,4 @@ async fn apply_patch_full_flow_integration_like() {
         end_changes,
         AppServerPatchApplyStatus::Completed,
     );
-}
-
-#[tokio::test]
-async fn apply_patch_untrusted_shows_approval_modal() -> anyhow::Result<()> {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    // Ensure approval policy is untrusted (OnRequest)
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-
-    // Simulate a patch approval request from backend
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("a.rs"),
-        FileChange::Add { content: "".into() },
-    );
-    handle_apply_patch_approval_request(
-        &mut chat,
-        "sub-1",
-        ApplyPatchApprovalRequestEvent {
-            call_id: "call-1".into(),
-            turn_id: "turn-call-1".into(),
-            changes: codex_app_server_protocol::convert_patch_changes(
-                &changes, /*environment_cwd*/ None,
-            ),
-            reason: None,
-            grant_root: None,
-        },
-    );
-
-    // Render and ensure the approval modal title is present
-    let area = Rect::new(0, 0, 80, 12);
-    let mut buf = Buffer::empty(area);
-    chat.render(area, &mut buf);
-
-    let mut contains_title = false;
-    for y in 0..area.height {
-        let mut row = String::new();
-        for x in 0..area.width {
-            row.push(buf[(x, y)].symbol().chars().next().unwrap_or(' '));
-        }
-        if row.contains("Would you like to make the following edits?") {
-            contains_title = true;
-            break;
-        }
-    }
-    assert!(
-        contains_title,
-        "expected approval modal to be visible with title 'Would you like to make the following edits?'"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn apply_patch_request_omits_diff_summary_from_modal() -> anyhow::Result<()> {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    // Ensure we are in OnRequest so an approval is surfaced
-    chat.config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest.to_core())?;
-
-    // Simulate backend asking to apply a patch adding two lines to README.md
-    let mut changes = HashMap::new();
-    changes.insert(
-        PathBuf::from("README.md"),
-        FileChange::Add {
-            // Two lines (no trailing empty line counted)
-            content: "line one\nline two\n".into(),
-        },
-    );
-    handle_apply_patch_approval_request(
-        &mut chat,
-        "sub-apply",
-        ApplyPatchApprovalRequestEvent {
-            call_id: "call-apply".into(),
-            turn_id: "turn-apply".into(),
-            changes: codex_app_server_protocol::convert_patch_changes(
-                &changes, /*environment_cwd*/ None,
-            ),
-            reason: None,
-            grant_root: None,
-        },
-    );
-
-    assert!(
-        drain_insert_history(&mut rx).is_empty(),
-        "expected approval request to render via modal instead of history"
-    );
-
-    let area = Rect::new(0, 0, 80, chat.desired_height(/*width*/ 80));
-    let mut buf = ratatui::buffer::Buffer::empty(area);
-    chat.render(area, &mut buf);
-    let mut contents = String::new();
-    for y in 0..area.height {
-        for x in 0..area.width {
-            contents.push(buf[(x, y)].symbol().chars().next().unwrap_or(' '));
-        }
-        contents.push('\n');
-    }
-    assert!(!contents.contains("README.md (+2 -0)"));
-    assert!(!contents.contains("+line one"));
-    assert!(!contents.contains("+line two"));
-
-    Ok(())
 }

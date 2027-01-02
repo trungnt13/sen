@@ -46,7 +46,6 @@ const SAFETY_RETRY_THREAD_NAME: &str = "Safety retry source";
 enum SafetyRetryScenario {
     Once,
     RetryTwice,
-    PendingPermissions,
     InterruptedPrevious,
     UnsupportedPermissions,
 }
@@ -377,11 +376,12 @@ async fn open_local_task(
     app: &mut App,
     model: &StreamingSseServer,
     cwd: &std::path::Path,
+    extra_config: &str,
 ) -> Result<(AppServerSession, crate::tui::Tui)> {
     app_test_support::MockResponsesConfig::new(model.uri())
         .with_approval_policy("on-request")
         .with_extra_config(&format!(
-            "[projects.{}]\ntrust_level = 'trusted'",
+            "{extra_config}\n[projects.{}]\ntrust_level = 'trusted'",
             serde_json::to_string(cwd)?
         ))
         .write(&app.config.codex_home)?;
@@ -436,7 +436,8 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let folder = tempdir()?;
         let cwd = folder.path().canonicalize()?;
-        let (source, mut tui) = open_local_task(&mut app, &model, &cwd).await?;
+        let (source, mut tui) =
+            open_local_task(&mut app, &model, &cwd, /*extra_config*/ "").await?;
         let backend_id = source.backend_id();
         let mut backends = BackendSessions::new(source);
         let source_slot = backends.displayed;
@@ -544,90 +545,6 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         wait_for_turn_completed(&mut app, backends.session_at_mut(source_slot), thread_id).await;
         backends.shutdown().await?;
     }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn embedded_session_switch_routes_background_approval_and_restores_draft() -> Result<()> {
-    core_test_support::skip_if_no_network!(Ok(()));
-    let (release_command, gate) = oneshot::channel();
-    let (model, _) = start_streaming_sse_server(vec![
-        vec![StreamingSseChunk {
-            gate: Some(gate),
-            body: responses::sse(vec![
-                responses::ev_response_created("first"),
-                responses::ev_function_call("command", "exec_command",
-                    r#"{"cmd":"echo embedded","sandbox_permissions":"require_escalated","justification":"Test background approval"}"#),
-                responses::ev_completed("first"),
-            ]),
-        }],
-        response_chunks("finished"),
-    ]).await;
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-    let folder = tempdir()?;
-    let cwd = folder.path().canonicalize()?;
-    let (mut server, mut tui) = open_local_task(&mut app, &model, &cwd).await?;
-    let first = app.chat_widget.thread_id().expect("first session");
-    submit_prompt(&mut app, "Run the command");
-    app.submit_thread_op(&mut server, first, next_user_turn_event(&mut events))
-        .await?;
-    wait_for_first_model_request(&model).await;
-    next_turn_started(&mut app, &mut server, first).await;
-
-    app.open_agents_overview(&server);
-    app.start_agents_overview_session(
-        &mut tui,
-        &mut server,
-        Some(cwd),
-        /*managed_worktree*/ None,
-        /*startup_draft*/ None,
-    )
-    .await?;
-    let second = app.chat_widget.thread_id().expect("second session");
-    assert_ne!(first, second);
-    app.chat_widget.insert_str("Draft for the second session");
-    release_command.send(()).unwrap();
-    loop {
-        let event = server.next_event().await.expect("connected");
-        let approval = match &event.event {
-            AppServerEvent::ServerRequest(request) => matches!(
-                request.as_ref(),
-                ServerRequest::CommandExecutionRequestApproval { .. }
-            ),
-            AppServerEvent::ServerNotification(n) if matches!(n.as_ref(), ServerNotification::TurnCompleted(done) if done.thread_id == first.to_string()) =>
-            {
-                panic!("turn ended before approval")
-            }
-            _ => false,
-        };
-        app.handle_backend_event(&server, event).await;
-        if approval {
-            break;
-        }
-    }
-    let quit = AppEvent::Exit(ExitMode::ShutdownFirst);
-    assert!(matches!(
-        boxed_future!(app.handle_event(&mut tui, &mut server, quit)).await?,
-        AppRunControl::Continue
-    ));
-    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 90).contains("Stop sessions and quit"));
-    app.chat_widget.handle_key_event(KeyCode::Esc.into());
-    app.select_agents_overview_thread(&mut tui, &mut server, first)
-        .await?;
-    drain_active_thread_events(&mut app);
-    app.chat_widget.handle_key_event(KeyCode::Esc.into());
-    while let Ok(event) = events.try_recv() {
-        boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
-    }
-    wait_for_turn_completed(&mut app, &mut server, first).await;
-    app.select_agents_overview_thread(&mut tui, &mut server, second)
-        .await?;
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "Draft for the second session"
-    );
-    server.shutdown().await?;
-    model.shutdown().await;
     Ok(())
 }
 
@@ -1065,16 +982,6 @@ goals = true
         .enable(Feature::Goals)
         .expect("test config should allow goals");
 
-    if scenario == SafetyRetryScenario::PendingPermissions {
-        app.config
-            .permissions
-            .set_permission_profile_from_session_snapshot(
-                PermissionProfileSnapshot::from_session_snapshot(
-                    PermissionProfile::Disabled,
-                    Some(ActivePermissionProfile::new(":danger-full-access")),
-                ),
-            )?;
-    }
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut started = app_server.start_thread(&app.config).await?;
@@ -1354,22 +1261,6 @@ goals = true
         }
     }
 
-    if scenario == SafetyRetryScenario::PendingPermissions {
-        app.runtime_permission_profile_override = Some(
-            RuntimePermissionProfileOverride::from_config(app.chat_widget.config_ref()),
-        );
-        app.select_permission_profile(
-            &mut app_server,
-            PermissionProfileSelection {
-                profile_id: ":read-only".into(),
-                approval_policy: Some(AskForApproval::OnRequest),
-                approvals_reviewer: Some(ApprovalsReviewer::User),
-                display_label: "Read Only".into(),
-            },
-        )
-        .await;
-    }
-
     Box::pin(app.retry_safety_buffered_turn(
         &mut tui,
         &mut app_server,
@@ -1510,15 +1401,6 @@ goals = true
     let retry_thread_id = app.chat_widget.thread_id().expect("retry thread id");
     // Capture the completed retry before processing its automatic goal continuation.
     wait_for_turn_completed(&mut app, &mut app_server, retry_thread_id).await;
-    if scenario == SafetyRetryScenario::PendingPermissions {
-        assert_eq!(
-            app.chat_widget
-                .config_ref()
-                .permissions
-                .permission_profile(),
-            &PermissionProfile::read_only()
-        );
-    }
     let mut replayed_history = String::new();
     while let Ok(event) = app_event_rx.try_recv() {
         if let AppEvent::InsertHistoryCell(cell) = event {
@@ -1770,12 +1652,92 @@ async fn safety_retry_rejects_unsupported_permissions_before_interrupting() -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn safety_retry_preserves_unconfirmed_permissions_on_its_first_turn() -> Result<()> {
-    run_safety_retry(
-        /*previous_prompt*/ None,
-        /*failing_draft*/ None,
-        /*committed_steer*/ None,
-        SafetyRetryScenario::PendingPermissions,
+async fn embedded_session_switch_routes_background_input_request_and_restores_draft() -> Result<()>
+{
+    core_test_support::skip_if_no_network!(Ok(()));
+    let (release_request, gate) = oneshot::channel();
+    let (model, _) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: Some(gate),
+            body: responses::sse(vec![
+                responses::ev_response_created("first"),
+                responses::ev_function_call("question", "request_user_input",
+                    r#"{"questions":[{"id":"continue","header":"Continue","question":"Continue?","options":[{"label":"Yes","description":"Continue the turn."},{"label":"No","description":"Stop the turn."}]}]}"#),
+                responses::ev_completed("first"),
+            ]),
+        }],
+        response_chunks("finished"),
+    ]).await;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let folder = tempdir()?;
+    let cwd = folder.path().canonicalize()?;
+    let (mut server, mut tui) = open_local_task(
+        &mut app,
+        &model,
+        &cwd,
+        "[features]\ndefault_mode_request_user_input = true",
     )
-    .await
+    .await?;
+    let first = app.chat_widget.thread_id().expect("first session");
+    submit_prompt(&mut app, "Ask before continuing");
+    app.submit_thread_op(&mut server, first, next_user_turn_event(&mut events))
+        .await?;
+    wait_for_first_model_request(&model).await;
+    next_turn_started(&mut app, &mut server, first).await;
+
+    app.open_agents_overview(&server);
+    app.start_agents_overview_session(
+        &mut tui,
+        &mut server,
+        Some(cwd),
+        /*managed_worktree*/ None,
+        /*startup_draft*/ None,
+    )
+    .await?;
+    let second = app.chat_widget.thread_id().expect("second session");
+    assert_ne!(first, second);
+    app.chat_widget.insert_str("Draft for the second session");
+    release_request.send(()).unwrap();
+    loop {
+        let event = server.next_event().await.expect("connected");
+        let input_request = match &event.event {
+            AppServerEvent::ServerRequest(request) => {
+                matches!(request.as_ref(), ServerRequest::ToolRequestUserInput { .. })
+            }
+            AppServerEvent::ServerNotification(n) if matches!(n.as_ref(), ServerNotification::TurnCompleted(done) if done.thread_id == first.to_string()) =>
+            {
+                panic!("turn ended before request-user-input")
+            }
+            _ => false,
+        };
+        app.handle_backend_event(&server, event).await;
+        if input_request {
+            break;
+        }
+    }
+    let quit = AppEvent::Exit(ExitMode::ShutdownFirst);
+    assert!(matches!(
+        boxed_future!(app.handle_event(&mut tui, &mut server, quit)).await?,
+        AppRunControl::Continue
+    ));
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 90).contains("Stop sessions and quit"));
+    app.chat_widget.handle_key_event(KeyCode::Esc.into());
+    app.select_agents_overview_thread(&mut tui, &mut server, first)
+        .await?;
+    drain_active_thread_events(&mut app);
+    assert!(app.chat_widget.has_active_modal());
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    while let Ok(event) = events.try_recv() {
+        boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
+    }
+    wait_for_turn_completed(&mut app, &mut server, first).await;
+    app.select_agents_overview_thread(&mut tui, &mut server, second)
+        .await?;
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        "Draft for the second session"
+    );
+    server.shutdown().await?;
+    model.shutdown().await;
+    Ok(())
 }

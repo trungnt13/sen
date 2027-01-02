@@ -483,6 +483,69 @@ async fn recap_generation_uses_remote_workspace_cwd() -> Result<()> {
 }
 
 #[tokio::test]
+async fn recap_check_rejects_a_non_displayed_thread() -> Result<()> {
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let displayed_thread_id = ThreadId::new();
+    prepare_eligible_recap(&mut app, displayed_thread_id).await;
+    while app_event_rx.try_recv().is_ok() {}
+    let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+
+    app.handle_event(
+        &mut tui,
+        &mut app_server,
+        AppEvent::CheckRecap {
+            thread_id: ThreadId::new(),
+        },
+    )
+    .await?;
+    tokio::task::yield_now().await;
+
+    assert!(app_event_rx.try_recv().is_err());
+    assert_eq!(
+        recorded_params(&requests, "thread/start"),
+        Vec::<Value>::new()
+    );
+
+    app_server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn recap_check_rejects_a_running_turn() -> Result<()> {
+    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    prepare_eligible_recap(&mut app, thread_id).await;
+    app.configure_test_thread(thread_id);
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(thread_id, "active-turn"),
+        /*replay_kind*/ None,
+    );
+    while app_event_rx.try_recv().is_ok() {}
+    let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+
+    app.handle_event(
+        &mut tui,
+        &mut app_server,
+        AppEvent::CheckRecap { thread_id },
+    )
+    .await?;
+    tokio::task::yield_now().await;
+
+    assert!(app_event_rx.try_recv().is_err());
+    assert_eq!(
+        recorded_params(&requests, "thread/start"),
+        Vec::<Value>::new()
+    );
+
+    app_server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Result<()> {
     let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let codex_home = tempdir()?;
@@ -519,8 +582,8 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
     app.primary_thread_id = Some(thread_id);
     app.bind_thread_view(Some(thread_id));
     for request in [
-        exec_approval_request(thread_id, "turn", "item", /*approval_id*/ None),
         request_user_input_request(thread_id, "turn", "item"),
+        mcp_approval_request(thread_id, "turn", "item"),
     ] {
         app.handle_app_server_event(
             &app_server,
@@ -587,68 +650,5 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
             ))
             .to_vec()
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn recap_check_rejects_a_non_displayed_thread() -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let displayed_thread_id = ThreadId::new();
-    prepare_eligible_recap(&mut app, displayed_thread_id).await;
-    while app_event_rx.try_recv().is_ok() {}
-    let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-
-    app.handle_event(
-        &mut tui,
-        &mut app_server,
-        AppEvent::CheckRecap {
-            thread_id: ThreadId::new(),
-        },
-    )
-    .await?;
-    tokio::task::yield_now().await;
-
-    assert!(app_event_rx.try_recv().is_err());
-    assert_eq!(
-        recorded_params(&requests, "thread/start"),
-        Vec::<Value>::new()
-    );
-
-    app_server.shutdown().await?;
-    proxy.await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn recap_check_rejects_a_running_turn() -> Result<()> {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    prepare_eligible_recap(&mut app, thread_id).await;
-    app.configure_test_thread(thread_id);
-    app.chat_widget.handle_server_notification(
-        turn_started_notification(thread_id, "active-turn"),
-        /*replay_kind*/ None,
-    );
-    while app_event_rx.try_recv().is_ok() {}
-    let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-
-    app.handle_event(
-        &mut tui,
-        &mut app_server,
-        AppEvent::CheckRecap { thread_id },
-    )
-    .await?;
-    tokio::task::yield_now().await;
-
-    assert!(app_event_rx.try_recv().is_err());
-    assert_eq!(
-        recorded_params(&requests, "thread/start"),
-        Vec::<Value>::new()
-    );
-
-    app_server.shutdown().await?;
-    proxy.await??;
     Ok(())
 }

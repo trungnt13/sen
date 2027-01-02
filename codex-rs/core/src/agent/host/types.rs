@@ -4,9 +4,6 @@ use super::admission::AgentTurnAdmission;
 use super::usage::AgentUsageAccounting;
 use crate::agent::api::AgentControl;
 use crate::agents_md_manager::SessionInstructions;
-use crate::exec_policy::ExecPolicyManager;
-use codex_execpolicy::Policy;
-use codex_execpolicy::RequirementsExecPolicy;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
@@ -84,9 +81,7 @@ pub struct PreparedChildContext {
     pub approval_policy: AskForApproval,
     pub approvals_reviewer: ApprovalsReviewer,
     /// Parent exec policy at preparation time. Inherit it only for compatible policy sources.
-    pub exec_policy: Arc<Policy>,
     /// Managed requirements used to load the policy, before any session amendments.
-    pub exec_policy_source_requirements: Option<Arc<RequirementsExecPolicy>>,
     /// Current tool declarations a fresh child can inherit. The host supplies their execution route.
     pub dynamic_tools: Vec<DynamicToolSpec>,
     pub disabled_plugin_ids: Vec<String>,
@@ -95,7 +90,6 @@ pub struct PreparedChildContext {
 pub(crate) struct PreparedChildInheritance {
     pub(crate) spawn_service_tier: Option<String>,
     pub(crate) instructions: SessionInstructions,
-    pub(crate) exec_policy: Option<Arc<ExecPolicyManager>>,
     pub(crate) originator: String,
     pub(crate) attachment_source: Option<ThreadId>,
 }

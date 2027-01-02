@@ -49,14 +49,10 @@ use tokio::task;
 use toml::Value as TomlValue;
 use toml_edit::Item as TomlItem;
 
-#[path = "config_manager_service_credential_edits.rs"]
-mod credential_edits;
 #[path = "config_manager_service_model_providers.rs"]
 mod model_providers;
 #[path = "config_manager_service_provider_write.rs"]
 mod provider_write;
-
-use credential_edits::CredentialProviderEdits;
 
 #[derive(Debug, Error)]
 pub(crate) enum ConfigManagerError {
@@ -309,7 +305,6 @@ impl ConfigManager {
         edits: Vec<(String, JsonValue, MergeStrategy)>,
     ) -> Result<ConfigWriteResponse, ConfigManagerError> {
         let mut user_config = user_layer.config.clone();
-        let mut credential_provider_edits = CredentialProviderEdits::new(&user_config);
         let mut written_features = BTreeSet::new();
         let mut parsed_segments = Vec::new();
         let mut config_edits = Vec::new();
@@ -344,29 +339,7 @@ impl ConfigManager {
                     _ => {}
                 }
             }
-            let preserves_network_proxy_settings = value.is_null()
-                && is_structured_feature_path(&segments)
-                && segments
-                    .last()
-                    .is_some_and(|feature| feature == "network_proxy")
-                && {
-                    let has_broker_settings = |config: &TomlValue| {
-                        value_at_path(config, &segments)
-                            .and_then(TomlValue::as_table)
-                            .is_some_and(|feature| {
-                                feature.contains_key("credential_broker")
-                                    || feature.contains_key("credentials")
-                            })
-                    };
-                    has_broker_settings(&user_config)
-                        || !has_broker_settings(&user_layer.config)
-                            && has_broker_settings(&layers.effective_config())
-                };
-            let parsed_value = if preserves_network_proxy_settings {
-                Some(TomlValue::Boolean(false))
-            } else {
-                parse_value(value)?
-            };
+            let parsed_value = parse_value(value)?;
             if matches!(strategy, MergeStrategy::Upsert)
                 && let Some(value) = parsed_value.as_ref()
                 && matches!(segments.as_slice(), [policy, ..] if policy == "shell_environment_policy")
@@ -402,13 +375,20 @@ impl ConfigManager {
                 _ => {}
             }
 
-            if let Some(edit) = credential_provider_edits.apply(
-                &mut user_config,
-                &segments,
-                parsed_value.as_ref(),
-                strategy,
+            let persist_segments = if matches!(strategy, MergeStrategy::Upsert)
+                && parsed_value.as_ref().is_some_and(|value| {
+                    shell_environment_policy_representation_switch(&user_config, &segments, value)
+                }) {
+                vec!["shell_environment_policy".to_owned()]
+            } else {
+                segments.clone()
+            };
+            if apply_merge(&mut user_config, &segments, parsed_value.as_ref(), strategy).map_err(
+                |MergeError::Validation(message)| {
+                    ConfigManagerError::write(ConfigWriteErrorCode::ConfigValidationError, message)
+                },
             )? {
-                config_edits.push(edit);
+                config_edits.push(config_edit_at_path(&user_config, persist_segments)?);
             }
 
             if let Some(field) = toggle_field {
@@ -416,7 +396,6 @@ impl ConfigManager {
             }
             parsed_segments.push(segments);
         }
-        config_edits.extend(credential_provider_edits.remapping_edits(&user_config)?);
 
         // hooks/list returns an opaque declaration/content approval value. Split it
         // on persistence so older clients still recognize the declaration approval.
@@ -511,11 +490,7 @@ impl ConfigManager {
                     &config,
                     updated_layers.requirements().feature_requirements.as_ref(),
                 )?;
-                credential_provider_edits.validate_remapping(
-                    &user_layer.config,
-                    &user_config,
-                    &updated_layers,
-                )
+                Ok(())
             })
             .map_err(|err| {
                 ConfigManagerError::write(
@@ -1068,3 +1043,17 @@ fn find_effective_layer(
 #[cfg(test)]
 #[path = "config_manager_service_tests.rs"]
 mod tests;
+
+fn config_edit_at_path(
+    config: &TomlValue,
+    segments: Vec<String>,
+) -> Result<ConfigEdit, ConfigManagerError> {
+    match value_at_path(config, &segments) {
+        Some(value) => Ok(ConfigEdit::SetPath {
+            value: toml_value_to_item(value)
+                .map_err(|err| ConfigManagerError::anyhow("failed to build config edits", err))?,
+            segments,
+        }),
+        None => Ok(ConfigEdit::ClearPath { segments }),
+    }
+}

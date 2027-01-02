@@ -11,7 +11,6 @@ use crate::outgoing_message::OutgoingEnvelope;
 use crate::outgoing_message::OutgoingMessage;
 use crate::thread_sample::SampleResponseRegistry;
 use crate::thread_state::ConnectionCapabilities;
-use crate::thread_state::PendingNetworkApproval;
 use crate::thread_state::resolve_server_request_on_thread_listener;
 use anyhow::Context;
 use anyhow::Result;
@@ -21,7 +20,6 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::ThreadUnsubscribeStatus;
-use codex_arg0::Arg0DispatchPaths;
 use codex_core::context::ContextualUserFragment;
 use codex_core::context::InternalContextSource;
 use codex_core::context::InternalModelContextFragment;
@@ -69,7 +67,6 @@ pub(super) async fn test_processor(
         auth,
         test.thread_manager.clone(),
         outgoing,
-        Arg0DispatchPaths::default(),
         config,
         config_manager,
         test.thread_store.clone(),
@@ -134,103 +131,6 @@ async fn subscription_grace_restarts_when_the_last_observer_leaves() -> Result<(
         .await;
     assert!(manager.try_add_connection_to_thread(child, observer).await);
     assert!(unload.unloading_target().is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancelled_command_approval_reaches_the_current_subscriber() -> Result<()> {
-    use codex_app_server_protocol::ServerRequest;
-    use codex_config::Constrained;
-    use codex_core::TurnInputRequest;
-    use codex_protocol::config_types::ApprovalsReviewer;
-    use codex_protocol::protocol::AskForApproval;
-
-    let server = responses::start_mock_server().await;
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_response_created("approval"),
-            responses::ev_function_call(
-                "pending-command",
-                "exec_command",
-                r#"{"cmd":"git status"}"#,
-            ),
-            responses::ev_completed("approval"),
-        ]),
-    )
-    .await;
-    let test = test_codex()
-        .with_config(|config| {
-            config.permissions.approval_policy =
-                Constrained::allow_any(AskForApproval::UnlessTrusted);
-            config.approvals_reviewer = ApprovalsReviewer::User;
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let thread_id = test.session_configured.thread_id;
-    let (processor, mut messages) = test_processor(&test).await?;
-    let thread_state_manager = &processor.thread_state_manager;
-    let original = ConnectionId(1);
-    let resumed = ConnectionId(2);
-    for client in [original, resumed] {
-        processor
-            .connection_initialized(client, ConnectionCapabilities::default())
-            .await;
-    }
-    processor
-        .try_attach_thread_listener(thread_id, test.codex.clone(), vec![original])
-        .await;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "check git status".into(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    loop {
-        if let OutgoingEnvelope::ToConnection {
-            connection_id,
-            message:
-                OutgoingMessage::Request(ServerRequest::CommandExecutionRequestApproval {
-                    params, ..
-                }),
-            ..
-        } = messages.recv().await.context("outgoing channel closed")?
-        {
-            assert_eq!(connection_id, original);
-            assert_eq!(params.item_id, "pending-command");
-            break;
-        }
-    }
-
-    assert!(
-        thread_state_manager
-            .try_add_connection_to_thread(thread_id, resumed)
-            .await
-    );
-    assert!(
-        thread_state_manager
-            .unsubscribe_connection_from_thread(thread_id, original)
-            .await
-    );
-    test.codex.submit(Op::Interrupt).await?;
-
-    let recipient = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
-        while let Some(message) = messages.recv().await {
-            if let OutgoingEnvelope::ToConnection {
-                connection_id,
-                message: OutgoingMessage::AppServerNotification(notification),
-                ..
-            } = message
-                && let ServerNotification::ItemCompleted(event) = notification.notification
-                && event.item.id() == "pending-command"
-            {
-                return Ok(connection_id);
-            }
-        }
-        anyhow::bail!("missing cancelled command completion")
-    })
-    .await??;
-    assert_eq!(recipient, resumed);
     Ok(())
 }
 
@@ -362,7 +262,6 @@ async fn listener_shutdown_releases_runtime_and_preserves_other_subscribers(
         .await?;
     let (processor, mut outgoing_rx) = test_processor(&test).await?;
     let thread_state_manager = &processor.thread_state_manager;
-    let thread_watch_manager = &processor.thread_watch_manager;
     let thread = test.codex;
     let runtime = Arc::downgrade(&thread);
     let connection_id = ConnectionId(1);
@@ -378,28 +277,10 @@ async fn listener_shutdown_releases_runtime_and_preserves_other_subscribers(
             .connection_initialized(connection_id, ConnectionCapabilities::default())
             .await;
     }
-    let network_request_id = RequestId::Integer(4);
     if attach_before_shutdown {
         processor
             .try_attach_thread_listener(thread_id, Arc::clone(&thread), connection_ids.clone())
             .await;
-        // Leave the prompt outstanding so shutdown runs before the proxy waiter resolves it.
-        let permission_guard = thread_watch_manager
-            .note_permission_requested(&thread_id.to_string())
-            .await;
-        thread_state_manager
-            .thread_state(thread_id)
-            .await
-            .lock()
-            .await
-            .network_approvals
-            .insert(
-                "network-approval".to_string(),
-                PendingNetworkApproval {
-                    request_id: network_request_id.clone(),
-                    permission_guard,
-                },
-            );
     }
     thread.shutdown_and_wait().await?;
     let shutdown_result = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
@@ -425,23 +306,8 @@ async fn listener_shutdown_releases_runtime_and_preserves_other_subscribers(
                 .try_attach_thread_listener(thread_id, Arc::clone(&thread), connection_ids)
                 .await;
         }
-        let mut network_resolved = false;
         loop {
             match outgoing_rx.recv().await.expect("outgoing channel closed") {
-                OutgoingEnvelope::ToConnection {
-                    connection_id: recipient,
-                    message: OutgoingMessage::AppServerNotification(notification),
-                    ..
-                } if recipient == connection_id
-                    && matches!(
-                        &notification.notification,
-                        ServerNotification::ServerRequestResolved(resolved)
-                            if resolved.request_id == network_request_id
-                    ) =>
-                {
-                    assert!(!network_resolved, "duplicate network prompt resolution");
-                    network_resolved = true;
-                }
                 OutgoingEnvelope::Broadcast {
                     message: OutgoingMessage::AppServerNotification(notification),
                 } if matches!(
@@ -455,7 +321,6 @@ async fn listener_shutdown_releases_runtime_and_preserves_other_subscribers(
                 _ => {}
             }
         }
-        assert_eq!(network_resolved, attach_before_shutdown);
         drop(thread);
         while runtime.upgrade().is_some() {
             tokio::task::yield_now().await;

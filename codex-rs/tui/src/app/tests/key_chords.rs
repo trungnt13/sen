@@ -160,193 +160,6 @@ async fn kitty_control_keys_dispatch_active_layout_bindings_before_fixed_shortcu
 }
 
 #[tokio::test]
-async fn kitty_physical_ctrl_c_cancels_approval_with_safe_layout_accept_binding() -> Result<()> {
-    let (mut app, mut events, _operations) = make_test_app_with_channels().await;
-    let mut app_server = start_config_write_test_app_server(&app).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    assert!(apply_keymap(&mut app, toml::from_str("[approval]\napprove = 'ctrl-с'")?).is_err());
-    apply_keymap(&mut app, toml::from_str("[approval]\napprove = 'alt-y'")?)?;
-    let thread_id = ThreadId::new();
-    app.configure_test_thread(thread_id);
-    app.bind_thread_view(Some(thread_id));
-    app.chat_widget.handle_server_request(
-        super::exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None),
-        /*replay_kind*/ None,
-    );
-    assert!(app.chat_widget.has_active_modal());
-    assert!(
-        app.chat_widget
-            .keymap_contexts()
-            .contains(KeymapContext::Approval)
-    );
-
-    press(&mut app, &mut tui, &mut app_server, RUSSIAN_CTRL_C).await?;
-    let decisions = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|event| match event {
-            AppEvent::SubmitThreadOp {
-                thread_id,
-                op: super::Op::ExecApproval { decision, .. },
-            } => Some((thread_id, decision)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        decisions,
-        vec![(
-            thread_id,
-            codex_app_server_protocol::CommandExecutionApprovalDecision::Cancel
-        )]
-    );
-    assert!(!app.chat_widget.has_active_modal());
-    Ok(())
-}
-
-#[tokio::test]
-async fn kitty_physical_ctrl_c_cannot_confirm_full_access_through_list_binding() -> Result<()> {
-    for (base_layout, modifiers, expected_policy_updates, remains_open) in [
-        (
-            Some(('c', KeyModifiers::CONTROL)),
-            KeyModifiers::CONTROL,
-            0,
-            false,
-        ),
-        (None, KeyModifiers::CONTROL, 0, true),
-        (None, KeyModifiers::ALT, 2, false),
-    ] {
-        let (mut app, mut events, _operations) = make_test_app_with_channels().await;
-        let mut app_server = start_config_write_test_app_server(&app).await?;
-        let mut tui = crate::tui::test_support::make_test_tui()?;
-        assert!(apply_keymap(&mut app, toml::from_str("[list]\naccept = 'ctrl-с'")?).is_err());
-        apply_keymap(&mut app, toml::from_str("[list]\naccept = 'alt-y'")?)?;
-        let preset = codex_utils_approval_presets::builtin_approval_presets()
-            .into_iter()
-            .find(|preset| preset.id == "full-access")
-            .expect("full access preset");
-        app.chat_widget.open_full_access_confirmation(
-            preset, /*return_to_permissions*/ false, /*profile_selection*/ None,
-        );
-        assert!(
-            render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Enable full access?")
-        );
-        assert!(
-            app.chat_widget
-                .keymap_contexts()
-                .contains(KeymapContext::List)
-        );
-        while events.try_recv().is_ok() {}
-
-        press(
-            &mut app,
-            &mut tui,
-            &mut app_server,
-            KeyEvent {
-                base_layout,
-                modifiers,
-                ..ctrl(if modifiers == KeyModifiers::ALT {
-                    'y'
-                } else {
-                    'с'
-                })
-            },
-        )
-        .await?;
-
-        let policy_updates = std::iter::from_fn(|| events.try_recv().ok())
-            .filter(|event| {
-                matches!(
-                    event,
-                    AppEvent::UpdateAskForApprovalPolicy(_)
-                        | AppEvent::UpdateActivePermissionProfile(_)
-                )
-            })
-            .count();
-        assert_eq!(policy_updates, expected_policy_updates);
-        assert_eq!(app.chat_widget.has_active_modal(), remains_open);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn kitty_physical_ctrl_c_cannot_approve_guardian_denial_through_list_binding() -> Result<()> {
-    use codex_app_server_protocol as protocol;
-
-    for (base_layout, modifiers, expected_approvals, remains_open) in [
-        (
-            Some(('c', KeyModifiers::CONTROL)),
-            KeyModifiers::CONTROL,
-            0,
-            false,
-        ),
-        (None, KeyModifiers::CONTROL, 0, true),
-        (None, KeyModifiers::ALT, 1, false),
-    ] {
-        let (mut app, mut events, _operations) = make_test_app_with_channels().await;
-        let mut app_server = start_config_write_test_app_server(&app).await?;
-        let mut tui = crate::tui::test_support::make_test_tui()?;
-        assert!(apply_keymap(&mut app, toml::from_str("[list]\naccept = 'ctrl-с'")?).is_err());
-        apply_keymap(&mut app, toml::from_str("[list]\naccept = 'alt-y'")?)?;
-        let thread_id = ThreadId::new();
-        app.configure_test_thread(thread_id);
-        app.bind_thread_view(Some(thread_id));
-        let cwd = app.config.cwd.clone().into();
-        app.chat_widget.handle_server_notification(
-            protocol::ServerNotification::ItemGuardianApprovalReviewCompleted(
-                protocol::ItemGuardianApprovalReviewCompletedNotification {
-                    thread_id: thread_id.to_string(),
-                    turn_id: "turn-denied".to_string(),
-                    started_at_ms: 0,
-                    completed_at_ms: 1,
-                    review_id: "denied-action".to_string(),
-                    target_item_id: None,
-                    decision_source: protocol::AutoReviewDecisionSource::Agent,
-                    review: protocol::GuardianApprovalReview {
-                        status: protocol::GuardianApprovalReviewStatus::Denied,
-                        risk_level: None,
-                        user_authorization: None,
-                        rationale: Some("Requires explicit consent".to_string()),
-                    },
-                    action: protocol::GuardianApprovalReviewAction::Command {
-                        source: protocol::GuardianCommandSource::Shell,
-                        command: "echo guarded".to_string(),
-                        cwd,
-                    },
-                },
-            ),
-            /*replay_kind*/ None,
-        );
-        app.chat_widget.open_auto_review_denials_popup();
-        assert!(
-            render_bottom_popup(&app.chat_widget, /*width*/ 80)
-                .contains("Select a denied action to approve.")
-        );
-        while events.try_recv().is_ok() {}
-
-        press(
-            &mut app,
-            &mut tui,
-            &mut app_server,
-            KeyEvent {
-                base_layout,
-                modifiers,
-                ..ctrl(if modifiers == KeyModifiers::ALT {
-                    'y'
-                } else {
-                    'с'
-                })
-            },
-        )
-        .await?;
-
-        let approvals = std::iter::from_fn(|| events.try_recv().ok())
-            .filter(|event| matches!(event, AppEvent::ApproveRecentAutoReviewDenial { thread_id: target, id } if *target == thread_id && id == "denied-action"))
-            .count();
-        assert_eq!(approvals, expected_approvals);
-        assert_eq!(app.chat_widget.has_active_modal(), remains_open);
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn empty_thread_backend_chord_preserves_draft_until_first_submission() -> Result<()> {
     let (mut app, mut events, _operations) = make_test_app_with_channels().await;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
@@ -2866,5 +2679,47 @@ async fn key_capture_receives_voice_shortcut_and_chord_prefix() -> Result<()> {
         press(&mut app, &mut tui, &mut stopped, key.into()).await?;
     }
     assert_eq!(app.chat_widget.composer_text_with_pending(), "draft!%lh!");
+    Ok(())
+}
+
+#[tokio::test]
+async fn kitty_physical_ctrl_c_cancels_elicitation_with_safe_layout_accept_binding() -> Result<()> {
+    let (mut app, mut events, _operations) = make_test_app_with_channels().await;
+    let mut app_server = start_config_write_test_app_server(&app).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    assert!(apply_keymap(&mut app, toml::from_str("[approval]\napprove = 'ctrl-с'")?).is_err());
+    apply_keymap(&mut app, toml::from_str("[approval]\napprove = 'alt-y'")?)?;
+    let thread_id = ThreadId::new();
+    app.configure_test_thread(thread_id);
+    app.bind_thread_view(Some(thread_id));
+    app.chat_widget.handle_server_request(
+        super::mcp_approval_request(thread_id, "turn-1", "call-1"),
+        /*replay_kind*/ None,
+    );
+    assert!(app.chat_widget.has_active_modal());
+    assert!(
+        app.chat_widget
+            .keymap_contexts()
+            .contains(KeymapContext::Approval)
+    );
+
+    press(&mut app, &mut tui, &mut app_server, RUSSIAN_CTRL_C).await?;
+    let decisions = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::SubmitThreadOp {
+                thread_id,
+                op: super::Op::ResolveElicitation { decision, .. },
+            } => Some((thread_id, decision)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        decisions,
+        vec![(
+            thread_id,
+            codex_app_server_protocol::McpServerElicitationAction::Cancel
+        )]
+    );
+    assert!(!app.chat_widget.has_active_modal());
     Ok(())
 }

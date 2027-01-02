@@ -42,19 +42,14 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
+use crate::tools::approvals::McpApprovalAction;
 use crate::tools::context::ToolInvocation;
-use crate::tools::sandboxing::ApprovalAction;
-use crate::tools::sandboxing::ApprovalRequestReasons;
 use codex_core_plugins::PluginCommandAttribution;
 
 pub(crate) use codex_guardian_reviewer::GUARDIAN_REVIEWER_NAME;
 pub(crate) use codex_guardian_reviewer::GuardianApprovalRequest;
 pub(crate) use codex_guardian_reviewer::GuardianMcpAnnotations;
-pub(crate) use codex_guardian_reviewer::GuardianNetworkAccessTrigger;
 pub use codex_guardian_reviewer::GuardianReviewState;
-pub(crate) use codex_guardian_reviewer::REVIEW_TIMEOUT as GUARDIAN_REVIEW_TIMEOUT;
-#[cfg(test)]
-pub(crate) use codex_guardian_reviewer::guardian_approval_request_to_json;
 pub(crate) use codex_guardian_reviewer::guardian_truncate_text;
 pub(crate) use codex_guardian_reviewer::is_basic_session_source;
 pub(crate) use codex_guardian_reviewer::routes_approval_policy_to_guardian;
@@ -148,27 +143,11 @@ impl From<GuardianApprovalRequest> for ReviewAction {
     }
 }
 
-fn approval_action_guardian_scope(action: &ApprovalAction) -> GuardianScope {
-    match action {
-        ApprovalAction::ExecCommand { .. } | ApprovalAction::WriteStdin { .. } => {
-            GuardianScope::Shell
-        }
-        ApprovalAction::ApplyPatch { .. } => GuardianScope::FileChanges,
-        ApprovalAction::McpToolCall {
-            server,
-            connector_id,
-            ..
-        } => GuardianScope::for_mcp_connector(server, connector_id.as_deref()),
-        ApprovalAction::NetworkAccess { .. } => GuardianScope::Network,
-        ApprovalAction::RequestPermissions { .. } => GuardianScope::Permissions,
-    }
-}
-
 pub(crate) fn from_approval_action(
-    action: ApprovalAction,
+    action: McpApprovalAction,
     _context: &GuardianReviewContext,
 ) -> ReviewAction {
-    let category = approval_action_guardian_scope(&action);
+    let category = GuardianScope::for_mcp_connector(&action.server, action.connector_id.as_deref());
     ReviewAction {
         action: Err("Guardian review is disabled in SEN".to_owned()),
         category,
@@ -289,13 +268,12 @@ pub(crate) fn spawn_approval_decision(
     context: impl Into<GuardianReviewContext>,
     review_id: String,
     request: impl Into<ReviewAction>,
-    reasons: ApprovalRequestReasons,
     options: GuardianReviewOptions,
 ) -> oneshot::Receiver<Option<ReviewDecision>> {
     let context: GuardianReviewContext = context.into();
     let request: ReviewAction = request.into();
     let (tx, rx) = oneshot::channel();
-    let fut = decide_approval(session, context, review_id, request, reasons, options);
+    let fut = decide_approval(session, context, review_id, request, options);
     tokio::spawn(async move {
         let _ = tx.send(fut.await);
     });
@@ -307,7 +285,6 @@ pub(crate) fn decide_approval(
     context: impl Into<GuardianReviewContext>,
     _review_id: String,
     request: impl Into<ReviewAction>,
-    _reasons: ApprovalRequestReasons,
     options: GuardianReviewOptions,
 ) -> futures::future::BoxFuture<'static, Option<ReviewDecision>> {
     let context: GuardianReviewContext = context.into();

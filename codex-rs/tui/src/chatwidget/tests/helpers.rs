@@ -279,8 +279,7 @@ pub(super) async fn make_chatwidget_manual_with_auth(
     let mut widget = ChatWidget::new_with_op_target(common, super::CodexOpTarget::Direct(op_tx));
     widget.test_codex_home = Some(codex_home);
     widget.clock_format = crate::clock_format::ClockFormat::TwentyFourHour;
-    widget.windows_sandbox_host = crate::app::WindowsSandboxHost::Local;
-    widget.windows_sandbox_config.requirements = Some(None);
+    widget.environment_host = crate::thread_environment_host::ThreadEnvironmentHost::Local;
     widget.transcript.active_cell = None;
     widget.transcript.active_cell_revision = 0;
     widget.set_model(&resolved_model);
@@ -804,22 +803,6 @@ pub(super) fn handle_exited_review_mode(chat: &mut ChatWidget) {
         )),
         /*replay_kind*/ None,
     );
-}
-
-pub(super) fn handle_exec_approval_request(
-    chat: &mut ChatWidget,
-    id: impl Into<String>,
-    event: ExecApprovalRequestEvent,
-) {
-    chat.on_exec_approval_request(id.into(), event);
-}
-
-pub(super) fn handle_apply_patch_approval_request(
-    chat: &mut ChatWidget,
-    id: impl Into<String>,
-    event: ApplyPatchApprovalRequestEvent,
-) {
-    chat.on_apply_patch_approval_request(id.into(), event);
 }
 
 pub(super) fn handle_patch_apply_begin(
@@ -1932,4 +1915,16 @@ pub(crate) fn normalize_completion_timestamps(
             format!("{indent}{continuation}{duration}[completion time]{stats}{padding}")
         })
         .into_owned()
+}
+
+pub(super) fn show_test_mcp_approval(chat: &mut ChatWidget) {
+    chat.push_approval_request(crate::bottom_pane::ApprovalRequest {
+        has_required_fields: false,
+        thread_id: chat.thread_id().unwrap_or_else(ThreadId::new),
+        thread_label: None,
+        server_name: "test-server".to_string(),
+        environment_id: None,
+        request_id: codex_app_server_protocol::RequestId::Integer(1),
+        message: "Need confirmation".to_string(),
+    });
 }

@@ -120,20 +120,12 @@ pub(super) fn prepare_fresh_startup_config(
     defaults: &crate::config_update::EffectiveConfig,
     cli_kv_overrides: &[(String, TomlValue)],
     harness_overrides: &ConfigOverrides,
-    environments: &EnvironmentManager,
-) -> crate::projectless::AppliedDefaults {
+) {
     super::new_session::overlay_startup_defaults(
         config,
         &defaults.config,
         cli_kv_overrides,
         harness_overrides,
-    );
-    let projectless = crate::projectless::apply_defaults(
-        config,
-        harness_overrides,
-        app_server,
-        environments,
-        defaults,
     );
     apply_managed_new_thread_defaults(
         config,
@@ -141,7 +133,6 @@ pub(super) fn prepare_fresh_startup_config(
         cli_kv_overrides,
         harness_overrides,
     );
-    projectless
 }
 
 pub(super) fn startup_model(
@@ -337,7 +328,6 @@ impl App {
         initial_permission_config: Option<Box<Config>>,
         feedback: codex_feedback::CodexFeedback,
         is_first_run: bool,
-        should_prompt_windows_sandbox_nux_at_startup: bool,
         app_server_target: AppServerTarget,
         environment_manager: Arc<EnvironmentManager>,
         startup_elapsed_before_app: Duration,
@@ -412,7 +402,6 @@ impl App {
                 history_cell::StartupWarningsCell::new(vec![message]),
             )));
         }
-        emit_system_bwrap_warning(&app_event_tx, &config);
         tui.set_notification_settings(
             local_settings.tui.notification_settings.method,
             local_settings.tui.notification_settings.condition,
@@ -484,17 +473,17 @@ impl App {
         };
         let statusline_feature_enabled =
             statusline_enabled(startup_config.as_ref(), &cli_kv_overrides);
-        let startup_defaults = match startup_config.as_ref() {
-            Some(defaults) if fresh_start => prepare_fresh_startup_config(
+        if let Some(defaults) = startup_config.as_ref()
+            && fresh_start
+        {
+            prepare_fresh_startup_config(
                 &mut config,
                 &app_server,
                 defaults,
                 &cli_kv_overrides,
                 &harness_overrides,
-                &environment_manager,
-            ),
-            _ => crate::projectless::AppliedDefaults::default(),
-        };
+            );
+        }
         let mut launch_choices = crate::app_server_session::StartupLaunchChoices::from_launch(
             &cli_kv_overrides,
             &harness_overrides,
@@ -564,7 +553,7 @@ impl App {
         let has_preset = initial_permission_config.is_some();
         launch_choices.select_startup_permissions(
             initial_permission_config.as_deref(),
-            startup_defaults.approval_policy,
+            /*projectless_approval_policy*/ None,
             bootstrap.allowed_approval_policies.as_deref(),
         );
         tracing::debug!(
@@ -1200,15 +1189,13 @@ impl App {
             environment_manager.as_ref(),
         ));
         let thread_and_widget_ms = thread_and_widget_started_at.elapsed().as_millis();
-        chat_widget.windows_sandbox_local_server = !app_server_target.uses_remote_workspace()
-            && app_server.app_server_platform_os() == Some("windows");
-        chat_widget.windows_sandbox_host = if app_server_target.uses_remote_workspace() {
-            WindowsSandboxHost::Remote
+        chat_widget.environment_host = if app_server_target.uses_remote_workspace() {
+            ThreadEnvironmentHost::Remote
         } else {
             initial_started_thread
                 .as_ref()
-                .map_or(WindowsSandboxHost::Unknown, |started| {
-                    started.session.windows_sandbox_host
+                .map_or(ThreadEnvironmentHost::Unknown, |started| {
+                    started.session.environment_host
                 })
         };
         // This launch warning belongs to the TUI, independent of picker/trust client replacement.
@@ -1295,11 +1282,6 @@ See the Codex keymap documentation for supported actions and examples."
             daemon_restart: None,
             remote_control_pending: false,
             pending_shutdown_exit_thread_id: None,
-            windows_sandbox: WindowsSandboxState {
-                prompt_after_trust: should_prompt_windows_sandbox_nux_at_startup
-                    || startup_defaults.prompt_windows_sandbox,
-                ..Default::default()
-            },
             threads: Default::default(),
             background_voice: None,
             cloud_title_shutdown: Default::default(),

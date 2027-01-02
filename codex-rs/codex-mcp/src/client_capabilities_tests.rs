@@ -91,8 +91,6 @@ fn user_verification_is_projected_only_to_the_host_owned_plugin_service() {
             &extensions,
             CODEX_APPS_MCP_SERVER_NAME,
             /*server*/ None,
-            /*advertise_network_policy*/ true,
-            "https://chatgpt.com",
         ),
         ClientMcpExtensions::new([(
             OPENAI_ELICITATION_EXTENSION_ID.to_string(),
@@ -149,8 +147,6 @@ fn user_verification_is_projected_only_to_the_host_owned_plugin_service() {
                 &extensions,
                 name,
                 catalog.server(&McpServerKey::unscoped(name)),
-                /*advertise_network_policy*/ false,
-                "https://chatgpt.com",
             ),
             ClientMcpExtensions::new([(OPENAI_ELICITATION_EXTENSION_ID.to_string(), settings)]),
         );

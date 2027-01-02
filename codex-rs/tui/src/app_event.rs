@@ -46,7 +46,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_approval_presets::ApprovalPreset;
 use codex_utils_path_uri::PathUri;
 use uuid::Uuid;
 
@@ -68,7 +67,6 @@ use codex_config::types::ApprovalsReviewer;
 use codex_features::Feature;
 use codex_plugin::PluginCapabilitySummary;
 use codex_protocol::config_types::CollaborationModeMask;
-use codex_protocol::models::ActivePermissionProfile;
 
 use crate::history_cell::HistoryCell;
 
@@ -171,13 +169,6 @@ pub(crate) enum ConsolidationScrollbackReflow {
     /// Keep the streamed rows only if they match the finished answer at the current width.
     VerifyTableRows,
     Required,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) enum WindowsSandboxEnableMode {
-    Elevated,
-    Legacy,
 }
 
 #[derive(Debug, Clone)]
@@ -1063,12 +1054,6 @@ pub(crate) enum AppEvent {
     /// A blocking image-preparation worker has finished; payload stays with its widget.
     ImagesPrepared(Uuid),
 
-    /// Approve one retry of a recent auto-review denial selected in the TUI.
-    ApproveRecentAutoReviewDenial {
-        thread_id: ThreadId,
-        id: String,
-    },
-
     /// Kick off an asynchronous file search for the given query (text after
     /// the `@`). Previous searches may be cancelled by the app layer so there
     /// is at most one in-flight search.
@@ -1692,9 +1677,6 @@ pub(crate) enum AppEvent {
         thread_id: Option<ThreadId>,
     },
 
-    /// Show the cyber auto-review notice after the model selection confirmation.
-    CyberModelAutoReviewNotice,
-
     /// Toggle the service tier staged for the next Cloud submission.
     ToggleCloudServiceTier {
         thread_id: ThreadId,
@@ -1734,15 +1716,6 @@ pub(crate) enum AppEvent {
         result: Result<Vec<ModelPreset>, String>,
     },
 
-    FetchPermissionProfiles {
-        request_id: uuid::Uuid,
-        thread_cwd: Option<PathBuf>,
-    },
-    PermissionProfilesLoaded {
-        request_id: uuid::Uuid,
-        result: Result<crate::permission_discovery::PermissionDiscovery, String>,
-    },
-
     /// Open the reasoning selection popup after picking a model.
     OpenReasoningPopup {
         model: ModelPreset,
@@ -1768,76 +1741,6 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         mode: Option<OpenaiBillingMode>,
     },
-
-    /// Open the confirmation prompt before enabling full access mode.
-    OpenFullAccessConfirmation {
-        preset: ApprovalPreset,
-        return_to_permissions: bool,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Apply a permission shortcut only while its originating thread is displayed.
-    ApplyPermissionShortcut {
-        thread_id: ThreadId,
-        selection: PermissionProfileSelection,
-    },
-
-    /// Refresh server-owned Windows state after selecting a thread or project.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    RefreshWindowsSandbox {
-        thread_id: ThreadId,
-    },
-
-    /// Prompt to enable the Windows sandbox feature before using Agent mode.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    OpenWindowsSandboxEnablePrompt {
-        preset: ApprovalPreset,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Open the Windows sandbox fallback prompt after declining or failing elevation.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    OpenWindowsSandboxFallbackPrompt {
-        preset: ApprovalPreset,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Begin the elevated Windows sandbox setup flow.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    BeginWindowsSandboxElevatedSetup {
-        preset: ApprovalPreset,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Begin the non-elevated Windows sandbox setup flow.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    BeginWindowsSandboxLegacySetup {
-        preset: ApprovalPreset,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Enable the Windows sandbox feature and switch to Agent mode.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    EnableWindowsSandboxForAgentMode {
-        preset: ApprovalPreset,
-        mode: WindowsSandboxEnableMode,
-        profile_selection: Option<PermissionProfileSelection>,
-    },
-
-    /// Update the Windows sandbox feature mode without changing approval presets.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-
-    /// Update the current approval policy in the running app and widget.
-    UpdateAskForApprovalPolicy(AskForApproval),
-
-    /// Update the current built-in active permission profile in the running app and widget.
-    UpdateActivePermissionProfile(ActivePermissionProfile),
-
-    /// Select a named permission profile, optionally applying built-in mode settings too.
-    SelectPermissionProfile(PermissionProfileSelection),
-
-    /// Update the current approvals reviewer in the running app and widget.
-    UpdateApprovalsReviewer(ApprovalsReviewer),
 
     /// Discover experimental features for the requesting popup only.
     FetchExperimentalFeatures {
@@ -1889,9 +1792,6 @@ pub(crate) enum AppEvent {
         to_model: String,
     },
 
-    /// Re-open the approval presets popup.
-    OpenApprovalsPopup,
-
     /// Open the skills list popup.
     OpenSkillsList,
 
@@ -1934,14 +1834,6 @@ pub(crate) enum AppEvent {
 
     /// Notify that the manage skills popup was closed.
     ManageSkillsClosed,
-
-    /// Re-open the permissions presets popup.
-    OpenPermissionsPopup,
-
-    /// Resolve an inline permission profile after any app-owned platform preflight.
-    ResolvePermissionProfile {
-        profile_id: String,
-    },
 
     /// Open the branch picker option from the review popup.
     OpenReviewBranchPicker(PathBuf),

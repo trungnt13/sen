@@ -107,7 +107,7 @@ pub(crate) struct ThreadSessionState {
     /// Inferred child sessions can carry settings copied from the primary thread.
     pub(crate) thread_settings_confirmed: bool,
     pub(crate) daybreak_enabled: bool,
-    pub(crate) windows_sandbox_host: crate::app::WindowsSandboxHost,
+    pub(crate) environment_host: crate::thread_environment_host::ThreadEnvironmentHost,
     pub(crate) thread_id: ThreadId,
     pub(crate) forked_from_id: Option<ThreadId>,
     pub(crate) fork_parent_title: Option<String>,

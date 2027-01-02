@@ -129,33 +129,6 @@ async fn app_server_guardian_write_stdin_denial_preserves_child_action() {
         "guardian_write_stdin_denied_history",
         lines_to_single_string(denial)
     );
-
-    chat.open_auto_review_denials_popup();
-    assert_chatwidget_snapshot!(
-        "guardian_write_stdin_denials_popup",
-        render_bottom_popup(&chat, /*width*/ 110)
-    );
-
-    chat.approve_recent_auto_review_denial(thread_id, "guardian-write-stdin".to_string());
-    let Ok(AppEvent::SubmitThreadOp {
-        thread_id: submitted_thread_id,
-        op: Op::ApproveGuardianDeniedAction { event },
-    }) = rx.try_recv()
-    else {
-        panic!("expected a structured approval for the stdin denial");
-    };
-    assert_eq!(
-        (submitted_thread_id, event.action),
-        (
-            thread_id,
-            GuardianAssessmentAction::WriteStdin {
-                approval_id: "stdin-approval".to_string(),
-                process_id: "42".to_string(),
-                stdin: "confirm\n".to_string(),
-                cwd: test_path_buf("/tmp/project").abs().into(),
-            },
-        )
-    );
 }
 
 #[tokio::test]
@@ -186,7 +159,6 @@ async fn app_server_guardian_write_stdin_approval_and_timeout_clear_review_statu
         );
     }
     assert!(chat.status_state.pending_guardian_review_status.is_empty());
-    assert!(chat.review.recent_auto_review_denials.is_empty());
     assert_eq!(chat.status_state.current_status.header, "Working");
     let history = drain_insert_history(&mut rx);
     let [timeout] = history.as_slice() else {
@@ -196,60 +168,6 @@ async fn app_server_guardian_write_stdin_approval_and_timeout_clear_review_statu
         "guardian_write_stdin_timed_out_history",
         lines_to_single_string(timeout)
     );
-}
-
-#[tokio::test]
-async fn auto_review_denials_popup_lists_stored_auto_review_denials() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.thread_id = Some(ThreadId::new());
-    chat.on_guardian_assessment(auto_review_denial_event());
-    drain_insert_history(&mut rx);
-
-    chat.open_auto_review_denials_popup();
-
-    let popup = render_bottom_popup(&chat, /*width*/ 40);
-    assert_chatwidget_snapshot!("auto_review_denials_popup", popup);
-}
-
-#[tokio::test]
-async fn approving_recent_denial_emits_structured_core_op_once() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    let thread_id = ThreadId::new();
-    chat.thread_id = Some(thread_id);
-    chat.on_guardian_assessment(auto_review_denial_event());
-    drain_insert_history(&mut rx);
-
-    chat.approve_recent_auto_review_denial(thread_id, "auto-review-recent-1".to_string());
-
-    assert_matches!(
-        rx.try_recv(),
-        Ok(AppEvent::SubmitThreadOp {
-            thread_id: submitted_thread_id,
-            op: Op::ApproveGuardianDeniedAction { event }
-        }) if submitted_thread_id == thread_id
-                && event.id == "auto-review-recent-1"
-                && event.status == GuardianAssessmentStatus::Denied
-    );
-    assert_matches!(rx.try_recv(), Ok(AppEvent::InsertHistoryCell(_)));
-
-    chat.approve_recent_auto_review_denial(thread_id, "auto-review-recent-1".to_string());
-    assert_matches!(rx.try_recv(), Ok(AppEvent::InsertHistoryCell(_)));
-    assert!(rx.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn prompt_revert_discards_recent_denial_actions() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    let thread_id = ThreadId::new();
-    chat.thread_id = Some(thread_id);
-    chat.on_guardian_assessment(auto_review_denial_event());
-    chat.reset_after_prompt_revert(/*rollout_path*/ None, &[]);
-    drain_insert_history(&mut rx);
-
-    chat.approve_recent_auto_review_denial(thread_id, "auto-review-recent-1".to_string());
-
-    assert_matches!(rx.try_recv(), Ok(AppEvent::InsertHistoryCell(_)));
-    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]

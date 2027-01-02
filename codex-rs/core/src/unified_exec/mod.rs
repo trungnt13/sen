@@ -10,18 +10,8 @@
 //! - Uses the shared `is_likely_sandbox_denied` heuristic to keep denial messages
 //!   consistent with other exec paths.
 //!
-//! Flow at a glance (open process)
-//! 1) Build a small request `{ command, cwd }`.
-//! 2) Orchestrator: approval (bypass/cache/prompt) → select sandbox → run.
-//! 3) Prepare the approved sandbox on the execution host, then spawn the PTY.
-//! 4) On sandbox denial, the orchestrator may authorize a retry with different permissions.
-//! 5) Process handle is returned with streaming output + metadata.
-//!
-//! This keeps policy logic and user interaction centralized while the PTY/process
-//! concerns remain isolated here. The implementation is split between:
-//! - `process.rs`: PTY process lifecycle + output buffering.
-//! - `process_state.rs`: shared exit/failure state for local and remote processes.
-//! - `process_manager.rs`: orchestration (approvals, sandboxing, reuse) and request handling.
+//! Launches a process in the selected execution environment and returns a
+//! handle with streaming output and lifecycle metadata.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -29,7 +19,6 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::Weak;
 
-use codex_network_proxy::NetworkProxy;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_path_uri::PathUri;
 use rand::Rng;
@@ -42,7 +31,6 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
-use crate::tools::network_approval::DeferredNetworkApproval;
 
 mod async_watcher;
 mod command_sessions;
@@ -50,10 +38,9 @@ mod errors;
 mod oneshot;
 pub(crate) mod output;
 mod process;
-mod process_manager;
+pub(crate) mod process_manager;
 mod process_state;
 mod shell_snapshot;
-mod stdin_approval;
 
 pub(crate) fn set_deterministic_process_ids_for_tests(enabled: bool) {
     process_manager::set_deterministic_process_ids_for_tests(enabled);
@@ -62,8 +49,6 @@ pub(crate) fn set_deterministic_process_ids_for_tests(enabled: bool) {
 pub(crate) use command_sessions::command_sessions_state;
 pub(crate) use errors::UnifiedExecError;
 pub(crate) use process::UnifiedExecProcess;
-pub(crate) use stdin_approval::TerminalPermissions;
-pub(crate) use stdin_approval::TerminalSandboxSource;
 
 pub(crate) const MIN_YIELD_TIME_MS: u64 = 250;
 pub(crate) const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS: u64 = 10_000;
@@ -149,7 +134,6 @@ impl UnifiedExecContext {
 pub(crate) struct ExecCommandRequest {
     pub prepared: PreparedExecCommand,
     pub reservation: Arc<ProcessIdReservation>,
-    pub network: Option<NetworkProxy>,
 }
 
 /// The process and environment behind a terminal session ID at the time of lookup.
@@ -261,8 +245,6 @@ struct ProcessEntry {
     raw_command: String,
     tty: bool,
     environment_id: String,
-    permissions: TerminalPermissions,
-    network_approval: Option<DeferredNetworkApproval>,
     session: Weak<Session>,
     last_used: tokio::time::Instant,
 }

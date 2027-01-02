@@ -34,21 +34,8 @@ pub(crate) fn new_debug_config_output(
         lines.push("".into());
         lines.push("Session runtime:".bold().into());
         lines.push("  - network_proxy".into());
-        let SessionNetworkProxyRuntime {
-            http_addr,
-            socks_addr,
-        } = proxy;
-        let all_proxy = session_all_proxy_url(
-            http_addr,
-            socks_addr,
-            config
-                .permissions
-                .network
-                .as_ref()
-                .is_some_and(crate::legacy_core::config::NetworkProxySpec::socks_enabled),
-        );
-        lines.push(format!("    - HTTP_PROXY  = http://{http_addr}").into());
-        lines.push(format!("    - ALL_PROXY   = {all_proxy}").into());
+        lines.push(format!("    - HTTP proxy = http://{}", proxy.http_addr).into());
+        lines.push(format!("    - SOCKS address = {}", proxy.socks_addr).into());
     }
 
     PlainHistoryCell::new(lines)
@@ -337,7 +324,7 @@ fn render_debug_config_lines(
         requirement_lines.push(requirement_line(
             "rules",
             "configured".to_string(),
-            requirements.exec_policy_source(),
+            /*source*/ None,
         ));
     }
 

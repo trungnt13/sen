@@ -213,7 +213,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         daemon_restart: None,
         remote_control_pending: false,
         pending_shutdown_exit_thread_id: None,
-        windows_sandbox: WindowsSandboxState::default(),
         threads: Default::default(),
         background_voice: None,
         cloud_title_shutdown: Default::default(),

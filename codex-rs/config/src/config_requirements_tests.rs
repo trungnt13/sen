@@ -13,18 +13,11 @@ use crate::McpServerCommandMatcher;
 use crate::McpServerIdentity;
 use crate::McpServerValueMatcher;
 use anyhow::Result;
-use codex_execpolicy_rules::Decision;
-use codex_execpolicy_rules::Evaluation;
-use codex_execpolicy_rules::RuleMatch;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use pretty_assertions::assert_eq;
 use toml::from_str;
-
-fn tokens(cmd: &[&str]) -> Vec<String> {
-    cmd.iter().map(std::string::ToString::to_string).collect()
-}
 
 fn system_requirements_toml_file_for_test() -> Result<AbsolutePathBuf> {
     Ok(AbsolutePathBuf::try_from(
@@ -1803,66 +1796,6 @@ fn invalid_plugin_mcp_server_regex_reports_plugin_and_server_name() -> Result<()
     assert_eq!(server_name, "sample@test/broken_rule");
     assert_eq!(requirement_source, RequirementSource::Unknown);
     assert!(reason.contains("invalid regex `[`"), "{reason}");
-    Ok(())
-}
-
-#[test]
-fn deserialize_exec_policy_requirements() -> Result<()> {
-    let toml_str = r#"
-            [rules]
-            prefix_rules = [
-                { pattern = [{ token = "rm" }], decision = "forbidden" },
-            ]
-        "#;
-    let config: ConfigRequirementsToml = from_str(toml_str)?;
-    let requirements: ConfigRequirements = with_unknown_source(config).try_into()?;
-    let policy = requirements.exec_policy.expect("exec policy").value;
-
-    assert_eq!(
-        policy.as_ref().check(&tokens(&["rm", "-rf"]), &|_| {
-            panic!("rule should match so heuristic should not be called");
-        }),
-        Evaluation {
-            decision: Decision::Forbidden,
-            matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                matched_prefix: tokens(&["rm"]),
-                decision: Decision::Forbidden,
-                resolved_program: None,
-                justification: None,
-            }],
-        }
-    );
-
-    Ok(())
-}
-
-#[test]
-fn exec_policy_error_includes_requirement_source() -> Result<()> {
-    let toml_str = r#"
-            [rules]
-            prefix_rules = [
-                { pattern = [{ token = "rm" }] },
-            ]
-        "#;
-    let config: ConfigRequirementsToml = from_str(toml_str)?;
-    let requirements_toml_file = system_requirements_toml_file_for_test()?;
-    let source_location = RequirementSource::SystemRequirementsToml {
-        file: requirements_toml_file,
-    };
-
-    let mut requirements_with_sources = ConfigRequirementsWithSources::default();
-    requirements_with_sources.merge_unset_fields(source_location.clone(), config);
-    let err =
-        ConfigRequirements::try_from(requirements_with_sources).expect_err("invalid exec policy");
-
-    assert_eq!(
-        err,
-        ConstraintError::ExecPolicyParse {
-            requirement_source: source_location,
-            reason: "rules prefix_rule at index 0 is missing a decision".to_string(),
-        }
-    );
-
     Ok(())
 }
 

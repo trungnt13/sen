@@ -270,31 +270,6 @@ fn set_named_draft(composer: &mut ChatComposer, text: &str, cursor: usize) {
 }
 
 #[test]
-fn named_settings_complete_names_and_both_value_forms() {
-    let (mut composer, _rx) = super::super::tests::new_test_composer();
-    for (draft, expected) in [
-        (
-            "/permissions p --reviewer=a",
-            "/permissions p --reviewer=auto_review",
-        ),
-        (
-            "/permissions p --reviewer a",
-            "/permissions p --reviewer auto_review",
-        ),
-        ("/statusline model --no-c", "/statusline model --no-colors"),
-        ("/model\u{a0}--sp", "/model\u{a0}--speed"),
-        ("/model\n--speed=s", "/model\n--speed=standard"),
-        ("/model --speed\n  s", "/model --speed\n  standard"),
-        ("/model\n\u{a0}--sp", "/model\n\u{a0}--speed"),
-        ("/mcp login 'a b' --e", "/mcp login 'a b' --environment"),
-    ] {
-        set_named_draft(&mut composer, draft, /*cursor*/ draft.len());
-        composer.handle_key_event(KeyCode::Tab.into());
-        assert_eq!(composer.draft.textarea.text(), expected);
-    }
-}
-
-#[test]
 fn named_setting_completion_preserves_tail_and_respects_shell_context() {
     let (mut composer, _rx) = super::super::tests::new_test_composer();
     let draft = "/mcp login --enX=\"foo bar\" srv";
@@ -499,4 +474,21 @@ fn slash_tab_completion_moves_cursor_to_end() {
         composer.draft.textarea.cursor(),
         composer.draft.textarea.text().len()
     );
+}
+
+#[test]
+fn named_settings_complete_names_and_both_value_forms() {
+    let (mut composer, _rx) = super::super::tests::new_test_composer();
+    for (draft, expected) in [
+        ("/statusline model --no-c", "/statusline model --no-colors"),
+        ("/model\u{a0}--sp", "/model\u{a0}--speed"),
+        ("/model\n--speed=s", "/model\n--speed=standard"),
+        ("/model --speed\n  s", "/model --speed\n  standard"),
+        ("/model\n\u{a0}--sp", "/model\n\u{a0}--speed"),
+        ("/mcp login 'a b' --e", "/mcp login 'a b' --environment"),
+    ] {
+        set_named_draft(&mut composer, draft, /*cursor*/ draft.len());
+        composer.handle_key_event(KeyCode::Tab.into());
+        assert_eq!(composer.draft.textarea.text(), expected);
+    }
 }

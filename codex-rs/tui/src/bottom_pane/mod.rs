@@ -84,7 +84,6 @@ use tokio_util::sync::CancellationToken;
 mod action_required_title;
 mod actionable_banner;
 mod app_link_view;
-mod apply_patch_header;
 mod approval_overlay;
 mod async_questions;
 mod config_panel;
@@ -114,13 +113,8 @@ pub(crate) use app_link_view::AppLinkElicitationTarget;
 pub(crate) use app_link_view::AppLinkSuggestionType;
 pub(crate) use app_link_view::AppLinkView;
 pub(crate) use app_link_view::AppLinkViewParams;
-pub(crate) use approval_overlay::ApplyPatchApprovalRequest;
 pub(crate) use approval_overlay::ApprovalOverlay;
 pub(crate) use approval_overlay::ApprovalRequest;
-pub(crate) use approval_overlay::ExecApprovalRequest;
-pub(crate) use approval_overlay::McpElicitationApprovalRequest;
-pub(crate) use approval_overlay::PermissionsApprovalRequest;
-pub(crate) use approval_overlay::format_requested_permissions_rule;
 pub(crate) use async_questions::AsyncQuestions;
 pub(crate) use async_questions::QuestionState;
 pub(crate) use async_questions::QuestionSubmission;
@@ -659,12 +653,6 @@ impl BottomPane {
         self.composer.set_connectors_enabled(enabled);
     }
 
-    #[cfg(target_os = "windows")]
-    pub fn set_windows_degraded_sandbox_active(&mut self, enabled: bool) {
-        self.composer.set_windows_degraded_sandbox_active(enabled);
-        self.request_redraw();
-    }
-
     pub fn set_collaboration_mode_indicator(
         &mut self,
         indicator: Option<CollaborationModeIndicator>,
@@ -816,13 +804,6 @@ impl BottomPane {
 
     fn active_view(&self) -> Option<&dyn BottomPaneView> {
         self.view_stack.last().map(std::convert::AsRef::as_ref)
-    }
-
-    pub(crate) fn current_patch_approval(&self) -> Option<&ApplyPatchApprovalRequest> {
-        self.view_stack
-            .iter()
-            .rev()
-            .find_map(|view| view.current_patch_approval())
     }
 
     fn push_view(&mut self, view: Box<dyn BottomPaneView>) {
@@ -3082,7 +3063,6 @@ mod tests {
     use crate::status_indicator_widget::StatusDetailsCapitalization;
     use crate::test_support::PathBufExt;
     use crate::test_support::test_path_buf;
-    use codex_app_server_protocol::CommandExecutionApprovalDecision;
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyEventKind;
@@ -3146,25 +3126,6 @@ mod tests {
             animations_enabled: true,
             effects: Default::default(),
             skills: Some(Vec::new()),
-        })
-    }
-
-    fn exec_request() -> ApprovalRequest {
-        ApprovalRequest::Exec(ExecApprovalRequest {
-            kind: Default::default(),
-            has_command_row: false,
-            thread_id: codex_protocol::ThreadId::new(),
-            thread_label: None,
-            id: "1".to_string(),
-            environment_id: None,
-            command: vec!["echo".into(), "ok".into()],
-            reason: None,
-            available_decisions: vec![
-                CommandExecutionApprovalDecision::Accept,
-                CommandExecutionApprovalDecision::Cancel,
-            ],
-            network_approval_context: None,
-            additional_permissions: None,
         })
     }
 
@@ -3352,7 +3313,10 @@ mod tests {
         }
 
         fn dismiss_app_server_request(&mut self, request: &ResolvedAppServerRequest) -> bool {
-            let ResolvedAppServerRequest::ExecApproval { id, .. } = request else {
+            let ResolvedAppServerRequest::UserInput {
+                request_id: codex_app_server_protocol::RequestId::String(id),
+            } = request
+            else {
                 return false;
             };
             if self.dismiss_exec_id != Some(id.as_str()) {
@@ -3478,6 +3442,18 @@ mod tests {
         }
     }
 
+    fn elicitation_request() -> ApprovalRequest {
+        ApprovalRequest {
+            has_required_fields: false,
+            thread_id: codex_protocol::ThreadId::new(),
+            thread_label: None,
+            server_name: "test-server".to_string(),
+            environment_id: None,
+            request_id: codex_app_server_protocol::RequestId::String("1".to_string()),
+            message: "Test form".to_string(),
+        }
+    }
+
     #[test]
     fn ctrl_c_on_modal_consumes_without_showing_quit_hint() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
@@ -3494,7 +3470,7 @@ mod tests {
             effects: Default::default(),
             skills: Some(Vec::new()),
         });
-        pane.push_approval_request(exec_request(), &features);
+        pane.push_approval_request(elicitation_request(), &features);
         assert_eq!(
             pane.program_status_blocked_kind(),
             Some(ProgramStatusKind::Permission)
@@ -3563,7 +3539,7 @@ mod tests {
         });
 
         // Create an approval modal (active view).
-        pane.push_approval_request(exec_request(), &features);
+        pane.push_approval_request(elicitation_request(), &features);
 
         // Render and verify the top row does not include an overlay.
         let area = Rect::new(0, 0, 60, 6);
@@ -3587,7 +3563,7 @@ mod tests {
         let features = Features::with_defaults();
         let mut pane = test_pane(tx);
 
-        pane.push_approval_request(exec_request(), &features);
+        pane.push_approval_request(elicitation_request(), &features);
 
         assert_eq!(pane.view_stack.len(), 1);
         assert!(pane.delayed_approval_requests.is_empty());
@@ -3635,7 +3611,7 @@ mod tests {
                 .last_composer_activity_at
                 .expect("typing activity recorded");
 
-            pane.push_approval_request(exec_request(), &features);
+            pane.push_approval_request(elicitation_request(), &features);
 
             assert!(pane.view_stack.is_empty());
             assert_eq!(pane.delayed_approval_requests.len(), 1);
@@ -3665,7 +3641,7 @@ mod tests {
         let mut pane = test_pane(tx);
         let first_activity = Instant::now();
         pane.last_composer_activity_at = Some(first_activity);
-        pane.push_approval_request(exec_request(), &features);
+        pane.push_approval_request(elicitation_request(), &features);
 
         let continued_activity = first_activity + Duration::from_millis(/*millis*/ 750);
         pane.record_composer_activity_at(continued_activity);
@@ -3686,7 +3662,7 @@ mod tests {
         let features = Features::with_defaults();
         let mut pane = test_pane_with_disable_paste_burst(tx, /*disable_paste_burst*/ true);
         pane.last_composer_activity_at = Some(Instant::now());
-        pane.push_approval_request(exec_request(), &features);
+        pane.push_approval_request(elicitation_request(), &features);
 
         pane.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         pane.handle_key_event(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
@@ -3708,94 +3684,6 @@ mod tests {
                 "delayed approval shortcut should not submit an approval: {event:?}"
             );
         }
-    }
-
-    #[test]
-    fn delayed_approval_shortcut_works_after_idle_deadline() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let features = Features::with_defaults();
-        let mut pane = test_pane(tx);
-        let now = Instant::now();
-        pane.last_composer_activity_at = Some(now);
-        pane.push_approval_request(exec_request(), &features);
-
-        pane.pre_draw_tick_at(now + PROMPT_TYPING_IDLE_DELAY);
-        pane.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-
-        let mut approval_decision = None;
-        while let Ok(event) = rx.try_recv() {
-            if let AppEvent::SubmitThreadOp {
-                op: Op::ExecApproval { decision, .. },
-                ..
-            } = event
-            {
-                approval_decision = Some(decision);
-            }
-        }
-        assert_eq!(
-            approval_decision,
-            Some(CommandExecutionApprovalDecision::Accept)
-        );
-    }
-
-    #[test]
-    fn dismiss_app_server_request_prunes_delayed_approval() {
-        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let features = Features::with_defaults();
-        let mut pane = test_pane(tx);
-        let now = Instant::now();
-        pane.last_composer_activity_at = Some(now);
-        let request = exec_request();
-        let thread_id = request.thread_id();
-        pane.push_approval_request(request, &features);
-        assert_eq!(
-            pane.program_status_blocked_kind(),
-            Some(ProgramStatusKind::Permission)
-        );
-
-        assert!(
-            pane.dismiss_app_server_request(&ResolvedAppServerRequest::ExecApproval {
-                thread_id: thread_id.to_string(),
-                id: "1".to_string(),
-            })
-        );
-        assert!(pane.delayed_approval_requests.is_empty());
-        assert_eq!(pane.program_status_blocked_kind(), None);
-
-        pane.pre_draw_tick_at(now + PROMPT_TYPING_IDLE_DELAY);
-        assert!(pane.view_stack.is_empty());
-    }
-
-    #[test]
-    fn dismiss_app_server_request_removes_matching_buried_view() {
-        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut pane = test_pane(tx);
-
-        pane.push_view(Box::new(DismissibleView {
-            id: Some("buried"),
-            dismiss_exec_id: Some("request-1"),
-            complete: false,
-        }));
-        pane.push_view(Box::new(DismissibleView {
-            id: Some("top"),
-            dismiss_exec_id: None,
-            complete: false,
-        }));
-
-        assert!(
-            pane.dismiss_app_server_request(&ResolvedAppServerRequest::ExecApproval {
-                thread_id: "thread-1".to_string(),
-                id: "request-1".to_string(),
-            })
-        );
-        assert_eq!(pane.view_stack.len(), 1);
-        assert_eq!(
-            pane.view_stack.last().and_then(|view| view.view_id()),
-            Some("top")
-        );
     }
 
     #[test]
@@ -3879,36 +3767,6 @@ mod tests {
     }
 
     #[test]
-    fn dismiss_app_server_request_returns_false_when_no_view_matches() {
-        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut pane = test_pane(tx);
-
-        pane.push_view(Box::new(DismissibleView {
-            id: Some("first"),
-            dismiss_exec_id: Some("other-request"),
-            complete: false,
-        }));
-        pane.push_view(Box::new(DismissibleView {
-            id: Some("second"),
-            dismiss_exec_id: None,
-            complete: false,
-        }));
-
-        assert!(
-            !pane.dismiss_app_server_request(&ResolvedAppServerRequest::ExecApproval {
-                thread_id: "thread-1".to_string(),
-                id: "request-1".to_string(),
-            })
-        );
-        assert_eq!(pane.view_stack.len(), 2);
-        assert_eq!(
-            pane.view_stack.last().and_then(|view| view.view_id()),
-            Some("second")
-        );
-    }
-
-    #[test]
     fn completing_top_view_preserves_underlying_view() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
@@ -3930,75 +3788,6 @@ mod tests {
         assert_eq!(
             pane.view_stack.last().and_then(|view| view.view_id()),
             Some("underlying")
-        );
-    }
-
-    #[test]
-    fn composer_shown_after_denied_while_task_running() {
-        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let features = Features::with_defaults();
-        let mut pane = BottomPane::new(BottomPaneParams {
-            app_event_tx: tx,
-            frame_requester: FrameRequester::test_dummy(),
-            has_input_focus: true,
-            enhanced_keys_supported: false,
-            placeholder_text: "Ask Codex to do anything".to_string(),
-            disable_paste_burst: false,
-            animations_enabled: true,
-            effects: Default::default(),
-            skills: Some(Vec::new()),
-        });
-
-        // Start a running task so the status indicator is active above the composer.
-        pane.set_task_running(/*running*/ true);
-
-        // Push an approval modal (e.g., command approval) which should hide the status view.
-        pane.push_approval_request(exec_request(), &features);
-
-        // Simulate pressing 'n' (No) on the modal.
-        use crossterm::event::KeyCode;
-        use crossterm::event::KeyEvent;
-        use crossterm::event::KeyModifiers;
-        pane.handle_key_event(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
-
-        // After denial, since the task is still running, the status indicator should be
-        // visible above the composer. The modal should be gone.
-        assert!(
-            pane.view_stack.is_empty(),
-            "no active modal view after denial"
-        );
-
-        // Render and ensure the top row includes the Working header and a composer line below.
-        // Give the animation thread a moment to tick.
-        std::thread::sleep(Duration::from_millis(120));
-        let area = Rect::new(0, 0, 40, 6);
-        let mut buf = Buffer::empty(area);
-        pane.render(area, &mut buf);
-        let mut row0 = String::new();
-        for x in 0..area.width {
-            row0.push(buf[(x, 0)].symbol().chars().next().unwrap_or(' '));
-        }
-        assert!(
-            row0.contains("Working"),
-            "expected Working header after denial on row 0: {row0:?}"
-        );
-
-        // Composer placeholder should be visible somewhere below.
-        let mut found_composer = false;
-        for y in 1..area.height {
-            let mut row = String::new();
-            for x in 0..area.width {
-                row.push(buf[(x, y)].symbol().chars().next().unwrap_or(' '));
-            }
-            if row.contains("Ask Codex") {
-                found_composer = true;
-                break;
-            }
-        }
-        assert!(
-            found_composer,
-            "expected composer visible under status line"
         );
     }
 
@@ -4060,7 +3849,7 @@ mod tests {
         let mut pane = test_pane(AppEventSender::new(tx));
         // MCP startup can already own the running row when an agent turn starts.
         pane.set_task_running(/*running*/ true);
-        pane.push_approval_request(exec_request(), &Features::default());
+        pane.push_approval_request(elicitation_request(), &Features::default());
         pane.hide_status_indicator();
         pane.set_task_running(/*running*/ true);
         pane.reset_status_timer(Duration::ZERO);
@@ -4668,37 +4457,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_view_esc_respects_remapped_list_cancel() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut pane = test_pane(tx);
-        let mut keymap = RuntimeKeymap::defaults();
-        keymap.list.cancel = vec![crate::key_hint::plain(KeyCode::Char('q'))];
-        pane.set_keymap_bindings(&keymap);
-        pane.show_selection_view(SelectionViewParams {
-            title: Some("Agents".to_string()),
-            items: vec![SelectionItem {
-                name: "Main".to_string(),
-                ..Default::default()
-            }],
-            on_cancel: Some(Box::new(|tx: &_| {
-                tx.send(AppEvent::OpenApprovalsPopup);
-            })),
-            ..Default::default()
-        });
-
-        pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-
-        assert!(pane.active_view().is_some());
-        assert!(rx.try_recv().is_err());
-
-        pane.handle_key_event(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
-
-        assert!(pane.no_modal_or_popup_active());
-        assert!(matches!(rx.try_recv(), Ok(AppEvent::OpenApprovalsPopup)));
-    }
-
-    #[test]
     fn esc_routes_to_handle_key_event_when_requested() {
         #[derive(Default)]
         struct EscRoutingView {
@@ -4893,5 +4651,93 @@ mod tests {
         let area = Rect::new(0, 0, 40, pane.desired_height(/*width*/ 40).max(2));
         assert!(pane.cursor_pos(area).is_some());
         assert_eq!(lower_view_handle_calls.get(), 0);
+    }
+
+    #[test]
+    fn dismiss_app_server_request_prunes_delayed_approval() {
+        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let features = Features::with_defaults();
+        let mut pane = test_pane(tx);
+        let now = Instant::now();
+        pane.last_composer_activity_at = Some(now);
+        let request = elicitation_request();
+        pane.push_approval_request(request, &features);
+        assert_eq!(
+            pane.program_status_blocked_kind(),
+            Some(ProgramStatusKind::Permission)
+        );
+
+        assert!(
+            pane.dismiss_app_server_request(&ResolvedAppServerRequest::McpElicitation {
+                server_name: "test-server".to_string(),
+                request_id: codex_app_server_protocol::RequestId::String("1".to_string()),
+            })
+        );
+        assert!(pane.delayed_approval_requests.is_empty());
+        assert_eq!(pane.program_status_blocked_kind(), None);
+
+        pane.pre_draw_tick_at(now + PROMPT_TYPING_IDLE_DELAY);
+        assert!(pane.view_stack.is_empty());
+    }
+
+    #[test]
+    fn dismiss_app_server_request_removes_matching_buried_view() {
+        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut pane = test_pane(tx);
+
+        pane.push_view(Box::new(DismissibleView {
+            id: Some("buried"),
+            dismiss_exec_id: Some("request-1"),
+            complete: false,
+        }));
+        pane.push_view(Box::new(DismissibleView {
+            id: Some("top"),
+            dismiss_exec_id: None,
+            complete: false,
+        }));
+
+        assert!(
+            pane.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
+                request_id: codex_app_server_protocol::RequestId::String("request-1".to_string()),
+            })
+        );
+        assert_eq!(pane.view_stack.len(), 1);
+        assert_eq!(
+            pane.view_stack.last().and_then(|view| view.view_id()),
+            Some("top")
+        );
+    }
+
+    #[test]
+    fn selection_view_esc_respects_remapped_list_cancel() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut pane = test_pane(tx);
+        let mut keymap = RuntimeKeymap::defaults();
+        keymap.list.cancel = vec![crate::key_hint::plain(KeyCode::Char('q'))];
+        pane.set_keymap_bindings(&keymap);
+        pane.show_selection_view(SelectionViewParams {
+            title: Some("Agents".to_string()),
+            items: vec![SelectionItem {
+                name: "Main".to_string(),
+                ..Default::default()
+            }],
+            on_cancel: Some(Box::new(|tx: &_| {
+                tx.send(AppEvent::OpenAllModelsPopup);
+            })),
+            ..Default::default()
+        });
+
+        pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        assert!(pane.active_view().is_some());
+        assert!(rx.try_recv().is_err());
+
+        pane.handle_key_event(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+
+        assert!(pane.no_modal_or_popup_active());
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::OpenAllModelsPopup)));
     }
 }

@@ -1,5 +1,4 @@
 use crate::function_tool::FunctionCallError;
-use crate::sandboxing::SandboxPermissions;
 use crate::session::turn_context::TurnEnvironment;
 use crate::shell::Shell;
 use crate::shell::ShellInvocation;
@@ -8,7 +7,6 @@ use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::parse_arguments;
-use codex_protocol::models::AdditionalPermissionProfile;
 use codex_shell_command::shell_detect::detect_shell_type;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
@@ -79,14 +77,6 @@ pub(crate) struct ExecCommandArgs {
     timeout_ms: Option<u64>,
     #[serde(default)]
     max_output_tokens: Option<usize>,
-    #[serde(default)]
-    sandbox_permissions: Option<SandboxPermissions>,
-    #[serde(default)]
-    additional_permissions: Option<AdditionalPermissionProfile>,
-    #[serde(default)]
-    justification: Option<String>,
-    #[serde(default)]
-    prefix_rule: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]

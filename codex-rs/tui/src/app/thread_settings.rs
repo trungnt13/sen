@@ -2,22 +2,15 @@
 
 use super::App;
 use crate::app_command::AppCommand;
-use crate::app_event::AppEvent;
 use crate::app_event::PermissionProfileSelection;
 use crate::app_server_session::AppServerSession;
-use crate::chatwidget::cyber_model_approval_reviewer;
 use crate::session_state::ThreadSessionState;
 use codex_app_server_protocol::ApprovalsReviewer as AppServerApprovalsReviewer;
-use codex_app_server_protocol::AskForApproval as AppServerAskForApproval;
 use codex_app_server_protocol::ThreadSettings;
 use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
-use codex_config::types::ApprovalsReviewer;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ModeKind;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
-use codex_protocol::models::PermissionProfile;
-use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 
 impl App {
     pub(super) async fn sync_active_thread_model_setting(
@@ -38,16 +31,6 @@ impl App {
         app_server: &mut AppServerSession,
         params: ThreadSettingsUpdateParams,
     ) -> bool {
-        let defaulted_to_auto_review = params.approvals_reviewer
-            == Some(AppServerApprovalsReviewer::AutoReview)
-            && (self.chat_widget.config_ref().approvals_reviewer != ApprovalsReviewer::AutoReview
-                || AppServerAskForApproval::from(
-                    self.chat_widget
-                        .config_ref()
-                        .permissions
-                        .approval_policy
-                        .value(),
-                ) != AppServerAskForApproval::OnRequest);
         let pending_cyber_profile =
             params
                 .permissions
@@ -69,9 +52,6 @@ impl App {
                 .pending_server_profiles
                 .insert(thread_id, selection);
         }
-        if defaulted_to_auto_review && settings_updated {
-            self.app_event_tx.send(AppEvent::CyberModelAutoReviewNotice);
-        }
         settings_updated
     }
 
@@ -80,41 +60,12 @@ impl App {
         model: String,
     ) -> Option<ThreadSettingsUpdateParams> {
         let thread_id = self.active_thread_id()?;
-        let is_cyber_model = self.model_catalog.try_list_models().is_ok_and(|models| {
-            models.iter().any(|preset| {
-                preset.model == model
-                    && preset.model_specialty.as_deref() == Some(MODEL_SPECIALTY_CYBER)
-            })
-        });
-
-        let mut params = ThreadSettingsUpdateParams {
+        Some(ThreadSettingsUpdateParams {
             thread_id: thread_id.to_string(),
             model: Some(model),
             collaboration_mode: Some(self.chat_widget.effective_collaboration_mode()),
             ..ThreadSettingsUpdateParams::default()
-        };
-
-        if is_cyber_model && !self.chat_widget.side_conversation_active() {
-            let workspace_profile = PermissionProfile::workspace_write();
-            let workspace_allowed = self
-                .config
-                .permissions
-                .can_set_permission_profile(&workspace_profile)
-                .is_ok()
-                && self.config.is_permission_profile_allowed(
-                    BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
-                    &workspace_profile,
-                );
-
-            if workspace_allowed && let Some(reviewer) = cyber_model_approval_reviewer(&self.config)
-            {
-                params.permissions = Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string());
-                params.approval_policy = Some(AppServerAskForApproval::OnRequest);
-                params.approvals_reviewer = Some(reviewer.into());
-            }
-        }
-
-        Some(params)
+        })
     }
 
     pub(super) async fn sync_active_thread_reasoning_setting(

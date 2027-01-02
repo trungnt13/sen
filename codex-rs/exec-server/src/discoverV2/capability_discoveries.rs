@@ -80,27 +80,15 @@ impl Default for CapabilityDiscovery {
 pub(super) async fn load_capability_discoveries(
     file_system: &LocalFileSystem,
     locations: &CapabilityLocations,
-    sandbox: Option<&crate::FileSystemSandboxContext>,
+    _sandbox: Option<&crate::FileSystemSandboxContext>,
 ) -> Result<Arc<DiscoverV2CapabilitiesResponse>, DiscoveryError> {
-    let sandbox = sandbox.filter(|sandbox| sandbox.should_read_from_sandbox());
     let warnings = if !locations.warnings.is_empty() {
         vec!["some capability locations could not be resolved; discovery may be incomplete".into()]
     } else {
         Vec::new()
     };
-    let response = match sandbox {
-        Some(sandbox) if !locations.locations.is_empty() => {
-            file_system
-                .sandboxed()?
-                .load_sandboxed_capability_discoveries(
-                    locations.locations.clone(),
-                    warnings,
-                    sandbox,
-                )
-                .await?
-        }
-        _ => load_capability_discovery_batch(file_system, &locations.locations, warnings).await?,
-    };
+    let response =
+        load_capability_discovery_batch(file_system, &locations.locations, warnings).await?;
     if !locations.plugin_receipts_match().await? {
         return Err(DiscoveryError::PluginChanged);
     }

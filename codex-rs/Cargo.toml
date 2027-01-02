@@ -7,7 +7,6 @@ members = [
     "agent-identity",
     "agent-roles",
     "backend-client",
-    "bwrap",
     "build-info",
     "ansi-escape",
     "attachment-store",
@@ -59,8 +58,6 @@ members = [
     "exec-server",
     "exec-server-cli",
     "exec-server/tests/support",
-    "execpolicy",
-    "execpolicy-rules",
     "ext/agent-message-board",
     "ext/external-runtime",
     "ext/connectors",
@@ -80,7 +77,6 @@ members = [
     "keyring-store",
     "file-search",
     "file-watcher",
-    "linux-sandbox",
     "login",
     "codex-mcp",
     "memories/read",
@@ -90,7 +86,6 @@ members = [
     "model-provider-info",
     "models-manager",
     "network-policy-types",
-    "network-proxy",
     "process-hardening",
     "protocol",
     "protocol/tests/support",
@@ -100,7 +95,6 @@ members = [
     "rmcp-client",
     "runtime-agent-instance",
     "response-debug-context",
-    "sandboxing",
     "otel",
     "otel-trace-websocket",
     "tui",
@@ -226,8 +220,6 @@ codex-exec-server-protocol = { path = "exec-server-protocol" }
 codex-exec-server = { path = "exec-server" }
 codex-exec-server-cli = { path = "exec-server-cli" }
 codex-exec-server-test-support = { path = "exec-server/tests/support" }
-codex-execpolicy = { path = "execpolicy" }
-codex-execpolicy-rules = { path = "execpolicy-rules" }
 codex-extension-api = { path = "ext/extension-api" }
 codex-external-runtime = { path = "ext/external-runtime" }
 codex-extension-items = { path = "ext/items" }
@@ -248,7 +240,6 @@ codex-guardian-context = { path = "guardian-context" }
 codex-hooks = { path = "hooks" }
 codex-history = { path = "history" }
 codex-keyring-store = { path = "keyring-store" }
-codex-linux-sandbox = { path = "linux-sandbox" }
 codex-login = { path = "login" }
 codex-message-history = { path = "message-history" }
 codex-memories-extension = { path = "ext/memories" }
@@ -260,7 +251,6 @@ codex-mcp-extension = { path = "ext/mcp" }
 codex-model-provider-info = { path = "model-provider-info" }
 codex-models-manager = { path = "models-manager" }
 codex-network-policy-types = { path = "network-policy-types" }
-codex-network-proxy = { path = "network-proxy" }
 codex-otel = { path = "otel" }
 codex-otel-trace-websocket = { path = "otel-trace-websocket" }
 codex-plugin = { path = "plugin" }
@@ -277,7 +267,6 @@ codex-rmcp-client = { path = "rmcp-client" }
 codex-rollout = { path = "rollout" }
 codex-rollout-trace = { path = "rollout-trace" }
 codex-runtime-agent-instance = { path = "runtime-agent-instance" }
-codex-sandboxing = { path = "sandboxing" }
 codex-secrets = { path = "secrets" }
 codex-shell-command = { path = "shell-command" }
 codex-skills-extension = { path = "ext/skills" }

@@ -23,7 +23,6 @@ use crate::tools::handlers::ListMcpResourcesHandler;
 use crate::tools::handlers::NewContextWindowHandler;
 use crate::tools::handlers::PlanHandler;
 use crate::tools::handlers::ReadMcpResourceHandler;
-use crate::tools::handlers::RequestPermissionsHandler;
 use crate::tools::handlers::RequestPluginInstallHandler;
 use crate::tools::handlers::RequestUserInputAsyncHandler;
 use crate::tools::handlers::RequestUserInputHandler;
@@ -1685,11 +1684,8 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
     if context.tool_policy.require_unified_exec && !features.enabled(Feature::UnifiedExec) {
         return;
     }
-    let exec_permission_approvals_enabled = features.enabled(Feature::ExecPermissionApprovals)
-        && context.tool_policy.expose_additional_permissions;
     let options = ExecCommandHandlerOptions {
         allow_tty: features.enabled(Feature::UnifiedExecTty),
-        exec_permission_approvals_enabled,
         environment_id_description: context.executor_environment_id_description(),
         include_windows_shell_guidance: should_include_windows_shell_guidance(context.environments),
         has_powershell: context.environments.turn_environments().any(|environment| {
@@ -1887,18 +1883,6 @@ fn add_core_utility_tools(
             ),
             exposure,
         );
-    }
-
-    if features.enabled(Feature::RequestPermissionsTool) {
-        let handler = RequestPermissionsHandler {
-            explicit_targeting: features.enabled(Feature::PerEnvironmentContext)
-                || matches!(
-                    tool_environment_mode(context.environments),
-                    ToolEnvironmentMode::Multiple
-                ),
-        };
-        let exposure = context.exposure_when_discoverable(registry, &handler.tool_name());
-        registry.add_with_exposure(handler, exposure);
     }
 
     let code_mode = &turn_context.config.code_mode;

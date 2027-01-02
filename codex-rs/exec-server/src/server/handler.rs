@@ -143,7 +143,7 @@ impl ExecServerHandler {
             missing_watch: Arc::default(),
             background_task_shutdown: CancellationToken::new(),
             background_tasks: TaskTracker::new(),
-            file_system: FileSystemHandler::new(runtime_paths.clone()),
+            file_system: FileSystemHandler::new(),
             runtime_paths,
             http_client: RouteAwareHttpClient::new(http_client_factory),
             initialize_requested: AtomicBool::new(false),

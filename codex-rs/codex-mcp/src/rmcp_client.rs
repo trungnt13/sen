@@ -1288,8 +1288,6 @@ async fn start_server_task(
         tx_event,
         &client_mcp_extensions,
     );
-    let client_supports_network_policy_meta =
-        client_mcp_extensions.contains(MCP_NETWORK_POLICY_META_CAPABILITY);
     let (sharing_negotiation, send_elicitation) = if let Some(sharing_declined) = sharing_declined {
         let (negotiation, sender) = SharingNegotiation::new(send_elicitation, sharing_declined);
         (Some(negotiation), sender)
@@ -1455,7 +1453,6 @@ async fn start_server_task(
         tool_timeout: None,
         server_instructions: initialize_result.instructions,
         server_supports_sandbox_state_meta_capability,
-        client_supports_network_policy_meta_capability: client_supports_network_policy_meta,
         codex_apps_tools_cache_context,
     };
 
@@ -1516,12 +1513,7 @@ pub(crate) fn mcp_initialize_request_params(
 ) -> InitializeRequestParams {
     let mut capabilities = ClientCapabilities::default();
     capabilities.elicitation = Some(client_elicitation_capability);
-    if client_mcp_extensions.contains(MCP_NETWORK_POLICY_META_CAPABILITY) {
-        capabilities.experimental = Some(BTreeMap::from([(
-            MCP_NETWORK_POLICY_META_CAPABILITY.to_string(),
-            serde_json::Map::new(),
-        )]));
-    }
+
     let extensions = client_mcp_extensions
         .iter()
         // Only Core can open and release leases on a pooled connection.

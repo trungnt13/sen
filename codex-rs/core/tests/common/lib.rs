@@ -22,8 +22,6 @@ pub use codex_core::test_support::TestCodexResponsesRequestKind;
 pub use codex_core::test_support::responses_metadata;
 pub use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
-use codex_protocol::request_permissions::RequestPermissionsEvent;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputEvent;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -40,7 +38,6 @@ pub mod code_mode_host;
 pub mod context_snapshot;
 pub mod exec_server;
 pub mod hooks;
-pub mod network_policy_mcp;
 pub mod oauth;
 pub mod process;
 pub mod responses;
@@ -254,7 +251,7 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
     let mut config = ConfigBuilder::default()
         .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
         .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(default_test_overrides())
+        .harness_overrides(ConfigOverrides::default())
         .cloud_config_bundle(cloud_config_bundle)
         .build()
         .await
@@ -285,23 +282,8 @@ allow_local_binding = true
     )
 }
 
-#[cfg(target_os = "linux")]
-fn default_test_overrides() -> ConfigOverrides {
-    ConfigOverrides {
-        codex_linux_sandbox_exe: Some(
-            find_codex_linux_sandbox_exe().expect("should find binary for codex-linux-sandbox"),
-        ),
-        ..ConfigOverrides::default()
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn default_test_overrides() -> ConfigOverrides {
-    ConfigOverrides::default()
-}
-
 // On musl the test binary cannot dispatch helper arguments before libtest
-// starts. Use the CLI and sandbox binaries that Bazel provides as runfiles.
+// starts. Use the CLI that Bazel provides as a runfile.
 pub fn exec_server_helper_exe() -> std::io::Result<PathBuf> {
     if cfg!(target_env = "musl")
         && let Ok(exe) = codex_utils_cargo_bin::cargo_bin("codex")
@@ -309,28 +291,6 @@ pub fn exec_server_helper_exe() -> std::io::Result<PathBuf> {
         return Ok(exe);
     }
     std::env::current_exe()
-}
-
-#[cfg(target_os = "linux")]
-pub fn find_codex_linux_sandbox_exe() -> Result<PathBuf, CargoBinError> {
-    if cfg!(target_env = "musl")
-        && let Ok(exe) = codex_utils_cargo_bin::cargo_bin("codex-linux-sandbox")
-    {
-        return Ok(exe);
-    }
-    if let Some(path) = TEST_ARG0_PATH_ENTRY
-        .get()
-        .and_then(Option::as_ref)
-        .and_then(|path_entry| path_entry.paths().codex_linux_sandbox_exe.clone())
-    {
-        return Ok(path);
-    }
-
-    if let Ok(path) = std::env::current_exe() {
-        return Ok(path);
-    }
-
-    codex_utils_cargo_bin::cargo_bin("codex-linux-sandbox")
 }
 
 pub async fn wait_for_event<F>(
@@ -351,11 +311,6 @@ pub trait AnswerPrompt {
         request: &RequestUserInputEvent,
         response: RequestUserInputResponse,
     ) -> impl Future<Output = codex_protocol::error::Result<()>> + Send;
-    fn answer_permissions(
-        &self,
-        request: &RequestPermissionsEvent,
-        response: RequestPermissionsResponse,
-    ) -> impl Future<Output = codex_protocol::error::Result<()>> + Send;
 }
 
 impl AnswerPrompt for Arc<CodexThread> {
@@ -365,18 +320,6 @@ impl AnswerPrompt for Arc<CodexThread> {
         response: RequestUserInputResponse,
     ) -> codex_protocol::error::Result<()> {
         self.question_reply(request)
-            .await
-            .expect("expected a live prompt")
-            .send(response)
-            .await
-    }
-
-    async fn answer_permissions(
-        &self,
-        request: &RequestPermissionsEvent,
-        response: RequestPermissionsResponse,
-    ) -> codex_protocol::error::Result<()> {
-        self.permissions_reply(request)
             .await
             .expect("expected a live prompt")
             .send(response)
@@ -830,42 +773,6 @@ macro_rules! skip_if_target_windows {
             "a Windows target environment",
             $reason,
         );
-    }};
-}
-
-#[macro_export]
-macro_rules! codex_linux_sandbox_exe_or_skip {
-    () => {{
-        #[cfg(target_os = "linux")]
-        {
-            match $crate::find_codex_linux_sandbox_exe() {
-                Ok(path) => Some(path),
-                Err(err) => {
-                    eprintln!("codex-linux-sandbox binary not available, skipping test: {err}");
-                    return;
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
-    }};
-    ($return_value:expr $(,)?) => {{
-        #[cfg(target_os = "linux")]
-        {
-            match $crate::find_codex_linux_sandbox_exe() {
-                Ok(path) => Some(path),
-                Err(err) => {
-                    eprintln!("codex-linux-sandbox binary not available, skipping test: {err}");
-                    return $return_value;
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
     }};
 }
 

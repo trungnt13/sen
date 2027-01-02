@@ -9,7 +9,6 @@ use crate::agent::control::PendingSpawn;
 use crate::agent::control::SpawnOwner;
 use crate::agent::control::effective_spawn_config;
 use crate::agent::control::fresh_child_history_and_tools;
-use crate::agent::control::inherited_exec_policy_for_parent;
 use crate::agent::history::prepare_forked_history;
 use crate::agent::types::AgentMetadata;
 use crate::agent::types::LiveAgent;
@@ -71,7 +70,6 @@ async fn prepare_spawn_inputs(
     if !std::ptr::eq(state.get_thread(caller).await?.as_ref(), parent) {
         return Err(CodexErr::ThreadNotFound(caller));
     }
-    let exec_policy = inherited_exec_policy_for_parent(parent, &config).await;
     let mut thread_options = StartThreadOptions {
         inherited_multi_agent_version: Some(version),
         request_country: options.request_country,
@@ -106,7 +104,6 @@ async fn prepare_spawn_inputs(
     let inheritance = PreparedChildInheritance {
         spawn_service_tier: options.service_tier,
         instructions,
-        exec_policy,
         originator: parent.session.originator().await,
         attachment_source: options.fork_mode.is_some().then_some(caller),
     };

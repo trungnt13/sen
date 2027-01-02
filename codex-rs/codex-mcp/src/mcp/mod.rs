@@ -205,8 +205,6 @@ pub struct McpConfig {
     /// Host-supplied re-exec binary. Probe its sandbox capability before advertising it.
     /// Never infer this from PATH or an MCP server's configuration.
     pub codex_self_exe: Option<PathBuf>,
-    /// Optional path to `codex-linux-sandbox` for sandboxed MCP tool execution.
-    pub codex_linux_sandbox_exe: Option<PathBuf>,
     /// Whether the MCP sandbox state requests legacy Landlock mode.
     // TODO(anp): Reconcile this runtime-wide copy with TurnEnvironment::sandbox_context
     // for the environment that owns each MCP server.
@@ -523,7 +521,6 @@ pub async fn read_mcp_resource(
         /*previous*/ None,
         McpPublicationGate::already_published(),
         McpRuntimeInput {
-            network_policy_metadata: None,
             runtime_auth,
             startup_policy: McpStartupPolicy::Eager,
             config: Arc::new(runtime_config),
@@ -620,7 +617,6 @@ pub async fn collect_mcp_server_status_snapshot_with_detail(
         /*previous*/ None,
         McpPublicationGate::already_published(),
         McpRuntimeInput {
-            network_policy_metadata: None,
             runtime_auth,
             startup_policy: McpStartupPolicy::Eager,
             config: Arc::new(runtime_config),

@@ -15,7 +15,7 @@ use pretty_assertions::assert_eq;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v2_rpc_refreshes_metadata_and_enforces_sandbox() -> anyhow::Result<()> {
+async fn v2_rpc_refreshes_metadata() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let home_path = std::fs::canonicalize(home.path())?;
     let codex_home = tempfile::tempdir()?;
@@ -116,91 +116,6 @@ async fn v2_rpc_refreshes_metadata_and_enforces_sandbox() -> anyhow::Result<()> 
     .context("waiting for discovery refresh")??;
 
     // A restricted request must not reuse the unrestricted context's cached plugin metadata.
-    {
-        use codex_exec_server::FileSystemSandboxContext;
-        use codex_protocol::models::PermissionProfile;
-        use codex_protocol::permissions::FileSystemAccessMode;
-        use codex_protocol::permissions::FileSystemSandboxEntry;
-        use codex_protocol::permissions::FileSystemSandboxPolicy;
-        use codex_protocol::permissions::NetworkSandboxPolicy;
-        use codex_utils_absolute_path::AbsolutePathBuf;
-        let allowed = codex_home_path.join("skills");
-        let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
-            AbsolutePathBuf::from_absolute_path(&allowed)?.into(),
-            FileSystemAccessMode::Read,
-        )]);
-        let sandbox = FileSystemSandboxContext::from_permission_profile(
-            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-            cwd.clone(),
-        );
-        #[cfg(windows)]
-        let sandbox = FileSystemSandboxContext {
-            windows_sandbox_selection: codex_exec_server::WindowsSandboxSelection::RestrictedToken,
-            ..sandbox
-        };
-        let restricted = DiscoverV2CapabilitiesRequest {
-            force_reload: false,
-            cwd: cwd.clone(),
-            sandbox: Some(sandbox),
-        };
-        // Linux (Bubblewrap) and macOS (Seatbelt) enforce the allowed directory directly.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let response = discover(&mut server, &restricted).await?;
-            assert!(response.plugins.is_empty());
-            assert_eq!(
-                response
-                    .skills
-                    .iter()
-                    .find(|skill| skill.name == "demo")
-                    .context("sandboxed demo skill")?
-                    .discovery_root,
-                expected_root,
-            );
-            assert!(!serde_json::to_string(&response)?.contains("mail@market"));
-        }
-        // Windows restricted tokens reject split read access; a supported read-only policy succeeds.
-        #[cfg(windows)]
-        {
-            let Err(error) = discover(&mut server, &restricted).await else {
-                anyhow::bail!("unsupported read restrictions must not reuse cached metadata");
-            };
-            assert!(
-                error.chain().any(|cause| cause
-                    .to_string()
-                    .contains("cannot enforce split filesystem read restrictions")),
-                "{error:#}"
-            );
-            let mut sandbox = FileSystemSandboxContext::from_permission_profile(
-                PermissionProfile::read_only(),
-                cwd.clone(),
-            );
-            sandbox.windows_sandbox_selection =
-                codex_exec_server::WindowsSandboxSelection::RestrictedToken;
-            let permitted = DiscoverV2CapabilitiesRequest {
-                force_reload: false,
-                cwd: cwd.clone(),
-                sandbox: Some(sandbox),
-            };
-            let response = discover(&mut server, &permitted).await?;
-            assert!(
-                response
-                    .plugins
-                    .iter()
-                    .any(|plugin| plugin.id == "mail@market")
-            );
-            assert_eq!(
-                response
-                    .skills
-                    .iter()
-                    .find(|skill| skill.name == "demo")
-                    .context("sandboxed demo skill")?
-                    .discovery_root,
-                expected_root,
-            );
-        }
-    }
-
     server.shutdown().await?;
     Ok(())
 }

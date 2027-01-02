@@ -10,7 +10,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use codex_exec_server::HttpClient;
-use codex_network_proxy::is_non_public_ip;
+use codex_http_client::is_non_public_ip;
 use codex_protocol::mcp::ENTERPRISE_MANAGED_AUTHORIZATION_EXTENSION_ID;
 use futures::StreamExt;
 use http::Method;

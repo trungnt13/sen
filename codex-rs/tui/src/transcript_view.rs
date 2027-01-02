@@ -960,7 +960,6 @@ impl TranscriptView {
 
     pub(crate) fn jump_to_latest(&mut self) {
         self.pending_quote = None;
-        self.disclosure.resume_after_approval = None;
         self.cancel_search();
         self.cancel_beginning();
         self.position = Position::Latest;
@@ -988,7 +987,6 @@ impl TranscriptView {
         self.pending_quote = None;
         if rows != 0 {
             self.collapsed_tools.discard_transient_layouts();
-            self.disclosure.resume_after_approval = None;
             self.last_click = None;
             self.cancel_beginning();
         }

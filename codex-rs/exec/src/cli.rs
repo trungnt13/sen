@@ -87,10 +87,6 @@ pub struct Cli {
     #[arg(long = "ignore-user-config", global = true, default_value_t = false)]
     pub ignore_user_config: bool,
 
-    /// Do not load user or project execpolicy `.rules` files.
-    #[arg(long = "ignore-rules", global = true, default_value_t = false)]
-    pub ignore_rules: bool,
-
     /// Path to a JSON Schema file describing the model's final response shape.
     /// Not supported with review.
     #[arg(long = "output-schema", value_name = "FILE", global = true)]

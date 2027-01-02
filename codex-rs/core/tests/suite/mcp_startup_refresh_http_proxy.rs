@@ -1,7 +1,6 @@
 use codex_core::EnvironmentConfig;
 use codex_core::EnvironmentMcpPolicy;
 use codex_core::TurnInputRequest;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -137,15 +136,15 @@ async fn local_mcp_startup_and_refresh_use_configured_http_client() -> Result<()
         let _apps_server = AppsTestServer::mount(&proxy).await?;
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("--exact").arg(TEST_NAME);
-        for &key in codex_network_proxy::PROXY_ENV_KEYS {
+        for &key in codex_http_client::PROXY_ENV_KEYS {
             command.env_remove(key);
         }
         command
             .env(PROXY_TEST_SUBPROCESS_ENV_VAR, "1")
             .env("HTTP_PROXY", proxy.uri())
             .env("http_proxy", proxy.uri())
-            .env("NO_PROXY", codex_network_proxy::DEFAULT_NO_PROXY_VALUE)
-            .env("no_proxy", codex_network_proxy::DEFAULT_NO_PROXY_VALUE);
+            .env("NO_PROXY", codex_http_client::DEFAULT_NO_PROXY_VALUE)
+            .env("no_proxy", codex_http_client::DEFAULT_NO_PROXY_VALUE);
 
         let output = command.output().await?;
         let requests = proxy
@@ -337,7 +336,7 @@ async fn check_skill_dependency_install(
 
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("--exact").arg(test_name);
-        for &key in codex_network_proxy::PROXY_ENV_KEYS {
+        for &key in codex_http_client::PROXY_ENV_KEYS {
             command.env_remove(key);
         }
         command
@@ -349,8 +348,8 @@ async fn check_skill_dependency_install(
             )
             .env("HTTP_PROXY", proxy.uri())
             .env("http_proxy", proxy.uri())
-            .env("NO_PROXY", codex_network_proxy::DEFAULT_NO_PROXY_VALUE)
-            .env("no_proxy", codex_network_proxy::DEFAULT_NO_PROXY_VALUE);
+            .env("NO_PROXY", codex_http_client::DEFAULT_NO_PROXY_VALUE)
+            .env("no_proxy", codex_http_client::DEFAULT_NO_PROXY_VALUE);
 
         let output = command.output().await?;
         let requests = proxy
@@ -477,10 +476,9 @@ async fn check_skill_dependency_install(
         workspace_roots: environments.environments[0].workspace_roots.clone(),
         permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::Disabled),
         shell_environment_policy: Default::default(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&fixture.config),
+        windows_sandbox_level: WindowsSandboxLevel::Disabled,
         windows_sandbox_type: fixture.config.permissions.windows_sandbox_type,
         use_legacy_landlock: fixture.config.features.use_legacy_landlock(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: Some(EnvironmentMcpPolicy {
             servers: Some(BTreeMap::from([(

@@ -11,7 +11,6 @@ use crate::mcp::McpServersDisabled;
 use crate::mcp::SubagentMcpDisabled;
 use codex_config::McpServerDisabledReason;
 use codex_config::McpServerTransportConfig;
-use codex_file_system::WindowsSandboxSelection;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::ElicitationReviewerHandle;
 use codex_mcp::McpServerKey;
@@ -336,7 +335,6 @@ impl Session {
         environments: &TurnEnvironmentSnapshot,
         auth: Option<&CodexAuth>,
     ) -> HashMap<McpServerKey, codex_mcp::EffectiveMcpServer> {
-        config.approval_policy = settings.permissions.approval_policy.clone();
         config.permission_profile = settings.permissions.effective_permission_profile();
         config.approvals_reviewer = settings.approvals_reviewer;
         config.environment_cwds = environments
@@ -359,29 +357,12 @@ impl Session {
                 .entry(local.to_owned())
                 .or_insert_with(|| PathUri::from_abs_path(&config.host_cwd));
         }
-        config.environment_use_mxc = environments
-            .turn_environments()
-            .map(|environment| {
-                (
-                    environment.selection.environment_id.clone(),
-                    environment.windows_sandbox_selection_for_turn_metadata()
-                        == WindowsSandboxSelection::Mxc,
-                )
-            })
-            .collect();
-        config
-            .environment_use_mxc
-            .entry(codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string())
-            .or_insert(
-                cfg!(windows)
-                    && settings.effective_local_windows_sandbox_type() == SandboxType::WindowsMxc,
-            );
         let mcp_servers = effective_mcp_servers(config, auth);
         config.set_server_permissions(
             &mcp_servers,
             environments.turn_environments().map(|environment| {
                 // Freeze the executor paths used to interpret this profile with the MCP call.
-                let mut sandbox = environment.sandbox_context(/*additional_permissions*/ None);
+                let mut sandbox = environment.sandbox_context();
                 sandbox.permissions = sandbox
                     .permissions
                     .materialize_project_roots_with_path_uris(&sandbox.workspace_roots);
@@ -421,7 +402,6 @@ impl Session {
             runtime_context.apps_discovery_model = Some(desired.model.clone());
         }
         McpRuntimeInput {
-            network_policy_metadata: None,
             runtime_auth: desired
                 .config
                 .features

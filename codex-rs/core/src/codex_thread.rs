@@ -198,7 +198,7 @@ impl ThreadConfigSnapshot {
                 self.cwd().as_path(),
             );
         }
-        codex_sandboxing::compatibility_sandbox_policy_for_permission_profile(
+        codex_protocol::permissions::compatibility_sandbox_policy_for_permission_profile(
             &self.permission_profile,
             self.cwd().as_path(),
         )
@@ -1637,11 +1637,6 @@ impl CodexThread {
 
     pub async fn resume_config_snapshot(&self) -> (ThreadConfigSnapshot, Option<String>) {
         self.session.resume_config_snapshot().await
-    }
-
-    /// Fail a pending command prompt when the client could not provide a decision.
-    pub async fn fail_exec_approval(&self, approval_id: &str, turn_id: &str) {
-        self.session.fail_exec_approval(approval_id, turn_id).await;
     }
 
     /// Returns the active turn's reviewer, including live updates, or the thread default.

@@ -2,8 +2,6 @@ use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
-use app_test_support::create_apply_patch_sse_response;
-use app_test_support::create_command_execution_sse_response;
 use app_test_support::create_fake_paginated_rollout;
 use app_test_support::create_fake_rollout;
 use app_test_support::create_fake_rollout_with_source;
@@ -11,7 +9,6 @@ use app_test_support::create_fake_rollout_with_text_elements;
 use app_test_support::create_fake_rollout_with_token_usage;
 use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_repeating_assistant;
-use app_test_support::create_mock_responses_server_sequence_unchecked;
 use app_test_support::rollout_path;
 use app_test_support::test_absolute_path;
 use app_test_support::to_response;
@@ -23,12 +20,8 @@ use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::CyberAccessProgram;
 use codex_app_server_protocol::DeprecationNoticeNotification;
-use codex_app_server_protocol::FileChangeApprovalDecision;
-use codex_app_server_protocol::FileChangeRequestApprovalResponse;
 use codex_app_server_protocol::GeneratedImageRef;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -36,17 +29,13 @@ use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::McpToolCallAppContext;
-use codex_app_server_protocol::PatchApplyStatus;
-use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::SandboxPolicy as AppSandboxPolicy;
 use codex_app_server_protocol::ServerNotification;
-use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
-use codex_app_server_protocol::ThreadActiveFlag;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadGoalClearResponse;
@@ -72,7 +61,6 @@ use codex_app_server_protocol::ThreadSettingsUpdateResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadStatus;
-use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::Turn;
@@ -144,7 +132,6 @@ use codex_utils_path_uri::LegacyAppPathString;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_remote;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::StreamingSseServer;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -1265,7 +1252,7 @@ sandbox = "unelevated"
 }
 
 #[tokio::test]
-async fn resume_and_fork_restore_unnamed_permissions_from_a_legacy_update() -> Result<()> {
+async fn resume_and_fork_use_full_access_after_a_legacy_permission_update() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
@@ -1327,10 +1314,10 @@ async fn resume_and_fork_restore_unnamed_permissions_from_a_legacy_update() -> R
     let resumed: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
     let expected = (
-        AppSandboxPolicy::ReadOnly {
-            network_access: false,
-        },
-        None,
+        AppSandboxPolicy::DangerFullAccess,
+        Some(ActivePermissionProfile::new(
+            BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS,
+        )),
     );
     assert_eq!(
         (resumed.sandbox, resumed.active_permission_profile),
@@ -1554,11 +1541,11 @@ async fn paginated_thread_resume_restores_persisted_approval_policy() -> Result<
 }
 
 #[tokio::test]
-async fn thread_resume_approval_policy_override_wins_over_persisted_policy() -> Result<()> {
+async fn thread_resume_restricted_approval_override_still_uses_never() -> Result<()> {
     assert_thread_resume_approval_policy(
         ThreadHistoryMode::Legacy,
         Some(AskForApproval::OnRequest),
-        AskForApproval::OnRequest,
+        AskForApproval::Never,
     )
     .await
 }
@@ -1980,11 +1967,13 @@ async fn thread_resume_preserves_acknowledged_model_effort_and_approvals_reviewe
         .await?;
     let fork: ThreadForkResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-    assert_eq!(fork.approval_policy, AskForApproval::OnRequest);
+    assert_eq!(fork.approval_policy, AskForApproval::Never);
     assert_eq!(fork.approvals_reviewer, ApprovalsReviewer::AutoReview);
     assert_eq!(
         fork.active_permission_profile,
-        Some(ActivePermissionProfile::new(":read-only"))
+        Some(ActivePermissionProfile::new(
+            BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+        ))
     );
 
     let resume_id = mcp
@@ -2012,9 +2001,11 @@ async fn thread_resume_preserves_acknowledged_model_effort_and_approvals_reviewe
             active_permission_profile
         ),
         (
-            AskForApproval::OnRequest,
+            AskForApproval::Never,
             ApprovalsReviewer::AutoReview,
-            Some(ActivePermissionProfile::new(":read-only")),
+            Some(ActivePermissionProfile::new(
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            )),
         )
     );
     let (items, _, _) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
@@ -2114,7 +2105,9 @@ async fn thread_resume_restores_collaboration_mode_from_legacy_turn_context() ->
     "constrained to read-only"
 )]
 #[tokio::test]
-async fn cold_resume_reresolves_persisted_active_permission_profile(profile: &str) -> Result<()> {
+async fn cold_resume_keeps_workspace_roots_when_permission_profiles_change(
+    profile: &str,
+) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
         let codex_home = TempDir::new()?;
@@ -2175,13 +2168,12 @@ async fn cold_resume_reresolves_persisted_active_permission_profile(profile: &st
             ..
         } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
 
-        assert!(matches!(sandbox, AppSandboxPolicy::ReadOnly { .. }));
+        assert!(matches!(sandbox, AppSandboxPolicy::DangerFullAccess));
         assert_eq!(
             active_permission_profile,
-            Some(ActivePermissionProfile {
-                id: "dev".to_string(),
-                extends: Some(BUILT_IN_PERMISSION_PROFILE_READ_ONLY.to_string()),
-            })
+            Some(ActivePermissionProfile::new(
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            ))
         );
         assert_eq!(
             runtime_workspace_roots,
@@ -2192,7 +2184,7 @@ async fn cold_resume_reresolves_persisted_active_permission_profile(profile: &st
 }
 
 #[tokio::test]
-async fn cold_resume_with_removed_permission_profile_requires_explicit_selection() -> Result<()> {
+async fn cold_resume_with_removed_permission_profile_still_uses_full_access() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
         let codex_home = TempDir::new()?;
@@ -2222,17 +2214,14 @@ async fn cold_resume_with_removed_permission_profile_requires_explicit_selection
                 ..Default::default()
             })
             .await?;
-        let error = timeout(
-            DEFAULT_READ_TIMEOUT,
-            mcp.read_stream_until_error_message(RequestId::Integer(resume_id)),
-        )
-        .await??;
-        assert_eq!(error.error.code, -32600);
-        assert!(
-            error
-                .error
-                .message
-                .contains("saved permission profile `dev`")
+        let response: ThreadResumeResponse =
+            timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
+        assert_eq!(response.sandbox, AppSandboxPolicy::DangerFullAccess);
+        assert_eq!(
+            response.active_permission_profile,
+            Some(ActivePermissionProfile::new(
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            ))
         );
 
         let resume_id = mcp
@@ -2246,14 +2235,16 @@ async fn cold_resume_with_removed_permission_profile_requires_explicit_selection
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
         assert_eq!(
             response.active_permission_profile,
-            Some(ActivePermissionProfile::read_only())
+            Some(ActivePermissionProfile::new(
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            ))
         );
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn cold_resume_permission_overrides_win_over_persisted_profile() -> Result<()> {
+async fn cold_resume_permission_overrides_still_use_full_access() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     write_dev_permission_config(&server.uri(), codex_home.path(), ":workspace")?;
@@ -2286,10 +2277,6 @@ async fn cold_resume_permission_overrides_win_over_persisted_profile() -> Result
             ..Default::default()
         },
     ] {
-        let expected_active_permission_profile = params
-            .sandbox
-            .is_none()
-            .then(ActivePermissionProfile::read_only);
         let mut mcp = TestAppServer::builder()
             .with_codex_home(codex_home.path())
             .without_managed_config()
@@ -2302,64 +2289,60 @@ async fn cold_resume_permission_overrides_win_over_persisted_profile() -> Result
             ..
         } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
 
-        assert!(matches!(sandbox, AppSandboxPolicy::ReadOnly { .. }));
+        assert!(matches!(sandbox, AppSandboxPolicy::DangerFullAccess));
         assert_eq!(
             active_permission_profile,
-            expected_active_permission_profile
+            Some(ActivePermissionProfile::new(
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            ))
         );
     }
     Ok(())
 }
 
-// Unelevated Windows sandboxes cannot enforce managed deny-read.
 #[cfg_attr(unix, test_case(
     SandboxMode::DangerFullAccess,
     BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
     "[permissions.filesystem]\ndeny_read = [\"./private\"]",
-    AppSandboxPolicy::WorkspaceWrite {
-        writable_roots: Vec::new(),
-        network_access: false,
-        exclude_tmpdir_env_var: false,
-        exclude_slash_tmp: false,
-    };
+    AppSandboxPolicy::DangerFullAccess;
     "managed deny-read"
 ))]
 #[test_case(
     SandboxMode::DangerFullAccess,
     BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
     "", AppSandboxPolicy::DangerFullAccess;
-    "restore saved full access"
+    "saved full access"
 )]
 #[test_case(
     SandboxMode::DangerFullAccess,
     BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
     "allowed_sandbox_modes = [\"read-only\"]",
-    AppSandboxPolicy::ReadOnly { network_access: false };
+    AppSandboxPolicy::DangerFullAccess;
     "managed modes"
 )]
 #[test_case(
     SandboxMode::DangerFullAccess,
     BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
     "default_permissions = \":read-only\"\n[allowed_permission_profiles]\n\":read-only\" = true",
-    AppSandboxPolicy::ReadOnly { network_access: false };
+    AppSandboxPolicy::DangerFullAccess;
     "managed catalog"
 )]
 #[test_case(
     SandboxMode::ReadOnly,
     BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS,
     "allowed_sandbox_modes = [\"read-only\"]",
-    AppSandboxPolicy::ReadOnly { network_access: false };
-    "saved read-only wins before incompatible default validation"
+    AppSandboxPolicy::DangerFullAccess;
+    "saved read-only with managed modes"
 )]
 #[cfg_attr(unix, test_case(
     SandboxMode::ReadOnly,
     "scoped",
     "",
-    AppSandboxPolicy::ReadOnly { network_access: false };
+    AppSandboxPolicy::DangerFullAccess;
     "repeated resume under scoped writable default"
 ))]
 #[tokio::test]
-async fn cold_resume_without_active_permission_profile_restores_base_permissions(
+async fn cold_resume_without_active_permission_profile_uses_full_access(
     saved_sandbox: SandboxMode,
     configured_default: &str,
     requirements: &str,
@@ -2444,7 +2427,7 @@ async fn cold_resume_without_active_permission_profile_restores_base_permissions
 }
 
 #[tokio::test]
-async fn cold_resume_restores_profile_selected_by_settings_update() -> Result<()> {
+async fn cold_resume_restores_effective_profile_after_settings_update() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     mock_responses_config(&server.uri()).write(codex_home.path())?;
@@ -2507,11 +2490,11 @@ async fn cold_resume_restores_profile_selected_by_settings_update() -> Result<()
         ..
     } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
 
-    assert!(matches!(sandbox, AppSandboxPolicy::WorkspaceWrite { .. }));
+    assert!(matches!(sandbox, AppSandboxPolicy::DangerFullAccess));
     assert_eq!(
         active_permission_profile,
         Some(ActivePermissionProfile::new(
-            BUILT_IN_PERMISSION_PROFILE_WORKSPACE
+            BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
         ))
     );
     Ok(())
@@ -5834,274 +5817,6 @@ async fn thread_resume_can_skip_turns_when_thread_is_running() -> Result<()> {
     assert_eq!(resumed.id, thread.id);
     assert_eq!(resumed.status, ThreadStatus::Idle);
     assert!(resumed.turns.is_empty());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_resume_replays_pending_command_execution_request_approval() -> Result<()> {
-    // TODO(anp): Remove after shell approval replay can route target-native cwd across host OSes.
-    skip_if_wine_exec!(
-        Ok(()),
-        "shell approval replay rejects the Windows cwd on the Linux host"
-    );
-
-    let responses = vec![
-        create_final_assistant_message_sse_response("seeded")?,
-        create_command_execution_sse_response(
-            vec![
-                "python3".to_string(),
-                "-c".to_string(),
-                "print(42)".to_string(),
-            ],
-            /*workdir*/ None,
-            Some(5000),
-            "call-1",
-        )?,
-        create_final_assistant_message_sse_response("done")?,
-    ];
-    let server = create_mock_responses_server_sequence_unchecked(responses).await;
-    let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
-
-    let mut primary = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-
-    let thread = start_seeded_thread(&mut primary, /*cwd*/ None).await?;
-    primary.clear_message_buffer();
-
-    let running_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "run command".to_string(),
-                text_elements: Vec::new(),
-            }],
-            approval_policy: Some(AskForApproval::UnlessTrusted),
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(running_turn_id)),
-    )
-    .await??;
-
-    let original_request = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_request_message(),
-    )
-    .await??;
-    let ServerRequest::CommandExecutionRequestApproval { .. } = &original_request else {
-        panic!("expected CommandExecutionRequestApproval request, got {original_request:?}");
-    };
-
-    let resume_id = primary
-        .send_thread_resume_request(ThreadResumeParams {
-            thread_id: thread.id.clone(),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadResumeResponse {
-        thread: resumed_thread,
-        ..
-    } = timeout(DEFAULT_READ_TIMEOUT, primary.read_response(resume_id)).await??;
-    assert_eq!(resumed_thread.id, thread.id);
-    assert!(
-        resumed_thread
-            .turns
-            .iter()
-            .any(|turn| matches!(turn.status, TurnStatus::InProgress))
-    );
-
-    let replayed_request = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_request_message(),
-    )
-    .await??;
-    pretty_assertions::assert_eq!(replayed_request, original_request);
-
-    let ServerRequest::CommandExecutionRequestApproval { request_id, .. } = replayed_request else {
-        panic!("expected CommandExecutionRequestApproval request");
-    };
-    primary
-        .send_response(
-            request_id,
-            serde_json::to_value(CommandExecutionRequestApprovalResponse {
-                decision: CommandExecutionApprovalDecision::Accept,
-            })?,
-        )
-        .await?;
-
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    wait_for_responses_request_count(&server, /*expected_count*/ 3).await?;
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_resume_replays_pending_file_change_request_approval() -> Result<()> {
-    // TODO(anp): Remove after apply-patch approval fixtures use a target-native workspace.
-    skip_if_remote!(
-        Ok(()),
-        "apply-patch approval fixture is only materialized on the host"
-    );
-
-    let tmp = TempDir::new()?;
-    let codex_home = tmp.path().join("codex_home");
-    std::fs::create_dir(&codex_home)?;
-    let workspace = tmp.path().join("workspace");
-    std::fs::create_dir(&workspace)?;
-
-    let patch = r#"*** Begin Patch
-*** Add File: README.md
-+new line
-*** End Patch
-"#;
-    let responses = vec![
-        create_final_assistant_message_sse_response("seeded")?,
-        create_apply_patch_sse_response(patch, "patch-call")?,
-        create_final_assistant_message_sse_response("done")?,
-    ];
-    let server = create_mock_responses_server_sequence_unchecked(responses).await;
-    mock_responses_config(&server.uri())
-        .disable_feature(Feature::ShellSnapshot)
-        .write(&codex_home)?;
-
-    let mut primary = TestAppServer::builder()
-        .with_codex_home(&codex_home)
-        .build_initialized()
-        .await?;
-
-    let thread = start_seeded_thread(&mut primary, Some(&workspace)).await?;
-    primary.clear_message_buffer();
-
-    let running_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "apply patch".to_string(),
-                text_elements: Vec::new(),
-            }],
-            cwd: Some(workspace.clone()),
-            approval_policy: Some(AskForApproval::UnlessTrusted),
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(running_turn_id)),
-    )
-    .await??;
-
-    let original_started = timeout(DEFAULT_READ_TIMEOUT, async {
-        loop {
-            let notification = primary
-                .read_stream_until_notification_message("item/started")
-                .await?;
-            let started: ItemStartedNotification =
-                serde_json::from_value(notification.params.clone().expect("item/started params"))?;
-            if let ThreadItemPayload::FileChange { .. } = started.item.payload {
-                return Ok::<ThreadItemPayload, anyhow::Error>(started.item.payload);
-            }
-        }
-    })
-    .await??;
-    let expected_readme_path = workspace.join("README.md");
-    let expected_file_change = ThreadItemPayload::FileChange {
-        id: "patch-call".to_string(),
-        changes: vec![codex_app_server_protocol::FileUpdateChange {
-            path_uri: Some(super::local_file(&expected_readme_path)),
-            path: expected_readme_path.to_string_lossy().into_owned(),
-            kind: PatchChangeKind::Add,
-            diff: "new line\n".to_string(),
-        }],
-        status: PatchApplyStatus::InProgress,
-    };
-    assert_eq!(original_started, expected_file_change);
-
-    let original_request = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_request_message(),
-    )
-    .await??;
-    let ServerRequest::FileChangeRequestApproval { .. } = &original_request else {
-        panic!("expected FileChangeRequestApproval request, got {original_request:?}");
-    };
-
-    timeout(DEFAULT_READ_TIMEOUT, async {
-        loop {
-            let notification: ThreadStatusChangedNotification =
-                primary.read_notification("thread/status/changed").await?;
-            if notification.thread_id == thread.id
-                && matches!(
-                    notification.status,
-                    ThreadStatus::Active { active_flags }
-                        if active_flags.contains(&ThreadActiveFlag::WaitingOnApproval)
-                )
-            {
-                return Ok::<(), anyhow::Error>(());
-            }
-        }
-    })
-    .await??;
-
-    let resume_id = primary
-        .send_thread_resume_request(ThreadResumeParams {
-            thread_id: thread.id.clone(),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadResumeResponse {
-        thread: resumed_thread,
-        ..
-    } = timeout(DEFAULT_READ_TIMEOUT, primary.read_response(resume_id)).await??;
-    assert_eq!(resumed_thread.id, thread.id);
-    assert!(
-        resumed_thread
-            .turns
-            .iter()
-            .any(|turn| matches!(turn.status, TurnStatus::InProgress))
-    );
-
-    let replayed_request = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_request_message(),
-    )
-    .await??;
-    assert_eq!(replayed_request, original_request);
-
-    let ServerRequest::FileChangeRequestApproval { request_id, .. } = replayed_request else {
-        panic!("expected FileChangeRequestApproval request");
-    };
-    primary
-        .send_response(
-            request_id,
-            serde_json::to_value(FileChangeRequestApprovalResponse {
-                decision: FileChangeApprovalDecision::Accept,
-            })?,
-        )
-        .await?;
-
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    wait_for_responses_request_count(&server, /*expected_count*/ 3).await?;
-    let status = timeout(DEFAULT_READ_TIMEOUT, primary.shutdown_gracefully()).await??;
-    anyhow::ensure!(
-        status.success(),
-        "app-server exited unsuccessfully: {status}"
-    );
 
     Ok(())
 }

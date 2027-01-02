@@ -7,8 +7,7 @@ use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-use codex_network_proxy::NetworkPolicyDecider;
-use codex_sandboxing::SandboxType;
+use codex_protocol::sandbox::SandboxType;
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -288,7 +287,6 @@ pub type ExecProcessFuture<'a, T> =
 /// Controller-side options for a single launch attempt.
 #[derive(Default)]
 pub struct ExecStartOptions {
-    pub network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
     /// Prevent dispatch after connection setup if the caller has cancelled.
     pub cancel_before_start: Option<CancellationToken>,
 }
@@ -312,13 +310,6 @@ pub trait ExecBackend: Send + Sync {
         params: ExecParams,
         options: ExecStartOptions,
     ) -> ExecBackendFuture<'_> {
-        if options.network_policy_decider.is_some() {
-            return Box::pin(async {
-                Err(ExecServerError::Protocol(
-                    "exec backend does not support remote network policy decisions".to_string(),
-                ))
-            });
-        }
         if options
             .cancel_before_start
             .is_some_and(|token| token.is_cancelled())

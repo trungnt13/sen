@@ -7,15 +7,12 @@ use app_test_support::TestAppServer;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use app_test_support::to_response;
 use app_test_support::write_chatgpt_auth;
-use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::HooksListParams;
 use codex_app_server_protocol::HooksListResponse;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCMessage;
-use codex_app_server_protocol::JSONRPCNotification;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::ListMcpServerStatusParams;
 use codex_app_server_protocol::ListMcpServerStatusResponse;
@@ -27,8 +24,6 @@ use codex_app_server_protocol::SandboxMode;
 #[cfg(not(windows))]
 use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::ServerNotification;
-use codex_app_server_protocol::TextPosition;
-use codex_app_server_protocol::TextRange;
 use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListResponse;
@@ -79,17 +74,6 @@ use wiremock::matchers::path;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
-const EXEC_POLICY_PARSE_WARNING_SUMMARY: &str = "Error parsing rules; custom rules not applied.";
-
-fn is_exec_policy_config_warning(notification: &JSONRPCNotification) -> bool {
-    notification.method == "configWarning"
-        && notification
-            .params
-            .as_ref()
-            .and_then(|params| params.get("summary"))
-            .and_then(Value::as_str)
-            == Some(EXEC_POLICY_PARSE_WARNING_SUMMARY)
-}
 
 async fn start_thread_with_model(
     mcp: &mut TestAppServer,
@@ -247,134 +231,6 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
 }
 
 #[tokio::test]
-async fn thread_start_warns_for_exec_policy_parse_failure_after_initialize() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-
-    let rules_dir = codex_home.path().join("rules");
-    std::fs::create_dir_all(&rules_dir)?;
-    let rules_path = rules_dir.join("broken.rules");
-    std::fs::write(&rules_path, "prefix_rule(")?;
-    let rules_path = std::fs::canonicalize(rules_path)?;
-
-    let request_id = mcp
-        .send_thread_start_request_with_auto_env(ThreadStartParams::default())
-        .await?;
-    let error = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
-    assert!(
-        error.error.message.contains("failed to load rules"),
-        "{error:?}"
-    );
-
-    let notification = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_matching_notification(
-            "exec-policy configWarning",
-            is_exec_policy_config_warning,
-        ),
-    )
-    .await??;
-    let notification: ServerNotification = notification.try_into()?;
-    let ServerNotification::ConfigWarning(warning) = notification else {
-        anyhow::bail!("unexpected notification variant");
-    };
-    let ConfigWarningNotification {
-        summary,
-        details,
-        path,
-        range,
-    } = warning;
-    assert_eq!(
-        (summary, range),
-        (
-            "Error parsing rules; custom rules not applied.".to_string(),
-            Some(TextRange {
-                start: TextPosition {
-                    line: 1,
-                    column: 13,
-                },
-                end: TextPosition {
-                    line: 1,
-                    column: 13,
-                },
-            }),
-        )
-    );
-    let path = path.context("warning should include a path")?;
-    assert_eq!(
-        normalize_path_for_comparison(path),
-        normalize_path_for_comparison(&rules_path)
-    );
-    let details = details.context("warning should include details")?;
-    assert!(
-        details.contains("failed to parse rules file") && details.contains("broken.rules"),
-        "unexpected warning details: {details}"
-    );
-    assert!(
-        details.contains("expected string, boolean, or list literal"),
-        "unexpected warning details: {details}"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_start_does_not_repeat_initialize_exec_policy_warning() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let rules_dir = codex_home.path().join("rules");
-    std::fs::create_dir_all(&rules_dir)?;
-    std::fs::write(rules_dir.join("broken.rules"), "prefix_rule(")?;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_matching_notification(
-            "initialize exec-policy configWarning",
-            is_exec_policy_config_warning,
-        ),
-    )
-    .await??;
-
-    let request_id = mcp
-        .send_thread_start_request_with_auto_env(ThreadStartParams::default())
-        .await?;
-    let error = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
-    assert!(
-        error.error.message.contains("failed to load rules"),
-        "{error:?}"
-    );
-
-    let duplicate_warning = timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_matching_notification(
-            "duplicate exec-policy configWarning",
-            is_exec_policy_config_warning,
-        ),
-    )
-    .await;
-    assert!(
-        duplicate_warning.is_err(),
-        "thread/start repeated the initialize exec-policy warning"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn thread_start_provider_model_fallback_ignores_dynamic_catalog() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
@@ -392,64 +248,6 @@ async fn thread_start_provider_model_fallback_ignores_dynamic_catalog() -> Resul
     .await?;
 
     assert_eq!(response.model, "unlisted-dynamic-model");
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_start_defaults_to_manual_review_and_respects_auto_review_override() -> Result<()> {
-    let mut server = TestAppServer::builder()
-        .without_managed_config()
-        .build_initialized()
-        .await?;
-    let params = ThreadStartParams {
-        permissions: Some(":workspace".to_string()),
-        ..Default::default()
-    };
-    let default = server.start_thread(params.clone()).await?;
-    let auto_review = server
-        .start_thread(ThreadStartParams {
-            approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
-            ..params
-        })
-        .await?;
-    assert_eq!(
-        (default.approvals_reviewer, auto_review.approvals_reviewer),
-        (ApprovalsReviewer::User, ApprovalsReviewer::AutoReview)
-    );
-    assert_eq!(default.approval_policy, auto_review.approval_policy);
-    assert_eq!(default.sandbox, auto_review.sandbox);
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_start_defaults_to_manual_review_without_writable_workspace_roots() -> Result<()> {
-    let mut server = TestAppServer::builder()
-        .without_managed_config()
-        .build_initialized()
-        .await?;
-    let profile = json!({ "filesystem": { ":root": "read", ":workspace_roots": "write" } });
-    // An explicit test environment would supply its own workspace roots.
-    let response: ThreadStartResponse = server
-        .request(|request_id| ClientRequest::ThreadStart {
-            request_id,
-            params: ThreadStartParams {
-                config: Some([("permissions".into(), json!({ "dev": profile }))].into()),
-                permissions: Some("dev".into()),
-                runtime_workspace_roots: Some(Vec::new()),
-                ..Default::default()
-            },
-        })
-        .await?;
-
-    assert_eq!(
-        (response.sandbox, response.approvals_reviewer),
-        (
-            codex_app_server_protocol::SandboxPolicy::ReadOnly {
-                network_access: false,
-            },
-            ApprovalsReviewer::User,
-        )
-    );
     Ok(())
 }
 

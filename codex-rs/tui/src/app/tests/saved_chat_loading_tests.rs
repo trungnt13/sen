@@ -108,7 +108,7 @@ async fn closed_saved_chat_keeps_its_live_read_receipt_during_install() -> Resul
 
 #[tokio::test]
 async fn saved_chat_replays_approval_after_a_stale_runtime_close() -> Result<()> {
-    boxed_future!(reopen_saved_side_chat(DuringOpen::Approval)).await
+    boxed_future!(reopen_saved_side_chat(DuringOpen::Question)).await
 }
 
 #[tokio::test]

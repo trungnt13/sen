@@ -1,5 +1,5 @@
 //! Cache captured shell state in executor memory. Replay through a per-launch
-//! unnamed reader when the capture sandbox permits it; otherwise retain env replay.
+//! unnamed reader when the host permits it; otherwise retain env replay.
 //! Command metrics exclude prewarm and measure lookup/capture wait before replay.
 //! File replay admits larger shell state while environment replay keeps its launch budget.
 
@@ -11,19 +11,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::process_launch::ProcessLaunch;
 use codex_exec_server_protocol::JSONRPCErrorError;
-use codex_network_proxy::CHILD_ONLY_CA_ENV_KEYS;
-use codex_network_proxy::NetworkProxy;
-use codex_network_proxy::PROXY_ACTIVE_ENV_KEY;
-use codex_network_proxy::RemoteCredentialBrokerCache;
-use codex_network_proxy::is_managed_mitm_ca_trust_bundle_path;
-use codex_network_proxy::strip_managed_proxy_env;
 use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
 use codex_protocol::shell_environment;
 use codex_protocol::shell_environment::CODEX_PERMISSION_PROFILE_ENV_VAR;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_protocol::shell_environment::CODEX_TOOL_CALL_ID_ENV_VAR;
-use codex_sandboxing::WrappedSandboxCommand;
 use codex_shell_command::shell_detect::ShellType;
 use codex_shell_command::shell_snapshot::CapturedSnapshot;
 use codex_shell_command::shell_snapshot::SnapshotCaptureOptions;
@@ -36,7 +30,6 @@ use tokio::sync::Mutex;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::FileSystemSandboxContext;
 use crate::local_process::apply_exec_metadata;
 use crate::local_process::shell_environment_policy;
 use crate::protocol::ExecEnvPolicy;
@@ -47,7 +40,6 @@ use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
 use crate::shell_snapshot_process::SnapshotCapture;
 use crate::telemetry::ExecServerTelemetry;
-use codex_network_proxy::ShellStartupCredentials;
 
 const MAX_CACHED_SNAPSHOTS: usize = 16;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
@@ -60,9 +52,6 @@ const MAX_SNAPSHOT_SCOPE_BYTES: usize = 256;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPSHOT_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SNAPSHOT_ATTEMPTS: usize = 3;
-
-#[path = "shell_snapshot_credentials.rs"]
-mod credentials;
 
 #[derive(Clone, Copy)]
 enum SnapshotReplay {
@@ -79,7 +68,6 @@ struct CachedShellSnapshot {
     request: ShellSnapshotRequest,
     cwd: PathUri,
     env_policy: Option<ExecEnvPolicy>,
-    sandbox: Option<FileSystemSandboxContext>,
     attempts: usize,
     // Failed captures store the earliest time another attempt may start.
     snapshot: Arc<OnceCell<Result<ShellSnapshot, Instant>>>,
@@ -122,11 +110,9 @@ impl ShellSnapshotCache {
     pub(crate) async fn prepare(
         &self,
         params: &ExecParams,
-        prepared: &mut WrappedSandboxCommand,
-        proxy: Option<&NetworkProxy>,
+        prepared: &mut ProcessLaunch,
         telemetry: &ExecServerTelemetry,
         purpose: CapturePurpose,
-        credential_brokers: &RemoteCredentialBrokerCache,
     ) -> Result<Option<File>, JSONRPCErrorError> {
         let Some(request) = params.shell_snapshot.as_ref() else {
             return Ok(None);
@@ -137,24 +123,6 @@ impl ShellSnapshotCache {
         {
             return Ok(None);
         }
-        let sandbox = prepared.backend();
-        if !prepared.supports_shell_snapshot(&params.argv) {
-            return Ok(None);
-        }
-        let proxy = proxy.filter(|_| {
-            params
-                .network_proxy
-                .as_ref()
-                .is_some_and(|launch| launch.proxy.credential_masking_enabled())
-                && ShellStartupCredentials::supports_snapshot(
-                    &params.argv,
-                    params.arg0.as_deref(),
-                    &request.shell.name,
-                    &request.shell.path,
-                )
-        });
-        let protected = proxy.is_some();
-
         let shell_type = match request.shell.name.as_str() {
             "bash" => ShellType::Bash,
             "zsh" => ShellType::Zsh,
@@ -167,16 +135,12 @@ impl ShellSnapshotCache {
         };
 
         let wait_started_at = std::time::Instant::now();
-        let (snapshot, attempt) = if protected {
-            // Protected captures are prepared for this launch and never enter the cache.
-            (Arc::new(OnceCell::new()), 1)
-        } else {
+        let (snapshot, attempt) = {
             let mut entries = self.entries.lock().await;
             let position = entries.iter().position(|entry| {
                 &entry.request == request
                     && entry.cwd == params.cwd
                     && entry.env_policy == params.env_policy
-                    && entry.sandbox == params.sandbox
             });
             let cached = position.and_then(|position| {
                 let mut entry = entries.remove(position)?;
@@ -203,7 +167,6 @@ impl ShellSnapshotCache {
                     request: request.clone(),
                     cwd: params.cwd.clone(),
                     env_policy: params.env_policy.clone(),
-                    sandbox: params.sandbox.clone(),
                     attempts: 1,
                     snapshot: Arc::clone(&snapshot),
                 };
@@ -229,12 +192,13 @@ impl ShellSnapshotCache {
                 CapturePurpose::Prewarm => "prewarm",
             };
             let started_at = std::time::Instant::now();
-            let result = capture_snapshot(params, prepared, shell_type, proxy, credential_brokers)
-                .await
-                .map(|mut snapshot| {
-                    snapshot.prewarmed = prewarmed;
-                    snapshot
-                });
+            let result =
+                capture_snapshot(params, prepared, shell_type)
+                    .await
+                    .map(|mut snapshot| {
+                        snapshot.prewarmed = prewarmed;
+                        snapshot
+                    });
             telemetry.shell_snapshot_captured(
                 started_at.elapsed(),
                 result.as_ref().map(|_| ()).map_err(|(reason, _)| *reason),
@@ -242,19 +206,11 @@ impl ShellSnapshotCache {
                     ("purpose", purpose),
                     ("attempt", &attempt),
                     ("shell", request.shell.name.as_str()),
-                    ("sandbox", sandbox.as_metric_tag()),
                 ],
             );
             result
         };
-        let uncached;
-        let snapshot = if protected {
-            uncached = match capture.await {
-                Err(("credential_proxy", error)) => return Err(error),
-                result => result.map_err(|_| Instant::now()),
-            };
-            &uncached
-        } else {
+        let snapshot = {
             match purpose {
                 CapturePurpose::Execution => {
                     snapshot
@@ -286,9 +242,6 @@ impl ShellSnapshotCache {
             return Ok(None);
         };
         let Ok(snapshot) = snapshot else {
-            if let Some(proxy) = proxy {
-                credentials::restore_fallback(script, env, proxy);
-            }
             telemetry.shell_snapshot_command(wait, availability, "fallback");
             return Ok(None);
         };
@@ -312,9 +265,6 @@ impl ShellSnapshotCache {
                         "cannot prepare shell snapshot transport; using normal startup"
                     );
                     telemetry.shell_snapshot_command(wait, availability, "fallback");
-                    if let Some(proxy) = proxy {
-                        credentials::restore_fallback(script, env, proxy);
-                    }
                     return Ok(None);
                 }
             }
@@ -325,26 +275,15 @@ impl ShellSnapshotCache {
         let request_overrides = params
             .env
             .iter()
-            // A local caller may have already filled in the child CA defaults. A value
-            // set by the login shell takes precedence over the generated default.
-            .filter(|(key, value)| {
-                !(params.managed_network.is_some()
-                    && CHILD_ONLY_CA_ENV_KEYS.contains(&key.as_str())
-                    && is_managed_mitm_ca_trust_bundle_path(value))
-            })
             .map(|(name, value)| (name.clone(), env.get(name).unwrap_or(value).clone()))
             .collect::<HashMap<_, _>>();
-        if protected {
-            env.clone_from(&snapshot.environment);
-        } else {
-            env.extend(
-                snapshot
-                    .environment
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
-            env.extend(request_overrides);
-        }
+        env.extend(
+            snapshot
+                .environment
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        env.extend(request_overrides);
         apply_exec_metadata(env, params.metadata.as_ref());
         env.retain(|name, _| !shell_environment::is_non_inheritable_env_var(name));
 
@@ -366,13 +305,7 @@ impl ShellSnapshotCache {
             }
             let state_expansion = state_variables
                 .iter()
-                .map(|name| {
-                    if protected {
-                        format!("${{{name}:?missing shell snapshot chunk}}")
-                    } else {
-                        format!("${{{name}}}")
-                    }
-                })
+                .map(|name| format!("${{{name}}}"))
                 .collect::<String>();
             let state_variables = state_variables.join(" ");
             format!("eval \"unset {state_variables}\n{state_expansion}\"")
@@ -386,15 +319,9 @@ impl ShellSnapshotCache {
             ShellType::PowerShell | ShellType::Cmd => unreachable!(),
         };
         *flag = shell_flag.to_string();
-        *script = if protected {
-            format!(
-                "{startup}if ! {restore} >/dev/null 2>&1; then printf 'failed to restore shell snapshot\\n' >&2; exit 1; fi\n{script}"
-            )
-        } else {
-            format!(
-                "{startup}if ! {restore} >/dev/null; then printf 'failed to restore shell snapshot\\n' >&2; fi\n{script}"
-            )
-        };
+        *script = format!(
+            "{startup}if ! {restore} >/dev/null; then printf 'failed to restore shell snapshot\n' >&2; fi\n{script}"
+        );
 
         telemetry.shell_snapshot_command(wait, availability, "used");
         Ok(reader)
@@ -408,16 +335,14 @@ impl ShellSnapshotCache {
 )]
 async fn capture_snapshot(
     params: &ExecParams,
-    prepared: &WrappedSandboxCommand,
+    prepared: &ProcessLaunch,
     shell_type: ShellType,
-    proxy: Option<&NetworkProxy>,
-    credential_brokers: &RemoteCredentialBrokerCache,
 ) -> CaptureResult {
     let mut script = snapshot_source_capture_script(
         shell_type,
         SnapshotCaptureOptions {
             startup: SnapshotStartup::Interactive,
-            declarations: proxy.is_some(),
+            declarations: false,
             environment: true,
         },
     )
@@ -427,17 +352,7 @@ async fn capture_snapshot(
             invalid_params("unsupported shell snapshot script".to_string()),
         )
     })?;
-    if proxy.is_some() {
-        // Readonly exports cannot be restored after the global zshenv runs again.
-        script.push_str(
-            r#"
-for __codex_snapshot_key in ${(f)"$(builtin typeset +x)"}; do
-  case "${(tP)__codex_snapshot_key}" in *readonly*) exit 74 ;; esac
-done
-"#,
-        );
-    }
-    // Probe under the exact capture sandbox, including its /proc fallback and
+    // Probe using the capture command, including the /proc fallback and
     // read policy. Keep cached env replay when descriptor paths cannot be opened.
     let probe = if shell_type == ShellType::Sh {
         None
@@ -463,7 +378,7 @@ done
     } else {
         format!("printf '\\0%s\\0%s\\0' '{SOURCE_MARKER}' 0\n{script}")
     };
-    // Capture replaces only the inner shell script. Replay keeps this same sandbox and proxy.
+    // Capture replaces only the inner shell script. Replay keeps the same working directory and proxy.
     let command = prepared
         .shell_snapshot_capture_command(&params.argv, &script)
         .ok_or_else(|| {
@@ -478,13 +393,11 @@ done
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if proxy.is_none()
-        && params.shell_snapshot.as_ref().is_some_and(|request| {
-            request
-                .scope_id
-                .starts_with(SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX)
-        })
-    {
+    if params.shell_snapshot.as_ref().is_some_and(|request| {
+        request
+            .scope_id
+            .starts_with(SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX)
+    }) {
         // Startup files must not derive shared state from one thread.
         command
             .env_remove(CODEX_THREAD_ID_ENV_VAR)
@@ -589,11 +502,7 @@ done
         }
         SnapshotReplay::Environment
     };
-    let snapshot = if let Some(proxy) = proxy {
-        credentials::prepare(params, captured, replay, proxy, credential_brokers).await?
-    } else {
-        parse_snapshot(shell_type, captured, params.env_policy.as_ref(), replay)?
-    };
+    let snapshot = parse_snapshot(shell_type, captured, params.env_policy.as_ref(), replay)?;
     child.preserve_helpers();
     Ok(snapshot)
 }
@@ -630,7 +539,7 @@ fn parse_snapshot(
         ));
     }
 
-    let mut environment = captured
+    let environment = captured
         .environment
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
@@ -639,9 +548,6 @@ fn parse_snapshot(
             Some((name.to_string(), value.to_string()))
         })
         .collect::<HashMap<_, _>>();
-    if environment.contains_key(PROXY_ACTIVE_ENV_KEY) {
-        strip_managed_proxy_env(&mut environment);
-    }
     let mut environment = match env_policy {
         Some(policy) => {
             let mut policy = shell_environment_policy(policy);

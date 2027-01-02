@@ -99,21 +99,7 @@ pub(super) async fn spawn_review_thread(
     per_turn_config.service_tier = step_settings.service_tier.clone();
     let per_turn_config = Arc::new(per_turn_config);
     let review_turn_id = sub_id.to_string();
-    // TODO(anp): Carry each parent environment's permissions and sandbox into review metadata.
-    #[allow(deprecated)]
-    let windows_sandbox_selection = parent_turn_context
-        .initial_environments
-        .resolve_env(/*target*/ None)
-        .map(TurnEnvironment::windows_sandbox_selection_for_turn_metadata)
-        .unwrap_or_else(|_| {
-            crate::tools::sandboxing::configured_windows_sandbox_selection(
-                parent_turn_context
-                    .config
-                    .effective_local_windows_sandbox_type(),
-                parent_turn_context.windows_sandbox_level,
-                &codex_utils_path_uri::PathUri::from_abs_path(&parent_turn_context.cwd),
-            )
-        });
+    let windows_sandbox_selection = codex_file_system::WindowsSandboxSelection::Disabled;
     let turn_metadata_state = Arc::new(TurnMetadataState::new(
         sess.session_id().to_string(),
         sess.thread_id().to_string(),
@@ -126,9 +112,7 @@ pub(super) async fn spawn_review_thread(
         parent_turn_context.cwd.clone(),
         &parent_turn_context.permission_profile(),
         windows_sandbox_selection,
-        parent_turn_context
-            .network_for(&parent_turn_context.permission_profile())
-            .is_some(),
+        /*managed_network_proxy_active*/ false,
         &model_info,
     ));
 

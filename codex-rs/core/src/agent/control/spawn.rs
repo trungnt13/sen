@@ -546,17 +546,11 @@ impl LocalAgentControl {
         let parent_thread_id = owner_thread_id
             .or_else(|| initial_history.get_resumed_parent_thread_id())
             .or(stored_parent_thread_id);
-        let (inherited_environments, inherited_exec_policy, client_mcp_extensions) = if let Some(
-            (parent, parent_environments),
-        ) =
-            parent.as_ref()
+        let (inherited_environments, client_mcp_extensions) = if let Some((
+            parent,
+            parent_environments,
+        )) = parent.as_ref()
         {
-            let parent_config = parent.session.get_config().await;
-            if !crate::exec_policy::child_uses_parent_exec_policy(&parent_config, &config) {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "cannot resume multi-agent v2 child {thread_id}: parent execution policy has changed; retry through the parent"
-                )));
-            }
             if let Some(selections) = environment_selections.as_mut() {
                 let parent_selections = parent_environments.all_selections();
                 let ready_parent = parent_environments.refresh_readiness();
@@ -617,7 +611,6 @@ impl LocalAgentControl {
                         .unwrap_or(parent_environments)
                         .clone(),
                 ),
-                Some(Arc::clone(&parent.session.services.exec_policy)),
                 Some(parent.client_mcp_extensions()),
             )
         } else {
@@ -629,7 +622,6 @@ impl LocalAgentControl {
                             .await
                     }
                 },
-                inherited_exec_policy_for_source(&state, Some(&session_source), &config).await,
                 None,
             )
         };
@@ -647,8 +639,6 @@ impl LocalAgentControl {
                 .any(TurnEnvironmentState::inherited_offline)
         {
             let owner = if let Some(parent) = &inherited_parent
-                && let Some(policy) = &inherited_exec_policy
-                && Arc::ptr_eq(policy, &parent.session.services.exec_policy)
                 && validate_owner(parent).await.is_ok()
             {
                 parent.session.current_owner_bindings().await
@@ -732,7 +722,6 @@ impl LocalAgentControl {
                 environment_selections,
                 inherited_environments,
                 inherited_instructions,
-                inherited_exec_policy,
                 client_mcp_extensions,
             })
             .await
@@ -863,8 +852,6 @@ impl LocalAgentControl {
                     .disabled_plugin_ids,
             );
         }
-        let inherited_exec_policy =
-            inherited_exec_policy_for_source(&state, session_source.as_ref(), &config).await;
         let (session_source, mut agent_metadata) = match session_source {
             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id,
@@ -1065,7 +1052,6 @@ impl LocalAgentControl {
                 start_options,
                 self.clone(),
                 parent_thread_id,
-                inherited_exec_policy,
                 options.service_tier,
             )
             .await

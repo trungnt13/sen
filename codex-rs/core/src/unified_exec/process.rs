@@ -22,9 +22,7 @@ use codex_exec_server::WriteStatus;
 use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::exec_output::StreamOutput;
 use codex_protocol::protocol::TruncationPolicy;
-use codex_sandboxing::SandboxType;
-use codex_sandboxing::is_likely_sandbox_denied;
-use codex_sandboxing::record_filesystem_sandbox_violation;
+use codex_protocol::sandbox::SandboxType;
 use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_output_truncation::formatted_truncate_text;
 use codex_utils_pty::ExecCommandSession;
@@ -36,7 +34,6 @@ use super::UNIFIED_EXEC_OUTPUT_MAX_TOKENS;
 use super::UnifiedExecError;
 use super::process_state::ProcessState;
 
-const EARLY_EXIT_GRACE_PERIOD: Duration = Duration::from_millis(150);
 const REMOTE_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 /// Output pending model polling and the retained completion transcript.
@@ -351,11 +348,6 @@ impl UnifiedExecProcess {
         self.terminate();
     }
 
-    async fn snapshot_output(&self) -> Vec<u8> {
-        let guard = self.output.output_buffer.lock().await;
-        guard.pending.to_bytes()
-    }
-
     pub(crate) fn sandbox_type(&self) -> Option<SandboxType> {
         self.sandbox_type
     }
@@ -364,70 +356,32 @@ impl UnifiedExecProcess {
         self.state_rx.borrow().failure_message.clone()
     }
 
-    /// Give the sandbox a bounded window to report an immediate denial.
-    pub(crate) async fn check_for_early_sandbox_denial(self) -> Result<Self, UnifiedExecError> {
-        if tokio::time::timeout(EARLY_EXIT_GRACE_PERIOD, self.wait_for_exit())
-            .await
-            .is_ok()
-        {
-            self.check_for_sandbox_denial().await?;
-        }
-        Ok(self)
-    }
-
-    pub(super) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
-        tokio::select! {
-            _ = self.output.output_closed.cancelled() => {}
-            _ = self.output.output_notify.notified() => {}
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-        }
-
-        let aggregated = self.snapshot_output().await;
-        let aggregated_text = String::from_utf8_lossy(&aggregated);
-        self.check_for_sandbox_denial_with_text(aggregated_text.as_ref())
-            .await?;
-
-        Ok(())
-    }
-
     pub(super) async fn check_for_sandbox_denial_with_text(
         &self,
         text: &str,
     ) -> Result<(), UnifiedExecError> {
         let executor_reported_denial = self.state_rx.borrow().sandbox_denied;
-        let sandbox_type = self.sandbox_type().unwrap_or(SandboxType::None);
-        if !self.has_exited() || (!executor_reported_denial && sandbox_type == SandboxType::None) {
+        if !self.has_exited() || !executor_reported_denial {
             return Ok(());
         }
 
         let exit_code = self.exit_code().unwrap_or(-1);
-        // The heuristic only considers failed commands. Explicit executor denials still win.
-        if exit_code == 0 && !executor_reported_denial {
-            return Ok(());
-        }
         let exec_output = ExecToolCallOutput {
             exit_code,
             stderr: StreamOutput::new(text.to_string()),
             aggregated_output: StreamOutput::new(text.to_string()),
             ..Default::default()
         };
-        let likely_sandbox_denial = is_likely_sandbox_denied(sandbox_type, &exec_output);
-        if likely_sandbox_denial {
-            record_filesystem_sandbox_violation(sandbox_type, &exec_output);
-        }
-        if executor_reported_denial || likely_sandbox_denial {
-            let snippet = formatted_truncate_text(
-                text,
-                TruncationPolicy::Tokens(UNIFIED_EXEC_OUTPUT_MAX_TOKENS),
-            );
-            let message = if snippet.is_empty() {
-                format!("Process exited with code {exit_code}")
-            } else {
-                snippet
-            };
-            return Err(UnifiedExecError::sandbox_denied(message, exec_output));
-        }
-        Ok(())
+        let snippet = formatted_truncate_text(
+            text,
+            TruncationPolicy::Tokens(UNIFIED_EXEC_OUTPUT_MAX_TOKENS),
+        );
+        let message = if snippet.is_empty() {
+            format!("Process exited with code {exit_code}")
+        } else {
+            snippet
+        };
+        Err(UnifiedExecError::sandbox_denied(message, exec_output))
     }
 
     pub(super) fn from_spawned(spawned: SpawnedPty, sandbox_type: SandboxType) -> Self {

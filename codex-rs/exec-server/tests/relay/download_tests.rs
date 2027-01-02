@@ -48,11 +48,11 @@ enum Change {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sandboxed_download(change: Change) -> Result<()> {
     let relay = RelayTest::new().await?;
-    let (exe, sandbox) = common::current_test_binary_helper_paths()?;
+    let exe = common::current_test_binary_helper_path()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let mut config = relay.config()?;
     config.request_dispatch_mode = RequestDispatchMode::DEFAULT_CONCURRENT_REQUESTS.parse()?;
-    let mut runtime = ExecServerRuntimeOptions::new(exe, sandbox)?;
+    let mut runtime = ExecServerRuntimeOptions::new(exe)?;
     if matches!(change, Change::CheckPolicy) {
         runtime.prefer_mxc = Some(false);
     }

@@ -350,13 +350,6 @@ impl App {
                         &defaults.config,
                         &self.cli_kv_overrides,
                     );
-                    crate::projectless::apply_defaults(
-                        &mut config,
-                        &self.harness_overrides,
-                        app_server,
-                        &self.environment_manager,
-                        &defaults,
-                    );
                     destination_defaults = Some(defaults);
                 }
                 Ok(None) => {}

@@ -73,7 +73,7 @@ pub(super) fn configured_thread_session(
         )),
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -128,54 +128,6 @@ async fn session_header_uses_catalog_display_name_without_changing_model() {
         assert_chatwidget_snapshot!(format!("catalog_model_session_header_{name}"), rendered);
         assert_eq!(chat.current_model(), slug);
     }
-}
-
-#[tokio::test]
-async fn permission_status_follows_the_displayed_thread() {
-    let (mut chat, _rx, _ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
-    chat.local_settings.tui.status_line = Some(vec!["permissions".into(), "approval-mode".into()]);
-    let rendered = |chat: &mut ChatWidget| {
-        chat.show_status(/*quota_request*/ None);
-        chat.handle_key_event(KeyCode::Right.into());
-        let card = render_bottom_popup(chat, /*width*/ 120);
-        chat.handle_key_event(KeyCode::Esc.into());
-        let permissions = card
-            .lines()
-            .find_map(|line| line.split_once("Permissions:"))
-            .unwrap()
-            .1
-            .trim();
-        format!(
-            "{} | {permissions}",
-            status_line_text(chat).unwrap_or_else(|| "<hidden>".into())
-        )
-    };
-    let mut first = configured_thread_session(ThreadId::new());
-    // A pending selection can be restored into execution config when switching threads.
-    first.permission_profile = PermissionProfile::Disabled;
-    first.approval_policy = AskForApproval::OnRequest;
-    first.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    chat.handle_thread_session(first.clone());
-    let before = rendered(&mut chat);
-    let mut history = configured_thread_session(ThreadId::new());
-    history.read_only_history = true;
-    history.confirmed_permissions = None;
-    chat.handle_thread_session_quiet(history);
-    let unknown = rendered(&mut chat);
-    let mut update = thread_settings_for_test("gpt-5.2", first.thread_id);
-    update
-        .thread_settings
-        .active_permission_profile
-        .as_mut()
-        .unwrap()
-        .id = "restricted".into();
-    chat.on_thread_settings_updated(update.clone());
-    assert_eq!(rendered(&mut chat), unknown);
-    chat.handle_thread_session_quiet(first);
-    assert_eq!(rendered(&mut chat), before);
-    chat.on_thread_settings_updated(update);
-    let confirmed = rendered(&mut chat);
-    insta::assert_snapshot!(format!("{before}\n{unknown}\n{confirmed}"));
 }
 
 #[tokio::test]
@@ -2855,30 +2807,6 @@ async fn live_app_server_thread_closed_requests_immediate_exit() {
     );
 
     assert_matches!(rx.try_recv(), Ok(AppEvent::Exit(ExitMode::Immediate)));
-}
-
-#[tokio::test]
-async fn permission_discovery_invalidates_on_thread_settings_and_uses_updated_cwd() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    let thread_id = ThreadId::new();
-    chat.thread_id = Some(thread_id);
-    chat.config.explicit_permission_profile_mode = true;
-    for complete in [false, true] {
-        chat.open_permissions_popup();
-        let request_id = chat.permission_popup_request_id.unwrap();
-        if complete {
-            chat.on_permission_profiles_loaded(request_id, Err("disconnected".to_string()));
-        }
-        chat.on_thread_settings_updated(thread_settings_for_test("gpt-5.2", thread_id));
-        chat.on_permission_profiles_loaded(request_id, Err("stale".to_string()));
-        assert!(!chat.bottom_pane.has_active_view());
-    }
-    while rx.try_recv().is_ok() {}
-    chat.open_permissions_popup();
-    let AppEvent::FetchPermissionProfiles { thread_cwd, .. } = rx.try_recv().unwrap() else {
-        panic!("expected discovery")
-    };
-    assert_eq!(thread_cwd, Some(test_path_buf("/tmp/thread-settings")));
 }
 
 #[tokio::test]

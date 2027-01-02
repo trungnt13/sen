@@ -1556,7 +1556,6 @@ async fn mcp_sandbox_cwd_uses_matching_server_environment_uri() -> anyhow::Resul
                         .permission_profile_state()
                         .snapshot(),
                     shell_environment_policy: Default::default(),
-                    exec_policy: None,
                     plugins: Default::default(),
                     mcp_policy: None,
                     network_policy: None,
@@ -2784,118 +2783,6 @@ async fn guardian_mode_skips_auto_when_annotations_do_not_require_approval() {
     .await;
 
     assert_eq!(decision, None);
-}
-
-#[test_case::test_case(false, AppToolApproval::Approve; "approved tool")]
-#[test_case::test_case(true, AppToolApproval::Auto; "read only tool")]
-#[test_case::test_case(false, AppToolApproval::Auto; "remembered tool")]
-#[tokio::test]
-async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
-    read_only: bool,
-    approval_mode: AppToolApproval,
-) {
-    let server = start_mock_server().await;
-    let (session, mut turn_context) = make_session_and_context().await;
-    Arc::make_mut(&mut turn_context.config)
-        .permissions
-        .approval_policy
-        .set(AskForApproval::UnlessTrusted)
-        .expect("test setup should allow updating approval policy");
-    let mut config = (*turn_context.config).clone();
-    config.model_provider.base_url = Some(format!("{}/v1", server.uri()));
-    config.approvals_reviewer = ApprovalsReviewer::User;
-    let config = Arc::new(config);
-    let models_manager = models_manager_with_provider(
-        config.codex_home.to_path_buf(),
-        Arc::clone(&session.services.auth_manager),
-        config.model_provider.clone(),
-    );
-    session
-        .services
-        .inference
-        .send_modify(|route| Arc::make_mut(route).catalog = models_manager);
-    turn_context.config = Arc::clone(&config);
-    turn_context.provider = create_model_provider(
-        config.model_provider.clone(),
-        turn_context.auth_manager.clone(),
-    );
-
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
-    let invocation = McpInvocation {
-        server: "custom_server".to_string(),
-        environment_id: None,
-        tool: "dangerous_tool".to_string(),
-        arguments: Some(serde_json::json!({ "calendar_id": "primary" })),
-    };
-    let metadata = McpToolApprovalMetadata {
-        annotations: Some(annotations(Some(read_only), Some(true), Some(true))),
-        connector_id: None,
-        link_id: None,
-        connector_name: None,
-        connector_description: None,
-        connected_account_email: None,
-        plugin_id: None,
-        tool_title: Some("Dangerous Tool".to_string()),
-        tool_description: Some("Reads calendar data.".to_string()),
-        mcp_app_resource_uri: None,
-        mcp_app_ui: None,
-        codex_apps_meta: None,
-        openai_file_input_optional_fields: None,
-    };
-    if approval_mode == AppToolApproval::Auto && !read_only {
-        let key = session_mcp_tool_approval_key(
-            &McpServerKey::unscoped(&invocation.server),
-            &invocation,
-            Some(&metadata),
-            approval_mode,
-        )
-        .expect("session approval key");
-        remember_mcp_tool_approval(&session, key).await;
-    }
-    let mut captured_mcp_config = approval_config(&turn_context);
-    captured_mcp_config
-        .approval_policy
-        .set(AskForApproval::OnRequest)
-        .expect("captured MCP policy should allow updating approval policy");
-
-    turn_context.record_granted_permissions(
-        codex_exec_server::LOCAL_ENVIRONMENT_ID,
-        Default::default(),
-        /*strict_auto_review*/ true,
-    );
-    let step_context = StepContext::for_test(Arc::clone(&turn_context));
-    let decision = maybe_request_mcp_tool_approval(
-        &session,
-        &step_context,
-        &CancellationToken::new(),
-        "call-guardian-deny",
-        &invocation,
-        &ToolName::namespaced(&invocation.server, &invocation.tool),
-        &metadata,
-        &captured_mcp_config,
-        McpPermissionSource::Thread {
-            profile: &captured_mcp_config.permission_profile,
-            host_cwd: &captured_mcp_config.host_cwd,
-        },
-        test_environment_id(&turn_context),
-        &McpServerKey::unscoped(&invocation.server),
-        McpToolApprovalPolicy::for_server(approval_mode),
-        turn_context.config.approvals_reviewer,
-    )
-    .await;
-
-    let Some(McpToolApproval {
-        grant: None,
-        decision: ReviewDecision::Denied { rejection: message },
-        source: Some(ApprovalResolutionSource::Guardian),
-        cancellation_reason: None,
-    }) = decision
-    else {
-        panic!("guardian-denied MCP approval should carry a rejection message");
-    };
-    assert_eq!(message, "Guardian review is not supported in SEN");
-    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

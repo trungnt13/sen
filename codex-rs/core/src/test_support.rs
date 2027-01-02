@@ -76,7 +76,7 @@ static TEST_MODEL_PRESETS: Lazy<Vec<ModelPreset>> = Lazy::new(|| {
 /// Inspect the same resolved environment configurations used to construct sampling steps.
 pub async fn environment_windows_sandbox_types(
     thread: &crate::CodexThread,
-) -> Vec<(String, codex_sandboxing::SandboxType)> {
+) -> Vec<(String, codex_protocol::sandbox::SandboxType)> {
     thread
         .session
         .services

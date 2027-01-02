@@ -390,18 +390,15 @@ pub(super) async fn start_app_server_for_session_command(
     }
 
     let prepared_environment_manager = prepared_environment_manager?;
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )
-    .wrap_err("failed to resolve local runtime paths")?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(arg0_paths.codex_self_exe.clone())
+            .wrap_err("failed to resolve local runtime paths")?;
     let config = ConfigBuilder::default()
         .cli_overrides(cli_kv_overrides.clone())
         .harness_overrides(ConfigOverrides {
             model: cli.model.clone(),
             cwd: cli.cwd.clone(),
             codex_self_exe: arg0_paths.codex_self_exe.clone(),
-            codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
             bypass_hook_trust: cli.bypass_hook_trust.then_some(true),
             ..Default::default()
         })

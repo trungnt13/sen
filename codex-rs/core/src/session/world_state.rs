@@ -13,7 +13,6 @@ use crate::context::TokenBudgetContext;
 use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
-use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextDelivery;
 use crate::context::world_state::ContextWindowGuidanceState;
 use crate::context::world_state::CurrentAgentState;
@@ -41,7 +40,6 @@ use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::format_agent_paths;
-use crate::mcp_tool_call::allows_mcp_elicitation;
 use crate::session::SubmittedAdditionalContext;
 use crate::tools::handlers::ENVIRONMENT_INFO_TOOL_NAME;
 use crate::tools::handlers::WAIT_FOR_ENVIRONMENT_TOOL_NAME;
@@ -49,11 +47,9 @@ use crate::tools::handlers::list_agent_models::agent_model_listing;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
 use codex_features::Feature;
-use codex_file_system::FileSystemSandboxContext;
 use codex_history::ResponseItemEnvelope;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_prompts::ApprovalPromptContext;
 use codex_prompts::ResolvedModelMessages;
 use codex_prompts::render_model_instructions;
 use codex_protocol::error::Result as CodexResult;
@@ -404,12 +400,6 @@ impl Session {
                 .and_then(|instructions| instructions.end.as_deref()),
         ));
         world_state.add_section(AgentsMdState::new(step_context.loaded_agents_md.as_deref()));
-        let exec_policy = self
-            .services
-            .exec_policy
-            .current_for_prefix_rules(turn_context.allow_prefix_rules());
-        let approval_context =
-            ApprovalPromptContext::new(settings.approvals_reviewer(), model_messages);
         if turn_context.config.include_permissions_instructions {
             let per_environment = turn_context
                 .config
@@ -434,58 +424,14 @@ impl Session {
             }
             let mut descriptions = BTreeMap::new();
             for environment in environments {
-                let sandbox = environment
-                    .filter(|environment| per_environment || environment.environment().is_remote())
-                    .map(|environment| {
-                        environment.sandbox_context(/*additional_permissions*/ None)
-                    });
-                let paths = sandbox
-                    .as_ref()
-                    .map(FileSystemSandboxContext::policy_context);
-                let permission_profile = environment.map_or_else(
-                    || turn_context.permission_profile_for_environments(&step_context.environments),
-                    super::turn_context::TurnEnvironment::permission_profile_with_workspace_roots,
-                );
-                #[allow(deprecated)]
-                let cwd = environment
-                    .and_then(|environment| environment.cwd().to_abs_path().ok())
-                    .unwrap_or_else(|| turn_context.cwd.clone());
                 let id = if per_environment {
                     environment.map(|environment| environment.selection.environment_id.clone())
                 } else {
                     None
                 };
-                descriptions.insert(
-                    id,
-                    PermissionDescription::new(
-                        &permission_profile,
-                        settings.approval_policy(),
-                        approval_context,
-                        exec_policy.as_ref(),
-                        &cwd,
-                        paths.as_ref(),
-                        turn_context
-                            .config
-                            .features
-                            .enabled(Feature::ExecPermissionApprovals),
-                        turn_context
-                            .config
-                            .features
-                            .enabled(Feature::RequestPermissionsTool),
-                    ),
-                );
+                descriptions.insert(id, PermissionDescription::new(model_messages));
             }
-            world_state.add_section(PermissionsState::new(
-                descriptions,
-                exec_policy.as_ref(),
-                approval_context,
-                per_environment,
-            ));
-        } else {
-            world_state.add_section(CompactPermissionsState::new(
-                exec_policy.as_ref(),
-                approval_context.approved_command_prefix_saved_heading(),
-            ));
+            world_state.add_section(PermissionsState::new(descriptions, per_environment));
         }
         if turn_context.config.include_collaboration_mode_instructions {
             world_state.add_section(CollaborationModeState::from_collaboration_mode(
@@ -717,7 +663,6 @@ impl Session {
             0
         };
         let can_change_concurrency = self.supports_subagent_limit_update(turn_context)
-            && allows_mcp_elicitation(step_context.settings.approval_policy())
             && step_context
                 .extension_data
                 .get::<codex_skills_extension::ShowSettingsSkill>()

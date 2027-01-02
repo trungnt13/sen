@@ -2,8 +2,6 @@ mod common;
 #[cfg(unix)]
 #[path = "exec_process/shell_snapshot.rs"]
 mod shell_snapshot;
-#[path = "exec_process/windows_sandbox.rs"]
-mod windows_sandbox;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,7 +17,7 @@ use codex_exec_server::ExecOutputStream;
 use codex_exec_server::ExecParams;
 use codex_exec_server::ExecProcess;
 use codex_exec_server::ExecProcessEvent;
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::ProcessId;
 use codex_exec_server::ProcessSignal;
@@ -29,12 +27,7 @@ use codex_exec_server::ShellInfo;
 #[cfg(unix)]
 use codex_exec_server::ShellSnapshotRequest;
 use codex_exec_server::StartedExecProcess;
-#[cfg(any(unix, windows))]
-use codex_exec_server::WindowsSandboxSelection;
 use codex_exec_server::WriteStatus;
-use codex_network_proxy::NetworkProxyConfig;
-use codex_network_proxy::RemoteNetworkProxyConfig;
-use codex_network_proxy::RemoteNetworkProxyLaunchConfig;
 #[cfg(unix)]
 use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
 #[cfg(unix)]
@@ -61,7 +54,7 @@ use tokio::time::sleep;
 use tokio::time::timeout;
 
 use common::DELAYED_OUTPUT_AFTER_EXIT_PARENT_ARG;
-use common::current_test_binary_helper_paths;
+use common::current_test_binary_helper_path;
 use common::exec_server::ExecServerHarness;
 use common::exec_server::exec_server;
 
@@ -103,99 +96,26 @@ async fn create_process_context(use_remote: bool) -> Result<ProcessContext> {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_home_symlink_opt_out_respects_host_config_and_scope() -> Result<()> {
-    use codex_exec_server::WriteFileOptions;
-    use common::exec_server::exec_server_with_env;
-    use std::os::unix::fs::symlink;
-
-    let workspace = TempDir::new()?;
-    let home = TempDir::new()?;
-    let target = TempDir::new()?;
-    let alias = home.path().join("visualizations");
-    let other_alias = workspace.path().join(".codex/visualizations");
-    std::fs::create_dir(workspace.path().join(".codex"))?;
-    symlink(target.path(), &alias)?;
-    symlink(target.path(), &other_alias)?;
-    std::fs::write(
-        workspace.path().join(".codex/config.toml"),
-        "allow_symlinked_codex_home = true\n",
-    )?;
-
-    for enabled in [None, Some(false), Some(true)] {
-        std::fs::write(
-            home.path().join("config.toml"),
-            enabled.map_or_else(String::new, |enabled| {
-                format!("allow_symlinked_codex_home = {enabled}\n")
-            }),
-        )?;
-        let mut server = exec_server_with_env([("CODEX_HOME", home.path())], &[]).await?;
-        let environment = Environment::create_for_tests(Some(server.websocket_url().to_string()))?;
-        for root in [alias.as_path(), other_alias.as_path(), workspace.path()] {
-            let mut policy = FileSystemSandboxPolicy::read_only();
-            policy.entries.push(FileSystemSandboxEntry::new(
-                PathUri::from_host_native_path(root)?.into(),
-                FileSystemAccessMode::Write,
-            ));
-            let sandbox = FileSystemSandboxContext::from_permission_profile(
-                PermissionProfile::from_runtime_permissions(
-                    &policy,
-                    NetworkSandboxPolicy::Restricted,
-                ),
-                PathUri::from_host_native_path(workspace.path())?,
-            );
-            let result = environment
-                .get_filesystem()
-                .write_file(
-                    &PathUri::from_host_native_path(root.join("output"))?,
-                    b"written".to_vec(),
-                    WriteFileOptions::default(),
-                    Some(&sandbox),
-                )
-                .await;
-            assert_eq!(
-                result.is_ok(),
-                root == workspace.path() || (enabled == Some(true) && root == alias),
-                "root={root:?}, enabled={enabled:?}: {result:?}"
-            );
-            if let Err(error) = result {
-                assert!(
-                    error
-                        .to_string()
-                        .contains("symlinked writable roots are not supported"),
-                    "{error}"
-                );
-            }
-        }
-        server.shutdown().await?;
-    }
-    assert_eq!(std::fs::read(target.path().join("output"))?, b"written");
-    assert_eq!(std::fs::read(workspace.path().join("output"))?, b"written");
-    Ok(())
-}
-
 #[cfg(unix)]
-#[test_case(false, false, false, false, "bash"; "local_pipe")]
-#[test_case(false, true, false, false, "bash"; "local_tty")]
-#[test_case(true, false, false, false, "bash"; "remote_pipe")]
-#[test_case(true, true, false, false, "bash"; "remote_tty")]
-#[test_case(true, false, true, false, "bash"; "remote_sandbox")]
-#[test_case(false, false, false, false, "sh"; "local_sh_pipe")]
-#[test_case(false, false, false, false, "bash-sh"; "local_bash_backed_sh")]
-#[test_case(false, false, false, true, "bash"; "local_bash_env")]
-#[test_case(true, false, false, true, "bash"; "remote_bash_env")]
+#[test_case(false, false, false, "bash"; "local_pipe")]
+#[test_case(false, true, false, "bash"; "local_tty")]
+#[test_case(true, false, false, "bash"; "remote_pipe")]
+#[test_case(true, true, false, "bash"; "remote_tty")]
+#[test_case(false, false, false, "sh"; "local_sh_pipe")]
+#[test_case(false, false, false, "bash-sh"; "local_bash_backed_sh")]
+#[test_case(false, false, true, "bash"; "local_bash_env")]
+#[test_case(true, false, true, "bash"; "remote_bash_env")]
 #[cfg_attr(
     target_os = "macos",
-    test_case(false, false, false, false, "zsh"; "local_zsh_pipe")
+    test_case(false, false, false, "zsh"; "local_zsh_pipe")
 )]
 #[cfg_attr(
     target_os = "macos",
-    test_case(false, false, false, true, "zsh"; "local_zshenv")
+    test_case(false, false, true, "zsh"; "local_zshenv")
 )]
 #[cfg_attr(
     target_os = "macos",
-    test_case(true, false, false, true, "zsh"; "remote_zshenv")
+    test_case(true, false, true, "zsh"; "remote_zshenv")
 )]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Serialize tests that launch a real exec-server process through the full CLI.
@@ -203,19 +123,9 @@ async fn codex_home_symlink_opt_out_respects_host_config_and_scope() -> Result<(
 async fn shell_snapshot_v2_filters_profile_exports_and_stays_in_memory(
     use_remote: bool,
     tty: bool,
-    use_sandbox: bool,
     automatic_startup: bool,
     shell_name: &str,
 ) -> Result<()> {
-    if use_sandbox
-        && let Some(warning) = codex_sandboxing::system_bwrap_warning(
-            &PermissionProfile::read_only(),
-            &std::env::current_dir()?,
-        )
-    {
-        eprintln!("skipping sandbox test: {warning}");
-        return Ok(());
-    }
     let context = create_process_context(use_remote).await?;
     let home = TempDir::new()?;
     let cwd = PathUri::from_host_native_path(home.path())?;
@@ -343,12 +253,7 @@ async fn shell_snapshot_v2_filters_profile_exports_and_stays_in_memory(
                 tty,
                 pipe_stdin: false,
                 arg0: (shell_name == "bash-sh").then(|| "sh".to_string()),
-                sandbox: (use_sandbox && attempt == 0).then(|| {
-                    FileSystemSandboxContext::from_permission_profile(
-                        PermissionProfile::read_only(),
-                        cwd.clone(),
-                    )
-                }),
+                sandbox: None,
                 enforce_managed_network: false,
                 managed_network: None,
                 network_proxy: None,
@@ -371,27 +276,16 @@ async fn shell_snapshot_v2_filters_profile_exports_and_stays_in_memory(
 }
 
 #[cfg(unix)]
-#[test_case(false, false, false; "local_pipe")]
-#[test_case(false, true, false; "local_tty")]
-#[test_case(true, false, false; "remote_pipe")]
-#[test_case(true, true, false; "remote_tty")]
-#[test_case(true, false, true; "remote_sandbox")]
+#[test_case(false, false; "local_pipe")]
+#[test_case(false, true; "local_tty")]
+#[test_case(true, false; "remote_pipe")]
+#[test_case(true, true; "remote_tty")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(remote_exec_server)]
 async fn exec_metadata_overrides_policy_and_cached_snapshot(
     use_remote: bool,
     tty: bool,
-    use_sandbox: bool,
 ) -> Result<()> {
-    if use_sandbox
-        && let Some(warning) = codex_sandboxing::system_bwrap_warning(
-            &PermissionProfile::workspace_write(),
-            &std::env::current_dir()?,
-        )
-    {
-        eprintln!("skipping sandbox test: {warning}");
-        return Ok(());
-    }
     let context = create_process_context(use_remote).await?;
     let home = TempDir::new()?;
     let cwd = PathUri::from_host_native_path(home.path())?;
@@ -456,12 +350,7 @@ async fn exec_metadata_overrides_policy_and_cached_snapshot(
                 tty,
                 pipe_stdin: false,
                 arg0: None,
-                sandbox: use_sandbox.then(|| {
-                    FileSystemSandboxContext::from_permission_profile(
-                        PermissionProfile::workspace_write(),
-                        cwd.clone(),
-                    )
-                }),
+                sandbox: None,
                 enforce_managed_network: false,
                 managed_network: None,
                 network_proxy: None,
@@ -517,15 +406,6 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
     failures_before_repair: usize,
     failure: CaptureFailure,
 ) -> Result<()> {
-    if use_remote
-        && let Some(warning) = codex_sandboxing::system_bwrap_warning(
-            &PermissionProfile::workspace_write(),
-            &std::env::current_dir()?,
-        )
-    {
-        eprintln!("skipping sandbox test: {warning}");
-        return Ok(());
-    }
     let context = create_process_context(use_remote).await?;
     let home = TempDir::new()?;
     let cwd = PathUri::from_host_native_path(home.path())?;
@@ -536,7 +416,7 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
     };
     let child_pids = home.path().join("startup-pids");
     let _cleanup = shell_snapshot::StartupProcesses(child_pids.clone());
-    // Sandboxed remote PIDs may be namespace-local; check descendants on the native path.
+    // Check capture descendant cleanup on the native path.
     let startup_child = if use_remote {
         ""
     } else {
@@ -581,12 +461,7 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
         tty,
         pipe_stdin: false,
         arg0: None,
-        sandbox: use_remote.then(|| {
-            FileSystemSandboxContext::from_permission_profile(
-                PermissionProfile::workspace_write(),
-                cwd,
-            )
-        }),
+        sandbox: None,
         enforce_managed_network: false,
         managed_network: None,
         network_proxy: None,
@@ -668,82 +543,6 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
     Ok(())
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_sandboxed_process_preserves_custom_arg0() -> Result<()> {
-    if let Some(warning) = codex_sandboxing::system_bwrap_warning(
-        &PermissionProfile::read_only(),
-        &std::env::current_dir()?,
-    ) {
-        eprintln!("skipping bwrap test: {warning}");
-        return Ok(());
-    }
-
-    let context = create_process_context(/*use_remote*/ true).await?;
-    let workspace = TempDir::new()?;
-    let outside_workspace = TempDir::new()?;
-    let denied_file = outside_workspace.path().join("denied.txt");
-    std::fs::write(&denied_file, b"denied")?;
-    let cwd = PathUri::from_host_native_path(workspace.path())?;
-    let policy = FileSystemSandboxPolicy::restricted(vec![
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::Minimal,
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-    ]);
-    let sandbox = FileSystemSandboxContext::from_permission_profile(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-        cwd.clone(),
-    );
-    let session = context
-        .backend
-        .start(ExecParams {
-            metadata: Default::default(),
-            process_id: ProcessId::from("proc-custom-arg0"),
-            argv: vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "printf '%s' \"$0\"; if /bin/cat \"$CODEX_TEST_DENIED_FILE\" >/dev/null 2>&1; then exit 42; fi"
-                    .to_string(),
-            ],
-            cwd,
-            shell_snapshot: None,
-            env_policy: None,
-            env: HashMap::from([
-                ("PATH".to_string(), std::env::var("PATH")?),
-                (
-                    "CODEX_TEST_DENIED_FILE".to_string(),
-                    denied_file.to_string_lossy().into_owned(),
-                ),
-            ]),
-            tty: false,
-            pipe_stdin: false,
-            arg0: Some("custom-arg0".to_string()),
-            sandbox: Some(sandbox),
-            enforce_managed_network: false,
-            managed_network: None,
-            network_proxy: None,
-        })
-        .await?;
-    let output = collect_process_output_from_events(session.process).await?;
-
-    assert_eq!(
-        output,
-        ("custom-arg0".to_string(), String::new(), Some(0), true)
-    );
-    Ok(())
-}
-
 async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
     let context = create_process_context(use_remote).await?;
     let thread_id = codex_protocol::ThreadId::from_string("019d25f0-6728-7ce2-908f-c3c187323e5b")?;
@@ -752,7 +551,7 @@ async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
     let argv = vec![
         "/bin/sh".into(),
         "-c".into(),
-        "printf '%s|%s|%s' \"$CODEX_THREAD_ID\" \"$CODEX_TOOL_CALL_ID\" \"$CUSTOM_ENV_VAR\""
+        "printf '%s|%s|%s|%s|%s' \"$CODEX_THREAD_ID\" \"$CODEX_TOOL_CALL_ID\" \"$CUSTOM_ENV_VAR\" \"$HTTP_PROXY\" \"$SSL_CERT_FILE\""
             .to_string(),
     ];
     #[cfg(windows)]
@@ -760,7 +559,7 @@ async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
         "powershell.exe".into(),
         "-NoProfile".into(),
         "-Command".into(),
-        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write($env:CODEX_THREAD_ID + '|' + $env:CODEX_TOOL_CALL_ID + '|' + $env:CUSTOM_ENV_VAR)".into(),
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write($env:CODEX_THREAD_ID + '|' + $env:CODEX_TOOL_CALL_ID + '|' + $env:CUSTOM_ENV_VAR + '|' + $env:HTTP_PROXY + '|' + $env:SSL_CERT_FILE)".into(),
     ];
     let mut env = std::env::vars().collect::<HashMap<_, _>>();
     env.extend([
@@ -769,6 +568,8 @@ async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
         ("CODEX_TOOL_CALL_ID".into(), "stale-call".into()),
         ("Codex_Tool_Call_Id".into(), "mixed-case-call".into()),
         ("CUSTOM_ENV_VAR".into(), "caller-owned".into()),
+        ("HTTP_PROXY".into(), "http://user.proxy.test:8080".into()),
+        ("SSL_CERT_FILE".into(), "custom-ca.pem".into()),
     ]);
     let session = context
         .backend
@@ -799,7 +600,7 @@ async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
     assert_eq!(
         (stdout, stderr, status, closed),
         (
-            format!("{thread_id}|{call_id}|caller-owned"),
+            format!("{thread_id}|{call_id}|caller-owned|http://user.proxy.test:8080|custom-ca.pem"),
             String::new(),
             Some(0),
             true,
@@ -814,228 +615,8 @@ async fn assert_exec_process_starts_and_exits(use_remote: bool) -> Result<()> {
 }
 
 #[cfg(unix)]
-#[test_case(false; "portable_route")]
-#[test_case(true; "executor_proxy")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_process_can_read_its_helper_and_generated_ca_with_restricted_reads(
-    executor_proxy: bool,
-) -> Result<()> {
-    if let Some(warning) = codex_sandboxing::system_bwrap_warning(
-        &PermissionProfile::read_only(),
-        &std::env::current_dir()?,
-    ) {
-        eprintln!("skipping bwrap test: {warning}");
-        return Ok(());
-    }
-
-    let server = exec_server().await?;
-    let environment = Environment::create_for_tests(Some(server.websocket_url().to_string()))?;
-    let proxy_dir = server.codex_home().canonicalize()?.join("proxy");
-    // Proxy startup prunes stale bundles in proxy/, but leaves external bundles alone.
-    let external = proxy_dir.join("external");
-    std::fs::create_dir_all(&external)?;
-    // The bundle name contains the SHA-256 of its contents.
-    let bundle = external
-        .join("ca-bundle-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.pem");
-    std::fs::write(&bundle, b"abc")?;
-    let untrusted = proxy_dir.join("untrusted.pem");
-    std::fs::write(&untrusted, b"untrusted")?;
-    let workspace = TempDir::new()?;
-    let file = workspace.path().join("allowed.txt");
-    std::fs::write(&file, b"allowed")?;
-    // Capture Bash startup with the controller's default in the environment, then replay the override.
-    std::fs::write(
-        workspace.path().join(".bashrc"),
-        "export DENO_CERT=profile.pem\n",
-    )?;
-    let cwd = PathUri::from_host_native_path(workspace.path())?;
-    let policy = FileSystemSandboxPolicy::restricted(vec![
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::Minimal,
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-    ]);
-    let sandbox = FileSystemSandboxContext::from_permission_profile(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-        cwd.clone(),
-    );
-
-    let (network_proxy, override_key, probe) = if executor_proxy {
-        let mut config = RemoteNetworkProxyConfig::from_effective_config(&NetworkProxyConfig {
-            enabled: true,
-            ..Default::default()
-        })?;
-        config.enable_credential_masking(Default::default());
-        (
-            Some(RemoteNetworkProxyLaunchConfig::new(config)),
-            // An environment scan would grant this alternate bundle before the active one.
-            "CODEX_CA_CERTIFICATE",
-            r#"
-                test "$CODEX_CA_CERTIFICATE" = "$2" &&
-                test "$CURL_CA_BUNDLE" = "$2" &&
-                test "$SSL_CERT_FILE" = "$3" &&
-                ! cat "$CURL_CA_BUNDLE" 2>/dev/null &&
-                grep -q -- '-----BEGIN CERTIFICATE-----' "$REQUESTS_CA_BUNDLE" &&
-                ! cat "$SSL_CERT_FILE" 2>/dev/null &&
-                cat "$1"
-            "#,
-        )
-    } else {
-        (
-            None,
-            "DENO_CERT",
-            r#"test "$DENO_CERT" = profile.pem && cat "$1" "$CURL_CA_BUNDLE" && ! cat "$SSL_CERT_FILE" 2>/dev/null"#,
-        )
-    };
-    let session = environment
-        .get_exec_backend()
-        .start(ExecParams {
-            metadata: Default::default(),
-            process_id: ProcessId::from("proc-restricted-helper"),
-            argv: vec![
-                "/bin/bash".to_owned(), "-lc".to_owned(),
-                probe.to_owned(),
-                "bash".to_owned(), file.to_string_lossy().into_owned(),
-                bundle.to_string_lossy().into_owned(), untrusted.to_string_lossy().into_owned(),
-            ],
-            cwd,
-            shell_snapshot: Some(ShellSnapshotRequest {
-                scope_id: "restricted-ca".to_string(),
-                shell: ShellInfo { name: "bash".to_string(), path: "/bin/bash".to_string() },
-            }),
-            env_policy: /*env_policy*/ None,
-            env: HashMap::from([
-                ("PATH".to_owned(), std::env::var("PATH")?),
-                ("HOME".to_owned(), workspace.path().display().to_string()),
-                (override_key.to_owned(), bundle.to_string_lossy().into_owned()),
-                ("CURL_CA_BUNDLE".to_owned(), bundle.to_string_lossy().into_owned()),
-                ("SSL_CERT_FILE".to_owned(), untrusted.to_string_lossy().into_owned()),
-            ]),
-            tty: false,
-            pipe_stdin: false,
-            arg0: None,
-            sandbox: Some(sandbox),
-            enforce_managed_network: false,
-            managed_network: (!executor_proxy).then(codex_network_proxy::ManagedNetworkSandboxContext::default),
-            network_proxy,
-        })
-        .await?;
-    let output = collect_process_output_from_events(session.process).await?;
-
-    assert_eq!(std::fs::read(&bundle)?, b"abc");
-    assert_eq!(std::fs::read(&untrusted)?, b"untrusted");
-    assert_eq!(
-        output,
-        (
-            (if executor_proxy {
-                "allowed"
-            } else {
-                "allowedabc"
-            })
-            .to_string(),
-            String::new(),
-            Some(0),
-            true
-        )
-    );
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_tty_process_uses_configured_sandbox_helper_with_hostile_path() -> Result<()> {
-    if let Some(warning) = codex_sandboxing::system_bwrap_warning(
-        &PermissionProfile::read_only(),
-        &std::env::current_dir()?,
-    ) {
-        eprintln!("skipping bwrap test: {warning}");
-        return Ok(());
-    }
-
-    let context = create_process_context(/*use_remote*/ true).await?;
-    let workspace = TempDir::new()?;
-    let file = workspace.path().join("allowed.txt");
-    std::fs::write(&file, b"allowed")?;
-    let hostile_helper = workspace.path().join("codex-linux-sandbox");
-    codex_utils_cargo_bin::write_executable(&hostile_helper, "#!/bin/sh\nprintf hostile")?;
-    let path = std::env::var_os("PATH").context("PATH is not set")?;
-    let hostile_path = std::env::join_paths(
-        std::iter::once(workspace.path().to_path_buf()).chain(std::env::split_paths(&path)),
-    )?;
-    let cwd = PathUri::from_host_native_path(workspace.path())?;
-    let policy = FileSystemSandboxPolicy::restricted(vec![
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::Minimal,
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-    ]);
-    let sandbox = FileSystemSandboxContext::from_permission_profile(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-        cwd.clone(),
-    );
-
-    let session = context
-        .backend
-        .start(ExecParams {
-            metadata: Default::default(),
-            process_id: ProcessId::from("proc-hostile-helper-path"),
-            argv: vec!["/bin/cat".to_string(), file.to_string_lossy().into_owned()],
-            cwd,
-            shell_snapshot: None,
-            env_policy: /*env_policy*/ None,
-            env: HashMap::from([(
-                "PATH".to_string(),
-                hostile_path.to_string_lossy().into_owned(),
-            )]),
-            tty: true,
-            pipe_stdin: false,
-            arg0: None,
-            sandbox: Some(sandbox),
-            enforce_managed_network: false,
-            managed_network: None,
-            network_proxy: None,
-        })
-        .await?;
-    let output = collect_process_output_from_events(session.process).await?;
-
-    assert_eq!(
-        output,
-        ("allowed".to_string(), String::new(), Some(0), true)
-    );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_process_preserves_empty_workspace_roots() -> Result<()> {
-    if let Some(warning) = codex_sandboxing::system_bwrap_warning(
-        &PermissionProfile::read_only(),
-        &std::env::current_dir()?,
-    ) {
-        eprintln!("skipping bwrap test: {warning}");
-        return Ok(());
-    }
-
+async fn remote_process_ignores_legacy_workspace_root_restrictions() -> Result<()> {
     let context = create_process_context(/*use_remote*/ true).await?;
     let tmp = TempDir::new()?;
     let file = tmp.path().join("excluded.txt");
@@ -1076,8 +657,8 @@ async fn remote_process_preserves_empty_workspace_roots() -> Result<()> {
     let (stdout, _stderr, exit_code, closed) =
         collect_process_output_from_events(session.process).await?;
 
-    assert!(!stdout.contains("excluded"), "unexpected stdout: {stdout}");
-    assert_ne!(exit_code, Some(0));
+    assert_eq!(stdout, "excluded");
+    assert_eq!(exit_code, Some(0));
     assert!(closed);
     Ok(())
 }
@@ -1344,7 +925,7 @@ async fn assert_exec_process_retains_output_after_exit_until_streams_close(
     use_remote: bool,
 ) -> Result<()> {
     let context = create_process_context(use_remote).await?;
-    let (helper_binary, _) = current_test_binary_helper_paths()?;
+    let helper_binary = current_test_binary_helper_path()?;
     let release_dir = TempDir::new()?;
     let release_path = release_dir.path().join("release-delayed-output");
     let process_id = "proc-output-after-exit".to_string();
@@ -1503,87 +1084,6 @@ async fn assert_exec_process_write_then_read_without_tty(use_remote: bool) -> Re
     let actual = collect_process_output_from_reads(process, wake_rx).await?;
 
     assert_eq!(actual, ("from-stdin:hello\n".to_string(), Some(0), true));
-    Ok(())
-}
-
-async fn assert_remote_windows_sandbox_process_write(
-    expected_sandbox_type: codex_sandboxing::SandboxType,
-    tty: bool,
-) -> Result<()> {
-    if expected_sandbox_type == codex_sandboxing::SandboxType::WindowsMxc {
-        crate::skip_if_mxc_unavailable!(Ok(()));
-    }
-    let context = create_process_context(/*use_remote*/ true).await?;
-    let workspace = TempDir::new()?;
-    let blocked_file = workspace.path().join("blocked.txt");
-    let cwd = PathUri::from_host_native_path(workspace.path())?;
-    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
-        codex_protocol::models::PermissionProfile::read_only(),
-        cwd.clone(),
-    );
-    match expected_sandbox_type {
-        codex_sandboxing::SandboxType::WindowsRestrictedToken => {
-            sandbox.windows_sandbox_selection = WindowsSandboxSelection::RestrictedToken;
-        }
-        codex_sandboxing::SandboxType::WindowsMxc => {
-            sandbox.windows_sandbox_selection = WindowsSandboxSelection::Mxc;
-        }
-        codex_sandboxing::SandboxType::None
-        | codex_sandboxing::SandboxType::MacosSeatbelt
-        | codex_sandboxing::SandboxType::LinuxSeccomp => {
-            anyhow::bail!("expected a Windows sandbox type")
-        }
-    }
-
-    let session = match context
-        .backend
-        .start(ExecParams {
-            metadata: Default::default(),
-            process_id: ProcessId::from("proc-windows-sandbox-stdin"),
-            argv: vec![
-                r"C:\Windows\System32\cmd.exe".to_string(),
-                "/D".to_string(),
-                "/V:ON".to_string(),
-                "/S".to_string(),
-                "/C".to_string(),
-                format!(
-                    "set /P line= & echo blocked > \"{}\" & echo from-stdin:!line!",
-                    blocked_file.display()
-                ),
-            ],
-            cwd,
-            shell_snapshot: None,
-            env_policy: /*env_policy*/ None,
-            env: Default::default(),
-            tty,
-            pipe_stdin: !tty,
-            arg0: None,
-            sandbox: Some(sandbox),
-            enforce_managed_network: false,
-            managed_network: None,
-            network_proxy: None,
-        })
-        .await
-    {
-        Ok(session) => session,
-        Err(err) => return Err(err.into()),
-    };
-    assert_eq!(session.sandbox_type, Some(expected_sandbox_type));
-
-    let input = if tty { b"hello\r" } else { b"hello\n" };
-    let write_response = session.process.write(input.to_vec()).await?;
-    assert_eq!(write_response.status, WriteStatus::Accepted);
-    let StartedExecProcess { process, .. } = session;
-    let wake_rx = process.subscribe_wake();
-    let (output, exit_code, closed) = collect_process_output_from_reads(process, wake_rx).await?;
-
-    assert!(
-        output.contains("from-stdin:hello"),
-        "unexpected output: {output:?}"
-    );
-    assert_eq!(exit_code, Some(0));
-    assert!(closed);
-    assert!(!blocked_file.exists());
     Ok(())
 }
 
@@ -1985,31 +1485,6 @@ async fn exec_process_write_then_read(use_remote: bool) -> Result<()> {
 #[serial_test::serial(remote_exec_server)]
 async fn exec_process_write_then_read_without_tty(use_remote: bool) -> Result<()> {
     assert_exec_process_write_then_read_without_tty(use_remote).await
-}
-
-#[test_case(
-    codex_sandboxing::SandboxType::WindowsRestrictedToken,
-    false;
-    "restricted_token"
-)]
-#[test_case(
-    codex_sandboxing::SandboxType::WindowsMxc,
-    false;
-    "mxc_pipe"
-)]
-#[test_case(
-    codex_sandboxing::SandboxType::WindowsMxc,
-    true;
-    "mxc_conpty"
-)]
-#[cfg_attr(not(windows), ignore = "Windows-only exec-server sandbox process test")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial(remote_exec_server)]
-async fn remote_windows_sandbox_process_accepts_process_write(
-    expected_sandbox_type: codex_sandboxing::SandboxType,
-    tty: bool,
-) -> Result<()> {
-    assert_remote_windows_sandbox_process_write(expected_sandbox_type, tty).await
 }
 
 #[test_case(false ; "local")]

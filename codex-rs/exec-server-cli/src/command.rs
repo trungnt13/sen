@@ -36,29 +36,6 @@ pub struct ExecServerCommand {
     )]
     pub strict_config: bool,
 
-    /// Linux PID namespace: isolate (default) or inherit. Inherit allows signals to
-    /// other same-UID processes; enable only when provisioning a dedicated environment.
-    #[arg(long, value_name = "MODE", default_value = "isolate", global = true)]
-    linux_sandbox_pid_namespace: codex_sandboxing::LinuxSandboxPidNamespace,
-
-    /// Route managed Linux sandbox TCP through the SOCKS proxy.
-    #[arg(long, global = true)]
-    linux_sandbox_transparent_tcp: bool,
-
-    /// Require this HTTP CONNECT proxy for raw TCP from the managed SOCKS listener.
-    #[arg(long, value_name = "HOST:PORT", global = true)]
-    tcp_upstream_proxy: Option<codex_exec_server::TcpUpstreamProxy>,
-
-    /// Allow permitted private IP destinations to use the configured upstream proxy.
-    /// If no valid upstream proxy applies to the request protocol, connect directly.
-    /// Loopback stays local. This flag does not require upstream routing.
-    #[arg(
-        long,
-        env = "CODEX_EXEC_SERVER_PROXY_PRIVATE_IPS_VIA_UPSTREAM",
-        global = true
-    )]
-    proxy_private_ips_via_upstream: bool,
-
     /// Concurrent requests per connection. Use 1 for sequential processing.
     #[arg(
         long = "concurrent-requests",
@@ -181,14 +158,7 @@ impl ExecServerCommand {
             .codex_self_exe
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Codex executable path is not configured"))?;
-        let mut runtime_paths = ExecServerRuntimeOptions::new(
-            codex_self_exe,
-            arg0_paths.codex_linux_sandbox_exe.clone(),
-        )?
-        .with_linux_sandbox_pid_namespace(self.linux_sandbox_pid_namespace)
-        .with_linux_sandbox_transparent_tcp(self.linux_sandbox_transparent_tcp)
-        .with_proxy_private_ips_via_upstream(self.proxy_private_ips_via_upstream);
-        runtime_paths.tcp_upstream_proxy = self.tcp_upstream_proxy.take();
+        let mut runtime_paths = ExecServerRuntimeOptions::new(codex_self_exe)?;
         // Config loading below owns error handling (non-strict stdio can proceed
         // without config). Never retain other startup flags in the executor.
         if let Ok(overrides) = root_config_overrides.parse_overrides() {
@@ -290,9 +260,6 @@ impl ExecServerCommand {
             remote_config.request_dispatch_mode = self.request_dispatch_mode;
             let remote_config = remote_config.with_telemetry(telemetry);
             let (shutdown_sender, shutdown_receiver) = tokio::sync::oneshot::channel();
-            #[cfg(target_os = "macos")]
-            let runtime_paths = runtime_paths
-                .with_allowed_symlinked_codex_home(config.allowed_symlinked_codex_home);
             let result = exec_server_telemetry::run_until_shutdown(
                 async move {
                     let shutdown = async move {
@@ -340,12 +307,6 @@ impl ExecServerCommand {
                 config_result.ok()
             };
             let (_otel, telemetry) = exec_server_telemetry::init(config.as_ref());
-            #[cfg(target_os = "macos")]
-            let runtime_paths = runtime_paths.with_allowed_symlinked_codex_home(
-                config
-                    .as_ref()
-                    .and_then(|config| config.allowed_symlinked_codex_home.clone()),
-            );
             let http_client_factory = config
                 .as_ref()
                 .map(|config| config.http_client_factory.clone())

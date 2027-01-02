@@ -2,7 +2,6 @@
 //! runs, it owns that ID and its execution permit. A finishing slot retains
 //! the last admission state for observers.
 
-use super::PendingApproval;
 use super::TurnState;
 use crate::agent::types::AgentExecutionGuard;
 use crate::codex_thread::TurnAdmissionState;
@@ -197,18 +196,6 @@ impl ActiveTurn {
     pub(crate) fn task_for(&self, expected: &TurnContext) -> Option<&RunningTask> {
         self.task()
             .filter(|task| task.turn_context.same_execution(expected))
-    }
-
-    pub(crate) async fn take_pending_approval(
-        &self,
-        approval_id: &str,
-        expected_turn_id: Option<&str>,
-    ) -> Option<PendingApproval> {
-        self.turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)
-            .filter(|pending| !pending.sender.is_closed())
     }
 }
 

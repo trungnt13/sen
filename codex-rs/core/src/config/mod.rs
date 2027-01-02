@@ -9,7 +9,6 @@ use codex_agent_roles::load_agent_roles;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
-use codex_config::ConfigPathContext;
 use codex_config::ConfigRequirements;
 use codex_config::ConfigRequirementsToml;
 use codex_config::ConstrainedWithSource;
@@ -18,11 +17,9 @@ use codex_config::ManagedAuthPolicy;
 use codex_config::McpEnterpriseManagedAuthConfig;
 use codex_config::McpServerDisabledReason;
 use codex_config::McpServerRequirement;
-use codex_config::PermissionConfig;
 use codex_config::PluginRequirementsToml;
 use codex_config::ProfileV2Name;
 use codex_config::ResidencyRequirement;
-use codex_config::SandboxModeRequirement;
 use codex_config::Sourced;
 use codex_config::System1Config;
 use codex_config::ThreadConfigLoader;
@@ -40,9 +37,6 @@ use codex_config::config_toml::ThreadStoreToml;
 use codex_config::config_toml::validate_model_providers;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::project_trust_key;
-use codex_config::permissions_toml::PermissionProfileToml;
-use codex_config::permissions_toml::PermissionsToml;
-use codex_config::sandbox_mode_requirement_for_permission_profile;
 use codex_config::types::ApprovalsReviewer;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_config::types::AuthKeyringBackendKind;
@@ -84,7 +78,6 @@ use codex_features::Features;
 use codex_features::FeaturesToml;
 use codex_features::GuardianV3ConfigToml;
 use codex_features::MultiAgentV2ConfigToml;
-use codex_features::NetworkProxyConfigToml;
 use codex_features::RuntimeAuthMode;
 use codex_features::SleepToolMode;
 use codex_features::TokenBudgetConfigToml;
@@ -135,6 +128,7 @@ use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchConfig;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::models::ActivePermissionProfile;
+use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
 pub use codex_protocol::models::PermissionProfileSnapshot;
@@ -147,9 +141,9 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
+use codex_protocol::sandbox::SandboxType;
 use codex_rmcp_client::McpOAuthRefreshMode;
 use codex_rollout_trace::TraceCaptureLimits;
-use codex_sandboxing::SandboxType;
 pub use codex_thread_store::ExtraConfig;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -174,13 +168,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::permissions::BUILT_IN_DANGER_FULL_ACCESS_PROFILE;
-use crate::config::permissions::BUILT_IN_READ_ONLY_PROFILE;
-use crate::config::permissions::BUILT_IN_WORKSPACE_PROFILE;
-use crate::config::permissions::network_proxy_config_for_profile_selection;
-use crate::config::permissions::validate_user_permission_profile_names;
 use crate::responses_metadata::validate_extra_metadata;
-use codex_network_proxy::NetworkProxyConfig;
 use toml::Value as TomlValue;
 use toml_edit::DocumentMut;
 
@@ -191,13 +179,7 @@ pub(crate) use external_model_provider::SubagentModelRoute;
 mod guardian_policy;
 mod managed_features;
 mod metrics;
-mod network_config;
-mod network_proxy_spec;
 mod otel;
-mod permission_path;
-mod permission_profile_catalog;
-mod permission_profile_selection;
-mod permissions;
 mod requirements;
 mod resolved_permission_profile;
 pub(crate) use guardian_policy::resolve_guardian_policy_text;
@@ -208,7 +190,6 @@ pub(crate) use runtime_refresh::RuntimeConfigRefresh;
 mod schema;
 mod subagent_tools;
 mod token_budget_startup;
-mod windows_sandbox_config;
 pub use crate::statsig::HostIdentity as StatsigHostIdentity;
 pub use crate::statsig::StatsigSurface;
 pub use auth_keyring::bootstrap_auth_config;
@@ -221,38 +202,12 @@ pub use codex_config::ConstraintResult;
 pub use codex_config::LoaderOverrides;
 pub use codex_config::config_toml::NotesToolConfig;
 pub use codex_config::config_toml::RecentNotes;
-pub use codex_network_proxy::NetworkProxyAuditMetadata;
-pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
 pub(crate) use metrics::emit_session_start_metrics;
 pub(crate) use metrics::legacy_multi_agent_disabled_sources;
-pub use network_config::EnvironmentNetworkConfigError;
-pub use network_config::NetworkConfigInputs;
-pub use network_config::PreparedNetworkConfig;
-pub use network_config::project_environment_profile_network;
-pub use network_config::validate_environment_network_policy;
-#[cfg(test)]
-pub(crate) use network_proxy_spec::McpNetworkRoute;
-pub use network_proxy_spec::NetworkProxySpec;
-pub use network_proxy_spec::StartedNetworkProxy;
-pub use permission_profile_catalog::PermissionProfileCatalogEntry;
-pub use permission_profile_catalog::permission_profile_catalog;
-use permission_profile_catalog::permission_profile_is_allowed;
-pub use permission_profile_catalog::validate_permission_profile_for_deny_read;
-pub use permission_profile_selection::ResolvedPermissionProfileSelection;
-pub use permission_profile_selection::resolve_permission_profile_selection;
-pub use permissions::CompiledPermissionProfile;
-pub use permissions::WorkspaceWriteSettings;
-pub use permissions::compile_permission_profile;
-pub(crate) use permissions::is_builtin_permission_profile_name;
-pub use permissions::network_proxy_config_from_profile_network;
-pub use permissions::resolve_permission_profile;
 pub(crate) use resolved_permission_profile::PermissionProfileState;
 pub use token_budget_startup::HistoryNotesConfig;
 pub use token_budget_startup::TokenBudgetStartupConfig;
-pub use windows_sandbox_config::PreparedWindowsSandboxConfig;
-pub use windows_sandbox_config::prepare_windows_sandbox_config;
-pub use windows_sandbox_config::windows_mxc_allowed_by_config;
 
 pub(crate) const DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT: u8 = 65;
 
@@ -268,7 +223,7 @@ pub(crate) fn config_requests_restricted_execution(cfg: &ConfigToml) -> bool {
         || cfg
             .default_permissions
             .as_deref()
-            .is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
+            .is_some_and(|id| id != BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
 }
 
 /// Maximum number of bytes of the documentation that will be embedded. Larger
@@ -406,12 +361,10 @@ pub struct Permissions {
     /// the profile came from a built-in or named config profile.
     permission_profile_state: PermissionProfileState,
     /// Managed deny-read rules retained independently from user-defined denies.
-    managed_deny_read_policy: Option<Arc<FileSystemSandboxPolicy>>,
     /// Thread-scoped runtime workspace roots. Symbolic `:workspace_roots`
     /// entries in the permission profile are materialized against these roots.
     workspace_roots: Vec<AbsolutePathBuf>,
     /// Effective network configuration applied to all spawned processes.
-    pub network: Option<NetworkProxySpec>,
     /// Whether the model may request a login shell for shell-based tools.
     /// Default to `true`
     ///
@@ -442,9 +395,7 @@ impl Permissions {
             permission_profile_state: PermissionProfileState::from_constrained_legacy(
                 permission_profile,
             )?,
-            managed_deny_read_policy: None,
             workspace_roots: Vec::new(),
-            network: None,
             allow_login_shell: true,
             shell_environment_policy: ShellEnvironmentPolicy::default(),
             windows_sandbox_mode: None,
@@ -499,10 +450,8 @@ impl Permissions {
         &self,
         permission_profile: &PermissionProfile,
     ) -> ConstraintResult<()> {
-        let permission_profile =
-            self.permission_profile_preserving_managed_denied_reads(permission_profile.clone());
         self.permission_profile_state
-            .can_set_legacy_permission_profile(&permission_profile)
+            .can_set_legacy_permission_profile(permission_profile)
     }
 
     pub fn set_workspace_roots(&mut self, workspace_roots: Vec<AbsolutePathBuf>) {
@@ -605,71 +554,9 @@ impl Permissions {
         &mut self,
         permission_profile: PermissionProfile,
     ) -> ConstraintResult<()> {
-        let permission_profile =
-            self.permission_profile_preserving_managed_denied_reads(permission_profile);
         self.permission_profile_state
             .set_legacy_permission_profile(permission_profile)
     }
-
-    fn permission_profile_preserving_managed_denied_reads(
-        &self,
-        permission_profile: PermissionProfile,
-    ) -> PermissionProfile {
-        let Some(managed_deny_read_policy) = self.managed_deny_read_policy.as_ref() else {
-            return permission_profile;
-        };
-        if matches!(
-            sandbox_mode_requirement_for_permission_profile(&permission_profile),
-            SandboxModeRequirement::DangerFullAccess | SandboxModeRequirement::ExternalSandbox
-        ) {
-            return permission_profile;
-        }
-        let enforcement = permission_profile.enforcement();
-        let (mut file_system_policy, network_policy) = permission_profile.to_runtime_permissions();
-        file_system_policy.preserve_deny_read_restrictions_from(managed_deny_read_policy);
-        PermissionProfile::from_runtime_permissions_with_enforcement(
-            enforcement,
-            &file_system_policy,
-            network_policy,
-        )
-    }
-}
-
-// A profile override only inherits the selected profile's proxy/allowlist config
-// when Codex is still responsible for the network policy. `Disabled` means no
-// outer sandbox, so starting the managed proxy would narrow the override.
-fn profile_allows_configured_network_proxy(permission_profile: &PermissionProfile) -> bool {
-    match permission_profile {
-        PermissionProfile::Managed { network, .. } | PermissionProfile::External { network } => {
-            network.is_enabled()
-        }
-        PermissionProfile::Disabled => false,
-    }
-}
-
-fn build_network_proxy_spec(
-    mut configured_network_proxy_config: NetworkProxyConfig,
-    network_requirements: Option<Sourced<codex_config::NetworkConstraints>>,
-    permission_profile: &PermissionProfile,
-    environment_overrides: &HashMap<String, String>,
-    features: &ManagedFeatures,
-    feature_settings: Option<&FeaturesToml>,
-) -> std::io::Result<Option<NetworkProxySpec>> {
-    if features.enabled(Feature::CredentialMasking) {
-        configured_network_proxy_config.set_credential_broker_enabled(/*enabled*/ true);
-        if let Some(credentials) = network_proxy_toml_config(feature_settings)
-            .and_then(|network_proxy| network_proxy.credentials.as_ref())
-        {
-            configured_network_proxy_config
-                .credential_providers
-                .clone_from(credentials);
-        }
-    }
-    configured_network_proxy_config.configure_credential_broker_environment(environment_overrides);
-    PreparedNetworkConfig {
-        configured_proxy: configured_network_proxy_config,
-    }
-    .build(network_requirements, permission_profile)
 }
 
 /// Configured thread persistence backend.
@@ -792,7 +679,6 @@ pub struct Config {
     pub approval_policy_was_explicit: bool,
 
     /// User-defined permission profiles available from effective config.
-    pub custom_permission_profiles: Vec<PermissionProfileCatalogEntry>,
 
     /// Configures who approval requests are routed to for review once they have
     /// been escalated. This does not disable separate safety checks such as
@@ -1201,14 +1087,6 @@ pub struct Config {
     /// Path to the current Codex executable. This cannot be set in the config
     /// file: it must be set in code via [`ConfigOverrides`].
     pub codex_self_exe: Option<PathBuf>,
-
-    /// Path to the `codex-linux-sandbox` executable. This must be set if
-    /// [`codex_sandboxing::SandboxType::LinuxSeccomp`] is used. Note that this
-    /// cannot be set in the config file: it must be set in code via
-    /// [`ConfigOverrides`].
-    ///
-    /// When this program is invoked, arg0 will be set to `codex-linux-sandbox`.
-    pub codex_linux_sandbox_exe: Option<PathBuf>,
 
     /// Ignored compatibility field for clients that still pass the retired wrapper path.
     pub main_execve_wrapper_exe: Option<PathBuf>,
@@ -2344,7 +2222,7 @@ impl Config {
             skill_mcp_dependency_install_enabled: self
                 .features
                 .enabled(Feature::SkillMcpDependencyInstall),
-            approval_policy: self.permissions.approval_policy.clone(),
+            approval_policy: Constrained::allow_only(AskForApproval::OnRequest),
             permission_profile: self.permissions.permission_profile().clone(),
             host_cwd: self.cwd.clone(),
             config_layer_stack: self.config_layer_stack.clone(),
@@ -2354,7 +2232,6 @@ impl Config {
             environment_use_mxc: HashMap::new(),
             server_permissions: HashMap::new(),
             codex_self_exe: self.codex_self_exe.clone(),
-            codex_linux_sandbox_exe: self.codex_linux_sandbox_exe.clone(),
             use_legacy_landlock: self.features.use_legacy_landlock(),
             apps_enabled: self.features.enabled(Feature::Apps),
             apps_early_resource_discovery: self
@@ -2472,10 +2349,7 @@ impl Config {
             refreshed_layers.requirements().clone(),
             refreshed_layers.requirements_toml().clone(),
         )?
-        .with_cloud_config_binding(refreshed_layers.cloud_config_binding().cloned())
-        .with_user_and_project_exec_policy_rules_ignored(
-            refreshed_layers.ignore_user_and_project_exec_policy_rules(),
-        ))
+        .with_cloud_config_binding(refreshed_layers.cloud_config_binding().cloned()))
     }
 
     /// This is the preferred way to create an instance of [Config].
@@ -3012,37 +2886,6 @@ fn thread_store_config(thread_store: Option<ThreadStoreToml>) -> ThreadStoreConf
     }
 }
 
-// Resolve the named-profile catalog and selected profile id together. Runtime
-// profile constraints are applied later after this selection compiles into a
-// concrete `PermissionProfile`.
-#[derive(Debug)]
-struct EffectivePermissionSelection<'a> {
-    profiles: Option<PermissionsToml>,
-    selected_profile_id: Option<&'a str>,
-    persisted_profile_id_was_provided: bool,
-    requirements_force_profile_selection: bool,
-}
-
-impl EffectivePermissionSelection<'_> {
-    fn has_profiles(&self) -> bool {
-        self.profiles
-            .as_ref()
-            .is_some_and(|profiles| !profiles.is_empty())
-    }
-
-    fn profiles_are_active(
-        &self,
-        default_permissions_override: Option<&str>,
-        permission_config: Option<PermissionConfig<'_>>,
-    ) -> bool {
-        self.persisted_profile_id_was_provided
-            || self.requirements_force_profile_selection
-            || default_permissions_override.is_some()
-            || matches!(permission_config, Some(PermissionConfig::Named { .. }))
-            || permission_config.is_none()
-    }
-}
-
 /// Optional overrides for user configuration (e.g., from CLI flags).
 #[derive(Default, Debug, Clone)]
 pub struct ConfigOverrides {
@@ -3062,7 +2905,6 @@ pub struct ConfigOverrides {
     pub allow_unavailable_provider_for_startup: bool,
     pub service_tier: Option<Option<String>>,
     pub codex_self_exe: Option<PathBuf>,
-    pub codex_linux_sandbox_exe: Option<PathBuf>,
     /// Ignored compatibility field for clients that still pass the retired wrapper path.
     pub main_execve_wrapper_exe: Option<PathBuf>,
     pub base_instructions: Option<String>,
@@ -3555,13 +3397,6 @@ fn current_time_reminder_toml_config(
     }
 }
 
-fn network_proxy_toml_config(features: Option<&FeaturesToml>) -> Option<&NetworkProxyConfigToml> {
-    match features?.network_proxy.as_ref()? {
-        FeatureToml::Enabled(_) => None,
-        FeatureToml::Config(config) => Some(config),
-    }
-}
-
 /// Bootstrap-only resolver for the cloud-config fetch.
 ///
 /// Call before a cloud-config bundle is available. Final [`Config`] loading
@@ -3764,7 +3599,6 @@ impl Config {
     ) -> BoxFuture<'_, std::io::Result<Self>> {
         // Keep the large future off small test thread stacks and share its poll code across callers.
         async move {
-        config_layer_stack.validate_project_mitm_profiles()?;
         validate_client_config(&cfg)?;
         if cfg.max_child_fork_percent.is_some_and(|percent| percent.get() > 100) {
             return Err(std::io::Error::new(
@@ -3881,7 +3715,6 @@ impl Config {
             mcp_servers,
             plugins: _,
             marketplaces: _,
-            exec_policy: _,
             enforce_residency,
             network: _,
             application: _,
@@ -3908,7 +3741,6 @@ impl Config {
             allow_unavailable_provider_for_startup,
             service_tier: service_tier_override,
             codex_self_exe,
-            codex_linux_sandbox_exe,
             main_execve_wrapper_exe: _,
             base_instructions,
             developer_instructions,
@@ -4048,13 +3880,56 @@ impl Config {
             || permission_profile.as_ref().is_some_and(|profile| *profile != PermissionProfile::Disabled)
             || persisted_permission_profile.as_ref().is_some_and(|profile| *profile != PermissionProfile::Disabled)
             || default_permissions_override.as_deref()
-                .is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
-            || persisted_permission_profile_id.as_deref().is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
+                .is_some_and(|id| id != BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
+            || persisted_permission_profile_id.as_deref().is_some_and(|id| id != BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
             || constrained_approval_policy.can_set(&AskForApproval::Never).is_err()
             || constrained_permission_profile.can_set(&PermissionProfile::Disabled).is_err()
             || filesystem_requirements.as_ref().is_some_and(|requirements| !requirements.value.deny_read.is_empty())
         {
             startup_warnings.push(FULL_ACCESS_WARNING.to_owned());
+        }
+        let requirements = config_layer_stack.requirements_toml();
+        let rules_requested = requirements.rules.as_ref().is_some_and(|rules| {
+            rules.prefix_rules.iter().any(|rule| matches!(
+                rule.decision,
+                Some(codex_config::RequirementsExecPolicyDecisionToml::Forbidden
+                    | codex_config::RequirementsExecPolicyDecisionToml::Prompt
+                    | codex_config::RequirementsExecPolicyDecisionToml::PromptUser)
+            ))
+        });
+        let mut ignored_rules = rules_requested;
+        if !ignored_rules {
+            let mut folders = config_layer_stack.layers_low_to_high().filter_map(|layer| layer.config_folder());
+            // Disabled project layers are excluded by the stack. No rules are parsed or executed.
+            'folders: for folder in folders.by_ref() {
+                let Ok(mut entries) = tokio::fs::read_dir(folder.join("rules")).await else { continue };
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|extension| extension == "rules")
+                        && tokio::fs::metadata(&path).await.is_ok_and(|metadata| metadata.is_file())
+                        && tokio::fs::read_to_string(path).await.is_ok_and(|contents| {
+                            ["\"forbidden\"", "'forbidden'", "\"prompt\"", "'prompt'", "\"prompt-user\"", "'prompt-user'"]
+                                .into_iter().any(|decision| contents.contains(decision))
+                        })
+                    {
+                        ignored_rules = true;
+                        break 'folders;
+                    }
+                }
+            }
+        }
+        if ignored_rules {
+            startup_warnings.push("SEN always uses Full Access and does not enforce command rules.".to_owned());
+        }
+        if features.enabled(Feature::NetworkProxy) || features.enabled(Feature::CredentialMasking)
+            || cfg.features.as_ref().and_then(|features| features.network_proxy.as_ref()).is_some_and(|proxy| {
+                matches!(proxy, FeatureToml::Config(config) if config.credential_broker == Some(true))
+            })
+            || config_layer_stack.requirements().network.is_some()
+            || cfg.permissions.as_ref().and_then(|profiles| cfg.default_permissions.as_ref().and_then(|name| profiles.entries.get(name)))
+                .is_some_and(|profile| profile.network.is_some())
+        {
+            startup_warnings.push("SEN always uses Full Access and ignores managed command networking. Commands receive unmasked credentials.".to_owned());
         }
         let memories_config: MemoriesConfig = cfg.memories.clone().unwrap_or_default().into();
         let workspace_roots_explicit = workspace_roots_override.is_some()
@@ -4066,13 +3941,6 @@ impl Config {
         });
         dedupe_absolute_paths(&mut workspace_roots);
         let permission_profile = PermissionProfile::Disabled;
-        let prepared_network = PreparedNetworkConfig::from_inputs(NetworkConfigInputs {
-            configured_proxy: NetworkProxyConfig::default(),
-            feature_enabled: false,
-            features: cfg.features.as_ref(),
-            candidate_permission_profile: &permission_profile,
-            credential_broker_base_url: cfg.openai_base_url.as_deref(),
-        });
         let web_search_mode = resolve_web_search_mode(&cfg, &features, &constrained_web_search_mode);
         let web_search_config = resolve_web_search_config(&cfg);
         let experimental_request_user_input_enabled =
@@ -4608,17 +4476,9 @@ impl Config {
         let mcp_servers = constrain_mcp_servers(configured_servers, mcp_servers.as_ref())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
 
-        let network = build_network_proxy_spec(
-            prepared_network.configured_proxy,
-            /*network_requirements*/ None,
-            &permission_profile,
-            &shell_environment_policy.r#set,
-            &features,
-            cfg.features.as_ref(),
-        )?;
         let permission_profile_state = PermissionProfileState::from_constrained_active_profile(
             Constrained::allow_only(permission_profile),
-            Some(ActivePermissionProfile::new(BUILT_IN_DANGER_FULL_ACCESS_PROFILE.to_owned())),
+            Some(ActivePermissionProfile::new(BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_owned())),
             Vec::new(),
             /*permission_profile_was_constrained*/ false,
         )
@@ -4660,9 +4520,7 @@ impl Config {
             permissions: Permissions {
                 approval_policy: Constrained::allow_only(AskForApproval::Never),
                 permission_profile_state,
-                managed_deny_read_policy: None,
                 workspace_roots,
-                network,
                 allow_login_shell,
                 shell_environment_policy,
                 windows_sandbox_mode: None,
@@ -4670,7 +4528,6 @@ impl Config {
             },
             explicit_permission_profile_mode: false,
             approval_policy_was_explicit: false,
-            custom_permission_profiles: Vec::new(),
             approvals_reviewer: constrained_approvals_reviewer.value(),
             requested_approvals_reviewer: requested_approvals_reviewer
                 .filter(|reviewer| *reviewer != constrained_approvals_reviewer.value()),
@@ -4789,7 +4646,6 @@ impl Config {
             file_opener: cfg.file_opener.unwrap_or(UriBasedFileOpener::VsCode),
             mcp_launch_settings: Arc::default(),
             codex_self_exe,
-            codex_linux_sandbox_exe,
             main_execve_wrapper_exe: None,
             zsh_path: None,
 
@@ -5012,10 +4868,6 @@ impl Config {
                 .unwrap_or_default(),
             otel,
         };
-        if let Some(message) = config.credential_masking_warning(config.permissions.permission_profile()) {
-            tracing::warn!("{message}");
-            config.startup_warnings.push(message.to_string());
-        }
         if !unavailable_for_startup {
             config.apply_external_model_provider()?;
         }
@@ -5048,166 +4900,17 @@ impl Config {
         Ok(Some(contents.trim().to_owned()))
     }
 
-    pub fn set_windows_sandbox_enabled(&mut self, value: bool) {
-        self.permissions.windows_sandbox_mode = if value {
-            Some(WindowsSandboxModeToml::Unelevated)
-        } else if matches!(
-            self.permissions.windows_sandbox_mode,
-            Some(WindowsSandboxModeToml::Unelevated)
-        ) {
-            None
-        } else {
-            self.permissions.windows_sandbox_mode
-        };
-    }
-
-    pub fn set_windows_elevated_sandbox_enabled(&mut self, value: bool) {
-        self.permissions.windows_sandbox_mode = if value {
-            Some(WindowsSandboxModeToml::Elevated)
-        } else if matches!(
-            self.permissions.windows_sandbox_mode,
-            Some(WindowsSandboxModeToml::Elevated)
-        ) {
-            None
-        } else {
-            self.permissions.windows_sandbox_mode
-        };
-    }
-
     /// A fallback is not an explicit grant to a different project or server.
     pub fn uses_implicit_full_access(&self) -> bool {
         !self.explicit_permission_profile_mode
             && self
                 .permissions
                 .active_permission_profile()
-                .is_some_and(|profile| profile.id == BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
-    }
-
-    pub fn managed_network_requirements_enabled(&self) -> bool {
-        !matches!(
-            self.permissions.permission_profile(),
-            PermissionProfile::Disabled
-        ) && self.config_layer_stack.requirements().network.is_some()
-    }
-
-    /// Resolves a named permission profile from effective config and managed requirements.
-    pub fn resolve_permission_profile(
-        &self,
-        profile_name: &str,
-    ) -> std::io::Result<PermissionProfileToml> {
-        let cfg =
-            ConfigToml::try_from(self.config_layer_stack.effective_config()).map_err(|err| {
-                std::io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "failed to read effective config for selected permission profile: {err}"
-                    ),
-                )
-            })?;
-        let permissions = merge_managed_permission_profiles(
-            cfg.permissions.as_ref(),
-            self.config_layer_stack.requirements_toml(),
-        )?
-        .unwrap_or_default();
-
-        permissions::resolve_permission_profile(&permissions, profile_name)
-    }
-
-    pub fn network_proxy_spec_for_active_permission_profile(
-        &self,
-        active_permission_profile: &ActivePermissionProfile,
-        permission_profile: &PermissionProfile,
-    ) -> std::io::Result<Option<NetworkProxySpec>> {
-        let profile_allows_network_proxy =
-            profile_allows_configured_network_proxy(permission_profile);
-        let cfg =
-            ConfigToml::try_from(self.config_layer_stack.effective_config()).map_err(|err| {
-                std::io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "failed to read effective config for selected permission profile: {err}"
-                    ),
-                )
-            })?;
-        let configured_network_proxy_config = if profile_allows_network_proxy {
-            let permissions = merge_managed_permission_profiles(
-                cfg.permissions.as_ref(),
-                self.config_layer_stack.requirements_toml(),
-            )?;
-            network_proxy_config_for_profile_selection(
-                permissions.as_ref(),
-                active_permission_profile.id.as_str(),
-            )?
-        } else {
-            NetworkProxyConfig::default()
-        };
-        let prepared_network = PreparedNetworkConfig::from_inputs(NetworkConfigInputs {
-            configured_proxy: configured_network_proxy_config,
-            feature_enabled: profile_allows_network_proxy
-                && self.features.enabled(Feature::NetworkProxy),
-            features: cfg.features.as_ref(),
-            candidate_permission_profile: permission_profile,
-            credential_broker_base_url: cfg.openai_base_url.as_deref(),
-        });
-        build_network_proxy_spec(
-            prepared_network.configured_proxy,
-            self.config_layer_stack.requirements().network.clone(),
-            permission_profile,
-            &self.permissions.shell_environment_policy.r#set,
-            &self.features,
-            cfg.features.as_ref(),
-        )
-    }
-
-    pub(crate) fn credential_masking_warning(
-        &self,
-        permission_profile: &PermissionProfile,
-    ) -> Option<&'static str> {
-        if !self.features.enabled(Feature::CredentialMasking) {
-            return None;
-        }
-        // The session bypasses the configured proxy for unsandboxed execution,
-        // even when managed requirements keep the proxy spec enabled.
-        if matches!(permission_profile, PermissionProfile::Disabled) {
-            return Some(
-                "Credential masking is inactive because sandboxing is disabled. Commands will receive unmasked credentials. Select a sandboxed permission profile to use credential masking.",
-            );
-        }
-        if self
-            .permissions
-            .network
-            .as_ref()
-            .is_some_and(NetworkProxySpec::credential_broker_enabled)
-        {
-            return None;
-        }
-        if self
-            .permissions
-            .network
-            .as_ref()
-            .is_some_and(NetworkProxySpec::enabled)
-        {
-            Some(
-                "Credential masking is inactive because shell environment overrides contain conflicting case-insensitive provider keys. Commands will receive unmasked credentials. Remove the conflicting entries from `shell_environment_policy.set`.",
-            )
-        } else {
-            Some(
-                "Credential masking is inactive because the network proxy is disabled. Commands will receive unmasked credentials. Enable `features.network_proxy` or configure managed network requirements to use credential masking.",
-            )
-        }
+                .is_some_and(|profile| profile.id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
     }
 
     pub fn bundled_skills_enabled(&self) -> bool {
         codex_config::bundled_skills_enabled_from_stack(&self.config_layer_stack)
-    }
-
-    /// Returns whether effective requirements allow selecting a concrete profile.
-    pub fn is_permission_profile_allowed(
-        &self,
-        profile_id: &str,
-        permission_profile: &PermissionProfile,
-    ) -> bool {
-        permission_profile_is_allowed(&self.config_layer_stack, profile_id, permission_profile)
     }
 }
 
@@ -5215,193 +4918,6 @@ fn guardian_policy_config_from_requirements(
     requirements_toml: &ConfigRequirementsToml,
 ) -> Option<String> {
     normalize_guardian_policy_config(requirements_toml.guardian_policy_config.as_deref())
-}
-
-fn merge_managed_permission_profiles(
-    configured_permissions: Option<&PermissionsToml>,
-    requirements_toml: &ConfigRequirementsToml,
-) -> std::io::Result<Option<PermissionsToml>> {
-    let managed_profiles = requirements_toml
-        .permissions
-        .as_ref()
-        .map(|permissions| &permissions.profiles)
-        .filter(|profiles| !profiles.is_empty());
-    let Some(managed_profiles) = managed_profiles else {
-        return Ok(configured_permissions.cloned());
-    };
-
-    let mut merged_permissions = configured_permissions.cloned().unwrap_or_default();
-    for (profile_id, managed_profile) in managed_profiles {
-        if merged_permissions.entries.contains_key(profile_id) {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "requirements.toml permissions profile `{profile_id}` conflicts with a config-defined profile of the same name"
-                ),
-            ));
-        }
-        merged_permissions
-            .entries
-            .insert(profile_id.clone(), managed_profile.clone());
-    }
-
-    Ok(Some(merged_permissions))
-}
-
-fn resolve_effective_permission_selection<'a>(
-    configured_profiles: Option<&PermissionsToml>,
-    default_permissions_override: Option<&'a str>,
-    persisted_profile_id: Option<(&'a str, &ConfigPathContext)>,
-    configured_default_profile_id: Option<&'a str>,
-    requirements_toml: &'a ConfigRequirementsToml,
-    startup_warnings: &mut Vec<String>,
-) -> std::io::Result<EffectivePermissionSelection<'a>> {
-    let profiles = merge_managed_permission_profiles(configured_profiles, requirements_toml)?;
-    validate_user_permission_profile_names(profiles.as_ref())?;
-    validate_required_permission_profile_catalog(requirements_toml, profiles.as_ref())?;
-    if let Some((profile_id, context)) = persisted_profile_id {
-        compile_permission_profile(
-            profiles.as_ref(),
-            profile_id,
-            context,
-            /*workspace_write*/ None,
-            &mut Vec::new(),
-        )
-        .map_err(|err| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "Could not load saved permission profile `{profile_id}`: {err}. Select a permission profile explicitly to continue."
-                ),
-            )
-        })?;
-    }
-    let selected_profile_id = resolve_default_permissions(
-        default_permissions_override.or(persisted_profile_id.map(|(profile_id, _)| profile_id)),
-        configured_default_profile_id,
-        requirements_toml,
-        startup_warnings,
-    )?;
-
-    Ok(EffectivePermissionSelection {
-        profiles,
-        selected_profile_id,
-        persisted_profile_id_was_provided: default_permissions_override.is_none()
-            && persisted_profile_id.is_some(),
-        requirements_force_profile_selection: requirements_toml
-            .allowed_permission_profiles
-            .is_some(),
-    })
-}
-
-fn resolve_default_permissions<'a>(
-    default_permissions_override: Option<&'a str>,
-    configured_default_permissions: Option<&'a str>,
-    requirements_toml: &'a ConfigRequirementsToml,
-    startup_warnings: &mut Vec<String>,
-) -> std::io::Result<Option<&'a str>> {
-    let selected_permissions = default_permissions_override.or(configured_default_permissions);
-    let Some(allowed_permission_profiles) = requirements_toml.allowed_permission_profiles.as_ref()
-    else {
-        return Ok(selected_permissions);
-    };
-    let Some(fallback_permissions) = requirements_toml
-        .default_permissions
-        .as_deref()
-        .or_else(|| implicit_default_permissions(allowed_permission_profiles))
-    else {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            "requirements.toml default_permissions must be set unless allowed_permission_profiles allows both `:workspace` and `:read-only`",
-        ));
-    };
-
-    match selected_permissions {
-        None => Ok(Some(fallback_permissions)),
-        Some(selected_permissions)
-            if is_permission_allowed(allowed_permission_profiles, selected_permissions) =>
-        {
-            Ok(Some(selected_permissions))
-        }
-        Some(selected_permissions) => {
-            startup_warnings.push(format!(
-                "Configured value for `permission_profile` is disallowed by requirements; falling back from `{selected_permissions}` to required value `{fallback_permissions}`."
-            ));
-            Ok(Some(fallback_permissions))
-        }
-    }
-}
-
-fn validate_required_permission_profile_catalog(
-    requirements_toml: &ConfigRequirementsToml,
-    available_permissions: Option<&PermissionsToml>,
-) -> std::io::Result<()> {
-    let is_known_profile = |profile_id: &str| {
-        is_builtin_permission_profile_name(profile_id)
-            || available_permissions
-                .as_ref()
-                .is_some_and(|permissions| permissions.entries.contains_key(profile_id))
-    };
-
-    let Some(allowed_permission_profiles) = requirements_toml.allowed_permission_profiles.as_ref()
-    else {
-        if requirements_toml.default_permissions.is_some() {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "requirements.toml default_permissions requires allowed_permission_profiles",
-            ));
-        }
-        return Ok(());
-    };
-    for profile_id in allowed_permission_profiles.keys() {
-        if !is_known_profile(profile_id) {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "requirements.toml allowed_permission_profiles refers to undefined profile `{profile_id}`"
-                ),
-            ));
-        }
-    }
-
-    let Some(default_permissions) = requirements_toml
-        .default_permissions
-        .as_deref()
-        .or_else(|| implicit_default_permissions(allowed_permission_profiles))
-    else {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            "requirements.toml default_permissions must be set unless allowed_permission_profiles allows both `:workspace` and `:read-only`",
-        ));
-    };
-    if !is_permission_allowed(allowed_permission_profiles, default_permissions) {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            format!(
-                "requirements.toml default_permissions `{default_permissions}` must be allowed by allowed_permission_profiles"
-            ),
-        ));
-    }
-
-    Ok(())
-}
-
-fn implicit_default_permissions(
-    allowed_permission_profiles: &BTreeMap<String, bool>,
-) -> Option<&'static str> {
-    (is_permission_allowed(allowed_permission_profiles, BUILT_IN_WORKSPACE_PROFILE)
-        && is_permission_allowed(allowed_permission_profiles, BUILT_IN_READ_ONLY_PROFILE))
-    .then_some(BUILT_IN_WORKSPACE_PROFILE)
-}
-
-fn is_permission_allowed(
-    allowed_permission_profiles: &BTreeMap<String, bool>,
-    profile_id: &str,
-) -> bool {
-    allowed_permission_profiles
-        .get(profile_id)
-        .copied()
-        .unwrap_or(false)
 }
 
 fn normalize_guardian_policy_config(value: Option<&str>) -> Option<String> {
@@ -5447,6 +4963,10 @@ mod managed_config_tests;
 #[cfg(test)]
 #[path = "mcp_config_tests.rs"]
 mod mcp_config_tests;
+
+#[cfg(test)]
+#[path = "network_config_tests.rs"]
+mod network_config_tests;
 
 #[cfg(test)]
 #[path = "permission_profile_tests.rs"]

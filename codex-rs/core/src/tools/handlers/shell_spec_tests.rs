@@ -33,7 +33,7 @@ fn exec_command_tool_matches_expected_spec() {
         "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact."
     };
 
-    let mut properties = BTreeMap::from([
+    let properties = BTreeMap::from([
         (
             "cmd".to_string(),
             JsonSchema::string(Some("Shell command to execute.".to_string())),
@@ -79,9 +79,6 @@ fn exec_command_tool_matches_expected_spec() {
                 )),
         ),
     ]);
-    properties.extend(create_approval_parameters(
-        /*exec_permission_approvals_enabled*/ false,
-    ));
 
     assert_eq!(
         tool,
@@ -196,45 +193,4 @@ fn write_stdin_tool_advertises_configured_empty_poll_bounds() {
         .unwrap()
         .to_string();
     assert!(description.contains("empty polls wait 100-7200000 ms"));
-}
-
-#[test]
-fn request_permissions_tool_includes_full_permission_schema() {
-    let ToolSpec::Namespace(namespace) =
-        create_request_permissions_tool(/*explicit_targeting*/ true)
-    else {
-        panic!("expected permissions namespace");
-    };
-
-    let properties = BTreeMap::from([
-        (
-            "reason".to_string(),
-            JsonSchema::string(Some(
-                "Optional short explanation for why additional permissions are needed.".to_string(),
-            )),
-        ),
-        (
-            "environment_id".to_string(),
-            JsonSchema::string(Some(
-                "ID from <environment_context>. Required when more than one environment is attached.".to_string(),
-            )),
-        ),
-        ("permissions".to_string(), permission_profile_schema()),
-    ]);
-
-    assert_eq!(
-        namespace.tools,
-        vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
-            name: "request_permissions".to_string(),
-            description: "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. `environment_id` is required when more than one environment is attached. Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope.".to_string(),
-            strict: false,
-            defer_loading: None,
-            parameters: JsonSchema::object(
-                properties,
-                Some(vec!["permissions".to_string()]),
-                Some(false.into())
-            ),
-            output_schema: None,
-        })]
-    );
 }

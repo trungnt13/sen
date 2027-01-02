@@ -59,7 +59,6 @@ pub(crate) async fn run_codex_thread_interactive(
     subagent_source: SubAgentSource,
     isolation: codex_extension_api::SessionIsolation,
     initial_history: Option<InitialHistory>,
-    windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
 ) -> Result<(Arc<Session>, SessionIo), CodexErr> {
     if isolation == codex_extension_api::SessionIsolation::Explicit {
         return Err(CodexErr::InvalidRequest(
@@ -157,7 +156,6 @@ pub(crate) async fn run_codex_thread_interactive(
         user_shell_override: None,
         inherited_environments: Some(parent_environments.clone()),
         inherited_model_id_mapping: Some(Arc::clone(&parent_session.services.model_id_mapping)),
-        inherited_exec_policy: Some(Arc::clone(&parent_session.services.exec_policy)),
         parent_rollout_thread_trace: codex_rollout_trace::ThreadTraceContext::disabled(),
         parent_trace: None,
         environment_requests: parent_environments
@@ -174,7 +172,6 @@ pub(crate) async fn run_codex_thread_interactive(
         attestation_provider: parent_session.services.attestation_provider.clone(),
         external_time_provider: Some(Arc::clone(&parent_session.services.time_provider)),
         inherited_multi_agent_version: Some(MultiAgentVersion::Disabled),
-        windows_sandbox_proxy_settings_mode,
     })
     .or_cancel(&cancel_token)
     .await;
@@ -256,7 +253,6 @@ pub(crate) async fn run_codex_thread_one_shot(
         subagent_source,
         codex_extension_api::SessionIsolation::Inherit,
         initial_history,
-        codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
     ))
     .await?;
 

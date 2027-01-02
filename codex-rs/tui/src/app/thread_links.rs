@@ -12,7 +12,6 @@ pub(super) async fn open_thread_link(
     thread_id: ThreadId,
 ) -> Result<AppRunControl> {
     if app.current_displayed_thread_id() == Some(thread_id)
-        || app.windows_sandbox_blocks_thread_switch()
         || app.reject_pending_permission_root_switch()
     {
         return Ok(AppRunControl::Continue);

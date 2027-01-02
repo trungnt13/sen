@@ -173,10 +173,8 @@ impl Executor {
         validator: Validator,
         identity: NoiseChannelIdentity,
     ) -> Result<Self> {
-        let processor = ConnectionProcessor::new(ExecServerRuntimeOptions::new(
-            std::env::current_exe()?,
-            /*codex_linux_sandbox_exe*/ None,
-        )?);
+        let processor =
+            ConnectionProcessor::new(ExecServerRuntimeOptions::new(std::env::current_exe()?)?);
         Self::start_with_processor(validator, identity, processor).await
     }
 

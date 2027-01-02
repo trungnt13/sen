@@ -639,14 +639,6 @@ impl ThreadEventStore {
             .collect()
     }
 
-    pub(super) fn file_change_changes(
-        &self,
-        turn_id: &str,
-        item_id: &str,
-    ) -> Option<Vec<codex_app_server_protocol::FileUpdateChange>> {
-        file_change_changes(self.buffer.iter(), &self.turns, turn_id, item_id)
-    }
-
     pub(super) fn retain_notifications(&mut self) {
         self.buffer.retain(|event| {
             matches!(
@@ -998,7 +990,6 @@ mod tests {
     use crate::test_support::PathBufExt;
     use crate::test_support::test_path_buf;
     use codex_app_server_protocol::AskForApproval;
-    use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
     use codex_app_server_protocol::HookCompletedNotification;
     use codex_app_server_protocol::HookEventName as AppServerHookEventName;
     use codex_app_server_protocol::HookExecutionMode as AppServerHookExecutionMode;
@@ -1040,7 +1031,7 @@ mod tests {
             confirmed_permissions: None,
             default_environment_cwd: None,
             daybreak_enabled: false,
-            windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+            environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
             thread_id,
             forked_from_id: None,
             fork_parent_title: None,
@@ -1157,35 +1148,6 @@ mod tests {
                 ],
             },
         })
-    }
-
-    fn exec_approval_request(
-        thread_id: ThreadId,
-        turn_id: &str,
-        item_id: &str,
-        approval_id: Option<&str>,
-    ) -> ServerRequest {
-        ServerRequest::CommandExecutionRequestApproval {
-            request_id: AppServerRequestId::Integer(1),
-            params: CommandExecutionRequestApprovalParams {
-                kind: Default::default(),
-                thread_id: thread_id.to_string(),
-                turn_id: turn_id.to_string(),
-                item_id: item_id.to_string(),
-                started_at_ms: 0,
-                approval_id: approval_id.map(str::to_string),
-                environment_id: None,
-                reason: Some("needs approval".to_string()),
-                network_approval_context: None,
-                command: Some("echo hello".to_string()),
-                cwd: Some(test_path_buf("/tmp/project").abs().into()),
-                command_actions: None,
-                additional_permissions: None,
-                proposed_execpolicy_amendment: None,
-                proposed_network_policy_amendments: None,
-                available_decisions: None,
-            },
-        }
     }
 
     #[test]
@@ -1389,118 +1351,6 @@ mod tests {
     }
 
     #[test]
-    fn thread_event_store_skips_large_replay_irrelevant_notifications() {
-        let thread_id = ThreadId::new();
-        let mut store = ThreadEventStore::new(/*capacity*/ 2);
-        store.push_notification(turn_started_notification(thread_id, "turn-1"));
-        store.push_request(exec_approval_request(
-            thread_id,
-            "turn-1",
-            "command-approval",
-            /*approval_id*/ None,
-        ));
-        let large_payload = "x".repeat(1024 * 1024);
-
-        for _ in 0..32 {
-            store.push_notification_ref(&ServerNotification::TurnDiffUpdated(
-                TurnDiffUpdatedNotification {
-                    thread_id: thread_id.to_string(),
-                    turn_id: "turn-1".to_string(),
-                    diff: large_payload.clone(),
-                },
-            ));
-            store.push_notification_ref(&ServerNotification::ThreadAttachmentUpdated(
-                ThreadAttachmentUpdatedNotification {
-                    thread_id: thread_id.to_string(),
-                    attachment_type: "pullRequest".to_string(),
-                    identity_key: "openai/codex#1".to_string(),
-                    attachment_id: "attachment-1".to_string(),
-                    operation: ThreadAttachmentOperation::Created,
-                },
-            ));
-            store.push_notification_ref(&ServerNotification::McpToolCallProgress(
-                McpToolCallProgressNotification {
-                    thread_id: thread_id.to_string(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: "mcp-1".to_string(),
-                    message: large_payload.clone(),
-                },
-            ));
-            store.push_notification_ref(&ServerNotification::ThreadRealtimeOutputAudioDelta(
-                ThreadRealtimeOutputAudioDeltaNotification {
-                    thread_id: thread_id.to_string(),
-                    audio: ThreadRealtimeAudioChunk {
-                        data: large_payload.clone(),
-                        sample_rate: 24_000,
-                        num_channels: 1,
-                        samples_per_channel: None,
-                        item_id: None,
-                    },
-                },
-            ));
-        }
-
-        assert_eq!(store.buffer.len(), 2);
-        assert!(store.has_pending_thread_approvals());
-        assert_eq!(store.active_turn_id(), Some("turn-1"));
-    }
-
-    #[test]
-    fn thread_event_store_rebase_preserves_resolved_request_state() {
-        let thread_id = ThreadId::new();
-        let mut store = ThreadEventStore::new(/*capacity*/ 2);
-        let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-        store.set_session(session.clone(), Vec::new());
-        let usage = codex_app_server_protocol::TokenUsageBreakdown {
-            total_tokens: 100,
-            input_tokens: 50,
-            cached_input_tokens: 0,
-            cache_write_input_tokens: 0,
-            output_tokens: 50,
-            reasoning_output_tokens: 20,
-        };
-        store.push_notification(ServerNotification::ThreadTokenUsageUpdated(
-            codex_app_server_protocol::ThreadTokenUsageUpdatedNotification {
-                thread_id: thread_id.to_string(),
-                turn_id: "turn-background".to_string(),
-                output_tokens_per_second: Some(50.0),
-                token_usage: codex_app_server_protocol::ThreadTokenUsage {
-                    total: usage.clone(),
-                    last: usage,
-                    model_context_window: None,
-                },
-            },
-        ));
-        store.push_request(exec_approval_request(
-            thread_id,
-            "turn-approval",
-            "call-approval",
-            /*approval_id*/ None,
-        ));
-        store.push_notification(ServerNotification::ServerRequestResolved(
-            codex_app_server_protocol::ServerRequestResolvedNotification {
-                request_id: AppServerRequestId::Integer(1),
-                thread_id: thread_id.to_string(),
-            },
-        ));
-
-        store.push_notification(turn_started_notification(thread_id, "turn-next"));
-        assert!(!store.snapshot().events.iter().any(|event| matches!(
-            event,
-            ThreadBufferedEvent::Notification(notification)
-                if matches!(notification.as_ref(), ServerNotification::ThreadTokenUsageUpdated(_))
-        )));
-        assert_eq!(store.snapshot().output_tps, Some((thread_id, 50.0)));
-        store.set_session(session, Vec::new());
-        store.rebase_buffer_after_session_refresh();
-
-        let snapshot = store.snapshot();
-        assert!(snapshot.events.is_empty());
-        assert_eq!(snapshot.output_tps, Some((thread_id, 50.0)));
-        assert_eq!(store.has_pending_thread_approvals(), false);
-    }
-
-    #[test]
     fn refresh_retains_live_questions_without_replaying_their_text() {
         let mut expected = serde_json::json!({
             "method": "item/completed", "params": {
@@ -1681,5 +1531,124 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(retained, vec!["Typed tail", "Typed tail"]);
+    }
+
+    #[test]
+    fn thread_event_store_skips_large_replay_irrelevant_notifications() {
+        let thread_id = ThreadId::new();
+        let mut store = ThreadEventStore::new(/*capacity*/ 2);
+        store.push_notification(turn_started_notification(thread_id, "turn-1"));
+        store.push_request(crate::app::tests::request_user_input_request(
+            thread_id,
+            "turn-1",
+            "command-approval",
+        ));
+        let large_payload = "x".repeat(1024 * 1024);
+
+        for _ in 0..32 {
+            store.push_notification_ref(&ServerNotification::TurnDiffUpdated(
+                TurnDiffUpdatedNotification {
+                    thread_id: thread_id.to_string(),
+                    turn_id: "turn-1".to_string(),
+                    diff: large_payload.clone(),
+                },
+            ));
+            store.push_notification_ref(&ServerNotification::ThreadAttachmentUpdated(
+                ThreadAttachmentUpdatedNotification {
+                    thread_id: thread_id.to_string(),
+                    attachment_type: "pullRequest".to_string(),
+                    identity_key: "openai/codex#1".to_string(),
+                    attachment_id: "attachment-1".to_string(),
+                    operation: ThreadAttachmentOperation::Created,
+                },
+            ));
+            store.push_notification_ref(&ServerNotification::McpToolCallProgress(
+                McpToolCallProgressNotification {
+                    thread_id: thread_id.to_string(),
+                    turn_id: "turn-1".to_string(),
+                    item_id: "mcp-1".to_string(),
+                    message: large_payload.clone(),
+                },
+            ));
+            store.push_notification_ref(&ServerNotification::ThreadRealtimeOutputAudioDelta(
+                ThreadRealtimeOutputAudioDeltaNotification {
+                    thread_id: thread_id.to_string(),
+                    audio: ThreadRealtimeAudioChunk {
+                        data: large_payload.clone(),
+                        sample_rate: 24_000,
+                        num_channels: 1,
+                        samples_per_channel: None,
+                        item_id: None,
+                    },
+                },
+            ));
+        }
+
+        assert_eq!(store.buffer.len(), 2);
+        assert!(
+            store
+                .pending_interactive_replay
+                .has_pending_thread_user_input()
+        );
+        assert_eq!(store.active_turn_id(), Some("turn-1"));
+    }
+
+    #[test]
+    fn thread_event_store_rebase_preserves_resolved_request_state() {
+        let thread_id = ThreadId::new();
+        let mut store = ThreadEventStore::new(/*capacity*/ 2);
+        let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
+        store.set_session(session.clone(), Vec::new());
+        let usage = codex_app_server_protocol::TokenUsageBreakdown {
+            total_tokens: 100,
+            input_tokens: 50,
+            cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
+            output_tokens: 50,
+            reasoning_output_tokens: 20,
+        };
+        store.push_notification(ServerNotification::ThreadTokenUsageUpdated(
+            codex_app_server_protocol::ThreadTokenUsageUpdatedNotification {
+                thread_id: thread_id.to_string(),
+                turn_id: "turn-background".to_string(),
+                output_tokens_per_second: Some(50.0),
+                token_usage: codex_app_server_protocol::ThreadTokenUsage {
+                    total: usage.clone(),
+                    last: usage,
+                    model_context_window: None,
+                },
+            },
+        ));
+        store.push_request(crate::app::tests::request_user_input_request(
+            thread_id,
+            "turn-approval",
+            "call-approval",
+        ));
+        store.push_notification(ServerNotification::ServerRequestResolved(
+            codex_app_server_protocol::ServerRequestResolvedNotification {
+                request_id: AppServerRequestId::Integer(2),
+                thread_id: thread_id.to_string(),
+            },
+        ));
+
+        store.push_notification(turn_started_notification(thread_id, "turn-next"));
+        assert!(!store.snapshot().events.iter().any(|event| matches!(
+            event,
+            ThreadBufferedEvent::Notification(notification)
+                if matches!(notification.as_ref(), ServerNotification::ThreadTokenUsageUpdated(_))
+        )));
+        assert_eq!(store.snapshot().output_tps, Some((thread_id, 50.0)));
+        store.set_session(session, Vec::new());
+        store.rebase_buffer_after_session_refresh();
+
+        let snapshot = store.snapshot();
+        assert!(snapshot.events.is_empty());
+        assert_eq!(snapshot.output_tps, Some((thread_id, 50.0)));
+        assert_eq!(
+            store
+                .pending_interactive_replay
+                .has_pending_thread_user_input(),
+            false
+        );
     }
 }

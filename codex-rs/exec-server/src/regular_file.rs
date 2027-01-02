@@ -4,7 +4,22 @@ use std::io;
 use std::path::Path;
 use tokio::io::AsyncReadExt;
 
-use crate::fs_helper::FsHelperOpenMode;
+use crate::protocol::FsOpenMode;
+
+pub(crate) enum FileOpenMode {
+    Read,
+    ReadNoFollow,
+    Replace,
+}
+
+impl From<FsOpenMode> for FileOpenMode {
+    fn from(mode: FsOpenMode) -> Self {
+        match mode {
+            FsOpenMode::Read => Self::Read,
+            FsOpenMode::Replace => Self::Replace,
+        }
+    }
+}
 
 #[cfg(windows)]
 pub(crate) fn is_file_lock_error(error: &io::Error) -> bool {
@@ -20,10 +35,10 @@ pub(crate) fn is_file_lock_error(_: &io::Error) -> bool {
     false
 }
 
-pub(crate) async fn open(path: &Path, mode: FsHelperOpenMode) -> io::Result<tokio::fs::File> {
+pub(crate) async fn open(path: &Path, mode: FileOpenMode) -> io::Result<tokio::fs::File> {
     let mode = match mode {
-        FsHelperOpenMode::Read => RegularFileMode::Read,
-        FsHelperOpenMode::ReadNoFollow => {
+        FileOpenMode::Read => RegularFileMode::Read,
+        FileOpenMode::ReadNoFollow => {
             // Avoid opening known Unix devices. Windows metadata would open a
             // second handle. Both platforms validate the actual read handle.
             #[cfg(unix)]
@@ -40,7 +55,7 @@ pub(crate) async fn open(path: &Path, mode: FsHelperOpenMode) -> io::Result<toki
             .await
             .map_err(io::Error::other)?;
         }
-        FsHelperOpenMode::Replace => RegularFileMode::Replace,
+        FileOpenMode::Replace => RegularFileMode::Replace,
     };
     open_with_mode(path, mode).await
 }

@@ -25,11 +25,11 @@ codex-extension-api = { workspace = true }
 codex-exec-server = { workspace = true }
 codex-guardian-context = { workspace = true }
 codex-home = { workspace = true }
+codex-http-client = { workspace = true }
 codex-features = { workspace = true }
 codex-login = { workspace = true }
 codex-model-provider-info = { workspace = true }
 codex-models-manager = { workspace = true }
-codex-network-proxy = { workspace = true }
 codex-protocol = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
@@ -59,6 +59,5 @@ shlex = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
-codex-http-client = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
