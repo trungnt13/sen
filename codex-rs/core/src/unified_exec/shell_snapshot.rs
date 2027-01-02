@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use codex_exec_server::ExecParams;
 use codex_exec_server::FileSystemSandboxContext;
+use codex_exec_server::LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use codex_exec_server::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use codex_exec_server::ShellInfo;
 use codex_exec_server::ShellSnapshotRequest;
@@ -179,22 +180,27 @@ pub(super) fn shell_snapshot_request(
 ) -> Option<ShellSnapshotRequest> {
     if !context.session.features().enabled(Feature::ShellSnapshotV2)
         || !request.turn_environment.shell_snapshot_v2_supported
-        // An older remote executor does not restore everything that login startup sets.
-        || (request.turn_environment.environment().is_remote()
-            && request.turn_environment.selection.cwd != request.cwd)
         || !request.resolved.shell.is_posix_login()
     {
         return None;
     }
+    let remote = request.turn_environment.environment().is_remote();
+    let selected = request.turn_environment.selection.cwd == request.cwd;
+    // Elsewhere, only local Bash captures reproduce login startup exactly.
+    if !selected && (remote || request.resolved.shell.shell.shell_type != ShellType::Bash) {
+        return None;
+    }
 
     // Older remote executors ignore the shared prefix, so keep their captures per thread.
-    let owner = if request.turn_environment.environment().is_remote() {
+    let owner = if remote {
         context.session.thread_id().to_string()
     } else {
-        format!(
-            "{SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX}{}",
-            context.session.session_id()
-        )
+        let prefix = if selected {
+            SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX
+        } else {
+            LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX
+        };
+        format!("{prefix}{}", context.session.session_id())
     };
     let shell = &request.resolved.shell.shell;
     Some(ShellSnapshotRequest {

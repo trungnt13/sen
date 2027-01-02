@@ -237,6 +237,7 @@ pub use protocol::HttpRequestParams;
 pub use protocol::HttpRequestResponse;
 pub use protocol::InitializeParams;
 pub use protocol::InitializeResponse;
+pub use protocol::LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX;
 pub use protocol::NetworkPolicyRequestParams;
 pub use protocol::NetworkPolicyRequestResponse;
 pub use protocol::PLUGIN_RECONCILE_METHOD;

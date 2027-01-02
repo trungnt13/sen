@@ -544,6 +544,10 @@ pub struct ExecEnvPolicy {
 /// the thread ID or permission profile of the thread that captured it.
 pub const SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX: &str = "shared:";
 
+/// Marks a shared scope whose snapshots must equal a live Bash login shell. Other
+/// scopes also load the interactive startup file.
+pub const LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX: &str = "shared:login:";
+
 /// Identifies shell state owned by one attachment within an executor session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

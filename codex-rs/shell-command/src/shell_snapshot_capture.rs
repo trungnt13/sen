@@ -31,10 +31,22 @@ fi
 // and shell options can affect these builtins. Lower the soft limit before the hard one.
 const SNAPSHOT_PROCESS_STATE: &str = r#"echo "umask $(umask)"
 # A subshell keeps the loop variables out of captured state.
-(for limit in c d f l m n s t u v; do
+(for limit in c d e f i l m n p q r s t u v w x; do
   if soft=$(ulimit -S -$limit 2>/dev/null) && hard=$(ulimit -H -$limit 2>/dev/null); then
-    echo "ulimit -S -$limit $soft 2>/dev/null; ulimit -H -$limit $hard 2>/dev/null"
+    echo "ulimit -S -$limit $soft 2>/dev/null || :; ulimit -H -$limit $hard 2>/dev/null || :"
   fi
+done)"#;
+
+// Shell variables that startup set without exporting them. Skip those that Bash or the
+// launch owns, and exported ones, which the executor filters and restores separately.
+const SNAPSHOT_BASH_VARIABLES: &str = r#"printf 'IFS=%q\n' "$IFS"
+(IFS=$'\n'; __codex_exported="$IFS$(compgen -e)$IFS"
+for __codex_name in $(compgen -v); do
+  case $__codex_name in
+    BASH*|COLUMNS|COMP_*|DIRSTACK|EPOCH*|EUID|FUNCNAME|GROUPS|HISTCMD|IFS|LINENO|LINES|OLDPWD|OPTERR|OPTIND|PATH|PIPESTATUS|PPID|PWD|RANDOM|SECONDS|SHELL|SHELLOPTS|SHLVL|SRANDOM|TERM|UID|_|__codex_*) continue ;;
+  esac
+  case $__codex_exported in *"$IFS$__codex_name$IFS"*) continue ;; esac
+  declare -p "$__codex_name" 2>/dev/null
 done)"#;
 
 /// Selects startup behavior and the records needed by a snapshot consumer.
@@ -108,6 +120,13 @@ fn capture_script(
                 Replay::Source => "(\\setopt NO_RC_QUOTES; \\alias -L)",
             })
             .replace("SNAPSHOT_PROCESS_STATE", SNAPSHOT_PROCESS_STATE)
+            .replace(
+                "SNAPSHOT_BASH_VARIABLES",
+                match options.startup {
+                    SnapshotStartup::NonInteractive => SNAPSHOT_BASH_VARIABLES,
+                    SnapshotStartup::Interactive => "",
+                },
+            )
             .replace("SNAPSHOT_EXPORTS", &declarations)
             .replace(
                 "SNAPSHOT_DECLARATION_ENVIRONMENT",
@@ -174,20 +193,14 @@ fn bash_snapshot_script(shell_startup: SnapshotStartup) -> String {
 echo '# Unset all aliases to avoid conflicts with functions'
 echo 'unalias -a 2>/dev/null || true'
 SNAPSHOT_PROCESS_STATE
+SNAPSHOT_BASH_VARIABLES
 shopt -p || true
 echo '# Functions'
 declare -f
 echo ''
 SNAPSHOT_OPTIONS_BEGIN
 SNAPSHOT_COMMAND_HELPER
-bash_opts=$(set -o | __codex_snapshot_command awk '$2=="on"{print $1}')
-bash_opt_count=$(printf '%s\n' "$bash_opts" | __codex_snapshot_command sed '/^$/d' | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
-echo "# setopts $bash_opt_count"
-if [ -n "$bash_opts" ]; then
-  printf 'set -o %s\n' $bash_opts
-fi
-# Command substitution clears errexit, so the list above omits it.
-case $- in *e*) echo 'set -e' ;; esac
+set +o
 echo ''
 printf '\0'
 alias_count=$(\alias -p | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
@@ -243,16 +256,7 @@ fi
 echo ''
 SNAPSHOT_OPTIONS_BEGIN
 SNAPSHOT_COMMAND_HELPER
-if set -o >/dev/null 2>&1; then
-  sh_opts=$(set -o | __codex_snapshot_command awk '$2=="on"{print $1}')
-  sh_opt_count=$(printf '%s\n' "$sh_opts" | __codex_snapshot_command sed '/^$/d' | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
-  echo "# setopts $sh_opt_count"
-  if [ -n "$sh_opts" ]; then
-    printf 'set -o %s\n' $sh_opts
-  fi
-else
-  echo '# setopts 0'
-fi
+set +o
 echo ''
 printf '\0'
 if alias >/dev/null 2>&1; then

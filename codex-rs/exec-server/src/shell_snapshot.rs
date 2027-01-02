@@ -4,6 +4,7 @@
 //! File replay admits larger shell state while environment replay keeps its launch budget.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -47,6 +48,7 @@ use crate::local_process::apply_exec_metadata;
 use crate::local_process::shell_environment_policy;
 use crate::protocol::ExecEnvPolicy;
 use crate::protocol::ExecParams;
+use crate::protocol::LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use crate::protocol::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use crate::protocol::ShellSnapshotRequest;
 use crate::rpc::internal_error;
@@ -95,10 +97,8 @@ struct CachedShellSnapshot {
 enum CaptureRetry {
     /// The earliest time another attempt may start.
     At(Instant),
-    /// This directory's startup cannot be replayed.
+    /// Startup left state that replay cannot restore.
     Never,
-    /// As `At`, but other directories skip capture instead of repeating the wait.
-    TimedOut(Instant),
 }
 
 /// Detects a replaced directory or edited startup file. Files that these source
@@ -136,6 +136,12 @@ impl StartupIdentity {
             .map(PathBuf::from)
             .into_iter()
             .chain(user_files)
+            .chain(
+                ["BASH_ENV", "ENV"]
+                    .into_iter()
+                    .filter_map(|name| env.get(name))
+                    .map(PathBuf::from),
+            )
             .map(|path| {
                 let file = std::fs::metadata(path).ok()?;
                 Some((file.ino(), file.len(), file.mtime(), file.mtime_nsec()))
@@ -250,38 +256,25 @@ impl ShellSnapshotCache {
                 entries.remove(stale);
                 position = None;
             }
-            let cached =
-                position.and_then(|position| {
-                    let mut entry = entries.remove(position)?;
-                    // Share each failed attempt during backoff. After the retry
-                    // budget is exhausted, keep falling back until eviction.
-                    if purpose == CapturePurpose::Execution
-                        && entry.attempts < MAX_SNAPSHOT_ATTEMPTS
-                        && let Some(Err(
-                            CaptureRetry::At(retry_at) | CaptureRetry::TimedOut(retry_at),
-                        )) = entry.snapshot.get()
-                        && Instant::now() >= *retry_at
-                    {
-                        entry.attempts += 1;
-                        entry.snapshot = Arc::new(OnceCell::new());
-                    }
-                    let snapshot = Arc::clone(&entry.snapshot);
-                    let attempt = entry.attempts;
-                    entries.push_back(entry);
-                    Some((snapshot, attempt))
-                });
+            let cached = position.and_then(|position| {
+                let mut entry = entries.remove(position)?;
+                // Share each failed attempt during backoff. After the retry
+                // budget is exhausted, keep falling back until eviction.
+                if purpose == CapturePurpose::Execution
+                    && entry.attempts < MAX_SNAPSHOT_ATTEMPTS
+                    && let Some(Err(CaptureRetry::At(retry_at))) = entry.snapshot.get()
+                    && Instant::now() >= *retry_at
+                {
+                    entry.attempts += 1;
+                    entry.snapshot = Arc::new(OnceCell::new());
+                }
+                let snapshot = Arc::clone(&entry.snapshot);
+                let attempt = entry.attempts;
+                entries.push_back(entry);
+                Some((snapshot, attempt))
+            });
             if let Some(snapshot) = cached {
                 snapshot
-            } else if purpose == CapturePurpose::Execution
-                && entries.iter().any(|entry| {
-                    &entry.request == request
-                        && entry.env_policy == params.env_policy
-                        && entry.startup.files == startup.files
-                        && matches!(entry.snapshot.get(), Some(Err(CaptureRetry::TimedOut(_))))
-                })
-            {
-                telemetry.shell_snapshot_command(Duration::ZERO, "unavailable", "fallback");
-                return Ok(None);
             } else {
                 let snapshot = Arc::new(OnceCell::new());
                 let entry = CachedShellSnapshot {
@@ -294,11 +287,12 @@ impl ShellSnapshotCache {
                     snapshot: Arc::clone(&snapshot),
                 };
                 entries.push_back(entry);
-                // Evicting a running capture would start a duplicate.
-                if entries.len() > MAX_CACHED_SNAPSHOTS
-                    && let Some(oldest) = entries
-                        .iter()
-                        .position(|entry| entry.snapshot.initialized())
+                // Evicting a running capture would start a duplicate. An empty cell that
+                // nobody holds belongs to a cancelled or failed capture.
+                while entries.len() > MAX_CACHED_SNAPSHOTS
+                    && let Some(oldest) = entries.iter().position(|entry| {
+                        entry.snapshot.initialized() || Arc::strong_count(&entry.snapshot) == 1
+                    })
                 {
                     entries.remove(oldest);
                 }
@@ -360,11 +354,9 @@ impl ShellSnapshotCache {
                             availability = "on_demand";
                             capture.await.map_err(|(reason, err)| {
                                 tracing::warn!("failed to capture shell snapshot: {err:?}");
-                                let retry_at = Instant::now() + SNAPSHOT_RETRY_BACKOFF;
                                 match reason {
-                                    "timeout" => CaptureRetry::TimedOut(retry_at),
-                                    "changed_directory" => CaptureRetry::Never,
-                                    _ => CaptureRetry::At(retry_at),
+                                    "unsupported_state" => CaptureRetry::Never,
+                                    _ => CaptureRetry::At(Instant::now() + SNAPSHOT_RETRY_BACKOFF),
                                 }
                             })
                         })
@@ -385,12 +377,13 @@ impl ShellSnapshotCache {
         if purpose == CapturePurpose::Prewarm {
             return Ok(None);
         }
-        let Some((flag, script, env)) = prepared.shell_snapshot_replay_mut(&params.argv) else {
+        let Some((command, script_index, env)) = prepared.shell_snapshot_replay_mut(&params.argv)
+        else {
             return Ok(None);
         };
         let Ok(snapshot) = snapshot else {
             if let Some(proxy) = proxy {
-                credentials::restore_fallback(script, env, proxy);
+                credentials::restore_fallback(&mut command[script_index], env, proxy);
             }
             telemetry.shell_snapshot_command(wait, availability, "fallback");
             return Ok(None);
@@ -416,7 +409,7 @@ impl ShellSnapshotCache {
                     );
                     telemetry.shell_snapshot_command(wait, availability, "fallback");
                     if let Some(proxy) = proxy {
-                        credentials::restore_fallback(script, env, proxy);
+                        credentials::restore_fallback(&mut command[script_index], env, proxy);
                     }
                     return Ok(None);
                 }
@@ -495,8 +488,8 @@ impl ShellSnapshotCache {
                 startup.push_str(&format!("unset {name}\n"));
             }
         }
-        *flag = shell_flag.to_string();
-        *script = if protected {
+        let script = &command[script_index];
+        let script = if protected {
             format!(
                 "{startup}if ! {restore} >/dev/null 2>&1; then printf 'failed to restore shell snapshot\\n' >&2; exit 1; fi\n{script}"
             )
@@ -505,6 +498,12 @@ impl ShellSnapshotCache {
                 "{startup}if ! {restore} >/dev/null; then printf 'failed to restore shell snapshot\\n' >&2; fi\n{script}"
             )
         };
+        command[script_index] = script;
+        command[script_index - 1] = shell_flag.to_string();
+        if matches!(shell_type, ShellType::Bash) {
+            // Bash loads .bashrc, even in privileged mode, when a sandbox hides the type of stdin.
+            command.insert(script_index - 1, "--norc".to_string());
+        }
 
         telemetry.shell_snapshot_command(wait, availability, "used");
         Ok(reader)
@@ -523,10 +522,19 @@ async fn capture_snapshot(
     proxy: Option<&NetworkProxy>,
     credential_brokers: &RemoteCredentialBrokerCache,
 ) -> CaptureResult {
+    let login_only = params.shell_snapshot.as_ref().is_some_and(|request| {
+        request
+            .scope_id
+            .starts_with(LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX)
+    });
     let mut script = snapshot_source_capture_script(
         shell_type,
         SnapshotCaptureOptions {
-            startup: SnapshotStartup::Interactive,
+            startup: if login_only {
+                SnapshotStartup::NonInteractive
+            } else {
+                SnapshotStartup::Interactive
+            },
             declarations: proxy.is_some(),
             environment: true,
         },
@@ -574,7 +582,11 @@ done
     } else {
         format!("printf '\\0%s\\0%s\\0' '{SOURCE_MARKER}' 0\n{script}")
     };
-    script.push_str(&format!("\nprintf '{CWD_MARKER}%s\\0' \"$(pwd -P)\"\n"));
+    // Replay cannot restore traps. An empty directory declines the capture.
+    let traps = if login_only { "$(trap -p)" } else { "" };
+    script.push_str(&format!(
+        "\n__codex_snapshot_traps={traps}\nprintf '{CWD_MARKER}%s\\0' \"${{__codex_snapshot_traps:+/dev/null}}$(pwd -P)\"\n"
+    ));
     // Capture replaces only the inner shell script. Replay keeps this same sandbox and proxy.
     let command = prepared
         .shell_snapshot_capture_command(&params.argv, &script)
@@ -726,17 +738,21 @@ done
         .ok();
     if cwd != expected.as_deref() {
         return Err((
-            "changed_directory",
-            internal_error("shell startup changed the working directory".to_string()),
+            "unsupported_state",
+            internal_error("shell startup set traps or changed the working directory".to_string()),
         ));
     }
     let snapshot = if let Some(proxy) = proxy {
         credentials::prepare(params, captured, replay, proxy, credential_brokers).await?
     } else {
         let snapshot = parse_snapshot(shell_type, captured, params.env_policy.as_ref(), replay)?;
+        let present = captured
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| entry.split(|byte| *byte == b'=').next())
+            .collect::<HashSet<_>>();
         inherited.retain(|name| {
-            let prefix = format!("{name}=");
-            !name.starts_with(|first: char| first.is_ascii_digit())
+            !present.contains(name.as_bytes())
+                && !name.starts_with(|first: char| first.is_ascii_digit())
                 && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
                 && ![
                     CODEX_THREAD_ID_ENV_VAR,
@@ -744,9 +760,6 @@ done
                     CODEX_TOOL_CALL_ID_ENV_VAR,
                 ]
                 .contains(&name.as_str())
-                && !captured
-                    .split(|byte| *byte == 0)
-                    .any(|entry| entry.starts_with(prefix.as_bytes()))
         });
         ShellSnapshot {
             removed: inherited,
@@ -811,6 +824,8 @@ fn parse_snapshot(
     };
     environment.remove(CODEX_THREAD_ID_ENV_VAR);
     environment.remove(CODEX_TOOL_CALL_ID_ENV_VAR);
+    // The replay shell increments the inherited level, as a login shell would.
+    environment.remove("SHLVL");
     environment.remove("PWD");
     environment.remove("OLDPWD");
     environment.retain(|name, _| !shell_environment::is_non_inheritable_env_var(name));
