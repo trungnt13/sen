@@ -238,10 +238,8 @@ jobs:
           sampler_pid=$!
           trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
           if [[ "$TARGET" == *-linux-musl ]]; then
-            env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 cargo build --locked --release --target "$TARGET" --bin bwrap
-            CODEX_BWRAP_SHA256="$(shasum -a 256 "target/${TARGET}/release/bwrap" | awk '{print $1}')"
-            export CODEX_BWRAP_SHA256 STABLE_GIT_COMMIT
             STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
+            export STABLE_GIT_COMMIT
           fi
           build_args=(--locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings)
           if [[ "$BUILD_JOBS" != 0 ]]; then build_args+=(--jobs "$BUILD_JOBS"); fi

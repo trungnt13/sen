@@ -64,8 +64,15 @@ def build_package_dir(
         )
     copy_executable(inputs.rg_bin, path_dir / spec.rg_name, is_windows=spec.is_windows)
 
-    if inputs.bwrap_bin is not None:
-        copy_executable(inputs.bwrap_bin, resources_dir / "bwrap", is_windows=False)
+    if spec.is_linux:
+        # SEN through 0.181.1-alpha.34.3 embeds an installer that requires this
+        # path on Linux. Delete once all hosts run a later release.
+        stub = resources_dir / "bwrap"
+        stub.write_text(
+            "#!/bin/sh\necho 'SEN no longer uses Bubblewrap.' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
 
     if inputs.codex_command_runner_bin is not None:
         copy_executable(
@@ -144,10 +151,6 @@ def validate_package_dir(
             ]
         )
     executable_files = list(required_files)
-
-    if spec.is_linux:
-        required_files.append(Path("codex-resources") / "bwrap")
-        executable_files.append(Path("codex-resources") / "bwrap")
 
     if spec.is_windows:
         required_files.extend(

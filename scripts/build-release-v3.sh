@@ -104,7 +104,6 @@ build_env=(
   "CARGO_PROFILE_RELEASE_STRIP=${SEN_V3_STRIP:-true}"
   "RUSTFLAGS=-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no"
   "STABLE_GIT_COMMIT=$sha"
-  "CODEX_BWRAP_SOURCE_DIR=$root/codex-rs/vendor/bubblewrap"
   "RUSTY_V8_ARCHIVE=$v8_dir/librusty_v8_ptrcomp_sandbox_release_${target}.a.gz"
   "RUSTY_V8_SRC_BINDING_PATH=$v8_dir/src_binding_ptrcomp_sandbox_release_${target}.rs"
   AWS_LC_SYS_NO_JITTER_ENTROPY=1 AWS_LC_SYS_NO_JITTER_ENTROPY_x86_64_unknown_linux_musl=1
@@ -188,9 +187,7 @@ echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO, $
 "${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --cargo-jobs "$jobs" --output "$cache/pgo" --env-file "$output/pgo.env"
 "${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --cargo-jobs "$jobs" \
   --manifest agent-linux-musl-v3-cli.json --output "$cache/pgo/cli" --env-file "$output/pgo-cli.env"
-"${build_env[@]}" "$python" ../scripts/local-cargo.py build --locked --release --target "$target" --bin bwrap 2>&1 | tee "$output/bwrap.log"
 release_dir="$cache/target/$target/release"
-digest=$(sha256sum "$release_dir/bwrap")
 v3_env=("${build_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" "SEN_V3_PYTHON=$python")
 # The CLI and executor use the smallest code, except on the paths that dominate turns and history.
 opt_levels=(--config 'profile.release.opt-level="z"')
@@ -208,7 +205,7 @@ build_sen() {
   # The CLI has its own profile.
   [[ $binary != codex ]] || profile=pgo-cli
   mapfile -t pgo_env < "$output/$profile.env"
-  "${v3_env[@]}" "${pgo_env[@]}" SEN_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+  "${v3_env[@]}" "${pgo_env[@]}" SEN_BUILD_VARIANT=x86-64-v3-pgo \
     "$python" ../scripts/local-cargo.py build "$@" --locked --release --target "$target" \
     --package "$package" --bin "$binary" --timings 2>&1 | tee "$output/build-$binary.log"
 }
@@ -228,7 +225,7 @@ done
 install -m 755 "$output/ripgrep/bin/rg" "$release_dir/rg"
 
 sha256sum "$cache"/target/*-v3.order | tee "$output/v3-orders.sha256"
-for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap rg; do
+for executable in codex codex-app-server codex-code-mode-host codex-exec-server rg; do
   elf=$(LC_ALL=C readelf -hlWd "$release_dir/$executable")
   if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||
     "$elf" == *' INTERP '* || "$elf" == *'(NEEDED)'* || "$elf" != *'(RELRSZ)'* ]]; then

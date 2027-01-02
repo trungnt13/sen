@@ -63,7 +63,7 @@ runs:
       run: |
         set -euo pipefail
         sudo apt-get update -y
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils make pkg-config libcap-dev
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils make pkg-config
 
     - name: Build Cargo package binaries
       if: inputs.build-system == 'cargo'
@@ -149,9 +149,6 @@ runs:
         if [[ "$FAST_COMPRESSION" == "true" ]]; then
           package_args+=(--fast-compression)
         fi
-        if [[ "$RUNNER_OS" == "Linux" ]]; then
-          package_args+=(--bwrap-bin "${release_dir}/bwrap")
-        fi
         if [[ "$RUNNER_OS" == "Windows" ]]; then
           package_args+=(
             --codex-command-runner-bin "${release_dir}/codex-command-runner.exe"
@@ -195,8 +192,8 @@ runs:
         )
 
         # CI must exercise packaged tools; local smoke runs may use host tools.
-        if command -v rg || { [[ "$RUNNER_OS" == "Linux" ]] && command -v bwrap; }; then
-          echo "Host rg (or bwrap on Linux) is on PATH; CI must use packaged tools." >&2
+        if command -v rg; then
+          echo "Host rg is on PATH; CI must use packaged tools." >&2
           exit 1
         fi
 

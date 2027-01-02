@@ -151,14 +151,6 @@ def create_parser() -> argparse.ArgumentParser:
         help="Optional prebuilt codex-exec-server executable. If omitted, build it with Cargo.",
     )
     parser.add_argument(
-        "--bwrap-bin",
-        type=Path,
-        help=(
-            "Optional prebuilt Linux bwrap executable. If omitted for Linux "
-            "targets, bwrap is built with Cargo."
-        ),
-    )
-    parser.add_argument(
         "--codex-command-runner-bin",
         type=Path,
         help=(
@@ -225,11 +217,6 @@ def assemble_package(args: argparse.Namespace) -> Path:
             "prebuilt executor executable",
             "--exec-server-bin",
         ),
-        bwrap_bin=resolve_optional_input_path(
-            args.bwrap_bin,
-            "prebuilt Linux bwrap executable",
-            "--bwrap-bin",
-        ),
         codex_command_runner_bin=resolve_optional_input_path(
             args.codex_command_runner_bin,
             "prebuilt Windows codex-command-runner.exe executable",
@@ -246,7 +233,6 @@ def assemble_package(args: argparse.Namespace) -> Path:
         code_mode_host_bin=source_outputs.code_mode_host_bin,
         exec_server_bin=source_outputs.exec_server_bin,
         rg_bin=resolve_rg_bin(spec, args.rg_bin),
-        bwrap_bin=source_outputs.bwrap_bin,
         codex_command_runner_bin=source_outputs.codex_command_runner_bin,
         codex_windows_sandbox_setup_bin=source_outputs.codex_windows_sandbox_setup_bin,
     )

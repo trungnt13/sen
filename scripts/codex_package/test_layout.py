@@ -69,8 +69,6 @@ int main(void) {
                         "--exec-server-bin",
                         "--rg-bin",
                     ]
-                    if "linux" in target:
-                        flags.append("--bwrap-bin")
                     for flag in flags:
                         command.extend((flag, str(source)))
                     if mode != "all":
@@ -89,10 +87,6 @@ int main(void) {
                             self.assertLess(executable.stat().st_size, len(original))
                     self.assertEqual(source.read_bytes(), original)
                     self.assertEqual((package / "codex-path/rg").read_bytes(), original)
-                    if "linux" in target:
-                        self.assertEqual(
-                            (package / "codex-resources/bwrap").read_bytes(), original
-                        )
 
     def test_winget_preserves_signed_files_and_voice_hashes(self) -> None:
         for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
@@ -179,7 +173,6 @@ int main(void) {
                             ),
                             exec_server_bin=rg_bin,
                             rg_bin=rg_bin,
-                            bwrap_bin=None,
                             codex_command_runner_bin=None,
                             codex_windows_sandbox_setup_bin=None,
                         )
@@ -234,7 +227,6 @@ int main(void) {
                 code_mode_host_bin=touch_executable(root / "codex-code-mode-host"),
                 exec_server_bin=touch_executable(root / "codex-exec-server"),
                 rg_bin=touch_executable(root / "rg"),
-                bwrap_bin=touch_executable(root / "bwrap"),
                 codex_command_runner_bin=None,
                 codex_windows_sandbox_setup_bin=None,
             )

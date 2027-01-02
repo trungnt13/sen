@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from sen_release_archives import LINUX_MUSL, PACKAGE_PREFIXES, RELEASE_TARGETS
+from sen_release_archives import PACKAGE_PREFIXES, RELEASE_TARGETS
 from sen_release_archives import SINGLE_BINARIES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,8 +50,6 @@ def main():
         "--exec-server-bin",
         str(release_dir / "codex-exec-server"),
     ]
-    if base_target == LINUX_MUSL:
-        common.extend(("--bwrap-bin", str(release_dir / "bwrap")))
     if args.target.endswith("-v3"):
         common.extend(("--rg-bin", str(release_dir / "rg")))
     with tempfile.TemporaryDirectory(prefix="sen-release-") as stage:

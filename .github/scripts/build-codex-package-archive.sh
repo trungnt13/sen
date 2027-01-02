@@ -8,7 +8,6 @@ Usage: build-codex-package-archive.sh \
   --bundle <primary|app-server> \
   --entrypoint-dir <dir> \
   --archive-dir <dir> \
-  [--bwrap-bin <path>] \
   [--code-mode-host-bin <path>] \
   [--rg-bin <path>] \
   [--codex-command-runner-bin <path>] \
@@ -24,7 +23,6 @@ entrypoint_dir=""
 archive_dir=""
 target_suffixed_entrypoint="false"
 resource_args=()
-bwrap_bin_provided="false"
 code_mode_host_bin_provided="false"
 command_runner_bin_provided="false"
 sandbox_setup_bin_provided="false"
@@ -47,11 +45,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --archive-dir)
       archive_dir="${2:?--archive-dir requires a value}"
-      shift 2
-      ;;
-    --bwrap-bin)
-      resource_args+=(--bwrap-bin "${2:?--bwrap-bin requires a value}")
-      bwrap_bin_provided="true"
       shift 2
       ;;
     --code-mode-host-bin)
@@ -149,12 +142,6 @@ if [[ "$target_suffixed_entrypoint" == "true" ]]; then
 fi
 
 case "$target" in
-  *linux*)
-    bwrap_bin="${entrypoint_dir%/}/bwrap"
-    if [[ "$bwrap_bin_provided" == "false" && -f "$bwrap_bin" ]]; then
-      resource_args+=(--bwrap-bin "$bwrap_bin")
-    fi
-    ;;
   *windows*)
     command_runner_bin="${entrypoint_dir%/}/codex-command-runner.exe"
     sandbox_setup_bin="${entrypoint_dir%/}/codex-windows-sandbox-setup.exe"

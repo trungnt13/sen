@@ -22,14 +22,13 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 build_entrypoint=False,
                 build_code_mode_host=False,
                 build_exec_server=False,
-                build_bwrap=False,
                 build_codex_command_runner=False,
                 build_codex_windows_sandbox_setup=False,
             ),
             [],
         )
 
-    def test_linux_package_with_prebuilt_entrypoint_and_bwrap_builds_nothing(
+    def test_linux_package_with_prebuilt_entrypoint_builds_nothing(
         self,
     ) -> None:
         self.assertEqual(
@@ -39,7 +38,6 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 build_entrypoint=False,
                 build_code_mode_host=False,
                 build_exec_server=False,
-                build_bwrap=False,
                 build_codex_command_runner=False,
                 build_codex_windows_sandbox_setup=False,
             ),
@@ -56,7 +54,6 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 build_entrypoint=False,
                 build_code_mode_host=False,
                 build_exec_server=False,
-                build_bwrap=False,
                 build_codex_command_runner=False,
                 build_codex_windows_sandbox_setup=False,
             ),
@@ -71,7 +68,6 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 build_entrypoint=False,
                 build_code_mode_host=False,
                 build_exec_server=False,
-                build_bwrap=False,
                 build_codex_command_runner=True,
                 build_codex_windows_sandbox_setup=True,
             ),
@@ -86,7 +82,6 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 build_entrypoint=False,
                 build_code_mode_host=True,
                 build_exec_server=True,
-                build_bwrap=False,
                 build_codex_command_runner=False,
                 build_codex_windows_sandbox_setup=False,
             ),
@@ -109,7 +104,6 @@ class SourceBinariesForTargetTest(unittest.TestCase):
                 entrypoint_bin=entrypoint,
                 code_mode_host_bin=code_mode_host,
                 exec_server_bin=code_mode_host,
-                bwrap_bin=None,
                 codex_command_runner_bin=command_runner,
                 codex_windows_sandbox_setup_bin=sandbox_setup,
             )

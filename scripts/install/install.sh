@@ -103,7 +103,7 @@ Usage: install.sh [app-server | exec-server] [--release VERSION]
 
 By default, install the SEN CLI (sen and codex).
   app-server   Install sen-app-server with its headless runtime.
-  exec-server  Install sen-exec-server with rg and, on Linux, bwrap.
+  exec-server  Install sen-exec-server with rg.
 
 Server installs do not start a service or replace the CLI.
 
@@ -911,7 +911,9 @@ package_files_are_complete() {
   fi
   linux_layout=legacy
   if [ "$os" = linux ]; then
-    executable_paths="$executable_paths codex-resources/bwrap"
+    if [ -e "$package_dir/codex-resources/bwrap" ] || [ -L "$package_dir/codex-resources/bwrap" ]; then
+      executable_paths="$executable_paths codex-resources/bwrap"
+    fi
     # Unmarked Linux installs predate voice-free packages and still need voice.
     layout_receipt="$package_dir/$package_layout_receipt"
     if [ -e "$layout_receipt" ] || [ -L "$layout_receipt" ]; then
@@ -959,6 +961,7 @@ install_fork_release() {
   if ! archive_layout=$(LC_ALL=C awk -v entry="$entrypoint" -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
     function member_type(name) {
       if (name in required) return required[name]
+      if (os == "linux" && name == "codex-resources/bwrap") return "-"
       if (name in legacy_voice) return legacy_voice[name]
       if (os == "linux" && name ~ /^codex-resources\/voice\/lib\/(gstreamer-1\.0\/)?[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$/) return "-"
       return ""
@@ -975,7 +978,6 @@ install_fork_release() {
       required["bin/codex-exec-server"] = "-"
       required["codex-path/rg"] = "-"
       if (os == "linux") {
-        required["codex-resources/bwrap"] = "-"
         count = split(voice_dirs, dirs)
         for (i = 1; i <= count; i++) legacy_voice[dirs[i] "/"] = "d"
         count = split(voice_files, files)
@@ -1335,11 +1337,7 @@ print_launch_instructions
 
 printf '%s %s installed successfully.\n' "$label" "$resolved_version"
 if [ "$component" != cli ]; then
-  if [ "$os" = linux ]; then
-    step "The package includes rg and bwrap."
-  else
-    step "The package includes rg."
-  fi
+  step "The package includes rg."
   step "To update $label, rerun this installer with $component."
   exit 0
 fi
