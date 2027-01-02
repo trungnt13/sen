@@ -97,8 +97,8 @@ enum CaptureRetry {
     At(Instant),
     /// This directory's startup cannot be replayed.
     Never,
-    /// Startup hangs during capture. Other directories skip capture too.
-    TimedOut,
+    /// As `At`, but other directories skip capture instead of repeating the wait.
+    TimedOut(Instant),
 }
 
 /// Detects a replaced directory or edited startup file. Files that these source
@@ -250,23 +250,26 @@ impl ShellSnapshotCache {
                 entries.remove(stale);
                 position = None;
             }
-            let cached = position.and_then(|position| {
-                let mut entry = entries.remove(position)?;
-                // Share each failed attempt during backoff. After the retry
-                // budget is exhausted, keep falling back until eviction.
-                if purpose == CapturePurpose::Execution
-                    && entry.attempts < MAX_SNAPSHOT_ATTEMPTS
-                    && let Some(Err(CaptureRetry::At(retry_at))) = entry.snapshot.get()
-                    && Instant::now() >= *retry_at
-                {
-                    entry.attempts += 1;
-                    entry.snapshot = Arc::new(OnceCell::new());
-                }
-                let snapshot = Arc::clone(&entry.snapshot);
-                let attempt = entry.attempts;
-                entries.push_back(entry);
-                Some((snapshot, attempt))
-            });
+            let cached =
+                position.and_then(|position| {
+                    let mut entry = entries.remove(position)?;
+                    // Share each failed attempt during backoff. After the retry
+                    // budget is exhausted, keep falling back until eviction.
+                    if purpose == CapturePurpose::Execution
+                        && entry.attempts < MAX_SNAPSHOT_ATTEMPTS
+                        && let Some(Err(
+                            CaptureRetry::At(retry_at) | CaptureRetry::TimedOut(retry_at),
+                        )) = entry.snapshot.get()
+                        && Instant::now() >= *retry_at
+                    {
+                        entry.attempts += 1;
+                        entry.snapshot = Arc::new(OnceCell::new());
+                    }
+                    let snapshot = Arc::clone(&entry.snapshot);
+                    let attempt = entry.attempts;
+                    entries.push_back(entry);
+                    Some((snapshot, attempt))
+                });
             if let Some(snapshot) = cached {
                 snapshot
             } else if purpose == CapturePurpose::Execution
@@ -274,7 +277,7 @@ impl ShellSnapshotCache {
                     &entry.request == request
                         && entry.env_policy == params.env_policy
                         && entry.startup.files == startup.files
-                        && matches!(entry.snapshot.get(), Some(Err(CaptureRetry::TimedOut)))
+                        && matches!(entry.snapshot.get(), Some(Err(CaptureRetry::TimedOut(_))))
                 })
             {
                 telemetry.shell_snapshot_command(Duration::ZERO, "unavailable", "fallback");
@@ -357,10 +360,11 @@ impl ShellSnapshotCache {
                             availability = "on_demand";
                             capture.await.map_err(|(reason, err)| {
                                 tracing::warn!("failed to capture shell snapshot: {err:?}");
+                                let retry_at = Instant::now() + SNAPSHOT_RETRY_BACKOFF;
                                 match reason {
-                                    "timeout" => CaptureRetry::TimedOut,
+                                    "timeout" => CaptureRetry::TimedOut(retry_at),
                                     "changed_directory" => CaptureRetry::Never,
-                                    _ => CaptureRetry::At(Instant::now() + SNAPSHOT_RETRY_BACKOFF),
+                                    _ => CaptureRetry::At(retry_at),
                                 }
                             })
                         })
