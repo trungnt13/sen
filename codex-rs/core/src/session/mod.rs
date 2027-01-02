@@ -7411,7 +7411,6 @@ impl Session {
                 turn_context,
                 sampling_settings,
                 response_id,
-                /*model*/ None,
                 incomplete.token_usage.as_ref(),
             )
             .await;
@@ -7457,7 +7456,6 @@ impl Session {
         turn_context: &TurnContext,
         sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
-        model: Option<&str>,
         usage: Option<&TokenUsage>,
         usage_metadata: Option<&ResponseUsageMetadata>,
     ) {
@@ -7471,14 +7469,8 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(
-            turn_context,
-            sampling_settings,
-            response_id,
-            model,
-            usage,
-        )
-        .await;
+        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
+            .await;
     }
 
     pub(crate) async fn record_response_token_usage(
@@ -7486,19 +7478,32 @@ impl Session {
         turn_context: &TurnContext,
         sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
-        model: Option<&str>,
         usage: Option<&TokenUsage>,
     ) {
         let Some(usage) = usage else {
             return;
         };
+        let model = sampling_settings.map(|settings| settings.model_info.slug.as_str());
+        self.record_model_token_usage(turn_context, sampling_settings, response_id, model, usage)
+            .await;
+    }
+
+    /// Record usage for a model, by default the one selected at turn start.
+    pub(crate) async fn record_model_token_usage(
+        &self,
+        turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
+        response_id: &str,
+        model: Option<&str>,
+        usage: &TokenUsage,
+    ) {
         time_reminder::record_cost_usage(turn_context, sampling_settings, usage);
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
             turn_context,
             self.session_id(),
             response_id.to_string(),
-            model.or_else(|| sampling_settings.map(|settings| settings.model_info.slug.as_str())),
+            model,
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])

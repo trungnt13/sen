@@ -1,4 +1,5 @@
-use super::state::claude_switched_model;
+use super::state::claude_model_id;
+use super::state::claude_selected_model;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::stream_events_utils::TurnItemContext;
@@ -16,7 +17,10 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct MessageStream {
-    pub(super) results: Vec<Value>,
+    /// Claude results, each with its model if only one answered.
+    pub(super) results: Vec<(Value, Option<String>)>,
+    /// Models that answered since the last result.
+    pub(super) models: std::collections::BTreeSet<String>,
     pub(super) activity: super::activity::ActivityStream,
     pub(super) id: Option<String>,
     pub(super) text: String,
@@ -39,9 +43,20 @@ pub(super) struct MessageStream {
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
 }
 
+/// Start of the latest Claude request, which refreshes its prompt cache.
+pub(crate) struct ClaudeCacheRefresh(pub(crate) Instant);
+
 pub(super) struct RequestContext {
     pub(super) model: String,
     pub(super) usage: TokenUsage,
+}
+
+impl MessageStream {
+    pub(super) fn push_result(&mut self, result: Value) {
+        let mut models = std::mem::take(&mut self.models);
+        let model = models.pop_first().filter(|_| models.is_empty());
+        self.results.push((result, model));
+    }
 }
 
 #[tracing::instrument(skip_all)]
@@ -82,6 +97,8 @@ pub(super) async fn record_assistant_frame(
                 stream.generation_started_at = None;
                 stream.non_reasoning_tokens = None;
                 stream.phase = None;
+                turn.extension_data
+                    .insert(ClaudeCacheRefresh(Instant::now()));
             }
             Some("content_block_delta") => {
                 let delta = &event["delta"];
@@ -139,6 +156,13 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
+        if let Some(model) = message["model"]
+            .as_str()
+            .filter(|model| *model != "<synthetic>")
+        {
+            let model = claude_model_id(&turn.model_info().slug, model);
+            stream.models.insert(model);
+        }
         let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];
@@ -166,14 +190,15 @@ pub(super) async fn record_assistant_frame(
         })();
         if let Some(context) = context {
             // A switch can outlive the turn that reported it, so check what actually ran.
+            let selected = &turn.model_info().slug;
+            let model = claude_model_id(selected, &context.model);
             if !stream.model_switch_reported
-                && let Some(model) = claude_switched_model(&turn.model_info().slug, &context.model)
+                && model != *selected
+                && claude_selected_model(selected).is_some()
             {
                 stream.model_switch_reported = true;
-                let message = format!(
-                    "Claude is answering with {model}, not the selected {}.",
-                    turn.model_info().slug
-                );
+                let message =
+                    format!("Claude is answering with {model}, not the selected {selected}.");
                 session
                     .send_event(turn, EventMsg::Warning(WarningEvent { message }))
                     .await;

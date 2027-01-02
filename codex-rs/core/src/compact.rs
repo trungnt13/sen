@@ -888,7 +888,6 @@ async fn drain_to_completed(
                     turn_context,
                     /*sampling_settings*/ None,
                     &response_id,
-                    /*model*/ None,
                     token_usage.as_ref(),
                     usage_metadata.as_ref(),
                 )

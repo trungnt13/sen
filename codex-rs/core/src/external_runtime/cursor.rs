@@ -398,7 +398,6 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
             session,
             turn,
             Some(&id),
-            /*model*/ None,
             Some(usage),
             TokenUsageContext::AggregateSpending,
         )

@@ -27,6 +27,7 @@ use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
 pub(crate) use deletion::ensure_no_runtime_owner;
+pub(crate) use events::ClaudeCacheRefresh;
 pub(crate) use events::clear_native_context_usage;
 use events::record_assistant_frame;
 pub(crate) use handoff::prepare_handoff;
@@ -402,7 +403,7 @@ impl Drop for UnsentRolloverInput<'_> {
     }
 }
 
-fn is_thread_spawn_child(turn: &TurnContext) -> bool {
+pub(crate) fn is_thread_spawn_child(turn: &TurnContext) -> bool {
     matches!(
         turn.session_source,
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
@@ -1799,7 +1800,7 @@ async fn record_frame(
         && frame["type"] == "result"
         && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
     {
-        stream.results.push(frame.clone());
+        stream.push_result(frame.clone());
     }
     match native_runtime {
         NativeRuntime::ClaudeCode => record_assistant_frame(session, turn, frame, stream).await,

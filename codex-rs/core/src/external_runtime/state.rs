@@ -217,22 +217,30 @@ fn claude_native_model(model: &str) -> String {
     }
 }
 
-/// Returns the SEN model ID if Claude answered with a model other than the selected one.
-pub(super) fn claude_switched_model(selected: &str, reported: &str) -> Option<String> {
-    let (runtime, native) = NativeRuntime::for_model(selected)?;
-    let native = claude_native_model(native);
-    let native = native.strip_suffix("[1m]").unwrap_or(&native);
+/// SEN model ID for a model that Claude reported.
+pub(super) fn claude_model_id(selected: &str, reported: &str) -> String {
     let reported = reported.strip_suffix("[1m]").unwrap_or(reported);
-    // Aliases such as "opus" and local "<synthetic>" errors cannot prove a switch.
-    let same = !native.starts_with("claude-")
-        || !reported.starts_with("claude-")
-        || reported.strip_prefix(native).is_some_and(|date| {
-            date.is_empty()
-                || date
-                    .strip_prefix('-')
-                    .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-        });
-    (!same).then(|| format!("{}/{reported}", runtime.id()))
+    let native = claude_selected_model(selected);
+    let suffix = native.and_then(|native| reported.strip_prefix(native.as_str()));
+    let same = suffix.is_some_and(|date| {
+        date.is_empty()
+            || date
+                .strip_prefix('-')
+                .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+    });
+    // Claude labels its own error messages "<synthetic>".
+    if same || !reported.starts_with("claude-") {
+        selected.to_owned()
+    } else {
+        format!("{}/{reported}", NativeRuntime::ClaudeCode.id())
+    }
+}
+
+/// Exact native model selected in SEN. Aliases such as "opus" do not name one.
+pub(super) fn claude_selected_model(selected: &str) -> Option<String> {
+    let model = claude_native_model(NativeRuntime::for_model(selected)?.1);
+    let model = model.strip_suffix("[1m]").unwrap_or(&model);
+    model.starts_with("claude-").then(|| model.to_owned())
 }
 
 fn decode_model_usage(result: &serde_json::Value) -> Option<BTreeMap<String, ModelUsage>> {

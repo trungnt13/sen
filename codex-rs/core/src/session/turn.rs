@@ -3799,7 +3799,6 @@ async fn try_run_sampling_request(
                     &turn_context,
                     Some(&step_context.settings),
                     &response_id,
-                    /*model*/ None,
                     token_usage.as_ref(),
                     usage_metadata.as_ref(),
                 )

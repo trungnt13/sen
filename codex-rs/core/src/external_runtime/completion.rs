@@ -4,7 +4,7 @@ use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor;
 use super::events;
-use super::state::claude_switched_model;
+use super::state::claude_model_id;
 use super::state::counter_delta;
 use super::state::usage_from_counts;
 use crate::session::TokenUsageContext;
@@ -14,6 +14,7 @@ use anyhow::Context;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::RawResponseCompletedEvent;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
@@ -51,14 +52,15 @@ pub(super) async fn complete_response(
     let cursor_finalizing = cursor && result["finalizing"] == true;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
-        stream.results.push(result.clone());
+        stream.push_result(result.clone());
     }
     let mut budget_error = None;
-    for response in &stream.results {
-        let mut deltas = runtime.measure_usage_delta(response);
-        let usage = deltas.as_ref().map(|deltas| {
+    let selected = &turn.model_info().slug;
+    for (response, answered_by) in &stream.results {
+        let mut by_model = runtime.measure_usage_delta(response).unwrap_or_default();
+        let mut usage = (!by_model.is_empty()).then(|| {
             let mut total = TokenUsage::default();
-            for (_, usage) in deltas {
+            for (_, usage) in &by_model {
                 total.add_assign(usage);
             }
             total
@@ -68,10 +70,9 @@ pub(super) async fn complete_response(
         let verify_resume = std::mem::take(&mut runtime.verify_resumed_usage);
         let main_usage = claude_main_loop_usage(&response["usage"]);
         if usage.is_none() || (verify_resume && usage != main_usage) {
-            let latest = turn.extension_data.get::<events::RequestContext>();
-            let model = latest.map_or_else(String::new, |context| context.model.clone());
-            deltas = main_usage.clone().map(|usage| vec![(model, usage)]);
-            let message = if main_usage.is_some() {
+            usage = main_usage;
+            by_model.clear();
+            let message = if usage.is_some() {
                 "Claude reported only main-loop usage that could be verified. Token totals and budgets may exclude auxiliary calls."
             } else {
                 "Claude token usage is unavailable for this response: missing, reset or inconsistent counters cannot be counted safely."
@@ -89,50 +90,52 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        // The selected model keeps the response ID. Any other model gets its own record.
-        let selected = &turn.model_info().slug;
-        let mut selected_usage = None;
-        let mut switched = Vec::new();
-        for (model, usage) in deltas.unwrap_or_default() {
-            match claude_switched_model(selected, &model) {
-                Some(_) if usage.is_zero() => {}
-                Some(model) => switched.push((model, usage)),
-                None => selected_usage
-                    .get_or_insert_with(TokenUsage::default)
-                    .add_assign(&usage),
-            }
+        session
+            .send_event(
+                turn,
+                EventMsg::RawResponseCompleted(RawResponseCompletedEvent {
+                    response_id: response_id.clone(),
+                    guardian: None,
+                    token_usage: usage.clone(),
+                    usage_metadata: None,
+                }),
+            )
+            .await;
+        // Save one record for each model, but count and charge the response once.
+        let mut records = by_model
+            .into_iter()
+            .filter(|(_, usage)| !usage.is_zero())
+            .map(|(model, usage)| (claude_model_id(selected, &model), usage))
+            .collect::<Vec<_>>();
+        if records.is_empty() {
+            let model = answered_by.as_deref().unwrap_or("claude-code/unknown");
+            records.extend(usage.clone().map(|usage| (model.to_owned(), usage)));
         }
-        if switched.is_empty()
-            || selected_usage
-                .as_ref()
-                .is_some_and(|usage| !usage.is_zero())
+        for (index, (model, usage)) in records.iter().enumerate() {
+            let id = match index {
+                0 => response_id.clone(),
+                _ => format!("{response_id}:{index}"),
+            };
+            session
+                .record_model_token_usage(
+                    turn,
+                    /*sampling_settings*/ None,
+                    &id,
+                    Some(model),
+                    usage,
+                )
+                .await;
+        }
+        if let Err(error) = record_spending_usage(
+            session,
+            turn,
+            /*response_id*/ None,
+            usage.as_ref(),
+            TokenUsageContext::SpendingOnly,
+        )
+        .await
         {
-            if let Err(error) = record_spending_usage(
-                session,
-                turn,
-                Some(&response_id),
-                /*model*/ None,
-                selected_usage.as_ref(),
-                TokenUsageContext::SpendingOnly,
-            )
-            .await
-            {
-                budget_error.get_or_insert(error);
-            }
-        }
-        for (model, usage) in switched {
-            if let Err(error) = record_spending_usage(
-                session,
-                turn,
-                Some(&format!("{response_id}:{model}")),
-                Some(&model),
-                Some(&usage),
-                TokenUsageContext::SpendingOnly,
-            )
-            .await
-            {
-                budget_error.get_or_insert(error);
-            }
+            budget_error.get_or_insert(error);
         }
     }
     if stream.results.is_empty() && cumulative_usage {
@@ -353,24 +356,14 @@ pub(super) async fn record_native_spending_usage(
             )
             .await;
     }
-    budget_result.and(
-        record_spending_usage(
-            session,
-            turn,
-            response_id,
-            /*model*/ None,
-            usage.as_ref(),
-            context,
-        )
-        .await,
-    )
+    budget_result
+        .and(record_spending_usage(session, turn, response_id, usage.as_ref(), context).await)
 }
 
 pub(super) async fn record_spending_usage(
     session: &Session,
     turn: &TurnContext,
     response_id: Option<&str>,
-    model: Option<&str>,
     usage: Option<&TokenUsage>,
     context: TokenUsageContext,
 ) -> CodexResult<()> {
@@ -380,7 +373,6 @@ pub(super) async fn record_spending_usage(
                 turn,
                 /*sampling_settings*/ None,
                 response_id,
-                model,
                 usage,
                 /*usage_metadata*/ None,
             )
