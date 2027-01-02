@@ -336,7 +336,12 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 )
                 .await;
         }
-        if req.shell_snapshot.is_some() {
+        // A login-only snapshot keeps the PATH order that login startup chose.
+        if req.shell_snapshot.as_ref().is_some_and(|snapshot| {
+            !snapshot
+                .scope_id
+                .starts_with(codex_exec_server::LOGIN_SHELL_SNAPSHOT_SCOPE_PREFIX)
+        }) {
             let exports =
                 runtime_path_prepends.shell_exports_after_snapshot(&req.explicit_env_overrides);
             if !exports.is_empty()
