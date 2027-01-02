@@ -43,7 +43,7 @@ const SNAPSHOT_BASH_VARIABLES: &str = r#"printf 'IFS=%q\n' "$IFS"
 (IFS=$'\n'; __codex_exported="$IFS$(compgen -e)$IFS"
 for __codex_name in $(compgen -v); do
   case $__codex_name in
-    BASH|BASHOPTS|BASHPID|BASH_ALIASES|BASH_ARG*|BASH_CMDS|BASH_COMMAND|BASH_COMPAT|BASH_ENV|BASH_EXECUTION_STRING|BASH_LINENO|BASH_MONOSECONDS|BASH_REMATCH|BASH_SOURCE|BASH_SUBSHELL|BASH_TRAPSIG|BASH_VERSINFO|BASH_VERSION) continue ;;
+    BASH|BASHOPTS|BASHPID|BASH_ALIASES|BASH_ARGC|BASH_ARGV|BASH_ARGV0|BASH_CMDS|BASH_COMMAND|BASH_COMPAT|BASH_ENV|BASH_EXECUTION_STRING|BASH_LINENO|BASH_MONOSECONDS|BASH_REMATCH|BASH_SOURCE|BASH_SUBSHELL|BASH_TRAPSIG|BASH_VERSINFO|BASH_VERSION) continue ;;
     COLUMNS|COMP_*|DIRSTACK|EPOCH*|EUID|FUNCNAME|GROUPS|HISTCMD|IFS|LINENO|LINES|OLDPWD|OPTERR|OPTIND|PATH|PIPESTATUS|PPID|PWD|RANDOM|SECONDS|SHELL|SHELLOPTS|SHLVL|SRANDOM|TERM|UID|_|__codex_*) continue ;;
   esac
   case $__codex_exported in *"$IFS$__codex_name$IFS"*) continue ;; esac
@@ -53,7 +53,7 @@ done
 declare -px | while IFS=' ' read -r __codex_word __codex_flags __codex_name; do
   __codex_name=${__codex_name%%=*}
   case "$__codex_word $__codex_flags $__codex_name" in
-    *" BASHOPTS"|*" SHELLOPTS"|*" __codex_"*|*" CODEX_THREAD_ID"|*" CODEX_TOOL_CALL_ID") ;;
+    *" BASHOPTS"|*" BASH_COMPAT"|*" SHELLOPTS"|*" __codex_"*|*" CODEX_THREAD_ID"|*" CODEX_TOOL_CALL_ID") ;;
     "declare -"*[aA]*) declare -p "$__codex_name" ;;
     "declare -x "*) ;;
     "declare -"*) echo "declare $__codex_flags $__codex_name" ;;
@@ -141,7 +141,7 @@ fn capture_script(
             .replace(
                 "SNAPSHOT_BASH_TRAPS",
                 match options.startup {
-                    SnapshotStartup::NonInteractive => "trap -p",
+                    SnapshotStartup::NonInteractive => "builtin trap -p",
                     SnapshotStartup::Interactive => "",
                 },
             )
@@ -231,6 +231,7 @@ SNAPSHOT_ALIASES_END
 printf '\0'
 SNAPSHOT_EXPORTS
 printf '\0'
+command unset -f __codex_snapshot_command
 SNAPSHOT_ENVIRONMENT
 "##;
     format!("{startup}{script}")

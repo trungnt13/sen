@@ -592,10 +592,12 @@ done
     // An altered directory declines the capture. Each shell reads BASH_ENV itself. A trap
     // handler would run during capture and replay, so only ignored signals are replayed.
     let decline = if login_only {
-        script.push_str(
-            r#"
-__codex_traps=$(trap -p)
-case ${__codex_traps//"trap -- '' "/} in *"trap -- "*) __codex_traps=/dev/null ;; *) __codex_traps= ;; esac"#,
+        script.insert_str(
+            0,
+            r#"__codex_traps=$(builtin trap -p)
+case ${__codex_traps//"trap -- '' "/} in *"trap -- "*) __codex_traps=/dev/null ;; *) __codex_traps= ;; esac
+builtin export -n __codex_traps
+"#,
         );
         "${BASH_ENV+/dev/null}$__codex_traps"
     } else {
