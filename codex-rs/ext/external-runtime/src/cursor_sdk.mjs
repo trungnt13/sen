@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { subscribe } from "node:diagnostics_channel";
 import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
@@ -10,10 +11,13 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL, urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
+import { duplexPair, pipeline } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
 
 const minSdkMinor = 5;
 const minSdkPatch = 2;
 const terminalRunStatuses = new Set(["finished", "error", "cancelled", "expired"]);
+const tokenSharingMs = 60_000;
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -32,7 +36,6 @@ let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
 let resumedWithoutCheckpoint = false;
-let blockedHttp2 = false;
 
 class Rejection extends Error {
   constructor(code) {
@@ -45,13 +48,13 @@ function errorCode(error) {
   if (error instanceof Rejection) return error.code;
   if (error?.name === "AuthenticationError" || error?.code === "unauthenticated") return "authentication";
   if (error?.name === "RateLimitError" || error?.code === "resource_exhausted") return "usage_limit";
-  if (blockedHttp2) return "proxy_http2";
   const message = typeof error === "string" ? error : error?.message;
   if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
       message === "[unknown] Premature close" || message === "Premature close" ||
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
   if (["connection_stalled", "unavailable", "deadline_exceeded", "ECONNRESET"].includes(error?.code) ||
       /^(?:\[internal\] )?Connection to establish proxy tunnel timed out after \d+ms$/.test(message) ||
+      /^(?:\[internal\] )?Proxy \S+ refused to tunnel to \S+: 5\d\d$/.test(message) ||
       message === "[aborted] read ECONNRESET" || message === "read ECONNRESET" ||
       error?.name === "NetworkError" || error?.name === "TimeoutError" ||
       (error?.name === "RetriableError" && error.isTransport === true)) return "network";
@@ -60,6 +63,8 @@ function errorCode(error) {
 
 function reportFatalError(error) {
   emit({ type: "error", code: errorCode(error) });
+  // A failed prewarm must not look reusable while idle sockets keep Node alive.
+  if (!agent) process.exit(1);
   process.exitCode = 1;
   input.close();
 }
@@ -334,13 +339,13 @@ async function completedCheckpoint(run, result) {
   return root;
 }
 
-async function init(frame) {
+async function loadSdk() {
   emit({ type: "setup_phase", phase: "sdk_import" });
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
-  // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
   const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
   if (httpsProxy) configureProxy(httpsProxy);
+  shareTokenExchange();
   const packageDir = join(sdkRoot, "node_modules/@cursor/sdk");
   let sdk;
   try {
@@ -367,13 +372,14 @@ async function init(frame) {
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("sdk_missing");
   }
-  if (httpsProxy) {
-    if (typeof sdk.Cursor.configure !== "function") throw new Rejection("sdk_version");
-    // Model discovery makes a privacy-mode RPC before it fetches the catalog.
-    sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
-  }
+  emit({ type: "setup_phase", phase: "model_list" });
+  return { sdk, models: await sdk.Cursor.models.list({ apiKey }) };
+}
 
+async function init(frame) {
+  const { sdk, models } = await loaded;
   emit({ type: "setup_phase", phase: "local_setup" });
+  process.chdir(frame.bridgeDirectory);
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
@@ -395,8 +401,6 @@ async function init(frame) {
   }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
-  emit({ type: "setup_phase", phase: "model_list" });
-  const models = await sdk.Cursor.models.list({ apiKey });
   const id = parsed[1];
   const catalog = models.find((model) => model.id === id) ??
     (id === "auto" ? models.find((model) => model.id === "default") : undefined);
@@ -456,6 +460,55 @@ async function init(frame) {
   ready();
 }
 
+// The SDK exchanges the API key again for each internal client. Share a usable token briefly.
+// A rejected token must not survive, because the SDK then asks for a new one.
+function shareTokenExchange() {
+  const fetch = globalThis.fetch;
+  let shared, sharedUntil = 0;
+  const observe = (status) => {
+    if (status === 401) sharedUntil = 0;
+  };
+  subscribe("http.client.response.finish", ({ response }) => observe(response.statusCode));
+  subscribe("undici:request:headers", ({ response }) => observe(response.statusCode));
+  const connect = http2.connect;
+  http2.connect = (...args) => {
+    const session = connect(...args);
+    const request = session.request;
+    session.request = (...requestArgs) => request.apply(session, requestArgs)
+      .once("response", (headers) => observe(headers[":status"]));
+    return session;
+  };
+  syncBuiltinESMExports();
+  globalThis.fetch = async (url, options) => {
+    // A caller with its own deadline keeps its own request.
+    if (!String(url).endsWith("/auth/exchange_user_api_key") || options?.signal) return fetch(url, options);
+    if (Date.now() >= sharedUntil) {
+      sharedUntil = Date.now() + tokenSharingMs;
+      const exchange = shared = (async () => {
+        let usable = false;
+        try {
+          const response = await fetch(url, options);
+          const body = await response.text();
+          usable = response.ok && hasAccessToken(body);
+          return { body, status: response.status, headers: response.headers };
+        } finally {
+          if (!usable && shared === exchange) sharedUntil = 0;
+        }
+      })();
+    }
+    const { body, ...response } = await shared;
+    return new Response(body, response);
+  };
+}
+
+function hasAccessToken(body) {
+  try {
+    return isId(JSON.parse(body).accessToken);
+  } catch {
+    return false;
+  }
+}
+
 function configureProxy(httpsProxy) {
   if (typeof http.setGlobalProxyFromEnv !== "function") throw new Rejection("proxy_node");
   const httpProxy = process.env.http_proxy || process.env.HTTP_PROXY || httpsProxy;
@@ -472,13 +525,53 @@ function configureProxy(httpsProxy) {
     throw error instanceof Rejection ? error : new Rejection("proxy_config");
   }
   const connect = http2.connect;
+  // Node's proxy support does not cover HTTP/2. Only explicit exclusions may connect directly.
   http2.connect = (authority, ...args) => {
-    // The SDK can still select HTTP/2. Only explicit exclusions may use it directly.
     if (bypass?.(URL.parse(authority)?.hostname)) return connect(authority, ...args);
-    blockedHttp2 = true;
-    throw new Rejection("proxy_http2");
+    const [options, listener] = typeof args[0] === "function" ? [undefined, args[0]] : args;
+    return connect(authority, { ...options, createConnection: ({ hostname, port }) => tlsConnect({
+      socket: proxyTunnel(httpsProxy, hostname + ":" + (port || 443)),
+      servername: hostname, ALPNProtocols: ["h2"],
+    }) }, listener);
   };
   syncBuiltinESMExports();
+}
+
+// Returns at once because HTTP/2 needs its socket before the proxy can answer CONNECT.
+function proxyTunnel(proxy, target) {
+  const [near, far] = duplexPair();
+  const { auth, ...options } = urlToHttpOptions(new URL(proxy));
+  const headers = { Host: target };
+  if (auth) headers["Proxy-Authorization"] = "Basic " + Buffer.from(auth).toString("base64");
+  const request = (options.protocol === "https:" ? https : http).request({
+    ...options, method: "CONNECT", path: target, headers, agent: false,
+    // Node would otherwise check an HTTPS proxy's certificate against the Host header.
+    servername: isIP(options.hostname) ? "" : options.hostname,
+  });
+  const deadline = setTimeout(() => request.destroy(
+    new Error("Connection to establish proxy tunnel timed out after 15000ms")), 15_000);
+  request.on("error", (error) => near.destroy(error));
+  request.on("connect", (response, socket, head) => {
+    if (response.statusCode !== 200) {
+      socket.destroy();
+      // The SDK reads this wording and status to decide whether to retry.
+      near.destroy(new Error(
+        "Proxy " + options.hostname + " refused to tunnel to " + target + ": " + response.statusCode));
+      return;
+    }
+    clearTimeout(deadline);
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 30_000);
+    if (head.length) socket.unshift(head);
+    pipeline(far, socket, far, (error) => near.destroy(error ?? undefined));
+  });
+  near.on("close", () => {
+    clearTimeout(deadline);
+    request.destroy();
+    far.destroy();
+  });
+  request.end();
+  return near;
 }
 
 function proxyUrl(value) {
@@ -568,7 +661,6 @@ function proxyExclusions(value) {
 }
 
 async function prompt(frame, turn) {
-  blockedHttp2 = false;
   try {
     const customTools = await toolDefinitions(turn);
     if (turn.cancelled) {
@@ -664,6 +756,8 @@ async function steer(turn, { runId, steerId, text }) {
   if (active === turn && !turn.ended) emit({ type: "steer_ack", runId, steerId, outcome });
 }
 
+// Nothing here depends on the chat, so SEN can start this helper before the first prompt.
+const loaded = loadSdk();
 try {
   for await (const line of input) {
     const frame = JSON.parse(line);

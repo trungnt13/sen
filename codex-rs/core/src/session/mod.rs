@@ -1728,6 +1728,9 @@ impl Session {
             .validate(&environment_selections)
             .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
         crate::windows_sandbox::log_windows_sandbox_startup(&config);
+        if native_runtime == Some(NativeRuntime::CursorAgent) {
+            codex_external_runtime::CursorRuntime::prewarm();
+        }
 
         // Generate a unique ID for the lifetime of this session.
         let session_source_clone = session_configuration.session_source.clone();
