@@ -1,24 +1,3 @@
-# Managed human command checkpoints
-
-Managed `requirements.toml` prefix rules with `decision = "prompt-user"` are stable
-in the interactive Codex CLI. A matching command requires a fresh human decision
-before it can run, including when automatic review is enabled. Session and persistent
-approvals cannot satisfy the checkpoint. Rules follow the usual command prefix matching
-semantics, including exact-path precedence and executable mappings.
-
-## App-server integration (experimental)
-
-App-server clients supporting this workflow must initialize with `experimentalApi: true`
-and `requiredHumanApproval: true`.
-
-The server sends `item/commandExecution/requestApproval` with `kind: "humanCommand"`,
-a unique `approvalId`, and the command to display. Only `accept`, `decline`, and
-`cancel` are valid responses. Only capable clients receive or answer these requests.
-Pending prompts use the normal approval replay flow when a capable client reconnects.
-With no capable connection when approval is requested, the command is rejected.
-Once an approved command starts, normal command execution events report its
-execution item.
-
 # Unique directory creation (experimental)
 
 `fs/createUniqueDirectory` creates missing ancestors, claims a fresh directory
@@ -1015,19 +994,6 @@ API-key and explicitly external-auth providers bypass discovery. Custom ChatGPT-
 require discovery before being treated as independent. Changing a workspace-bound thread's
 bootstrap origin requires a new thread.
 
-## Windows sandbox implementation selection
-
-`windowsSandbox/setupStart` applies only to the legacy `elevated` and
-`unelevated` backends. `windowsSandbox/readiness` reports `ready` when MXC is
-selected so clients do not offer legacy setup. The
-`allowedWindowsSandboxImplementations` requirement governs only the legacy
-backends and does not restrict MXC. Its `mxc` enum member is retained for wire
-compatibility but is not emitted. Non-Windows hosts report `notConfigured`.
-
-MXC uses the standard `command/exec` streaming and process-control path, including
-ConPTY when `tty` is enabled. The buffered legacy Windows sandbox restrictions on
-process control and custom output caps do not apply to MXC.
-
 ### Gateway OAuth sign-in
 
 A provider can obtain its gateway token through browser sign-in, device
@@ -1161,7 +1127,7 @@ SDK transports without destination enforcement, including OTLP exporters and AWS
 credential discovery/signing, are disabled while restrictions apply. Supported
 HTTP, WebSocket, and code-mode gRPC requests use the shared destination checks.
 User-directed Git, SSH, shell, and other subprocess traffic retain their existing
-execution and sandbox policies.
+execution behavior.
 
 ### Startup requirements reads
 

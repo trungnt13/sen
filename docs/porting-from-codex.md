@@ -73,6 +73,8 @@ The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and
 
 The standalone executor excludes Core. All packages bundle private `rg`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
 
+Linux packages keep a small `codex-resources/bwrap` script that only prints an error. Releases through 0.181.1-alpha.34.3 embed an installer that rejects an update without this file. SEN never runs it. Delete it from [the package layout](../scripts/codex_package/layout.py) after every host runs a later release.
+
 Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. `SEN_PACKAGE_BIN` identifies the shell host’s package.
 
 ### Release dependencies and resource limits
