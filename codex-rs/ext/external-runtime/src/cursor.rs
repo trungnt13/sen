@@ -751,9 +751,6 @@ fn response_error_message(frame: &Value) -> &'static str {
         }
         Some("proxy_config") => "Cursor SDK requires valid HTTP or HTTPS proxy URLs",
         Some("proxy_node") => "Cursor SDK proxy support requires Node.js 24.14+, 25.4+, or newer",
-        Some("proxy_http2") => {
-            "Cursor SDK requested HTTP/2 in proxy mode; direct fallback is blocked"
-        }
         _ => "Cursor SDK returned an unclassified error",
     }
 }

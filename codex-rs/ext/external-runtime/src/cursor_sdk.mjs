@@ -11,6 +11,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL, urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
+import { duplexPair, pipeline } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
 
 const minSdkMinor = 5;
 const minSdkPatch = 2;
@@ -34,7 +36,6 @@ let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
 let resumedWithoutCheckpoint = false;
-let blockedHttp2 = false;
 
 class Rejection extends Error {
   constructor(code) {
@@ -47,7 +48,6 @@ function errorCode(error) {
   if (error instanceof Rejection) return error.code;
   if (error?.name === "AuthenticationError" || error?.code === "unauthenticated") return "authentication";
   if (error?.name === "RateLimitError" || error?.code === "resource_exhausted") return "usage_limit";
-  if (blockedHttp2) return "proxy_http2";
   const message = typeof error === "string" ? error : error?.message;
   if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
       message === "[unknown] Premature close" || message === "Premature close" ||
@@ -342,7 +342,6 @@ async function loadSdk() {
   emit({ type: "setup_phase", phase: "sdk_import" });
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
-  // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
   const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
   if (httpsProxy) configureProxy(httpsProxy);
   shareTokenExchange();
@@ -371,11 +370,6 @@ async function loadSdk() {
     sdkVersion = metadata.version;
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("sdk_missing");
-  }
-  if (httpsProxy) {
-    if (typeof sdk.Cursor.configure !== "function") throw new Rejection("sdk_version");
-    // Model discovery makes a privacy-mode RPC before it fetches the catalog.
-    sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
   }
   emit({ type: "setup_phase", phase: "model_list" });
   return { sdk, models: await sdk.Cursor.models.list({ apiKey }) };
@@ -530,13 +524,48 @@ function configureProxy(httpsProxy) {
     throw error instanceof Rejection ? error : new Rejection("proxy_config");
   }
   const connect = http2.connect;
+  // Node's proxy support does not cover HTTP/2. Only explicit exclusions may connect directly.
   http2.connect = (authority, ...args) => {
-    // The SDK can still select HTTP/2. Only explicit exclusions may use it directly.
     if (bypass?.(URL.parse(authority)?.hostname)) return connect(authority, ...args);
-    blockedHttp2 = true;
-    throw new Rejection("proxy_http2");
+    const [options, listener] = typeof args[0] === "function" ? [undefined, args[0]] : args;
+    return connect(authority, { ...options, createConnection: ({ hostname, port }) => tlsConnect({
+      socket: proxyTunnel(httpsProxy, hostname + ":" + (port || 443)),
+      servername: hostname, ALPNProtocols: ["h2"],
+    }) }, listener);
   };
   syncBuiltinESMExports();
+}
+
+// Returns at once because HTTP/2 needs its socket before the proxy can answer CONNECT.
+function proxyTunnel(proxy, target) {
+  const [near, far] = duplexPair();
+  const { auth, ...options } = urlToHttpOptions(new URL(proxy));
+  const headers = { Host: target };
+  if (auth) headers["Proxy-Authorization"] = "Basic " + Buffer.from(auth).toString("base64");
+  const request = (options.protocol === "https:" ? https : http).request({
+    ...options, method: "CONNECT", path: target, headers, agent: false, timeout: 15_000,
+  });
+  request.on("timeout", () => request.destroy(
+    new Error("Connection to establish proxy tunnel timed out after 15000ms")));
+  request.on("error", (error) => near.destroy(error));
+  request.on("connect", (response, socket, head) => {
+    if (response.statusCode !== 200) {
+      socket.destroy();
+      near.destroy(new Error("Proxy refused the tunnel"));
+      return;
+    }
+    socket.setTimeout(0);
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 30_000);
+    if (head.length) socket.unshift(head);
+    pipeline(far, socket, far, (error) => near.destroy(error ?? undefined));
+  });
+  near.on("close", () => {
+    request.destroy();
+    far.destroy();
+  });
+  request.end();
+  return near;
 }
 
 function proxyUrl(value) {
@@ -626,7 +655,6 @@ function proxyExclusions(value) {
 }
 
 async function prompt(frame, turn) {
-  blockedHttp2 = false;
   try {
     const customTools = await toolDefinitions(turn);
     if (turn.cancelled) {
