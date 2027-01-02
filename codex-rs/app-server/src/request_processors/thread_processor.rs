@@ -7152,9 +7152,9 @@ impl ThreadRequestProcessor {
             for it in page.items {
                 if excluded_thread_ids.contains(&it.thread_id)
                     || source_kind_filter.as_ref().is_some_and(|filter| {
-                        !filter
-                            .iter()
-                            .any(|kind| kind.matches(&it.source, it.thread_source.as_ref()))
+                        !filter.iter().any(|kind| {
+                            kind.matches(&it.source, it.thread_source.as_ref(), &it.cwd)
+                        })
                     })
                     || cwd_filters.as_ref().is_some_and(|expected_cwds| {
                         !codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)

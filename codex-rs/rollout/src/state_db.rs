@@ -389,7 +389,7 @@ pub async fn list_threads_db(
             if scope == crate::ThreadListScope::UserSessions
                 && !item
                     .session_source()
-                    .is_user_session(item.thread_source.as_ref())
+                    .is_listed_by_default(item.thread_source.as_ref(), &item.cwd)
             {
                 continue;
             }

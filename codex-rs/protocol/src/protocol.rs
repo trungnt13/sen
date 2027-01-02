@@ -3657,6 +3657,25 @@ impl SessionSource {
             )
     }
 
+    /// User sessions shown without an explicit source filter. Headless runs in temporary
+    /// folders are saved but left out; origin alone would also hide real headless work.
+    pub fn is_listed_by_default(&self, thread_source: Option<&ThreadSource>, cwd: &Path) -> bool {
+        // macOS resolves its temporary folders under /private.
+        let public = |path: &Path| match path.strip_prefix("/private") {
+            Ok(rest) => Path::new("/").join(rest),
+            Err(_) => path.to_path_buf(),
+        };
+        self.is_user_session(thread_source)
+            && !(matches!(self, SessionSource::Exec)
+                && [
+                    PathBuf::from("/tmp"),
+                    PathBuf::from("/var/tmp"),
+                    public(&std::env::temp_dir()),
+                ]
+                .iter()
+                .any(|root| public(cwd).starts_with(root)))
+    }
+
     pub fn get_nickname(&self) -> Option<String> {
         match self {
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { agent_nickname, .. }) => {

@@ -942,10 +942,12 @@ impl SummaryFilters {
     fn matches(&self, summary: &HeadTailSummary) -> bool {
         (self.include_attached_threads || summary.attached_to_thread_id.is_none())
             && (self.scope == ThreadListScope::All
-                || summary
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| source.is_user_session(summary.thread_source.as_ref())))
+                || summary.source.as_ref().is_some_and(|source| {
+                    source.is_listed_by_default(
+                        summary.thread_source.as_ref(),
+                        summary.cwd.as_deref().unwrap_or(Path::new("")),
+                    )
+                }))
             && (self.allowed_sources.is_empty()
                 || summary
                     .source

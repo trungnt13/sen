@@ -50,6 +50,7 @@ mod tests {
     use codex_protocol::ThreadId;
     use codex_protocol::protocol::SubAgentSource as CoreSubAgentSource;
     use pretty_assertions::assert_eq;
+    use std::path::Path;
     use uuid::Uuid;
 
     #[test]
@@ -108,15 +109,25 @@ mod tests {
             agent_role: None,
         });
 
-        assert!(ThreadSearchSourceKind::SubAgentReview.matches(&review, /*thread_source*/ None));
-        assert!(
-            !ThreadSearchSourceKind::SubAgentThreadSpawn
-                .matches(&review, /*thread_source*/ None)
-        );
-        assert!(
-            ThreadSearchSourceKind::SubAgentThreadSpawn
-                .matches(&spawn, /*thread_source*/ None)
-        );
-        assert!(!ThreadSearchSourceKind::SubAgentReview.matches(&spawn, /*thread_source*/ None));
+        assert!(ThreadSearchSourceKind::SubAgentReview.matches(
+            &review,
+            /*thread_source*/ None,
+            Path::new("")
+        ));
+        assert!(!ThreadSearchSourceKind::SubAgentThreadSpawn.matches(
+            &review,
+            /*thread_source*/ None,
+            Path::new("")
+        ));
+        assert!(ThreadSearchSourceKind::SubAgentThreadSpawn.matches(
+            &spawn,
+            /*thread_source*/ None,
+            Path::new("")
+        ));
+        assert!(!ThreadSearchSourceKind::SubAgentReview.matches(
+            &spawn,
+            /*thread_source*/ None,
+            Path::new("")
+        ));
     }
 }

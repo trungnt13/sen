@@ -509,7 +509,7 @@ Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, De
 
 The rules in this section apply to the SEN runtime and its stored records.
 
-Discover persistent user sessions across clients. Keep the creation client as metadata. Do not use it to limit visibility. Use the same default for listing, search, and resume. Preserve explicit source filters, account and provider scope, archives, attached chats, and agent hierarchy. Never relabel saved threads or change the Desktop wire format for discovery.
+Discover persistent user sessions across clients. Keep the creation client as metadata. Do not use it to limit visibility. Use the same default for listing, search, and resume. Omit `exec` sessions whose working directory is in a temporary folder (`/tmp`, `/var/tmp`, or the system temporary directory). Keep them saved and available by ID, with an explicit `exec` source filter, or with `exec resume --last` in that folder or with `--all`. Preserve explicit source filters, account and provider scope, archives, attached chats, and agent hierarchy. Never relabel saved threads or change the Desktop wire format for discovery.
 
 ### Retired multi-agent V1 execution
 

@@ -61,6 +61,7 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSource;
+use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
@@ -2404,6 +2405,17 @@ async fn resolve_resume_thread_id(
     let model_providers = resume_lookup_model_providers(config, args);
 
     if args.last {
+        // Default lists omit headless runs in temporary folders; --all and resuming there must not.
+        let source_kinds = (args.all
+            || !SessionSource::Exec
+                .is_listed_by_default(/*thread_source*/ None, config.cwd.as_path()))
+        .then(|| {
+            vec![
+                ThreadSourceKind::Cli,
+                ThreadSourceKind::VsCode,
+                ThreadSourceKind::Exec,
+            ]
+        });
         let mut use_state_db_only = state_db.is_some();
         let mut cursor = None;
         loop {
@@ -2423,7 +2435,7 @@ async fn resolve_resume_thread_id(
                         sort_key: Some(ThreadSortKey::UpdatedAt),
                         sort_direction: None,
                         model_providers: model_providers.clone(),
-                        source_kinds: None,
+                        source_kinds: source_kinds.clone(),
                         archived: Some(false),
                         section_id: None,
                         project_id: None,
