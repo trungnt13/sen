@@ -200,10 +200,10 @@ pub(crate) async fn shutdown(session: &Session) {
             && matches!(runtime.runtime, RuntimeProcess::Cursor(_))
         {
             // The SDK can save the turn seconds after the visible reply. Stopping it sooner
-            // makes a resumed chat forget that turn. Stay within the host's 10-second limit.
+            // makes a resumed chat forget that turn. Embedded hosts allow 5 seconds in total.
             let cancel = CancellationToken::new();
             match tokio::time::timeout(
-                std::time::Duration::from_secs(/*secs*/ 8),
+                std::time::Duration::from_secs(/*secs*/ 4),
                 cursor::finalize(&mut runtime, &cancel),
             )
             .await
