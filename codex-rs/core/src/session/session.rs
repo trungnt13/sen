@@ -34,7 +34,6 @@ use codex_protocol::SessionId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::mcp::ClientMcpExtensions;
-use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -201,10 +200,6 @@ impl SessionConfiguration {
 
     pub(super) fn cwd(&self) -> &AbsolutePathBuf {
         &self.legacy_fallback_cwd
-    }
-
-    pub(crate) fn codex_home(&self) -> &AbsolutePathBuf {
-        &self.codex_home
     }
 
     pub(super) fn inferred_environment_config(&self) -> EnvironmentConfig {
@@ -603,11 +598,6 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) turn_extension_init: Option<ExtensionDataInit>,
     pub(crate) environments: Option<TurnEnvironmentSelections>,
     pub(crate) runtime_workspace_roots: Option<Vec<AbsolutePathBuf>>,
-    pub(crate) profile_workspace_roots: Option<Vec<ProfileWorkspaceRoot>>,
-    /// Compatibility input consumed when normalizing settings at admission.
-    pub(crate) sandbox_policy: Option<SandboxPolicy>,
-    pub(crate) permission_profile: Option<PermissionProfile>,
-    pub(crate) active_permission_profile: Option<ActivePermissionProfile>,
     pub(crate) windows_sandbox_level: Option<WindowsSandboxLevel>,
     pub(crate) service_tier_for_turn: Option<String>,
     /// An explicit thread edit can make even the current temporary effort durable.

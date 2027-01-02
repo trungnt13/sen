@@ -51,15 +51,11 @@ use codex_protocol::protocol::AgentStatus;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
 use futures::StreamExt;
-use futures::stream::Peekable;
 use serde_json::Value;
-use std::pin::Pin;
 use std::sync::Arc;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
-
-type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<Box<Submission>>>>;
 
 pub async fn interrupt(sess: &Arc<Session>) {
     sess.interrupt_task(sess.active_turn.lock().await).await;

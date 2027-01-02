@@ -235,7 +235,6 @@ impl ApplyPatchHandler {
             cancellation_token,
             tracker,
             call_id,
-            tool_name,
             payload,
             ..
         } = invocation;
@@ -252,7 +251,6 @@ impl ApplyPatchHandler {
             step_context,
             cancellation_token,
             call_id: call_id.into(),
-            tool_name,
         };
         let content = execute_prepared_patch(&request, Some(&tracker), tool_ctx).await?;
         Ok(boxed_tool_output(ApplyPatchToolOutput::from_text(content)))
@@ -303,14 +301,12 @@ pub(crate) async fn intercept_apply_patch(
     cancellation_token: CancellationToken,
     tracker: Option<&SharedTurnDiffTracker>,
     call_id: &str,
-    tool_name: &str,
 ) -> Result<Option<String>, FunctionCallError> {
     let tool_ctx = ToolCtx {
         session,
         step_context,
         cancellation_token,
         call_id: call_id.to_string(),
-        tool_name: ToolName::plain(tool_name),
     };
     let Some(prepared) = prepare_intercepted_patch(command, cwd, turn_environment, &tool_ctx)
         .await

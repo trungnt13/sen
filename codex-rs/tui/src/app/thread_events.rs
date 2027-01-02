@@ -866,52 +866,6 @@ impl ThreadEventStore {
     }
 }
 
-fn turn_id_matches(request_turn_id: &str, candidate_turn_id: &str) -> bool {
-    request_turn_id.is_empty() || request_turn_id == candidate_turn_id
-}
-
-pub(super) fn file_change_changes<'a>(
-    events: impl DoubleEndedIterator<Item = &'a ThreadBufferedEvent>,
-    turns: &'a [Turn],
-    turn_id: &str,
-    item_id: &str,
-) -> Option<Vec<codex_app_server_protocol::FileUpdateChange>> {
-    let event_items = events.rev().filter_map(|event| {
-        let ThreadBufferedEvent::Notification(notification) = event else {
-            return None;
-        };
-        let (candidate_turn_id, item) = match notification.as_ref() {
-            ServerNotification::ItemStarted(notification) => {
-                (&notification.turn_id, &notification.item.payload)
-            }
-            ServerNotification::ItemCompleted(notification) => {
-                (&notification.turn_id, &notification.item.payload)
-            }
-            _ => return None,
-        };
-        turn_id_matches(turn_id, candidate_turn_id).then_some(item)
-    });
-    event_items
-        .chain(
-            turns
-                .iter()
-                .rev()
-                .filter(|turn| turn_id_matches(turn_id, &turn.id))
-                .flat_map(|turn| turn.item_payloads().rev()),
-        )
-        .find_map(|item| file_change_item_changes(item, item_id))
-}
-
-fn file_change_item_changes(
-    item: &ThreadItemPayload,
-    item_id: &str,
-) -> Option<Vec<codex_app_server_protocol::FileUpdateChange>> {
-    match item {
-        ThreadItemPayload::FileChange { id, changes, .. } if id == item_id => Some(changes.clone()),
-        _ => None,
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct ThreadEventChannel {
     /// Set on backend handoff so a retained channel is detached through its owning session.

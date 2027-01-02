@@ -3755,50 +3755,6 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
     Ok(())
 }
 
-fn spawn_approved_task_tool_call(
-    app: &App,
-    app_server: &AppServerSession,
-    request_id: AppServerRequestId,
-    params: codex_app_server_protocol::DynamicToolCallParams,
-) {
-    let request_handle = app_server.request_handle();
-    let backend_id = app_server.backend_id();
-    let generation = uuid::Uuid::new_v4();
-    let app_event_tx = app.app_event_tx.for_backend(backend_id);
-    let status_updates = app.dynamic_tool_status_updates.subscribe();
-    let mut thread_start_params = crate::app_server_session::thread_start_params_from_config(
-        crate::app_server_session::LaunchOverrides::for_session(
-            &app.config,
-            app_server.thread_params_mode(),
-        ),
-        &app.config,
-        app_server.thread_params_mode(),
-        app_server.remote_cwd_override(),
-        /*session_start_source*/ None,
-    );
-    app_server
-        .thread_tool_transport()
-        .configure(&mut thread_start_params);
-    let features = app.config.features.get().clone();
-    tokio::spawn(async move {
-        let response = crate::dynamic_tools::execute(
-            request_handle,
-            params,
-            thread_start_params,
-            features,
-            status_updates,
-            Some(&app_event_tx),
-        )
-        .await;
-        app_event_tx.send(AppEvent::DynamicToolCallCompleted {
-            backend_id,
-            generation,
-            request_id,
-            response,
-        });
-    });
-}
-
 #[tokio::test]
 async fn external_transport_registers_dynamic_tools_and_finds_task_mentions() -> Result<()> {
     let (app, _codex_home) = make_history_test_app().await?;

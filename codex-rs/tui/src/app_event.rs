@@ -2062,6 +2062,7 @@ pub(crate) struct PermissionProfileSelection {
     pub profile_id: String,
     pub approval_policy: Option<AskForApproval>,
     pub approvals_reviewer: Option<ApprovalsReviewer>,
+    #[cfg(test)]
     pub display_label: String,
 }
 

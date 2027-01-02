@@ -75,14 +75,6 @@ fn exec_command_call(call_id: &str, command: &str) -> serde_json::Value {
     ev_function_call(call_id, "exec_command", &args)
 }
 
-fn touch_command(path: &str) -> String {
-    if cfg!(windows) {
-        format!("New-Item -ItemType File -Path {path} -Force | Out-Null")
-    } else {
-        format!("/usr/bin/touch {path}")
-    }
-}
-
 #[test]
 fn extract_log_field_handles_empty_bare_values() {
     let line = "event.name=\"codex.tool_result\" mcp_server= mcp_server_origin=";
@@ -1067,39 +1059,4 @@ async fn handle_response_item_records_tool_result_for_exec_command_call() {
 
         Ok(())
     });
-}
-
-fn tool_decision_assertion<'a>(
-    call_id: &'a str,
-    expected_decision: &'a str,
-    expected_source: &'a str,
-) -> impl Fn(&[&str]) -> Result<(), String> + 'a {
-    let call_id = call_id.to_string();
-    let expected_decision = expected_decision.to_string();
-    let expected_source = expected_source.to_string();
-
-    move |lines: &[&str]| {
-        let line = lines
-            .iter()
-            .find(|line| {
-                line.contains("codex.tool_decision") && line.contains(&format!("call_id={call_id}"))
-            })
-            .ok_or_else(|| format!("missing codex.tool_decision event for {call_id}"))?;
-
-        let lower = line.to_lowercase();
-        if !lower.contains("tool_name=exec_command") {
-            return Err("missing tool_name for exec_command".to_string());
-        }
-        if !lower.contains("tool_namespace=functions") {
-            return Err("missing default tool namespace".to_string());
-        }
-        if !lower.contains(&format!("decision={expected_decision}")) {
-            return Err(format!("unexpected decision for {call_id}"));
-        }
-        if !lower.contains(&format!("source={expected_source}")) {
-            return Err(format!("unexpected source for {expected_source}"));
-        }
-
-        Ok(())
-    }
 }

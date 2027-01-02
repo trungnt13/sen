@@ -578,11 +578,13 @@ impl App {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn set_approvals_reviewer_in_app_and_widget(&mut self, reviewer: ApprovalsReviewer) {
         self.config.approvals_reviewer = reviewer;
         self.chat_widget.set_approvals_reviewer(reviewer);
     }
 
+    #[cfg(test)]
     pub(super) fn try_set_approval_policy_on_config(
         &mut self,
         config: &mut Config,
@@ -598,43 +600,6 @@ impl App {
         }
 
         true
-    }
-
-    pub(super) fn try_set_builtin_active_permission_profile_on_config(
-        &mut self,
-        config: &mut Config,
-        active_permission_profile: ActivePermissionProfile,
-        user_message_prefix: &str,
-        log_message: &str,
-    ) -> Option<PermissionProfile> {
-        let Some(permission_profile) =
-            builtin_permission_profile_for_active_permission_profile(&active_permission_profile)
-        else {
-            tracing::warn!(
-                id = %active_permission_profile.id,
-                "{log_message}: unsupported active permission profile"
-            );
-            self.chat_widget.add_error_message(format!(
-                "{user_message_prefix}: unsupported active permission profile `{}`",
-                active_permission_profile.id
-            ));
-            return None;
-        };
-
-        if let Err(err) = config
-            .permissions
-            .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-                permission_profile.clone(),
-                active_permission_profile,
-            ))
-        {
-            tracing::warn!(error = %err, "{log_message}");
-            self.chat_widget
-                .add_error_message(format!("{user_message_prefix}: {err}"));
-            return None;
-        }
-
-        Some(permission_profile)
     }
 
     pub(super) async fn update_feature_flags(

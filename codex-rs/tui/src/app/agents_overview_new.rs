@@ -153,6 +153,7 @@ impl App {
                 profile_id: active.id.clone(),
                 approval_policy: Some(source.permissions.approval_policy.value().into()),
                 approvals_reviewer: Some(source.approvals_reviewer),
+                #[cfg(test)]
                 display_label: active.id,
             })
         });

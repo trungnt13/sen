@@ -98,7 +98,6 @@ use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::InternalSessionSource;
-use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_protocol::turn_input::TurnInput as SubmittedTurnInput;
 use codex_protocol::turn_input::TurnInputMode;
@@ -4370,220 +4369,6 @@ async fn session_configuration_apply_preserves_profile_file_system_policy_on_cwd
 }
 
 #[tokio::test]
-async fn session_configuration_apply_permission_profile_preserves_existing_deny_read_entries() {
-    const GLOB_SCAN_MAX_DEPTH: usize = 2;
-
-    let (session, _turn_context) = make_session_and_context().await;
-    let mut config = session.state.lock().await.session_configuration.clone();
-    let cwd = tempfile::tempdir().expect("create temp dir");
-    config.legacy_fallback_cwd = cwd.path().abs();
-    let mut remote = local(config.cwd().join("remote"));
-    remote.environment_id = "remote".into();
-    config.environments = vec![local(config.cwd().clone()), remote];
-
-    let workspace_policy = SandboxPolicy::WorkspaceWrite {
-        writable_roots: vec![config.cwd().clone()],
-        network_access: false,
-        exclude_tmpdir_env_var: false,
-        exclude_slash_tmp: false,
-    };
-    let deny_entry = FileSystemSandboxEntry {
-        path: FileSystemPath::GlobPattern {
-            pattern: "**/*.env".to_string(),
-        },
-        access: FileSystemAccessMode::Deny,
-        missing_path_behavior: None,
-    };
-    let requested = FileSystemSandboxPolicy::from_legacy_sandbox_policy_for_cwd(
-        &workspace_policy,
-        config.cwd().as_path(),
-    );
-    let mut existing = requested.clone();
-    existing.glob_scan_max_depth = Some(GLOB_SCAN_MAX_DEPTH);
-    existing.entries.push(deny_entry.clone());
-    existing.entries.push(FileSystemSandboxEntry::new(
-        FileSystemPath::Special {
-            value: FileSystemSpecialPath::project_roots(Some("secret".into())),
-        },
-        FileSystemAccessMode::Deny,
-    ));
-    config
-        .set_permission_profile_for_tests(PermissionProfile::from_runtime_permissions(
-            &existing,
-            NetworkSandboxPolicy::Restricted,
-        ))
-        .unwrap();
-
-    let permission_profile =
-        PermissionProfile::from_runtime_permissions(&requested, NetworkSandboxPolicy::Restricted);
-    let mut expected = requested.materialize_project_roots_with_workspace_roots(&[]);
-    expected.glob_scan_max_depth = Some(GLOB_SCAN_MAX_DEPTH);
-    expected.entries.push(deny_entry);
-    for updates in [
-        SessionSettingsUpdate {
-            permission_profile: Some(permission_profile),
-            environments: Some(TurnEnvironmentSelections::new(
-                config.cwd().clone(),
-                vec![local(config.cwd().clone())],
-            )),
-            ..Default::default()
-        },
-        SessionSettingsUpdate {
-            sandbox_policy: Some(workspace_policy.clone()),
-            ..Default::default()
-        },
-    ] {
-        let updated = session.apply_session_settings(&config, &updates).unwrap();
-        assert_eq!(updated.file_system_sandbox_policy(&[]), expected);
-        for environment in &updated.environments {
-            let root = environment.cwd.to_abs_path().unwrap();
-            let policy = updated.file_system_sandbox_policy(std::slice::from_ref(environment));
-            assert!(!policy.can_read_local_path_with_cwd(&root.join("secret"), root.as_path()));
-        }
-    }
-    let next_cwd = tempfile::tempdir().unwrap();
-    let git_dir = cwd.path().join("git-metadata");
-    std::fs::create_dir(&git_dir).unwrap();
-    std::fs::write(
-        next_cwd.path().join(".git"),
-        format!("gitdir: {}\n", git_dir.display()),
-    )
-    .unwrap();
-    let updated = session
-        .apply_session_settings(
-            &config,
-            &SessionSettingsUpdate {
-                environments: Some(TurnEnvironmentSelections::new(
-                    next_cwd.path().abs(),
-                    Vec::new(),
-                )),
-                sandbox_policy: Some(workspace_policy),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let filesystem = updated.file_system_sandbox_policy(&[]);
-    assert_eq!(
-        (
-            updated.cwd(),
-            filesystem.can_write_local_path_with_cwd(&git_dir, next_cwd.path()),
-            filesystem
-                .can_write_local_path_with_cwd(&cwd.path().join("ordinary-file"), next_cwd.path()),
-        ),
-        (&next_cwd.path().abs(), false, true)
-    );
-}
-
-#[tokio::test]
-async fn session_settings_preview_preserves_legacy_input_and_identity_clearing() {
-    let (session, context) = make_session_and_context().await;
-    let profile = PermissionProfile::read_only();
-    let selected = PermissionProfileSnapshot::active_with_profile_workspace_roots(
-        profile.clone(),
-        ActivePermissionProfile::read_only(),
-        vec![
-            context
-                .initial_environments
-                .resolve_env(/*target*/ None)
-                .unwrap()
-                .cwd()
-                .clone()
-                .into(),
-        ],
-    );
-    session
-        .state
-        .lock()
-        .await
-        .session_configuration
-        .permission_profile_state
-        .set_permission_profile_snapshot(selected.clone())
-        .unwrap();
-    let canonical = session
-        .update_settings(SessionSettingsUpdate {
-            permission_profile: Some(profile.clone()),
-            profile_workspace_roots: Some(selected.profile_workspace_roots().to_vec()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        canonical.configuration.permission_profile_state.snapshot(),
-        selected
-    );
-
-    let legacy = SessionSettingsUpdate {
-        sandbox_policy: Some(SandboxPolicy::new_read_only_policy()),
-        ..Default::default()
-    };
-    let preview = session.preview_settings(&legacy).await.unwrap();
-    assert_eq!(
-        (
-            preview.permission_profile,
-            preview.active_permission_profile,
-            preview.profile_workspace_roots
-        ),
-        (profile.clone(), None, Vec::new()),
-    );
-    assert_eq!(
-        session
-            .state
-            .lock()
-            .await
-            .session_configuration
-            .permission_profile_state
-            .snapshot(),
-        selected
-    );
-    let committed = session.update_settings(legacy).await.unwrap();
-    assert_eq!(
-        committed.configuration.permission_profile_state.snapshot(),
-        PermissionProfileSnapshot::legacy(profile),
-    );
-}
-
-#[tokio::test]
-async fn session_configuration_apply_permission_profile_accepts_direct_write_roots() {
-    let mut session_configuration = make_session_configuration_for_tests().await;
-    let cwd = tempfile::tempdir().expect("create cwd");
-    session_configuration.legacy_fallback_cwd = cwd.path().abs();
-    let external_write_dir = tempfile::tempdir().expect("create external write root");
-    let external_write_path = AbsolutePathBuf::from_absolute_path(
-        codex_utils_absolute_path::canonicalize_preserving_symlinks(external_write_dir.path())
-            .expect("canonical temp dir"),
-    )
-    .expect("canonical temp dir should be absolute");
-    let file_system_sandbox_policy =
-        FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-            path: FileSystemPath::Path {
-                path: external_write_path.into(),
-            },
-            access: FileSystemAccessMode::Write,
-            missing_path_behavior: None,
-        }]);
-    let permission_profile = PermissionProfile::from_runtime_permissions(
-        &file_system_sandbox_policy,
-        NetworkSandboxPolicy::Restricted,
-    );
-
-    let updated = session_configuration
-        .apply(
-            &SessionSettingsUpdate {
-                permission_profile: Some(permission_profile.clone()),
-                ..Default::default()
-            },
-            &[],
-        )
-        .expect("permission profile update should accept direct runtime permissions");
-
-    assert_eq!(updated.permission_profile(), permission_profile);
-    assert_eq!(
-        updated.file_system_sandbox_policy(&[]),
-        file_system_sandbox_policy
-    );
-}
-
-#[tokio::test]
 async fn new_default_turn_uses_config_aware_skills_for_role_overrides() {
     let (session, _turn_context) = make_session_and_context().await;
     let parent_config = session.get_config().await;
@@ -5279,82 +5064,6 @@ async fn session_update_settings_does_not_rewrite_sticky_environment_cwds() {
     assert_eq!(config.cwd, turn_cwd);
     assert_eq!(next_turn_cwd, turn_cwd);
     assert_eq!(next_turn.config.cwd, turn_cwd);
-}
-
-#[tokio::test]
-async fn permission_profile_updates_apply_to_next_turn_environment() {
-    for apply_on_turn_start in [false, true] {
-        let (session, active_turn) = make_session_and_context().await;
-        let active_environment_config = active_turn
-            .initial_environments
-            .resolve_env(/*target*/ None)
-            .expect("active turn environment")
-            .config()
-            .clone();
-        let profile_root = active_turn.config.cwd.join("profile-root");
-        let active_profile = ActivePermissionProfile::read_only();
-        let updates = SessionSettingsUpdate {
-            permission_profile: Some(PermissionProfile::read_only()),
-            active_permission_profile: Some(active_profile.clone()),
-            profile_workspace_roots: Some(vec![profile_root.clone().into()]),
-            ..Default::default()
-        };
-
-        let next_turn = if apply_on_turn_start {
-            let (next_turn, _) = session
-                .new_turn_with_sub_id(
-                    "permission-profile-update".to_string(),
-                    updates,
-                    Default::default(),
-                )
-                .await
-                .expect("turn permission profile update should succeed");
-            next_turn
-        } else {
-            session
-                .update_settings(updates)
-                .await
-                .expect("permission profile update should succeed");
-            assert_eq!(
-                session
-                    .services
-                    .turn_environments
-                    .snapshot()
-                    .await
-                    .resolve_env(/*target*/ None)
-                    .expect("current environment")
-                    .config(),
-                &active_environment_config,
-            );
-            session
-                .new_turn_with_default_settings(
-                    "permission-profile-update".to_string(),
-                    Default::default(),
-                )
-                .await
-        };
-        let next_environment = next_turn
-            .initial_environments
-            .resolve_env(/*target*/ None)
-            .expect("next turn environment");
-        let mut expected_environment_config = active_environment_config.clone();
-        expected_environment_config.permission_profile =
-            PermissionProfileSnapshot::active_with_profile_workspace_roots(
-                PermissionProfile::read_only(),
-                active_profile,
-                vec![profile_root.into()],
-            );
-
-        assert_eq!(next_environment.config(), &expected_environment_config);
-        assert_eq!(
-            active_turn
-                .initial_environments
-                .resolve_env(/*target*/ None)
-                .expect("active turn environment")
-                .config(),
-            &active_environment_config
-        );
-    }
 }
 
 #[tokio::test]
@@ -7741,7 +7450,6 @@ async fn refreshed_mcp_binding_captures_current_approval_authority() {
                 approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
                 ..Default::default()
             },
-            permission_profile: Some(PermissionProfile::Disabled),
             ..Default::default()
         })
         .await
@@ -7878,7 +7586,6 @@ async fn mcp_elicitation_reviewer_uses_latest_runtime_policy() {
 
     session
         .update_settings(SessionSettingsUpdate {
-            permission_profile: Some(PermissionProfile::Disabled),
             ..Default::default()
         })
         .await

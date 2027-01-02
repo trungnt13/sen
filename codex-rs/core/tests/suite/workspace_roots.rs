@@ -55,15 +55,6 @@ async fn workspace_roots_test(server: &MockServer) -> Result<TestCodex> {
     builder.build_with_auto_env(server).await
 }
 
-fn outside_workspace_path(test: &TestCodex, file_name: &str) -> Result<PathUri> {
-    let file_name = format!("codex-workspace-roots-{}-{file_name}", std::process::id());
-    PathUri::from_abs_path(&test.config.cwd)
-        .parent()
-        .context("test workspace should have a parent")?
-        .join(&file_name)
-        .map_err(Into::into)
-}
-
 fn sibling_workspace_root_name(cwd: &AbsolutePathBuf, suffix: &str) -> String {
     let cwd_name = cwd
         .file_name()

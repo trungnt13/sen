@@ -189,7 +189,6 @@ impl ExecCommandHandler {
             context.cancellation_token.clone(),
             Some(&tracker),
             &context.call_id,
-            "exec_command",
         )
         .await;
         let intercepted_patch = match intercepted_patch {

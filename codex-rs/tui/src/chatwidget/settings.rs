@@ -5,6 +5,10 @@ use crate::app_event::AppEvent;
 use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::rate_limits::RATE_LIMIT_SWITCH_PROMPT_VIEW_ID;
 use crate::daybreak::DaybreakSupport;
+#[cfg(test)]
+use codex_protocol::models::ActivePermissionProfile;
+#[cfg(test)]
+use codex_protocol::models::PermissionProfile;
 
 // An inactive draft restores both fields before replay. Keep it in sync even
 // when a session refresh subsumes the notification that changed the mode.
@@ -146,7 +150,7 @@ impl ChatWidget {
             None
         }
     }
-    /// Set the approval policy in the widget's config copy.
+    #[cfg(test)]
     pub(crate) fn set_approval_policy(&mut self, policy: AskForApproval) {
         if let Err(err) = self
             .config

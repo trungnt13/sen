@@ -94,14 +94,6 @@ fn sandbox_mode_is_allowed_by_permissions(
         .is_ok()
 }
 
-fn session_all_proxy_url(http_addr: &str, socks_addr: &str, socks_enabled: bool) -> String {
-    if socks_enabled {
-        format!("socks5h://{socks_addr}")
-    } else {
-        format!("http://{http_addr}")
-    }
-}
-
 fn render_debug_config_lines(
     stack: &ConfigLayerStack,
     sandbox_mode_is_effectively_allowed: impl Fn(SandboxModeRequirement) -> bool,
@@ -654,7 +646,6 @@ mod tests {
     use super::render_agents_config_lines;
     use super::render_debug_config_lines;
     use super::sandbox_mode_is_allowed_by_permissions;
-    use super::session_all_proxy_url;
     use crate::legacy_core::config::ConfigBuilder;
     use crate::legacy_core::config::Permissions;
     use codex_app_server_protocol::AskForApproval;
@@ -1447,29 +1438,5 @@ approval_policy = "never"
         assert!(rendered.contains("hooks:"));
         assert!(rendered.contains("handlers=1"));
         assert!(rendered.contains(&format!("(source: {requirements_source})")));
-    }
-
-    #[test]
-    fn session_all_proxy_url_uses_socks_when_enabled() {
-        assert_eq!(
-            session_all_proxy_url(
-                "127.0.0.1:3128",
-                "127.0.0.1:8081",
-                /*socks_enabled*/ true
-            ),
-            "socks5h://127.0.0.1:8081".to_string()
-        );
-    }
-
-    #[test]
-    fn session_all_proxy_url_uses_http_when_socks_disabled() {
-        assert_eq!(
-            session_all_proxy_url(
-                "127.0.0.1:3128",
-                "127.0.0.1:8081",
-                /*socks_enabled*/ false
-            ),
-            "http://127.0.0.1:3128".to_string()
-        );
     }
 }

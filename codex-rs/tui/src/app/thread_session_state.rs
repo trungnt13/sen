@@ -30,6 +30,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn sync_active_thread_permission_settings_to_cached_session(&mut self) {
         if let Some(channel) = self.active_thread_channel()
             && let Some(session) = channel.store.lock().await.session.as_mut()

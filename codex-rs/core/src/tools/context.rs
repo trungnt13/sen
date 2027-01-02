@@ -643,7 +643,6 @@ pub(crate) struct ToolCtx {
     pub step_context: Arc<StepContext>,
     pub cancellation_token: CancellationToken,
     pub call_id: String,
-    pub tool_name: ToolName,
 }
 
 #[derive(Debug)]

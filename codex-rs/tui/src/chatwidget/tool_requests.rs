@@ -138,9 +138,8 @@ impl ChatWidget {
         if ev.status == GuardianAssessmentStatus::TimedOut {
             let cell = if let Some(command) = guardian_command(&ev.action) {
                 history_cell::new_approval_decision_cell(
-                    history_cell::ApprovalDecisionSubject::Command(command),
+                    command,
                     crate::history_cell::ReviewDecision::TimedOut,
-                    history_cell::ApprovalDecisionActor::Guardian,
                 )
             } else {
                 match &ev.action {
@@ -187,9 +186,8 @@ impl ChatWidget {
         }
         let cell = if let Some(command) = guardian_command(&ev.action) {
             history_cell::new_approval_decision_cell(
-                history_cell::ApprovalDecisionSubject::Command(command),
+                command,
                 crate::history_cell::ReviewDecision::Denied,
-                history_cell::ApprovalDecisionActor::Guardian,
             )
         } else {
             match &ev.action {

@@ -11,31 +11,6 @@ use crate::tui::test_support::make_test_tui;
 use codex_state::SqliteConfig;
 use pretty_assertions::assert_eq;
 
-async fn confirm_permission_selection(
-    app: &mut App,
-    server: &mut AppServerSession,
-    thread_id: ThreadId,
-) -> Result<()> {
-    for _ in 0..20 {
-        let settings = next_thread_settings_updated(server, thread_id).await;
-        app.enqueue_thread_notification(
-            thread_id,
-            ServerNotification::ThreadSettingsUpdated(settings),
-        )
-        .await?;
-        if !app.threads.pending_server_profiles.contains_key(&thread_id)
-            && !app
-                .threads
-                .overview
-                .requested_permission_profiles
-                .contains_key(&thread_id)
-        {
-            return Ok(());
-        }
-    }
-    color_eyre::eyre::bail!("permission update was not confirmed");
-}
-
 fn trust_launch_folder(app: &mut App) {
     for cwd in [
         app.config.cwd.to_path_buf(),

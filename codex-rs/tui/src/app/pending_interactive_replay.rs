@@ -202,9 +202,6 @@ mod tests {
     use codex_app_server_protocol::ThreadClosedNotification;
     use codex_app_server_protocol::ToolRequestUserInputParams;
     use codex_app_server_protocol::ToolRequestUserInputResponse;
-    use codex_app_server_protocol::Turn;
-    use codex_app_server_protocol::TurnCompletedNotification;
-    use codex_app_server_protocol::TurnStatus;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
     use std::collections::HashMap;
@@ -243,25 +240,6 @@ mod tests {
                 },
             },
         }
-    }
-
-    fn turn_completed(turn_id: &str) -> ServerNotification {
-        ServerNotification::TurnCompleted(TurnCompletedNotification {
-            thread_id: "thread-1".to_string(),
-            turn: Turn {
-                id: turn_id.to_string(),
-                client_turn_id: None,
-                root_turn_id: None,
-                items_view: codex_app_server_protocol::TurnItemsView::Full,
-                token_usage: None,
-                items: Vec::new(),
-                status: TurnStatus::Completed,
-                error: None,
-                started_at: None,
-                completed_at: Some(0),
-                duration_ms: Some(1),
-            },
-        })
     }
 
     fn thread_closed() -> ServerNotification {

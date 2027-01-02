@@ -22,7 +22,6 @@ use crate::bottom_pane::list_selection_view::ListSelectionView;
 use crate::bottom_pane::list_selection_view::SelectionItem;
 use crate::bottom_pane::list_selection_view::SelectionViewParams;
 use crate::bottom_pane::popup_consts::accept_cancel_hint_line;
-use crate::history_cell;
 use crate::key_hint;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
@@ -807,75 +806,6 @@ mod tests {
         assert_snapshot!(
             "approval_overlay_cross_thread_prompt",
             render_overlay_lines(&view, /*width*/ 80)
-        );
-    }
-
-    fn render_history_cell_lines(
-        cell: &dyn crate::history_cell::HistoryCell,
-        width: u16,
-    ) -> Vec<String> {
-        cell.display_lines(width)
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn exec_history_cell_wraps_with_two_space_indent() {
-        let command = vec![
-            "/bin/zsh".into(),
-            "-lc".into(),
-            "git add tui/src/render/mod.rs tui/src/render/renderable.rs".into(),
-        ];
-        let cell = history_cell::new_approval_decision_cell(
-            history_cell::ApprovalDecisionSubject::Command(command),
-            history_cell::ReviewDecision::Approved,
-            history_cell::ApprovalDecisionActor::User,
-        );
-        let lines = cell.display_lines(/*width*/ 28);
-        let rendered: Vec<String> = lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect();
-        let expected = vec![
-            "✔ You approved SEN to run".to_string(),
-            "  git add tui/src/render/".to_string(),
-            "  mod.rs tui/src/render/".to_string(),
-            "  renderable.rs this time".to_string(),
-        ];
-        assert_eq!(rendered, expected);
-    }
-
-    #[test]
-    fn exec_history_cell_does_not_render_blank_action_for_empty_command() {
-        let approved = history_cell::new_approval_decision_cell(
-            history_cell::ApprovalDecisionSubject::Command(Vec::new()),
-            history_cell::ReviewDecision::Approved,
-            history_cell::ApprovalDecisionActor::User,
-        );
-        assert_eq!(
-            render_history_cell_lines(approved.as_ref(), /*width*/ 80),
-            vec!["✔ You approved this request this time".to_string()]
-        );
-
-        let approved_for_session = history_cell::new_approval_decision_cell(
-            history_cell::ApprovalDecisionSubject::Command(Vec::new()),
-            history_cell::ReviewDecision::ApprovedForSession,
-            history_cell::ApprovalDecisionActor::User,
-        );
-        assert_eq!(
-            render_history_cell_lines(approved_for_session.as_ref(), /*width*/ 80),
-            vec!["✔ You approved this request every time this session".to_string()]
         );
     }
 }

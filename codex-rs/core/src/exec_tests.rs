@@ -557,7 +557,10 @@ while :; do sleep 1; done"#
     let params = ExecParams {
         command,
         cwd: cwd.clone(),
-        expiration: ExecExpiration::DefaultTimeout.with_cancellation(cancel_token),
+        expiration: ExecExpiration::TimeoutOrCancellation {
+            timeout: Duration::from_millis(DEFAULT_EXEC_COMMAND_TIMEOUT_MS),
+            cancellation: cancel_token,
+        },
         capture_policy: ExecCapturePolicy::ShellTool,
         env,
 

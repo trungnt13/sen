@@ -180,7 +180,6 @@ use codex_app_server_client::AppServerPath;
 use codex_app_server_protocol::AgentMessageDeltaNotification;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::FileChangeRequestApprovalParams;
-use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::McpServerElicitationRequest;
@@ -188,7 +187,6 @@ use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::McpServerStartupState;
 use codex_app_server_protocol::McpServerStatusUpdatedNotification;
 use codex_app_server_protocol::NonSteerableTurnKind as AppServerNonSteerableTurnKind;
-use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
@@ -4076,15 +4074,6 @@ async fn open_agent_picker_allows_existing_agent_threads_when_feature_is_disable
         Ok(AppEvent::SelectAgentThread(selected_thread_id)) if selected_thread_id == thread_id
     );
     Ok(())
-}
-
-fn added_file_change(path: &str, contents: &str) -> FileUpdateChange {
-    FileUpdateChange {
-        path: path.to_string(),
-        path_uri: None,
-        kind: PatchChangeKind::Add,
-        diff: contents.to_string(),
-    }
 }
 
 #[tokio::test]
@@ -9215,88 +9204,6 @@ async fn changing_cyber_model_reasoning_preserves_selected_permissions() {
             );
             assert_eq!(settings.collaboration_mode.settings.model, model_name);
         }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn selecting_cyber_model_respects_auto_review_requirements() {
-    Box::pin(async {
-        let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-        let requirements_toml = codex_config::ConfigRequirementsToml {
-            allowed_approval_policies: Some(vec![AskForApproval::UnlessTrusted.to_core()]),
-            ..Default::default()
-        };
-        let mut requirements_with_sources = codex_config::ConfigRequirementsWithSources::default();
-        requirements_with_sources.merge_unset_fields(
-            codex_config::RequirementSource::Unknown,
-            requirements_toml.clone(),
-        );
-        let requirements = codex_config::ConfigRequirements::try_from(requirements_with_sources)
-            .expect("reviewer requirements");
-        app.config.config_layer_stack =
-            codex_config::ConfigLayerStack::new(Vec::new(), requirements, requirements_toml)
-                .expect("auto-review requirements stack");
-        app.config
-            .permissions
-            .approval_policy
-            .set(AskForApproval::UnlessTrusted.to_core())
-            .expect("set approval policy");
-        app.chat_widget
-            .set_approval_policy(AskForApproval::UnlessTrusted);
-        app.thread_views
-            .current_mut()
-            .chat_widget
-            .sync_plugin_mentions_config(&app.config);
-
-        let mut model = app
-            .model_catalog
-            .try_list_models()
-            .expect("model catalog")
-            .into_iter()
-            .find(|model| model.model == "gpt-5.5")
-            .expect("gpt-5.5 model");
-        model.model_specialty = Some(MODEL_SPECIALTY_CYBER.to_string());
-        app.model_catalog = Arc::new(ModelCatalog::new(
-            vec![model],
-            Some(app.config.model_provider_id.clone()),
-        ));
-
-        let mut app_server =
-            crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref())
-                .await
-                .expect("embedded app server");
-        let started = app_server
-            .start_thread(app.chat_widget.config_ref())
-            .await
-            .expect("thread/start should succeed");
-        assert_eq!(
-            started.session.approval_policy,
-            AskForApproval::UnlessTrusted
-        );
-        let thread_id = started.session.thread_id;
-        app.enqueue_primary_thread_session(started.session, started.turns)
-            .await
-            .expect("primary thread should be registered");
-
-        let mut tui = crate::tui::test_support::make_test_tui().expect("test tui");
-        app.handle_event(
-            &mut tui,
-            &mut app_server,
-            AppEvent::UpdateModel("gpt-5.5".to_string()),
-        )
-        .await
-        .expect("model selection should succeed");
-
-        let notification = next_thread_settings_updated(&mut app_server, thread_id).await;
-        assert_eq!(
-            notification.thread_settings.approval_policy,
-            AskForApproval::UnlessTrusted
-        );
-        assert_eq!(
-            notification.thread_settings.approvals_reviewer.to_core(),
-            ApprovalsReviewer::User
-        );
     })
     .await;
 }

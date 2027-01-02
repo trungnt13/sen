@@ -42,8 +42,8 @@ use ratatui::style::Stylize;
 use ratatui::text::Line as RtLine;
 use ratatui::text::Span as RtSpan;
 use ratatui::widgets::Paragraph;
-use ratatui::widgets::Wrap;
 use std::path::Path;
+#[cfg(test)]
 use std::path::PathBuf;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -81,14 +81,11 @@ use crate::color::is_light;
 use crate::color::perceptual_distance;
 #[cfg(test)]
 use crate::exec_command::relativize_to_home;
-use crate::render::Insets;
 use crate::render::highlight::DiffScopeBackground;
 use crate::render::highlight::DiffScopeBackgrounds;
 use crate::render::highlight::diff_scope_backgrounds;
 use crate::render::highlight::exceeds_highlight_limits;
 use crate::render::highlight::highlight_code_prefix;
-use crate::render::renderable::ColumnRenderable;
-use crate::render::renderable::InsetRenderable;
 use crate::render::renderable::Renderable;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::LineWrapPolicy;
@@ -318,17 +315,6 @@ pub(crate) fn compact_change_label(change: &FileUpdateChange, cwd: &Path) -> Str
     paths.join(" → ")
 }
 
-pub struct DiffSummary {
-    changes: Vec<FileUpdateChange>,
-    cwd: Option<PathBuf>,
-}
-
-impl DiffSummary {
-    pub(crate) fn new(changes: Vec<FileUpdateChange>, cwd: Option<PathBuf>) -> Self {
-        Self { changes, cwd }
-    }
-}
-
 impl Renderable for FileUpdateChange {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let mut lines = vec![];
@@ -340,31 +326,6 @@ impl Renderable for FileUpdateChange {
         let mut lines = vec![];
         render_change(self, &mut lines, width as usize, /*lang*/ None);
         lines.len() as u16
-    }
-}
-
-impl From<DiffSummary> for Box<dyn Renderable> {
-    fn from(val: DiffSummary) -> Self {
-        let mut rows: Vec<Box<dyn Renderable>> = vec![];
-        for (i, change) in val.changes.into_iter().enumerate() {
-            if i > 0 {
-                rows.push(Box::new(RtLine::from("")));
-            }
-            let (added, removed) = line_counts(&change);
-            let mut path = RtLine::from(change.display_label(val.cwd.as_deref()));
-            path.push_span(" ");
-            path.extend(render_line_count_summary(added, removed));
-            rows.push(Box::new(Paragraph::new(path).wrap(Wrap { trim: false })));
-            rows.push(Box::new(RtLine::from("")));
-            rows.push(Box::new(InsetRenderable::new(
-                Box::new(change) as Box<dyn Renderable>,
-                Insets::tlbr(
-                    /*top*/ 0, /*left*/ 2, /*bottom*/ 0, /*right*/ 0,
-                ),
-            )));
-        }
-
-        Box::new(ColumnRenderable::with(rows))
     }
 }
 

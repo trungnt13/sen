@@ -101,8 +101,6 @@ where
     })
 }
 
-pub(super) const LEGACY_ENVIRONMENT_ID_DESCRIPTION: &str =
-    "Environment id from <environment_context>. Omit to use the primary environment.";
 pub(super) const ENVIRONMENT_ID_DESCRIPTION: &str =
     "ID from <environment_context>. Required when more than one environment is attached.";
 

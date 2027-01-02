@@ -682,28 +682,6 @@ async fn remote_overview_startup_hides_disabled_older_server_notice() -> Result<
     Ok(())
 }
 
-async fn send_failed_mcp_startup(
-    app: &mut App,
-    app_server: &AppServerSession,
-    thread_id: ThreadId,
-) {
-    app.handle_app_server_event(
-        app_server,
-        codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
-            ServerNotification::McpServerStatusUpdated(McpServerStatusUpdatedNotification {
-                environment_id: None,
-                thread_id: Some(thread_id.to_string()),
-                name: "fixture".to_string(),
-                status: McpServerStartupState::Failed,
-                duration_ms: None,
-                error: Some("fixture failed".to_string()),
-                failure_reason: None,
-            }),
-        )),
-    )
-    .await;
-}
-
 #[tokio::test]
 async fn startup_thread_start_failure_returns_error() {
     let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;

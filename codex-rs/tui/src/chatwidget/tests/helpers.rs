@@ -155,18 +155,6 @@ pub(super) fn normalized_backend_snapshot<T: std::fmt::Display>(value: &T) -> St
         .join("\n")
 }
 
-pub(super) fn invalid_value(
-    candidate: impl Into<String>,
-    allowed: impl Into<String>,
-) -> ConstraintError {
-    ConstraintError::InvalidValue {
-        field_name: "<unknown>",
-        candidate: candidate.into(),
-        allowed: allowed.into(),
-        requirement_source: RequirementSource::Unknown,
-    }
-}
-
 pub(super) fn snapshot(percent: f64) -> RateLimitSnapshot {
     RateLimitSnapshot {
         limit_id: None,

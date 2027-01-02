@@ -41,6 +41,7 @@ impl App {
                     approvals_reviewer: params
                         .approvals_reviewer
                         .map(codex_app_server_protocol::ApprovalsReviewer::to_core),
+                    #[cfg(test)]
                     display_label: profile_id.clone(),
                 });
         let settings_updated = self.send_thread_settings_update(app_server, params).await;
