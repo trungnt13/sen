@@ -71,7 +71,10 @@ pub(crate) use wait_handler::CodeModeWaitHandler;
 
 pub(crate) const PUBLIC_TOOL_NAME: &str = codex_code_mode::PUBLIC_TOOL_NAME;
 pub(crate) const WAIT_TOOL_NAME: &str = codex_code_mode::WAIT_TOOL_NAME;
+// Leave 30 seconds for bridge admission and result delivery.
 const AGY_MAX_OBSERVATION_MS: u64 = (crate::external_runtime::AGY_MCP_TIMEOUT_SECONDS - 30) * 1_000;
+// Return before Claude's one-hour prompt cache expires. The next request refreshes it.
+const CLAUDE_MAX_OBSERVATION_MS: u64 = 55 * 60 * 1_000;
 
 /// Returns true for the code-mode `exec` tool in the default namespace.
 pub(crate) fn is_exec_tool_name(tool_name: &ToolName) -> bool {
@@ -198,10 +201,7 @@ impl CodeModeService {
         let yield_time_ms = request
             .yield_time_ms
             .unwrap_or(self.default_exec_yield_time_ms);
-        request.yield_time_ms = Some(native_yield_time_ms(
-            &step_context.settings.model_info,
-            yield_time_ms,
-        ));
+        request.yield_time_ms = Some(native_yield_time_ms(&step_context, yield_time_ms));
         // Steering yields the outer observation, never the nested work. A cancelled
         // nested poll returns at once, so a script polling in a loop would spin.
         let preempt = step_context.preempt.clone();
@@ -586,13 +586,33 @@ fn handle_runtime_response(
     result
 }
 
-// Leave 30 seconds for bridge admission and result delivery.
-fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, requested: u64) -> u64 {
-    if is_agy(model) {
-        requested.min(AGY_MAX_OBSERVATION_MS)
-    } else {
-        requested
-    }
+fn native_yield_time_ms(step: &StepContext, requested: u64) -> u64 {
+    observation_remaining_ms(step, std::time::Instant::now())
+        .map_or(requested, |remaining| requested.min(remaining))
+}
+
+/// Time left before a native runtime needs this observation to return.
+fn observation_remaining_ms(step: &StepContext, started: std::time::Instant) -> Option<u64> {
+    use codex_protocol::openai_models::NativeRuntime;
+    let (limit, since) = match NativeRuntime::for_model(&step.settings.model_info.slug)?.0 {
+        NativeRuntime::Agy => (AGY_MAX_OBSERVATION_MS, started),
+        // Subagents use the five-minute cache, which long waits cannot preserve.
+        NativeRuntime::ClaudeCode
+            if !crate::external_runtime::is_thread_spawn_child(&step.turn) =>
+        {
+            // Claude can queue several calls after one request, so they share its deadline.
+            let request = step
+                .turn
+                .extension_data
+                .get::<crate::external_runtime::ClaudeCacheRefresh>();
+            (
+                CLAUDE_MAX_OBSERVATION_MS,
+                request.map_or(started, |request| request.0),
+            )
+        }
+        NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => return None,
+    };
+    Some(limit.saturating_sub(since.elapsed().as_millis() as u64))
 }
 
 /// The signal that interrupts nested Desktop thread waits, once per observation.

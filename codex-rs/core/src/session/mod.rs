@@ -7486,13 +7486,27 @@ impl Session {
         let Some(usage) = usage else {
             return;
         };
+        let model = sampling_settings.map(|settings| settings.model_info.slug.as_str());
+        self.record_model_token_usage(turn_context, sampling_settings, response_id, model, usage)
+            .await;
+    }
+
+    /// Record usage for a model, by default the one selected at turn start.
+    pub(crate) async fn record_model_token_usage(
+        &self,
+        turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
+        response_id: &str,
+        model: Option<&str>,
+        usage: &TokenUsage,
+    ) {
         time_reminder::record_cost_usage(turn_context, sampling_settings, usage);
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
             turn_context,
             self.session_id(),
             response_id.to_string(),
-            sampling_settings.map(|settings| settings.model_info.slug.as_str()),
+            model,
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])

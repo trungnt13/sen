@@ -9922,7 +9922,7 @@
       "type": "integer"
     },
     "idle_reset_secs": {
-      "description": "When the user returns to a main chat after this many idle seconds, start a fresh window from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.",
+      "description": "When the user returns to a main chat after this many idle seconds, start a fresh window from the saved note and the conversation since it. Defaults to 3600. Use 0 to disable.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

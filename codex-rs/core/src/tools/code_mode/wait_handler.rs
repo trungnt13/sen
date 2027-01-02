@@ -197,7 +197,7 @@ impl CodeModeWaitHandler {
                             codex_code_mode::WaitRequest {
                                 cell_id: cell_id.clone(),
                                 yield_time_ms: super::native_yield_time_ms(
-                                    &step_context.settings.model_info,
+                                    &step_context,
                                     args.yield_time_ms
                                         .unwrap_or(code_mode.default_exec_yield_time_ms),
                                 ),

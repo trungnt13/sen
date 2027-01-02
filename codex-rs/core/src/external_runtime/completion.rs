@@ -4,6 +4,7 @@ use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor;
 use super::events;
+use super::state::claude_model_id;
 use super::state::counter_delta;
 use super::state::usage_from_counts;
 use crate::session::TokenUsageContext;
@@ -13,6 +14,7 @@ use anyhow::Context;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::RawResponseCompletedEvent;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
@@ -53,14 +55,23 @@ pub(super) async fn complete_response(
         stream.results.push(result.clone());
     }
     let mut budget_error = None;
+    let selected = &turn.model_info().slug;
     for response in &stream.results {
-        let mut usage = runtime.measure_usage_delta(response);
+        let mut by_model = runtime.measure_usage_delta(response).unwrap_or_default();
+        let mut usage = (!by_model.is_empty()).then(|| {
+            let mut total = TokenUsage::default();
+            for (_, usage) in &by_model {
+                total.add_assign(usage);
+            }
+            total
+        });
         // Claude may restore only part of its cost state. Verify a cold delta
         // independently before treating it as a full accounting of this turn.
         let verify_resume = std::mem::take(&mut runtime.verify_resumed_usage);
         let main_usage = claude_main_loop_usage(&response["usage"]);
         if usage.is_none() || (verify_resume && usage != main_usage) {
             usage = main_usage;
+            by_model.clear();
             let message = if usage.is_some() {
                 "Claude reported only main-loop usage that could be verified. Token totals and budgets may exclude auxiliary calls."
             } else {
@@ -79,10 +90,50 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        session
+            .send_event(
+                turn,
+                EventMsg::RawResponseCompleted(RawResponseCompletedEvent {
+                    response_id: response_id.clone(),
+                    guardian: None,
+                    token_usage: usage.clone(),
+                    usage_metadata: None,
+                }),
+            )
+            .await;
+        // Save one record for each model, but count and charge the response once.
+        let mut records = by_model
+            .into_iter()
+            .filter(|(_, usage)| !usage.is_zero())
+            .map(|(model, usage)| (claude_model_id(selected, &model), usage))
+            .collect::<Vec<_>>();
+        if records.is_empty() {
+            let model = if stream.model_switched {
+                "claude-code/unknown"
+            } else {
+                selected
+            };
+            records.extend(usage.clone().map(|usage| (model.to_owned(), usage)));
+        }
+        for (index, (model, usage)) in records.iter().enumerate() {
+            let id = match index {
+                0 => response_id.clone(),
+                _ => format!("{response_id}:{index}"),
+            };
+            session
+                .record_model_token_usage(
+                    turn,
+                    /*sampling_settings*/ None,
+                    &id,
+                    Some(model),
+                    usage,
+                )
+                .await;
+        }
         if let Err(error) = record_spending_usage(
             session,
             turn,
-            Some(&response_id),
+            /*response_id*/ None,
             usage.as_ref(),
             TokenUsageContext::SpendingOnly,
         )

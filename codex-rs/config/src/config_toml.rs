@@ -403,7 +403,7 @@ pub struct ConfigToml {
     pub context_cost_reminder_tokens: Option<u32>,
 
     /// When the user returns to a main chat after this many idle seconds, start a fresh window
-    /// from the saved note and the conversation since it. Defaults to 7200. Use 0 to disable.
+    /// from the saved note and the conversation since it. Defaults to 3600. Use 0 to disable.
     pub idle_reset_secs: Option<u32>,
 
     /// Only replace a context larger than this after an idle period. Defaults to 250000.

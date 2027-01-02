@@ -69,17 +69,14 @@ impl CodeModeService {
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
         tokio::pin!(finished);
-        let agy = super::is_agy(&step.settings.model_info);
         while let Some(cell_id) = timer_yield(&outcome)
             && !signal.is_cancelled()
         {
             // The collector owns its deadline, including pauses. Use the
             // standard cadence internally, even for a very short initial yield.
             let mut yield_time_ms = codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS;
-            if agy {
-                // All observations, including the first one, share one MCP deadline.
-                let remaining = super::AGY_MAX_OBSERVATION_MS
-                    .saturating_sub(started.elapsed().as_millis() as u64);
+            // All observations, including the first one, share one deadline.
+            if let Some(remaining) = super::observation_remaining_ms(step, started) {
                 if remaining == 0 {
                     break;
                 }

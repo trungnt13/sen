@@ -1,3 +1,4 @@
+use super::state::claude_model_id;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::stream_events_utils::TurnItemContext;
@@ -8,6 +9,7 @@ use codex_protocol::models::MessagePhase;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
 use serde_json::json;
 use std::time::Instant;
@@ -33,8 +35,13 @@ pub(super) struct MessageStream {
     pub(super) output_tps: Option<f64>,
     pub(super) pending_steer: Option<u64>,
     pub(super) steer_declined: bool,
+    /// Another model answered in this turn, and the user was told.
+    pub(super) model_switched: bool,
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
 }
+
+/// Start of the latest Claude request, which refreshes its prompt cache.
+pub(crate) struct ClaudeCacheRefresh(pub(crate) Instant);
 
 pub(super) struct RequestContext {
     pub(super) model: String,
@@ -54,7 +61,7 @@ pub(super) async fn record_assistant_frame(
     {
         clear_native_context_usage(session, turn).await;
         session.rearm_native_token_budget_reminders().await;
-        session.send_event(turn, EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
             message: "Claude compacted its native context. SEN re-armed context budget reminders; no Memento window was installed.".to_owned(),
         })).await;
     }
@@ -65,6 +72,8 @@ pub(super) async fn record_assistant_frame(
                 stream.generation_started_at = None;
                 stream.non_reasoning_tokens = None;
                 stream.phase = None;
+                turn.extension_data
+                    .insert(ClaudeCacheRefresh(Instant::now()));
             }
             Some("content_block_delta") => {
                 let delta = &event["delta"];
@@ -122,6 +131,20 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
+        if !stream.model_switched
+            && let Some(reported) = message["model"].as_str()
+        {
+            let selected = &turn.model_info().slug;
+            let model = claude_model_id(selected, reported);
+            if model != *selected {
+                stream.model_switched = true;
+                let message =
+                    format!("Claude is answering with {model}, not the selected {selected}.");
+                session
+                    .send_event(turn, EventMsg::Warning(WarningEvent { message }))
+                    .await;
+            }
+        }
         let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];
