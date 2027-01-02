@@ -47,6 +47,16 @@ for __codex_name in $(compgen -v); do
   esac
   case $__codex_exported in *"$IFS$__codex_name$IFS"*) continue ;; esac
   declare -p "$__codex_name" 2>/dev/null
+done
+# The environment carries exported values but not other attributes. Arrays are never in it.
+declare -px | while IFS=' ' read -r __codex_word __codex_flags __codex_name; do
+  __codex_name=${__codex_name%%=*}
+  case "$__codex_word $__codex_flags $__codex_name" in
+    *" BASH"*|*" SHELLOPTS"|*" CODEX_THREAD_ID"|*" CODEX_TOOL_CALL_ID") ;;
+    "declare -"*[aA]*) declare -p "$__codex_name" ;;
+    "declare -x "*) ;;
+    "declare -"*) echo "declare $__codex_flags $__codex_name" ;;
+  esac
 done)"#;
 
 /// Selects startup behavior and the records needed by a snapshot consumer.
@@ -127,6 +137,13 @@ fn capture_script(
                     SnapshotStartup::Interactive => "",
                 },
             )
+            .replace(
+                "SNAPSHOT_BASH_TRAPS",
+                match options.startup {
+                    SnapshotStartup::NonInteractive => "trap -p",
+                    SnapshotStartup::Interactive => "",
+                },
+            )
             .replace("SNAPSHOT_EXPORTS", &declarations)
             .replace(
                 "SNAPSHOT_DECLARATION_ENVIRONMENT",
@@ -195,6 +212,8 @@ echo 'unalias -a 2>/dev/null || true'
 SNAPSHOT_PROCESS_STATE
 SNAPSHOT_BASH_VARIABLES
 shopt -p || true
+# Replaying the compat options sets this variable.
+declare -p BASH_COMPAT 2>/dev/null || echo 'unset BASH_COMPAT'
 echo '# Functions'
 declare -f
 echo ''
@@ -203,6 +222,7 @@ SNAPSHOT_COMMAND_HELPER
 set +o
 echo ''
 printf '\0'
+SNAPSHOT_BASH_TRAPS
 alias_count=$(\alias -p | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
 echo "# aliases $alias_count"
 \alias -p

@@ -111,9 +111,8 @@ struct StartupIdentity {
 
 impl StartupIdentity {
     fn new(cwd: &PathUri, env: &HashMap<String, String>) -> Self {
-        let directory = cwd
-            .to_abs_path()
-            .and_then(std::fs::metadata)
+        let directory_path = cwd.to_abs_path().map(PathBuf::from).unwrap_or_default();
+        let directory = std::fs::metadata(&directory_path)
             .ok()
             .map(|metadata| (metadata.dev(), metadata.ino(), metadata.created().ok()));
         let user_files = ["HOME", "ZDOTDIR"]
@@ -140,7 +139,7 @@ impl StartupIdentity {
                 ["BASH_ENV", "ENV"]
                     .into_iter()
                     .filter_map(|name| env.get(name))
-                    .map(PathBuf::from),
+                    .map(|path| directory_path.join(path)),
             )
             .map(|path| {
                 let file = std::fs::metadata(path).ok()?;
@@ -177,6 +176,18 @@ pub(crate) fn validate_scope(scope_id: &str) -> Result<(), JSONRPCErrorError> {
         )));
     }
     Ok(())
+}
+
+/// Bounds the cache. Evicting a running capture would start a duplicate. An empty cell
+/// that nobody holds belongs to a cancelled or failed capture.
+fn evict(entries: &mut VecDeque<CachedShellSnapshot>) {
+    while entries.len() > MAX_CACHED_SNAPSHOTS
+        && let Some(oldest) = entries.iter().position(|entry| {
+            entry.snapshot.initialized() || Arc::strong_count(&entry.snapshot) == 1
+        })
+    {
+        entries.remove(oldest);
+    }
 }
 
 impl ShellSnapshotCache {
@@ -287,15 +298,7 @@ impl ShellSnapshotCache {
                     snapshot: Arc::clone(&snapshot),
                 };
                 entries.push_back(entry);
-                // Evicting a running capture would start a duplicate. An empty cell that
-                // nobody holds belongs to a cancelled or failed capture.
-                while entries.len() > MAX_CACHED_SNAPSHOTS
-                    && let Some(oldest) = entries.iter().position(|entry| {
-                        entry.snapshot.initialized() || Arc::strong_count(&entry.snapshot) == 1
-                    })
-                {
-                    entries.remove(oldest);
-                }
+                evict(&mut entries);
 
                 (snapshot, 1)
             }
@@ -373,6 +376,10 @@ impl ShellSnapshotCache {
                 }
             }
         };
+        if availability == "on_demand" {
+            // A burst of captures can exceed the limit until they settle.
+            evict(&mut *self.entries.lock().await);
+        }
         let wait = wait_started_at.elapsed();
         if purpose == CapturePurpose::Prewarm {
             return Ok(None);
@@ -582,10 +589,14 @@ done
     } else {
         format!("printf '\\0%s\\0%s\\0' '{SOURCE_MARKER}' 0\n{script}")
     };
-    // Replay cannot restore traps. An empty directory declines the capture.
-    let traps = if login_only { "$(trap -p)" } else { "" };
+    // Each shell reads BASH_ENV itself. An altered directory declines the capture.
+    let decline = if login_only {
+        "${BASH_ENV:+/dev/null}"
+    } else {
+        ""
+    };
     script.push_str(&format!(
-        "\n__codex_snapshot_traps={traps}\nprintf '{CWD_MARKER}%s\\0' \"${{__codex_snapshot_traps:+/dev/null}}$(pwd -P)\"\n"
+        "\nprintf '{CWD_MARKER}%s\\0' \"{decline}$(pwd -P)\"\n"
     ));
     // Capture replaces only the inner shell script. Replay keeps this same sandbox and proxy.
     let command = prepared
@@ -739,7 +750,9 @@ done
     if cwd != expected.as_deref() {
         return Err((
             "unsupported_state",
-            internal_error("shell startup set traps or changed the working directory".to_string()),
+            internal_error(
+                "shell startup set BASH_ENV or changed the working directory".to_string(),
+            ),
         ));
     }
     let snapshot = if let Some(proxy) = proxy {

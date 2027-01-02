@@ -186,8 +186,11 @@ pub(super) fn shell_snapshot_request(
     }
     let remote = request.turn_environment.environment().is_remote();
     let selected = request.turn_environment.selection.cwd == request.cwd;
-    // Elsewhere, only local Bash captures reproduce login startup exactly.
-    if !selected && (remote || request.resolved.shell.shell.shell_type != ShellType::Bash) {
+    // Elsewhere, only local Bash captures reproduce login startup exactly. Captures have no
+    // terminal, and startup files can test for one.
+    if !selected
+        && (remote || request.tty || request.resolved.shell.shell.shell_type != ShellType::Bash)
+    {
         return None;
     }
 
