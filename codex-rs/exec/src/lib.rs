@@ -61,6 +61,7 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSource;
+use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
@@ -2423,7 +2424,8 @@ async fn resolve_resume_thread_id(
                         sort_key: Some(ThreadSortKey::UpdatedAt),
                         sort_direction: None,
                         model_providers: model_providers.clone(),
-                        source_kinds: None,
+                        // Include headless runs in temporary folders, which default lists omit.
+                        source_kinds: Some(vec![ThreadSourceKind::UserSession]),
                         archived: Some(false),
                         section_id: None,
                         project_id: None,

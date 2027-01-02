@@ -344,6 +344,7 @@ fn matches_source(params: &SearchThreadsParams, item: &codex_rollout::ThreadItem
                     .as_ref()
                     .unwrap_or(&codex_protocol::protocol::SessionSource::Unknown),
                 item.thread_source.as_ref(),
+                item.cwd.as_deref().unwrap_or(std::path::Path::new("")),
             )
         })
     })

@@ -242,6 +242,7 @@ FROM threads
                 sort_key: SortKey::UpdatedAt,
                 sort_direction: SortDirection::Desc,
                 search_term: None,
+                hide_temporary_exec: false,
             },
             /*include_thread_id_tiebreaker*/ false,
         );

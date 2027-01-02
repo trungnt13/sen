@@ -1751,6 +1751,11 @@ pub enum ThreadListCwdFilter {
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadSourceKind {
+    // In-process only: user sessions including headless runs in temporary folders,
+    // which listings without a source filter omit. Not part of the wire protocol.
+    #[serde(skip)]
+    #[ts(skip)]
+    UserSession,
     Cli,
     #[serde(rename = "vscode")]
     #[ts(rename = "vscode")]

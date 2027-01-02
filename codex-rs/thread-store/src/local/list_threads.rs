@@ -272,6 +272,7 @@ async fn list_section_threads(
             SortDirection::Desc => codex_state::SortDirection::Desc,
         },
         search_term: params.search_term.as_deref(),
+        hide_temporary_exec: false,
     };
     let page = match params.relation_filter.map(state_relation_filter) {
         Some(relation_filter) => {
