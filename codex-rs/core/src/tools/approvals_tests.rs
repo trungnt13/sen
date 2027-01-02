@@ -94,7 +94,6 @@ async fn explicit_mcp_reviewer_override_takes_precedence_over_action_context() {
         cancellation_token: None,
         call_id: "mcp-override".to_string(),
         tool_name: ToolName::plain("dangerous"),
-        strict_auto_review: false,
     };
 
     let resolution = session

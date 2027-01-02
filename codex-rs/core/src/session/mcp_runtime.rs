@@ -45,8 +45,11 @@ impl Session {
     ) -> bool {
         current.cwd() != next.cwd()
             || current.runtime_workspace_roots != next.runtime_workspace_roots
-            || current.step_settings.approval_policy.value()
-                != next.step_settings.approval_policy.value()
+            || current
+                .original_config_do_not_use
+                .mcp_approval_policy
+                .value()
+                != next.original_config_do_not_use.mcp_approval_policy.value()
             || current.permission_profile() != next.permission_profile()
             || current.windows_sandbox_level != next.windows_sandbox_level
     }

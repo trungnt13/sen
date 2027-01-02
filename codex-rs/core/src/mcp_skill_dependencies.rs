@@ -26,8 +26,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_mcp::ElicitationReviewerHandle;
 use codex_mcp::McpOAuthLoginSupport;
-use codex_mcp::McpPermissionPromptAutoApproveContext;
-use codex_mcp::mcp_permission_prompt_is_auto_approved;
 use codex_mcp::oauth_login_support;
 use codex_mcp::resolve_oauth_scopes;
 use codex_mcp::should_retry_without_scopes;
@@ -262,16 +260,8 @@ async fn should_install_mcp_dependencies(
     missing: &HashMap<String, McpServerConfig>,
     cancellation_token: &CancellationToken,
 ) -> bool {
-    if mcp_permission_prompt_is_auto_approved(
-        turn_context.approval_policy(),
-        &turn_context.permission_profile(),
-        McpPermissionPromptAutoApproveContext::default(),
-    ) {
+    if turn_context.config.mcp_approval_policy.value() == AskForApproval::Never {
         return true;
-    }
-
-    if turn_context.approval_policy() == AskForApproval::Never {
-        return false;
     }
 
     let server_list = format_missing_mcp_dependencies(missing);

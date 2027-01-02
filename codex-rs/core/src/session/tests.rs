@@ -7203,8 +7203,7 @@ pub(crate) async fn make_prompting_session_and_context_with_rx() -> (
         Vec::new(),
         |config| {
             config
-                .permissions
-                .approval_policy
+                .mcp_approval_policy
                 .set(AskForApproval::OnRequest)
                 .unwrap();
         },
@@ -7432,12 +7431,9 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
 #[tokio::test]
 async fn refreshed_mcp_binding_captures_current_approval_authority() {
     let (session, old_turn, _events) = make_prompting_session_and_context_with_rx().await;
-    let previous_policy = old_turn.approval_policy();
-    assert_ne!(previous_policy, AskForApproval::Never);
-    assert_eq!(
-        old_turn.config.permissions.approval_policy.value(),
-        previous_policy
-    );
+    let previous_policy = old_turn.config.mcp_approval_policy.value();
+    assert_eq!(previous_policy, AskForApproval::OnRequest);
+    assert_eq!(old_turn.approval_policy(), AskForApproval::Never);
     let old_step = session
         .capture_step_context(Arc::clone(&old_turn), &CancellationToken::new())
         .await
@@ -7487,16 +7483,13 @@ async fn refreshed_mcp_binding_captures_current_approval_authority() {
             ApprovalsReviewer::AutoReview,
         )
     );
-    assert_eq!(old_turn.approval_policy(), previous_policy);
-    assert_eq!(
-        old_turn.config.permissions.approval_policy.value(),
-        previous_policy
-    );
+    assert_eq!(old_turn.approval_policy(), AskForApproval::Never);
+    assert_eq!(old_turn.config.mcp_approval_policy.value(), previous_policy);
 
     let new_turn = session.new_default_turn().await;
     assert_eq!(new_turn.approval_policy(), AskForApproval::Never);
     assert_eq!(
-        new_turn.config.permissions.approval_policy.value(),
+        new_turn.config.mcp_approval_policy.value(),
         AskForApproval::Never
     );
 }

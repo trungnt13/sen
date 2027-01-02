@@ -116,7 +116,7 @@ pub(crate) struct TurnSummary {
 }
 
 pub(crate) struct ThreadState {
-    pub(crate) warned_full_access: bool,
+    warned_full_access: bool,
     /// Inherited project assignment for pathless forks, which have no stored metadata row.
     pub(crate) ephemeral_project_id: Option<String>,
     goal_resume_lock: Arc<Mutex<()>>,
@@ -173,6 +173,10 @@ impl Default for ThreadState {
 }
 
 impl ThreadState {
+    pub(crate) fn mark_full_access_warned(&mut self) -> bool {
+        !std::mem::replace(&mut self.warned_full_access, /*src*/ true)
+    }
+
     /// Serializes goal edits, cold resume, and terminal cleanup for this exact state.
     pub(crate) async fn lock_goal_resume(state: &Mutex<Self>) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = Arc::clone(&state.lock().await.goal_resume_lock);

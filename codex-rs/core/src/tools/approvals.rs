@@ -31,7 +31,6 @@ pub(crate) struct ApprovalContext {
     pub(crate) cancellation_token: Option<CancellationToken>,
     pub(crate) call_id: String,
     pub(crate) tool_name: ToolName,
-    pub(crate) strict_auto_review: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -168,7 +167,7 @@ impl Session {
         let review_id = new_guardian_review_id();
         let action = crate::guardian::from_approval_action(action, &context);
         let options = GuardianReviewOptions {
-            require_guardian: ctx.strict_auto_review,
+            require_guardian: false,
             plugin_attribution_override: None,
             approval_request_source: GuardianApprovalRequestSource::MainTurn,
             external_cancel: ctx.cancellation_token.clone(),

@@ -459,6 +459,13 @@ impl SessionConfiguration {
         if let Some(disabled_plugin_ids) = &updates.disabled_plugin_ids {
             next_configuration.disabled_plugin_ids = disabled_plugin_ids.clone();
         }
+        if let Some(policy) = updates.step_settings.approval_policy
+            && policy != self.original_config_do_not_use.mcp_approval_policy.value()
+        {
+            Arc::make_mut(&mut next_configuration.original_config_do_not_use)
+                .mcp_approval_policy
+                .set(policy)?;
+        }
         if let Some(windows_sandbox_level) = updates.windows_sandbox_level {
             next_configuration.windows_sandbox_level = windows_sandbox_level;
         }

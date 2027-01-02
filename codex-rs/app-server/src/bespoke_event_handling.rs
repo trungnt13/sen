@@ -296,13 +296,17 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::Warning(warning_event) => {
-            let notification = WarningNotification {
-                thread_id: Some(conversation_id.to_string()),
-                message: warning_event.message,
-            };
-            outgoing
-                .send_server_notification(ServerNotification::Warning(notification))
-                .await;
+            if warning_event.message != codex_core::config::FULL_ACCESS_WARNING
+                || thread_state.lock().await.mark_full_access_warned()
+            {
+                let notification = WarningNotification {
+                    thread_id: Some(conversation_id.to_string()),
+                    message: warning_event.message,
+                };
+                outgoing
+                    .send_server_notification(ServerNotification::Warning(notification))
+                    .await;
+            }
         }
         EventMsg::GuardianWarning(warning_event) => {
             let notification = GuardianWarningNotification {

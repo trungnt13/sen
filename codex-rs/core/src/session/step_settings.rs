@@ -202,15 +202,7 @@ impl ResolvedStepSettings {
         &self,
         constraints: &StepSettingsConstraints<'_>,
     ) -> ConstraintResult<()> {
-        // TODO: Revisit the split with StepSettings::validate, which does not
-        // check inherited approval values against the supplied managed allow-lists.
-        // Sharing these checks would also make ordinary settings updates stricter
-        // after a requirements refresh.
         self.selected.validate(constraints)?;
-        constraints
-            .requirements
-            .approval_policy
-            .can_set(&self.approval_policy())?;
         constraints
             .requirements
             .approvals_reviewer

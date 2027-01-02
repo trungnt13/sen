@@ -974,19 +974,13 @@ impl TurnRequestProcessor {
                 id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
             })
         {
-            let state = self.thread_state_manager.thread_state(thread_id).await;
-            let warned = std::mem::replace(
-                &mut state.lock().await.warned_full_access,
-                /*src*/ true,
-            );
-            if !warned {
-                self.outgoing
-                    .send_server_notification_to_connections(
-                        &[request_id.connection_id],
-                        full_access_config_warning(),
-                    )
-                    .await;
-            }
+            warn_thread_full_access(
+                &self.thread_state_manager,
+                &self.outgoing,
+                thread_id,
+                request_id.connection_id,
+            )
+            .await;
         }
         let has_environment_override = environment_requests.is_some();
         let has_any_overrides = has_environment_override
@@ -1016,7 +1010,7 @@ impl TurnRequestProcessor {
                     disabled_plugin_ids: disabled_plugin_ids.clone(),
                     environments: environment_requests.clone(),
                     runtime_workspace_roots: runtime_workspace_roots.clone(),
-                    approval_policy: None,
+                    approval_policy: approval_policy.map(AskForApproval::to_core),
                     approvals_reviewer,
                     requested_approvals_reviewer: None,
                     sandbox_policy: None,
@@ -1044,7 +1038,7 @@ impl TurnRequestProcessor {
             environments: environment_requests,
             runtime_workspace_roots,
             profile_workspace_roots: None,
-            approval_policy: None,
+            approval_policy: approval_policy.map(AskForApproval::to_core),
             approvals_reviewer,
             sandbox_policy: None,
             permission_profile: None,

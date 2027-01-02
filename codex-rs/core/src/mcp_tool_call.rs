@@ -41,7 +41,6 @@ use codex_features::Feature;
 use codex_file_system::FileSystemSandboxContext;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::MCP_TOOL_CODEX_APPS_META_KEY;
-use codex_mcp::McpPermissionPromptAutoApproveContext;
 use codex_mcp::McpPermissionSource;
 use codex_mcp::McpServerKey;
 use codex_mcp::McpToolRequestMetaHook;
@@ -50,7 +49,6 @@ use codex_mcp::SandboxState;
 use codex_mcp::ToolInfo;
 use codex_mcp::auth_elicitation_completed_result;
 use codex_mcp::build_auth_elicitation_plan;
-use codex_mcp::mcp_permission_prompt_is_auto_approved;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::ThreadId;
 use codex_protocol::approvals::ElicitationRequest;
@@ -527,7 +525,7 @@ async fn handle_approved_mcp_tool_call(
     let timing = &turn_context.turn_timing_state;
     let admit = || {
         // The actor or review requirements may have changed during argument preparation.
-        approval_application.validate_grant(sess, turn_context)?;
+        approval_application.validate_grant(sess)?;
         let reason = sess
             .tool_start_denial()
             .map_err(|error| McpAdmissionError(FunctionCallError::Fatal(error.to_string())))?;
@@ -609,7 +607,7 @@ async fn handle_approved_mcp_tool_call(
                             if let Some(key) = grant {
                                 if *decision == ReviewDecision::ApprovedForSession {
                                     policy
-                                        .current_store(sess, turn_context)?
+                                        .current_store(sess)?
                                         .save(sess.thread_id(), key)
                                         .await
                                         .map_err(|_| {
@@ -619,7 +617,7 @@ async fn handle_approved_mcp_tool_call(
                                         })?;
                                 }
                                 // Argument preparation can itself upload files.
-                                approval_application.validate_grant(sess, turn_context)?;
+                                approval_application.validate_grant(sess)?;
                             } else {
                                 let session_approval_key = session_mcp_tool_approval_key(
                                     prepared_call.server_key(),
@@ -1312,7 +1310,7 @@ enum McpToolApprovalApplication {
 }
 
 impl McpToolApprovalApplication {
-    fn validate_grant(&self, sess: &Session, turn: &TurnContext) -> anyhow::Result<()> {
+    fn validate_grant(&self, sess: &Session) -> anyhow::Result<()> {
         let Self::Apply {
             grant: Some(key),
             policy,
@@ -1323,9 +1321,7 @@ impl McpToolApprovalApplication {
         };
 
         anyhow::ensure!(
-            policy
-                .current_store(sess, turn)?
-                .contains(sess.thread_id(), key),
+            policy.current_store(sess)?.contains(sess.thread_id(), key),
             "conversation MCP approval is no longer valid"
         );
         Ok(())
@@ -1333,11 +1329,7 @@ impl McpToolApprovalApplication {
 }
 
 impl McpToolApprovalPolicy {
-    fn current_store(
-        &self,
-        sess: &Session,
-        _turn: &TurnContext,
-    ) -> anyhow::Result<&dyn McpToolApprovalStore> {
+    fn current_store(&self, sess: &Session) -> anyhow::Result<&dyn McpToolApprovalStore> {
         let store = self.conversation_store.as_ref().filter(|original| {
             sess.services
                 .thread_extension_data
@@ -1755,7 +1747,6 @@ enum McpToolApprovalRequirement {
     Required {
         grant: Option<Box<McpToolApprovalKey>>,
         action: Box<McpApprovalAction>,
-        strict_auto_review: bool,
     },
 }
 
@@ -1774,21 +1765,10 @@ async fn prepare_mcp_tool_approval(
     requested_reviewer: ApprovalsReviewer,
 ) -> McpToolApprovalRequirement {
     let turn_context = &step_context.turn;
-    let strict_auto_review = false;
-    if !strict_auto_review
-        && mcp_permission_prompt_is_auto_approved(
-            config.approval_policy.value(),
-            permission_source.profile(),
-            McpPermissionPromptAutoApproveContext {
-                tool_approval_mode: Some(policy.mode),
-            },
-        )
-    {
-        return McpToolApprovalRequirement::NotRequired;
-    }
-
     let annotations = metadata.annotations.as_ref();
-    if !strict_auto_review && !requires_mcp_tool_approval_for_mode(annotations, policy.mode) {
+    if config.approval_policy.value() == AskForApproval::Never
+        || !requires_mcp_tool_approval_for_mode(annotations, policy.mode)
+    {
         return McpToolApprovalRequirement::NotRequired;
     }
 
@@ -1799,8 +1779,7 @@ async fn prepare_mcp_tool_approval(
     } else {
         None
     };
-    if !strict_auto_review
-        && let Some(key) = session_approval_key.as_ref()
+    if let Some(key) = session_approval_key.as_ref()
         && mcp_tool_approval_is_remembered(sess, key).await
     {
         return McpToolApprovalRequirement::Remembered;
@@ -1843,8 +1822,7 @@ async fn prepare_mcp_tool_approval(
         prompt_permissions: capture_environment_permissions(permission_source),
     };
     let grant = session_approval_key.filter(|_| {
-        !strict_auto_review
-            && approvals_reviewer == ApprovalsReviewer::User
+        approvals_reviewer == ApprovalsReviewer::User
             && policy.conversation_store.is_some()
             && turn_context
                 .config
@@ -1854,7 +1832,6 @@ async fn prepare_mcp_tool_approval(
     McpToolApprovalRequirement::Required {
         grant: grant.map(Box::new),
         action: Box::new(action),
-        strict_auto_review,
     }
 }
 
@@ -1879,7 +1856,7 @@ async fn maybe_request_mcp_tool_approval(
     policy: McpToolApprovalPolicy,
     requested_reviewer: ApprovalsReviewer,
 ) -> Option<McpToolApproval> {
-    let (action, strict_auto_review, grant) = match prepare_mcp_tool_approval(
+    let (action, grant) = match prepare_mcp_tool_approval(
         sess,
         step_context,
         call_id,
@@ -1903,18 +1880,13 @@ async fn maybe_request_mcp_tool_approval(
                 cancellation_reason: None,
             });
         }
-        McpToolApprovalRequirement::Required {
-            grant,
-            action,
-            strict_auto_review,
-        } => (*action, strict_auto_review, grant),
+        McpToolApprovalRequirement::Required { grant, action } => (*action, grant),
     };
     let approval_context = ApprovalContext {
         review_context: GuardianReviewContext::from(step_context),
         cancellation_token: Some(cancellation_token.clone()),
         call_id: call_id.to_string(),
         tool_name: invocation_tool_name.clone(),
-        strict_auto_review,
     };
     // The user prompt is polled only after reviewer policy allows it.
     let mut restored = false;

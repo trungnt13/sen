@@ -220,6 +220,7 @@ pub(crate) fn config_requests_restricted_execution(cfg: &ConfigToml) -> bool {
         || cfg
             .sandbox_mode
             .is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
+        || cfg.sandbox_workspace_write.is_some()
         || cfg
             .default_permissions
             .as_deref()
@@ -677,6 +678,9 @@ pub struct Config {
 
     /// Distinguish an intentional policy from the local fallback on client launches.
     pub approval_policy_was_explicit: bool,
+
+    /// Configured confirmation policy for MCP, independent of command execution.
+    pub(crate) mcp_approval_policy: Constrained<AskForApproval>,
 
     /// User-defined permission profiles available from effective config.
 
@@ -2083,6 +2087,11 @@ impl Config {
         filter_mcp_servers_by_requirements(mcp_servers, empty_mcp_allowlist);
     }
 
+    /// Resolved MCP approval policy, for clients that forward launch settings.
+    pub fn mcp_approval_policy(&self) -> AskForApproval {
+        self.mcp_approval_policy.value()
+    }
+
     pub async fn to_mcp_config(
         &self,
         plugins_manager: &codex_core_plugins::PluginsManager,
@@ -2222,7 +2231,7 @@ impl Config {
             skill_mcp_dependency_install_enabled: self
                 .features
                 .enabled(Feature::SkillMcpDependencyInstall),
-            approval_policy: Constrained::allow_only(AskForApproval::OnRequest),
+            approval_policy: self.mcp_approval_policy.clone(),
             permission_profile: self.permissions.permission_profile().clone(),
             host_cwd: self.cwd.clone(),
             config_layer_stack: self.config_layer_stack.clone(),
@@ -3699,7 +3708,7 @@ impl Config {
             allow_login_shell: _,
             feedback: _,
             otel: _,
-            approval_policy: constrained_approval_policy,
+            approval_policy: mut constrained_approval_policy,
             approvals_reviewer: mut constrained_approvals_reviewer,
             auto_review_required_models: _,
             permission_profile: constrained_permission_profile,
@@ -3887,6 +3896,54 @@ impl Config {
             || filesystem_requirements.as_ref().is_some_and(|requirements| !requirements.value.deny_read.is_empty())
         {
             startup_warnings.push(FULL_ACCESS_WARNING.to_owned());
+        }
+        let mcp_approval_policy = approval_policy_override.or(cfg.approval_policy).or_else(|| {
+            // SEN writes `never` to rollouts for execution, not as an MCP policy.
+            persisted_approval_policy.filter(|policy| *policy != AskForApproval::Never)
+        });
+        let default_mcp_approval_policy = || {
+            if active_project.is_untrusted() {
+                return AskForApproval::UnlessTrusted;
+            }
+            let configured_full_access = if let Some(profile) = permission_profile.as_ref() {
+                *profile == PermissionProfile::Disabled
+            } else if let Some(id) = default_permissions_override.as_deref() {
+                id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            } else {
+                match codex_config::resolve_permission_config(&config_layer_stack, &cfg, sandbox_mode) {
+                    Some(codex_config::PermissionConfig::Legacy { mode, .. }) => {
+                        mode == SandboxMode::DangerFullAccess
+                    }
+                    Some(codex_config::PermissionConfig::Named { id }) => {
+                        id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+                    }
+                    None => cfg.sandbox_workspace_write.is_none()
+                        && requested_additional_writable_roots.is_empty()
+                        && persisted_permission_profile.as_ref().is_none_or(|profile| {
+                            *profile == PermissionProfile::Disabled
+                        })
+                        && persisted_permission_profile_id.as_deref().is_none_or(|id| {
+                            id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+                        }),
+                }
+            };
+            if configured_full_access
+                && constrained_permission_profile.can_set(&PermissionProfile::Disabled).is_ok()
+            {
+                AskForApproval::Never
+            } else {
+                AskForApproval::OnRequest
+            }
+        };
+        if let Some(policy) = mcp_approval_policy {
+            apply_requirement_constrained_value(
+                "approval_policy",
+                policy,
+                &mut constrained_approval_policy,
+                &mut startup_warnings,
+            )?;
+        } else if let Err(err) = constrained_approval_policy.set(default_mcp_approval_policy()) {
+            tracing::warn!(error = %err, "default approval policy is disallowed by requirements; falling back to required default");
         }
         let requirements = config_layer_stack.requirements_toml();
         let rules_requested = requirements.rules.as_ref().is_some_and(|rules| {
@@ -4528,6 +4585,7 @@ impl Config {
             },
             explicit_permission_profile_mode: false,
             approval_policy_was_explicit: false,
+            mcp_approval_policy: constrained_approval_policy.value,
             approvals_reviewer: constrained_approvals_reviewer.value(),
             requested_approvals_reviewer: requested_approvals_reviewer
                 .filter(|reviewer| *reviewer != constrained_approvals_reviewer.value()),

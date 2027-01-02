@@ -1791,10 +1791,37 @@ impl ThreadRequestProcessor {
             ));
         }
         // A legacy selection can imply trust; effective Full Access alone never does.
+        use codex_config::ConfigLayerSource;
+        let layers = &config.config_layer_stack;
+        let requirements = layers.requirements();
+        let managed_sandbox_restriction = requirements
+            .permission_profile
+            .can_set(&codex_protocol::models::PermissionProfile::Disabled)
+            .is_err()
+            || requirements
+                .filesystem
+                .as_ref()
+                .is_some_and(|requirements| !requirements.value.deny_read.is_empty())
+            || layers.layers_high_to_low().any(|layer| {
+                matches!(
+                    layer.name,
+                    ConfigLayerSource::Mdm { .. }
+                        | ConfigLayerSource::System { .. }
+                        | ConfigLayerSource::EnterpriseManaged { .. }
+                        | ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
+                        | ConfigLayerSource::LegacyManagedConfigTomlFromMdm
+                ) && (layer.config.get("sandbox_mode").is_some_and(|mode| {
+                    mode.as_str() != Some("danger-full-access")
+                }) || layer.config.get("sandbox_workspace_write").is_some()
+                    || layer.config.get("default_permissions").is_some_and(|id| {
+                        id.as_str() != Some(codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
+                    }))
+            });
         if explicit_instructions.is_none()
             && typesafe_overrides.cwd.is_some()
             && config.active_project.trust_level.is_none()
             && !config.config_layer_stack.is_projectless()
+            && !managed_sandbox_restriction
             && typesafe_overrides.default_permissions.is_none()
             && matches!(
                 typesafe_overrides.sandbox_mode.or_else(|| {
@@ -1916,10 +1943,13 @@ impl ThreadRequestProcessor {
         }
 
         // The connection already got startup warnings or the project warning above.
+        let mut warned_full_access = false;
         if request_id.is_some() {
-            config
-                .startup_warnings
-                .retain(|message| message != codex_core::config::FULL_ACCESS_WARNING);
+            config.startup_warnings.retain(|message| {
+                let full_access = message == codex_core::config::FULL_ACCESS_WARNING;
+                warned_full_access |= full_access;
+                !full_access
+            });
         }
         let environment_requests = environment_requests.unwrap_or_else(|| {
             listener_task_context
@@ -2022,6 +2052,15 @@ impl ThreadRequestProcessor {
             .or_else(|| local_creation.map(|local| local.receipt.thread_id()))
             .unwrap_or_else(|| listener_task_context.thread_manager.reserve_thread_id());
         start_options.reserved_thread_id = Some(thread_id);
+        if warned_full_access {
+            listener_task_context
+                .thread_state_manager
+                .thread_state(thread_id)
+                .await
+                .lock()
+                .await
+                .mark_full_access_warned();
+        }
         // Startup can prewarm the Responses socket before start_thread returns.
         // Register the creating client first so that handshake can request attestation.
         if let Some(request_id) = request_id {
@@ -5390,23 +5429,6 @@ impl ThreadRequestProcessor {
             {
                 tracing::warn!(thread_id = %existing_thread_id, "Ignoring invalid codex_app Desktop MCP transport override");
             }
-            if params
-                .approval_policy
-                .is_some_and(|policy| policy != AskForApproval::Never)
-                || params
-                    .sandbox
-                    .is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
-                || params.permissions.as_deref().is_some_and(|id| {
-                    id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
-                })
-            {
-                self.outgoing
-                    .send_server_notification_to_connections(
-                        &[request_id.connection_id],
-                        full_access_config_warning(),
-                    )
-                    .await;
-            }
             let mut mismatch_details = collect_resume_override_mismatches(
                 params,
                 &config_snapshot,
@@ -5479,6 +5501,34 @@ impl ThreadRequestProcessor {
                 .check_thread_model_provider_for_input(&existing_thread)
                 .await
                 .map_err(|err| config_load_error(&err))?;
+            if params
+                .approval_policy
+                .is_some_and(|policy| policy != AskForApproval::Never)
+                || params
+                    .sandbox
+                    .is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
+                || params.permissions.as_deref().is_some_and(|id| {
+                    id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+                })
+                || params.config.as_ref().is_some_and(|overrides| {
+                    overrides.get("approval_policy").is_some_and(|policy| policy.as_str() != Some("never"))
+                        || overrides.get("sandbox_mode").is_some_and(|mode| mode.as_str() != Some("danger-full-access"))
+                        || overrides.get("default_permissions").is_some_and(|id| {
+                            id.as_str() != Some(codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
+                        })
+                        || overrides.keys().any(|key| {
+                            key == "sandbox_workspace_write" || key.starts_with("sandbox_workspace_write.")
+                        })
+                })
+            {
+                warn_thread_full_access(
+                    &self.thread_state_manager,
+                    &self.outgoing,
+                    existing_thread_id,
+                    request_id.connection_id,
+                )
+                .await;
+            }
             let redact_resume_payloads =
                 should_redact_thread_resume_payloads(app_server_client_name.as_deref());
             let include_turns = !params.exclude_turns;

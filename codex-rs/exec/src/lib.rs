@@ -1791,7 +1791,7 @@ fn thread_start_params_from_config(
     });
     ThreadStartParams {
         runtime_workspace_roots: Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots)),
-        approval_policy: Some(config.permissions.approval_policy.value().into()),
+        approval_policy: Some(config.mcp_approval_policy().into()),
         approvals_reviewer: Some(config.approvals_reviewer.into()),
         sandbox: sandbox.flatten(),
         permissions,
@@ -1895,8 +1895,7 @@ fn inherited_thread_permissions(
         }
     }
     Ok(InheritedThreadPermissions {
-        approval_policy: explicit_approval_policy
-            .then(|| config.permissions.approval_policy.value().into()),
+        approval_policy: explicit_approval_policy.then(|| config.mcp_approval_policy().into()),
         approvals_reviewer: explicit_reviewer.then(|| {
             config
                 .requested_approvals_reviewer

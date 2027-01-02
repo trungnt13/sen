@@ -3599,7 +3599,7 @@ fn thread_resume_params_from_config(
         service_tier,
         cwd: thread_cwd_from_config(&config, thread_params_mode, remote_cwd_override),
         runtime_workspace_roots: thread_params_mode.workspace_roots_from_config(&config),
-        approval_policy: Some(config.permissions.approval_policy.value().into()),
+        approval_policy: launch_approval_policy(&config),
         approvals_reviewer: approvals_reviewer_override_from_config(&config),
         sandbox,
         permissions,

@@ -774,3 +774,17 @@ pub(crate) fn full_access_config_warning() -> ServerNotification {
         range: None,
     })
 }
+
+async fn warn_thread_full_access(
+    thread_state_manager: &ThreadStateManager,
+    outgoing: &OutgoingMessageSender,
+    thread_id: ThreadId,
+    connection_id: ConnectionId,
+) {
+    let state = thread_state_manager.thread_state(thread_id).await;
+    if state.lock().await.mark_full_access_warned() {
+        outgoing
+            .send_server_notification_to_connections(&[connection_id], full_access_config_warning())
+            .await;
+    }
+}
