@@ -19,7 +19,6 @@ use crate::agent::types::SpawnProgramSource;
 use crate::agents_md_manager::SessionInstructions;
 use crate::codex_thread::CodexThread;
 use crate::codex_thread::ThreadConfigSnapshot;
-use crate::config::PermissionProfileSnapshot;
 use crate::environment_selection::TurnEnvironmentState;
 use crate::handoff::PortableHistory;
 use crate::thread_manager::StartThreadOptions;
@@ -27,9 +26,8 @@ use codex_features::Feature;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::AgentErrorContext;
-use codex_protocol::intersect_effective_permission_profiles;
 use codex_protocol::protocol::EnvironmentConfigState;
-use codex_utils_path_uri::PathUri;
+use codex_rollout::RolloutItem;
 use futures::StreamExt;
 use futures::stream;
 use std::time::Instant;
@@ -429,42 +427,43 @@ impl LocalAgentControl {
                     })?;
             }
         }
+        let saved_permissions = initial_history
+            .resumed_thread_settings()
+            .map(|settings| (&settings.permission_profile, settings.approval_policy))
+            .or_else(|| {
+                initial_history
+                    .get_rollout_items()
+                    .iter()
+                    .rev()
+                    .find_map(|item| {
+                        if let RolloutItem::TurnContext(context) = item {
+                            Some((&context.permission_profile, context.approval_policy))
+                        } else {
+                            None
+                        }
+                    })
+            });
+        if saved_permissions.is_some_and(|(profile, policy)| {
+            *profile != codex_protocol::models::PermissionProfile::Disabled
+                || policy != codex_protocol::protocol::AskForApproval::Never
+        }) && !config
+            .startup_warnings
+            .iter()
+            .any(|message| message == crate::config::FULL_ACCESS_WARNING)
+        {
+            config
+                .startup_warnings
+                .push(crate::config::FULL_ACCESS_WARNING.to_owned());
+        }
         config.model_reasoning_effort = stored_reasoning_effort;
         if let Some(role_name) = session_source.get_agent_role() {
-            let runtime_approval_policy = config.permissions.approval_policy.value();
             let runtime_approvals_reviewer = config.approvals_reviewer;
             let runtime_cwd = config.cwd.clone();
-            let runtime_permission_profile = match config.permissions.active_permission_profile() {
-                Some(active_permission_profile) => {
-                    PermissionProfileSnapshot::active_with_profile_workspace_roots(
-                        config.permissions.permission_profile().clone(),
-                        active_permission_profile,
-                        config.permissions.profile_workspace_roots().to_vec(),
-                    )
-                }
-                None => PermissionProfileSnapshot::legacy(
-                    config.permissions.permission_profile().clone(),
-                ),
-            };
-
             apply_role_to_config(&mut config, Some(&role_name))
                 .await
                 .map_err(CodexErr::InvalidRequest)?;
-            config
-                .permissions
-                .approval_policy
-                .set(runtime_approval_policy)
-                .map_err(|err| {
-                    CodexErr::InvalidRequest(format!("approval_policy is invalid: {err}"))
-                })?;
             config.approvals_reviewer = runtime_approvals_reviewer;
             config.cwd = runtime_cwd;
-            config
-                .permissions
-                .set_permission_profile_from_session_snapshot(runtime_permission_profile)
-                .map_err(|err| {
-                    CodexErr::InvalidRequest(format!("permission_profile is invalid: {err}"))
-                })?;
         }
         if let Some(model) = stored_model {
             if config
@@ -547,17 +546,11 @@ impl LocalAgentControl {
         let parent_thread_id = owner_thread_id
             .or_else(|| initial_history.get_resumed_parent_thread_id())
             .or(stored_parent_thread_id);
-        let (inherited_environments, inherited_exec_policy, client_mcp_extensions) = if let Some(
-            (parent, parent_environments),
-        ) =
-            parent.as_ref()
+        let (inherited_environments, client_mcp_extensions) = if let Some((
+            parent,
+            parent_environments,
+        )) = parent.as_ref()
         {
-            let parent_config = parent.session.get_config().await;
-            if !crate::exec_policy::child_uses_parent_exec_policy(&parent_config, &config) {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "cannot resume multi-agent v2 child {thread_id}: parent execution policy has changed; retry through the parent"
-                )));
-            }
             if let Some(selections) = environment_selections.as_mut() {
                 let parent_selections = parent_environments.all_selections();
                 let ready_parent = parent_environments.refresh_readiness();
@@ -604,51 +597,11 @@ impl LocalAgentControl {
                             return Err(invalid_environment("configuration is not ready"));
                         }
                     };
-                    let mut bounded_config = child_config.clone();
-                    bounded_config.permission_profile = owner_config.permission_profile.clone();
-                    if bounded_config != *owner_config {
+                    if child_config != owner_config {
                         return Err(invalid_environment(
                             "configuration differs from the current parent",
                         ));
                     }
-                    if child_config.permission_profile == owner_config.permission_profile {
-                        continue;
-                    }
-                    if owner_environment.environment().is_remote() {
-                        return Err(invalid_environment(
-                            "permissions changed on a remote executor",
-                        ));
-                    }
-                    let cwd = selection.cwd.to_abs_path().map_err(|_| {
-                        invalid_environment("working directory is not a local absolute path")
-                    })?;
-                    let roots = owner_environment
-                        .workspace_roots()
-                        .iter()
-                        .map(PathUri::to_abs_path)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|_| {
-                            invalid_environment("workspace roots are not local absolute paths")
-                        })?;
-                    let authority = owner_environment
-                        .permission_profile()
-                        .clone()
-                        .materialize_project_roots_with_workspace_roots(&roots);
-                    let requested = child_config
-                        .permission_profile
-                        .permission_profile()
-                        .clone()
-                        .materialize_project_roots_with_workspace_roots(&roots);
-                    let permissions =
-                        intersect_effective_permission_profiles(&authority, &requested, &cwd)
-                            .map_err(|err| {
-                                invalid_environment(&format!(
-                                    "permissions cannot be intersected safely: {err}"
-                                ))
-                            })?;
-                    bounded_config.permission_profile =
-                        PermissionProfileSnapshot::legacy(permissions);
-                    selection.config = EnvironmentConfigState::Ready(bounded_config);
                 }
             }
             (
@@ -658,7 +611,6 @@ impl LocalAgentControl {
                         .unwrap_or(parent_environments)
                         .clone(),
                 ),
-                Some(Arc::clone(&parent.session.services.exec_policy)),
                 Some(parent.client_mcp_extensions()),
             )
         } else {
@@ -670,7 +622,6 @@ impl LocalAgentControl {
                             .await
                     }
                 },
-                inherited_exec_policy_for_source(&state, Some(&session_source), &config).await,
                 None,
             )
         };
@@ -688,8 +639,6 @@ impl LocalAgentControl {
                 .any(TurnEnvironmentState::inherited_offline)
         {
             let owner = if let Some(parent) = &inherited_parent
-                && let Some(policy) = &inherited_exec_policy
-                && Arc::ptr_eq(policy, &parent.session.services.exec_policy)
                 && validate_owner(parent).await.is_ok()
             {
                 parent.session.current_owner_bindings().await
@@ -773,7 +722,6 @@ impl LocalAgentControl {
                 environment_selections,
                 inherited_environments,
                 inherited_instructions,
-                inherited_exec_policy,
                 client_mcp_extensions,
             })
             .await
@@ -904,8 +852,6 @@ impl LocalAgentControl {
                     .disabled_plugin_ids,
             );
         }
-        let inherited_exec_policy =
-            inherited_exec_policy_for_source(&state, session_source.as_ref(), &config).await;
         let (session_source, mut agent_metadata) = match session_source {
             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id,
@@ -1106,7 +1052,6 @@ impl LocalAgentControl {
                 start_options,
                 self.clone(),
                 parent_thread_id,
-                inherited_exec_policy,
                 options.service_tier,
             )
             .await

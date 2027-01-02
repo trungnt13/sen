@@ -67,7 +67,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
     let metadata = "codex/plugins/cache/team/demo/.codex-remote-plugin-install.json";
     let valid_receipt = r#"{"schema_version":1,"remote_plugin_id":"plugins~demo"}"#;
     write(temp.path(), metadata, valid_receipt)?;
-    let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+    let locations = prewarm_locations(&LocalFileSystem, &request).await?;
     let mut actual = locations.locations;
     actual.sort_unstable_by_key(|location| location.root.to_string());
     let mut expected = vec![CapabilityLocation {
@@ -106,7 +106,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
     let long_id_receipt = valid_receipt.replace("plugins~demo", &oversized_id);
     for contents in ["invalid JSON", &oversized_receipt, &long_id_receipt] {
         write(temp.path(), metadata, contents)?;
-        let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+        let locations = prewarm_locations(&LocalFileSystem, &request).await?;
         assert!(locations.warnings.iter().any(|warning| {
             warning.contains("could not read remote installation metadata for demo@team")
         }));
@@ -123,7 +123,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
         std::fs::remove_file(&receipt)?;
         write(temp.path(), "receipt", valid_receipt)?;
         std::os::unix::fs::symlink(temp.path().join("receipt"), receipt)?;
-        let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+        let locations = prewarm_locations(&LocalFileSystem, &request).await?;
         assert!(
             locations
                 .locations
@@ -134,7 +134,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
     }
     // Missing remote metadata is valid for locally installed plugins.
     std::fs::remove_file(temp.path().join(metadata))?;
-    let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+    let locations = prewarm_locations(&LocalFileSystem, &request).await?;
     assert!(locations.warnings.is_empty());
     assert!(locations.locations.iter().any(|location| {
         location
@@ -162,7 +162,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
     };
     #[cfg(not(windows))]
     write(temp.path(), blocked, "invalid JSON")?;
-    let partial = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+    let partial = prewarm_locations(&LocalFileSystem, &request).await?;
     assert_eq!(partial.locations, locations.locations);
     assert_eq!(partial.warnings.len(), 1);
     assert!(partial.warnings[0].contains("blocked@team"));
@@ -174,7 +174,7 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
         let directory = temp.path().join("codex/plugins/cache/team");
         let permissions = std::fs::metadata(&directory)?.permissions();
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))?;
-        let result = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await;
+        let result = prewarm_locations(&LocalFileSystem, &request).await;
         std::fs::set_permissions(&directory, permissions)?;
         assert!(
             result.is_err(),

@@ -2,9 +2,6 @@
 #![allow(clippy::expect_used)]
 
 mod common;
-#[cfg(target_os = "linux")]
-#[path = "common/fake_bwrap.rs"]
-mod fake_bwrap;
 
 #[path = "file_system/shared.rs"]
 mod shared;
@@ -20,7 +17,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,10 +27,7 @@ use anyhow::Context;
 use anyhow::Result;
 use codex_exec_server::CopyOptions;
 use codex_exec_server::CreateDirectoryOptions;
-#[cfg(target_os = "linux")]
-use codex_exec_server::Environment;
 use codex_exec_server::FileMetadata;
-use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
 use codex_exec_server::ReadDirectoryEntry;
 use codex_exec_server::ReadFileOptions;
@@ -44,79 +37,15 @@ use codex_exec_server::WalkEntryKind;
 use codex_exec_server::WalkOptions;
 use codex_exec_server::WalkOutcome;
 use codex_exec_server::WriteFileOptions;
-use codex_protocol::models::PermissionProfile;
-use codex_protocol::permissions::FileSystemAccessMode;
-use codex_protocol::permissions::FileSystemPath;
-use codex_protocol::permissions::FileSystemSandboxEntry;
-use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_protocol::permissions::FileSystemSpecialPath;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::timeout;
 
-#[cfg(target_os = "linux")]
-use crate::common::exec_server::exec_server_with_env;
-#[cfg(target_os = "linux")]
-use crate::fake_bwrap::write_fake_bwrap;
-
 use crate::support::FileSystemImplementation;
 use crate::support::create_file_system_context;
-use crate::support::read_only_sandbox;
 use crate::support::workspace_write_sandbox;
-
-fn assert_sandbox_denied(error: &std::io::Error) {
-    match error.kind() {
-        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => {
-            let message = error.to_string();
-            assert!(
-                message.contains("is not permitted")
-                    || message.contains("Operation not permitted")
-                    || message.contains("Permission denied"),
-                "unexpected sandbox error message: {message}",
-            );
-        }
-        std::io::ErrorKind::NotFound => assert!(
-            error.to_string().contains("No such file or directory"),
-            "unexpected sandbox not-found message: {error}",
-        ),
-        std::io::ErrorKind::Other => assert!(
-            error.to_string().contains("Read-only file system"),
-            "unexpected sandbox other error message: {error}",
-        ),
-        other => panic!("unexpected sandbox error kind: {other:?}: {error:?}"),
-    }
-}
-
-fn assert_normalized_path_rejected(error: &std::io::Error) {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => assert!(
-            error.to_string().contains("No such file or directory"),
-            "unexpected not-found message: {error}",
-        ),
-        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => {
-            let message = error.to_string();
-            assert!(
-                message.contains("is not permitted")
-                    || message.contains("Operation not permitted")
-                    || message.contains("Permission denied"),
-                "unexpected rejection message: {message}",
-            );
-        }
-        other => panic!("unexpected normalized-path error kind: {other:?}: {error:?}"),
-    }
-}
-
-fn alias_root_candidate() -> Result<Option<PathBuf>> {
-    for root in [Path::new("/tmp").to_path_buf(), std::env::temp_dir()] {
-        if root.is_dir() && root.canonicalize().is_ok_and(|canonical| canonical != root) {
-            return Ok(Some(root));
-        }
-    }
-    Ok(None)
-}
 
 fn create_directory_symlink(target: &Path, alias: &Path) -> Result<()> {
     symlink(target, alias)?;
@@ -565,241 +494,6 @@ async fn file_system_no_follow_recursive_mkdir_handles_concurrent_creators(
     Ok(())
 }
 
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_canonicalize_resolves_directory_symlink(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    shared::assert_sandboxed_canonicalize_resolves_directory_alias(
-        implementation,
-        create_directory_symlink,
-    )
-    .await
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sandboxed_file_system_helper_resolves_relative_tmpdir_from_executor_cwd() -> Result<()> {
-    let workspace = TempDir::new()?;
-    let workspace_path = workspace.path().canonicalize()?;
-    let executor_cwd = workspace_path.join("executor");
-    // Both interpretations must exist so an unrelated setup failure cannot hide a bad deny.
-    let root_relative = TempDir::new()?;
-    let relative_tmpdir = root_relative.path().strip_prefix("/")?;
-    let tmpdir = executor_cwd.join(relative_tmpdir);
-    std::fs::create_dir_all(&tmpdir)?;
-    let inside = tmpdir.join("inside");
-    let outside = executor_cwd.join("outside");
-    std::fs::write(&inside, b"inside")?;
-    std::fs::write(&outside, b"outside")?;
-
-    // The test binary normally puts its dispatch alias inside TMPDIR, which we deny below.
-    let helper_paths = crate::common::exec_server::test_codex_helper_paths()?;
-    let linux_sandbox = workspace_path.join(codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0);
-    symlink(&helper_paths.codex_exe, &linux_sandbox)?;
-    let mut command = tokio::process::Command::new(helper_paths.codex_exe);
-    command
-        .args(["exec-server", "--listen", "ws://127.0.0.1:0"])
-        .current_dir(&executor_cwd)
-        .env("CODEX_EXEC_SERVER_TEST_LINUX_SANDBOX_EXE", linux_sandbox)
-        .env("TMPDIR", relative_tmpdir);
-    let server = crate::common::exec_server::ExecServerHarness::start(command).await?;
-    let environment = Environment::create_for_tests(Some(server.websocket_url().to_string()))?;
-    let fs = environment.get_filesystem();
-    let info = environment.info().await?;
-    assert_eq!(
-        info.temporary_directories,
-        Some(vec![PathUri::from_host_native_path(&tmpdir)?])
-    );
-    let cwd = PathUri::from_host_native_path(&workspace_path)?;
-    let sandbox = |entries| {
-        let policy = FileSystemSandboxPolicy::restricted(entries);
-        let mut sandbox = FileSystemSandboxContext::from_permission_profile(
-            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-            cwd.clone(),
-        );
-        sandbox.temporary_directories = info.temporary_directories.clone();
-        sandbox
-    };
-    let read = async |path: &Path, sandbox: &FileSystemSandboxContext| {
-        fs.read_file(
-            &PathUri::from_host_native_path(path)?,
-            Default::default(),
-            Some(sandbox),
-        )
-        .await
-    };
-    let tmp = FileSystemPath::Special {
-        value: FileSystemSpecialPath::Tmpdir,
-    };
-    let deny = sandbox(vec![
-        FileSystemSandboxEntry::new(cwd.clone().into(), FileSystemAccessMode::Read),
-        FileSystemSandboxEntry::new(tmp.clone(), FileSystemAccessMode::Deny),
-    ]);
-    assert_eq!(read(&outside, &deny).await?, b"outside");
-    assert_sandbox_denied(&read(&inside, &deny).await.expect_err("denied :tmpdir"));
-
-    // Moving the executor cwd changes the advertised path. Never apply a stale rule.
-    let moved = workspace_path.join("moved");
-    std::fs::rename(&executor_cwd, &moved)?;
-    let moved_inside = moved.join(relative_tmpdir).join("inside");
-    let error = read(&moved_inside, &deny).await.expect_err("stale :tmpdir");
-    assert!(
-        error
-            .to_string()
-            .contains("temporary directories do not match the executor"),
-        "{error}"
-    );
-
-    // A write with no :tmpdir rule still uses the helper's original scratch directory.
-    fs.create_directory(
-        &cwd.join("created")?,
-        CreateDirectoryOptions {
-            recursive: false,
-            follow_symlinks: true,
-        },
-        Some(&workspace_write_sandbox(workspace_path.clone())),
-    )
-    .await?;
-
-    let mut grant = sandbox(vec![FileSystemSandboxEntry::new(
-        tmp,
-        FileSystemAccessMode::Read,
-    )]);
-    grant.temporary_directories = environment.force_info().await?.temporary_directories;
-    assert_eq!(read(&moved_inside, &grant).await?, b"inside");
-    assert_sandbox_denied(
-        &read(&moved.join("outside"), &grant)
-            .await
-            .expect_err("outside :tmpdir"),
-    );
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sandboxed_file_system_helper_finds_bwrap_on_preserved_path() -> Result<()> {
-    let tmp = TempDir::new()?;
-    let fake_bin_dir = tmp.path().join("bin");
-    let fake_bwrap = write_fake_bwrap(&fake_bin_dir)?;
-    let mut path_entries = vec![fake_bin_dir];
-    if let Some(path) = std::env::var_os("PATH") {
-        path_entries.extend(std::env::split_paths(&path));
-    }
-    let helper_path = std::env::join_paths(path_entries)?;
-
-    let server = exec_server_with_env([("PATH", helper_path.as_os_str())], &[]).await?;
-    let environment = Environment::create_for_tests(Some(server.websocket_url().to_string()))?;
-    let file_system = environment.get_filesystem();
-    let workspace = tmp.path().join("workspace");
-    std::fs::create_dir_all(&workspace)?;
-    let file_path = workspace.join("created.txt");
-    let sandbox = workspace_write_sandbox(workspace);
-
-    file_system
-        .write_file(
-            &PathUri::from_host_native_path(&file_path)?,
-            b"written through fs helper".to_vec(),
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await?;
-
-    assert_eq!(std::fs::read(&file_path)?, b"written through fs helper");
-
-    let bwrap_log = fake_bwrap.with_file_name("bwrap.log");
-    let log = std::fs::read_to_string(&bwrap_log)
-        .with_context(|| format!("expected fake bwrap log at {}", bwrap_log.display()))?;
-    assert!(
-        log.contains("--argv0"),
-        "expected fs helper sandbox path to invoke PATH bwrap with --argv0, got: {log}"
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_read_file_materializes_environment_workspace_roots() -> Result<()> {
-    let context = create_file_system_context(FileSystemImplementation::Remote).await?;
-    let file_system = context.file_system;
-    let tmp = TempDir::new()?;
-    let workspace = tmp.path().join("workspace");
-    let workspace_file = workspace.join("included.txt");
-    let excluded_file = tmp.path().join("excluded.txt");
-    std::fs::create_dir(&workspace)?;
-    std::fs::write(&workspace_file, b"included")?;
-    std::fs::write(&excluded_file, b"excluded")?;
-
-    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-        path: FileSystemPath::Special {
-            value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-        },
-        access: FileSystemAccessMode::Read,
-        missing_path_behavior: None,
-    }]);
-    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-        PathUri::from_host_native_path(tmp.path())?,
-    );
-    sandbox.workspace_roots = vec![PathUri::from_host_native_path(&workspace)?];
-
-    assert_eq!(
-        file_system
-            .read_file(
-                &PathUri::from_host_native_path(&workspace_file)?,
-                Default::default(),
-                Some(&sandbox),
-            )
-            .await?,
-        b"included"
-    );
-    let error = file_system
-        .read_file(
-            &PathUri::from_host_native_path(&excluded_file)?,
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-        .expect_err("read outside environment workspace roots should fail");
-    assert_sandbox_denied(&error);
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_read_file_preserves_empty_workspace_roots() -> Result<()> {
-    let context = create_file_system_context(FileSystemImplementation::Remote).await?;
-    let file_system = context.file_system;
-    let tmp = TempDir::new()?;
-    let file = tmp.path().join("excluded.txt");
-    std::fs::write(&file, b"excluded")?;
-
-    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-        path: FileSystemPath::Special {
-            value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-        },
-        access: FileSystemAccessMode::Read,
-        missing_path_behavior: None,
-    }]);
-    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-        PathUri::from_host_native_path(tmp.path())?,
-    );
-    sandbox.workspace_roots.clear();
-
-    let error = file_system
-        .read_file(
-            &PathUri::from_host_native_path(&file)?,
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-        .expect_err("empty workspace roots should not grant cwd access");
-    assert_sandbox_denied(&error);
-
-    Ok(())
-}
-
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1104,186 +798,7 @@ async fn file_system_walk_prunes_hidden_directories_without_claiming_visible_ali
 
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_write_rejects_unwritable_path(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let blocked_path = tmp.path().join("blocked.txt");
-
-    let sandbox = read_only_sandbox(tmp.path().to_path_buf());
-    let error = match file_system
-        .write_file(
-            &PathUri::from_host_native_path(&blocked_path)?,
-            b"nope".to_vec(),
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("write should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert!(!blocked_path.exists());
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Local ; "local")]
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_write_allows_explicit_alias_roots(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let Some(alias_root) = alias_root_candidate()? else {
-        return Ok(());
-    };
-
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = tempfile::Builder::new()
-        .prefix("codex-fs-sandbox-alias-")
-        .tempdir_in(&alias_root)?;
-    let file_path = tmp.path().join("note.txt");
-    let sandbox = workspace_write_sandbox(alias_root.clone());
-
-    file_system
-        .write_file(
-            &PathUri::from_host_native_path(&file_path)?,
-            b"created".to_vec(),
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-        .with_context(|| format!("write file through alias root mode={implementation}"))?;
-    assert_eq!(std::fs::read(&file_path)?, b"created");
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_read_rejects_symlink_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(outside_dir.join("secret.txt"), "nope")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path = allowed_dir.join("link").join("secret.txt");
-    let sandbox = read_only_sandbox(allowed_dir);
-    let error = match file_system
-        .read_file(
-            &PathUri::from_host_native_path(&requested_path)?,
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(_) => anyhow::bail!("read should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-
-    let error = file_system
-        .read_file_stream(
-            &PathUri::from_host_native_path(&requested_path)?,
-            Some(&sandbox),
-        )
-        .await
-        .err()
-        .context("streaming read should be blocked")?;
-    assert_sandbox_denied(&error);
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_read_rejects_symlink_parent_dotdot_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    let secret_path = tmp.path().join("secret.txt");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(&secret_path, "nope")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path =
-        PathUri::from_host_native_path(allowed_dir.join("link").join("..").join("secret.txt"))?;
-    let sandbox = read_only_sandbox(allowed_dir);
-    let error = match file_system
-        .read_file(&requested_path, Default::default(), Some(&sandbox))
-        .await
-    {
-        Ok(_) => anyhow::bail!("read should fail after path normalization"),
-        Err(error) => error,
-    };
-    // PathUri's native path constructor normalizes `link/../secret.txt` to
-    // `allowed/secret.txt` before the request reaches the filesystem layer.
-    // Depending on whether the platform/runtime resolves that normalized path
-    // through a top-level symlink alias, the request can surface as either
-    // "missing file" or an upfront sandbox rejection.
-    assert_normalized_path_rejected(&error);
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_write_rejects_symlink_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path = allowed_dir.join("link").join("blocked.txt");
-    let sandbox = workspace_write_sandbox(allowed_dir);
-    let error = match file_system
-        .write_file(
-            &PathUri::from_host_native_path(&requested_path)?,
-            b"nope".to_vec(),
-            Default::default(),
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("write should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert!(!outside_dir.join("blocked.txt").exists());
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_sandboxed_write_preserves_existing_hard_link(
+async fn file_system_write_preserves_existing_hard_link(
     implementation: FileSystemImplementation,
 ) -> Result<()> {
     let context = create_file_system_context(implementation).await?;
@@ -1300,13 +815,12 @@ async fn file_system_sandboxed_write_preserves_existing_hard_link(
     std::fs::write(&outside_file, "outside\n")?;
     std::fs::hard_link(&outside_file, &hard_link)?;
 
-    let sandbox = workspace_write_sandbox(allowed_dir);
     file_system
         .write_file(
             &PathUri::from_host_native_path(&hard_link)?,
             b"updated through existing hard link\n".to_vec(),
             Default::default(),
-            Some(&sandbox),
+            None,
         )
         .await
         .with_context(|| format!("mode={implementation}"))?;
@@ -1332,112 +846,6 @@ async fn file_system_sandboxed_write_preserves_existing_hard_link(
 
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_create_directory_rejects_symlink_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path = allowed_dir.join("link").join("created");
-    let sandbox = workspace_write_sandbox(allowed_dir);
-    let error = match file_system
-        .create_directory(
-            &PathUri::from_host_native_path(&requested_path)?,
-            CreateDirectoryOptions {
-                recursive: false,
-                follow_symlinks: true,
-            },
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("create_directory should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert!(!outside_dir.join("created").exists());
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_read_directory_rejects_symlink_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(outside_dir.join("secret.txt"), "nope")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path = allowed_dir.join("link");
-    let sandbox = read_only_sandbox(allowed_dir);
-    let error = match file_system
-        .read_directory(
-            &PathUri::from_host_native_path(&requested_path)?,
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(_) => anyhow::bail!("read_directory should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_copy_rejects_symlink_escape_destination(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(allowed_dir.join("source.txt"), "hello")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_destination = allowed_dir.join("link").join("copied.txt");
-    let sandbox = workspace_write_sandbox(allowed_dir.clone());
-    let error = match file_system
-        .copy(
-            &PathUri::from_host_native_path(allowed_dir.join("source.txt"))?,
-            &PathUri::from_host_native_path(&requested_destination)?,
-            CopyOptions { recursive: false },
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("copy should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert!(!outside_dir.join("copied.txt").exists());
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_system_remove_removes_symlink_not_target(
     implementation: FileSystemImplementation,
 ) -> Result<()> {
@@ -1454,7 +862,6 @@ async fn file_system_remove_removes_symlink_not_target(
     let symlink_path = allowed_dir.join("link");
     symlink(&outside_file, &symlink_path)?;
 
-    let sandbox = workspace_write_sandbox(allowed_dir);
     file_system
         .remove(
             &PathUri::from_host_native_path(&symlink_path)?,
@@ -1463,7 +870,7 @@ async fn file_system_remove_removes_symlink_not_target(
                 force: false,
                 follow_symlinks: true,
             },
-            Some(&sandbox),
+            None,
         )
         .await
         .with_context(|| format!("mode={implementation}"))?;
@@ -1471,84 +878,6 @@ async fn file_system_remove_removes_symlink_not_target(
     assert!(!symlink_path.exists());
     assert!(outside_file.exists());
     assert_eq!(std::fs::read_to_string(outside_file)?, "outside");
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_remove_rejects_symlink_escape(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    let outside_file = outside_dir.join("secret.txt");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(&outside_file, "outside")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_path = allowed_dir.join("link").join("secret.txt");
-    let sandbox = workspace_write_sandbox(allowed_dir);
-    let error = match file_system
-        .remove(
-            &PathUri::from_host_native_path(&requested_path)?,
-            RemoveOptions {
-                recursive: false,
-                force: false,
-                follow_symlinks: true,
-            },
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("remove should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert_eq!(std::fs::read_to_string(outside_file)?, "outside");
-
-    Ok(())
-}
-
-#[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_copy_rejects_symlink_escape_source(
-    implementation: FileSystemImplementation,
-) -> Result<()> {
-    let context = create_file_system_context(implementation).await?;
-    let file_system = context.file_system;
-
-    let tmp = TempDir::new()?;
-    let allowed_dir = tmp.path().join("allowed");
-    let outside_dir = tmp.path().join("outside");
-    let outside_file = outside_dir.join("secret.txt");
-    let requested_destination = allowed_dir.join("copied.txt");
-    std::fs::create_dir_all(&allowed_dir)?;
-    std::fs::create_dir_all(&outside_dir)?;
-    std::fs::write(&outside_file, "outside")?;
-    symlink(&outside_dir, allowed_dir.join("link"))?;
-
-    let requested_source = allowed_dir.join("link").join("secret.txt");
-    let sandbox = workspace_write_sandbox(allowed_dir);
-    let error = match file_system
-        .copy(
-            &PathUri::from_host_native_path(&requested_source)?,
-            &PathUri::from_host_native_path(&requested_destination)?,
-            CopyOptions { recursive: false },
-            Some(&sandbox),
-        )
-        .await
-    {
-        Ok(()) => anyhow::bail!("copy should be blocked"),
-        Err(error) => error,
-    };
-    assert_sandbox_denied(&error);
-    assert!(!requested_destination.exists());
 
     Ok(())
 }

@@ -15,7 +15,9 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::MessageFileEnvironment;
 use codex_protocol::models::PermissionProfile;
+#[cfg(test)]
 use codex_protocol::protocol::AskForApproval;
+#[cfg(test)]
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentSelection;
@@ -114,6 +116,7 @@ impl TurnEnvironmentSnapshot {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn has_full_access(
         &self,
         approval_policy: AskForApproval,

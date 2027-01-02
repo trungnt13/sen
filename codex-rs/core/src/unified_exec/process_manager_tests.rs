@@ -1,19 +1,10 @@
 use super::*;
-use crate::sandboxing::ExecOptions;
 use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
 use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
 use crate::unified_exec::clamp_yield_time;
 use crate::unified_exec::process_tests::Cleanup;
 use crate::unified_exec::process_tests::remote_process_with_cleanup;
 use codex_exec_server::ExecOutputStream;
-use codex_network_proxy::ManagedNetworkSandboxContext;
-use codex_network_proxy::NetworkProxyConfig;
-use codex_network_proxy::RemoteNetworkProxyConfig;
-use codex_network_proxy::RemoteNetworkProxyLaunchConfig;
-use codex_protocol::config_types::WindowsSandboxLevel;
-use codex_protocol::sandbox::SandboxOverride;
-use codex_sandboxing::SandboxExecRequest;
-use codex_sandboxing::SandboxType;
 use core_test_support::assert_regex_match;
 use pretty_assertions::assert_eq;
 use tokio::sync::Notify;
@@ -193,20 +184,10 @@ fn exec_env_policy_excludes_non_inheritable_and_runtime_variables() {
 
 #[tokio::test]
 async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
-    let policy_cwd = PathUri::parse("file:///workspace").expect("policy cwd");
     let command_cwd = PathUri::parse("file:///workspace/subdir").expect("command cwd");
-    let permission_profile = codex_protocol::models::PermissionProfile::Disabled;
-    let managed_network = ManagedNetworkSandboxContext {
-        loopback_ports: vec![43123],
-        allow_local_binding: false,
-        transparent_tcp: true,
-        ..Default::default()
-    };
-    let launch = SandboxExecRequest {
-        command: vec!["bash".to_string(), "-lc".to_string(), "true".to_string()],
-        native_program: None,
+    let mut request = ExecRequest {
+        argv: vec!["bash".to_string(), "-lc".to_string(), "true".to_string()],
         cwd: command_cwd.clone(),
-        sandbox_policy_cwd: policy_cwd.clone(),
         env: HashMap::from([
             ("HOME".to_string(), "/client-home".to_string()),
             ("PATH".to_string(), "/sandbox-path".to_string()),
@@ -221,24 +202,10 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
                 "/client/custom-ca.pem".to_string(),
             ),
         ]),
-        network: None,
-        network_environment_id: None,
-        sandbox: SandboxType::None,
-        sandbox_override: SandboxOverride::NoOverride,
-        windows_sandbox_level: WindowsSandboxLevel::Disabled,
-        permission_profile: permission_profile.clone(),
         arg0: None,
+        exec_server_env_config: None,
+        exec_server_shell_snapshot: None,
     };
-    let mut request = ExecRequest::from_sandbox_exec_request(
-        launch,
-        ExecOptions {
-            expiration: crate::exec::ExecExpiration::DefaultTimeout,
-            capture_policy: crate::exec::ExecCapturePolicy::ShellTool,
-        },
-        &[],
-    )
-    .await
-    .expect("exec request");
     request.exec_server_env_config = Some(ExecServerEnvConfig {
         policy: codex_exec_server::ExecEnvPolicy {
             inherit: codex_protocol::config_types::ShellEnvironmentPolicyInherit::Core,
@@ -261,16 +228,9 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
             ),
         ]),
     });
-    request.exec_server_enforce_managed_network = true;
-    request.exec_server_managed_network = Some(managed_network.clone());
-    let proxy_settings_mode = codex_sandboxing::WindowsSandboxProxySettingsMode::Preserve;
     let params_for_request = |request: &ExecRequest| {
         exec_server_params_for_request(
-            /*process_id*/ 123,
-            request,
-            /*tool_ctx*/ None,
-            proxy_settings_mode,
-            /*tty*/ true,
+            /*process_id*/ 123, request, /*tool_ctx*/ None, /*tty*/ true,
         )
     };
     let params = params_for_request(&request);
@@ -281,14 +241,6 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
     );
     assert_ne!(params.process_id, params_for_request(&request).process_id);
     assert_eq!(params.metadata, None);
-    assert!(params.enforce_managed_network);
-    assert_eq!(
-        params.managed_network,
-        Some(ManagedNetworkSandboxContext {
-            transparent_tcp: false,
-            ..managed_network
-        })
-    );
     assert!(params.env_policy.is_some());
     assert_eq!(
         params.env,
@@ -312,46 +264,12 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
     let mut snapshot_env = params.env;
     snapshot_env.remove("PATH");
     assert_eq!(params_for_request(&request).env, snapshot_env);
-    request.exec_server_sandbox = Some(
-        codex_exec_server::FileSystemSandboxContext::from_permission_profile(
-            permission_profile,
-            request.sandbox_policy_cwd().clone(),
-        ),
-    );
     let first = params_for_request(&request);
     let second = params_for_request(&request);
     assert_eq!(first.cwd, command_cwd);
-    assert_eq!(
-        first.sandbox.as_ref().map(|sandbox| &sandbox.cwd),
-        Some(&policy_cwd)
-    );
-    assert_eq!(first.requests_transparent_tcp(), cfg!(target_os = "linux"));
-    assert_eq!(
-        first
-            .sandbox
-            .as_ref()
-            .and_then(|sandbox| sandbox.windows_sandbox_proxy_settings_mode),
-        Some(codex_sandboxing::WindowsSandboxProxySettingsMode::Preserve)
-    );
     assert!(first.process_id.as_str().starts_with("123-"));
     assert!(second.process_id.as_str().starts_with("123-"));
     assert_ne!(first.process_id, second.process_id);
-
-    request.exec_server_shell_snapshot = None;
-    request.exec_server_managed_network = None;
-    request.exec_server_network_proxy = Some(RemoteNetworkProxyLaunchConfig::new(
-        RemoteNetworkProxyConfig::from_effective_config(&NetworkProxyConfig {
-            enabled: true,
-            transparent_tcp: true,
-            ..Default::default()
-        })
-        .unwrap(),
-    ));
-    assert!(params_for_request(&request).requests_transparent_tcp());
-    request.exec_server_sandbox = None;
-    let proxy = params_for_request(&request).network_proxy.unwrap().proxy;
-    assert!(proxy.enabled);
-    assert!(!proxy.transparent_tcp);
 }
 
 #[cfg(windows)]
@@ -466,16 +384,6 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
     assert_eq!(collected, expected);
 }
 
-#[tokio::test]
-async fn network_denial_fallback_message_names_sandbox_network_proxy() {
-    let message = network_denial_message(/*deferred*/ None);
-
-    assert_eq!(
-        message,
-        "Network access was denied by the Codex sandbox network proxy."
-    );
-}
-
 async fn remote_terminal(
     write_status: codex_exec_server::WriteStatus,
     tty: bool,
@@ -514,21 +422,10 @@ async fn remote_terminal(
         "command".to_string(),
         environment.cwd().clone(),
         environment.selection.environment_id.clone(),
-        super::super::TerminalPermissions::for_launch(
-            environment,
-            &turn,
-            super::super::TerminalSandboxSource::Native,
-            crate::sandboxing::SandboxPermissions::UseDefault,
-            /*additional_permissions*/ None,
-            /*internal_permissions*/ None,
-        ),
         /*plugin_attribution*/ None,
         Instant::now(),
         &reservation,
         tty,
-        /*network_approval*/ None,
-        /*network_denial_monitor*/ None,
-        /*publication*/ None,
         Arc::clone(&process.output_handles().output_buffer),
         Arc::new(AtomicBool::new(false)),
     );
@@ -660,7 +557,6 @@ async fn failed_initial_end_for_unstored_process_uses_fallback_output() {
             .unified_exec_manager
             .reserve_process_id()
             .await,
-        network: None,
     };
 
     let output_buffer = Arc::new(tokio::sync::Mutex::new(OutputBuffers::default()));
@@ -785,12 +681,12 @@ fn pruning_protects_recent_processes_even_if_exited() {
 #[cfg(unix)]
 #[tokio::test]
 async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing() {
-    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let (_, _turn) = crate::session::tests::make_session_and_context().await;
     let exited_process = Arc::new(
         crate::unified_exec::process_tests::remote_process(
             codex_exec_server::WriteStatus::Accepted,
             /*terminate_error*/ None,
-            codex_sandboxing::SandboxType::None,
+            codex_protocol::sandbox::SandboxType::None,
         )
         .await,
     );
@@ -802,7 +698,7 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
         crate::unified_exec::process_tests::remote_process(
             codex_exec_server::WriteStatus::Accepted,
             /*terminate_error*/ None,
-            codex_sandboxing::SandboxType::None,
+            codex_protocol::sandbox::SandboxType::None,
         )
         .await,
     );
@@ -830,17 +726,7 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
                 raw_command: format!("command-{process_id}"),
                 tty: false,
                 environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
-                permissions: super::super::TerminalPermissions::for_launch(
-                    turn.initial_environments
-                        .resolve_env(/*target*/ None)
-                        .expect("turn environment"),
-                    &turn,
-                    super::super::TerminalSandboxSource::Native,
-                    crate::sandboxing::SandboxPermissions::UseDefault,
-                    /*additional_permissions*/ None,
-                    /*internal_permissions*/ None,
-                ),
-                network_approval: None,
+
                 session: std::sync::Weak::new(),
                 last_used: if is_exited {
                     now - Duration::from_secs(1)

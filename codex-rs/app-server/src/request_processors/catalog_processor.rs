@@ -2,11 +2,7 @@ use super::*;
 use crate::model_catalog::ModelCatalog;
 use codex_app_server_protocol::ExperimentalFeatureState;
 use codex_app_server_protocol::Model;
-use codex_config::ConfigPathContext;
-use codex_core::config::permission_profile_catalog;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_utils_absolute_path::AbsolutePathBufGuard;
-use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use futures::StreamExt;
 
@@ -278,9 +274,7 @@ impl CatalogRequestProcessor {
         &self,
         params: PermissionProfileListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.permission_profile_list_response(params)
-            .await
-            .map(|response| Some(response.into()))
+        Self::permission_profile_list_response(params).map(|response| Some(response.into()))
     }
 
     pub(crate) async fn collaboration_mode_list(
@@ -299,21 +293,6 @@ impl CatalogRequestProcessor {
         self.mock_experimental_method_inner(params)
             .await
             .map(|response| Some(response.into()))
-    }
-
-    async fn resolve_cwd_config(
-        &self,
-        cwd: &Path,
-    ) -> Result<(AbsolutePathBuf, ConfigLayerStack), String> {
-        let cwd_abs =
-            AbsolutePathBuf::relative_to_current_dir(cwd).map_err(|err| err.to_string())?;
-        let config_layer_stack = self
-            .config_manager
-            .load_config_layers_for_cwd(cwd_abs.clone())
-            .await
-            .map_err(|err| err.to_string())?;
-
-        Ok((cwd_abs, config_layer_stack))
     }
 
     async fn load_latest_config(
@@ -509,39 +488,19 @@ impl CatalogRequestProcessor {
         })
     }
 
-    async fn permission_profile_list_response(
-        &self,
+    fn permission_profile_list_response(
         params: PermissionProfileListParams,
     ) -> Result<PermissionProfileListResponse, JSONRPCErrorError> {
-        let PermissionProfileListParams { cursor, limit, cwd } = params;
-        let (cwd, config_layer_stack) = match cwd {
-            Some(cwd) => self
-                .resolve_cwd_config(&PathBuf::from(cwd))
-                .await
-                .map_err(|err| internal_error(format!("failed to reload config: {err}")))?,
-            None => (
-                self.config.cwd.clone(),
-                self.config_manager
-                    .load_config_layers(/*cwd*/ None)
-                    .await
-                    .map_err(|err| internal_error(format!("failed to reload config: {err}")))?,
-            ),
-        };
-        let context = ConfigPathContext::new(
-            PathConvention::native(),
-            Some(PathUri::from_abs_path(&cwd)),
-            AbsolutePathBufGuard::home_directory()
-                .and_then(|home| PathUri::from_host_native_path(home).ok()),
-        );
-        let profiles = permission_profile_catalog(&config_layer_stack, &context)
-            .map_err(|err| internal_error(format!("failed to resolve permission profiles: {err}")))?
-            .into_iter()
-            .map(|profile| PermissionProfileSummary {
-                id: profile.id,
-                description: profile.description,
-                allowed: profile.allowed,
-            })
-            .collect::<Vec<_>>();
+        let PermissionProfileListParams {
+            cursor,
+            limit,
+            cwd: _,
+        } = params;
+        let profiles = [PermissionProfileSummary {
+            id: codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_owned(),
+            description: None,
+            allowed: true,
+        }];
         let total = profiles.len();
         let effective_limit = limit.unwrap_or(total as u32).max(1) as usize;
         let effective_limit = effective_limit.min(total);

@@ -22,7 +22,6 @@ pub(super) async fn fork_source(
         config.codex_home.clone(),
         Some(ExecServerRuntimeOptions::from_optional_paths(
             arg0_paths.codex_self_exe.clone(),
-            arg0_paths.codex_linux_sandbox_exe.clone(),
         )?),
         network.policy.bind(config.http_client_factory()),
     )

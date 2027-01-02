@@ -19,8 +19,6 @@ use crate::app_event::RateLimitRefreshOrigin;
 use crate::app_event::RateLimitSource;
 use crate::app_event::RunningTaskExitAction;
 use crate::app_event::ThreadTitleDestination;
-#[cfg(target_os = "windows")]
-use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_event_sender::AppEventSender;
 use crate::app_server_session::AppServerBootstrap;
 use crate::app_server_session::AppServerSession;
@@ -28,14 +26,10 @@ use crate::app_server_session::AppServerStartedThread;
 use crate::app_server_session::TurnPermissionsOverride;
 use crate::app_server_session::app_server_rate_limit_snapshots;
 use crate::bottom_pane::AppLinkViewParams;
-use crate::bottom_pane::ApplyPatchApprovalRequest;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::BottomPaneView;
-use crate::bottom_pane::ExecApprovalRequest;
 use crate::bottom_pane::FeedbackAudience;
-use crate::bottom_pane::McpElicitationApprovalRequest;
 use crate::bottom_pane::McpServerElicitationFormRequest;
-use crate::bottom_pane::PermissionsApprovalRequest;
 use crate::bottom_pane::RestrictedInputMode;
 use crate::bottom_pane::SelectionItem;
 use crate::bottom_pane::SelectionViewParams;
@@ -46,9 +40,6 @@ use crate::chatwidget::ExternalEditorState;
 use crate::chatwidget::ReplayKind;
 use crate::chatwidget::ThreadInputState;
 use crate::cwd_prompt::CwdPromptAction;
-use crate::diff_render::DiffSummary;
-use crate::exec_command::split_command_string;
-use crate::exec_command::strip_bash_lc_and_escape;
 use crate::external_editor;
 use crate::file_search::FileSearchManager;
 use crate::history_cell;
@@ -76,7 +67,6 @@ use crate::multi_agents::next_agent_shortcut_matches;
 use crate::multi_agents::previous_agent_shortcut_matches;
 use crate::multi_agents::sub_agent_activity_display;
 use crate::pager_overlay::Overlay;
-use crate::render::highlight::highlight_bash_to_lines;
 use crate::render::renderable::Renderable;
 use crate::resume_picker::SessionSelection;
 use crate::resume_picker::SessionTarget;
@@ -124,7 +114,6 @@ use codex_app_server_protocol::PluginReadParams;
 use codex_app_server_protocol::PluginReadResponse;
 use codex_app_server_protocol::PluginUninstallParams;
 use codex_app_server_protocol::PluginUninstallResponse;
-use codex_app_server_protocol::SandboxMode as AppServerSandboxMode;
 use codex_app_server_protocol::SendAddCreditsNudgeEmailParams;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
@@ -160,7 +149,6 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelUpgrade;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_approval_presets::builtin_permission_profile_for_active_permission_profile;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use crossterm::event::KeyCode;
@@ -242,7 +230,6 @@ mod event_dispatch;
 mod exit_summary;
 mod experimental_features;
 mod feedback_upload;
-mod file_change_approvals;
 mod history_pagination;
 mod history_ui;
 mod input;
@@ -266,7 +253,6 @@ mod native_history;
 mod owned_transcript;
 mod passive_pane;
 mod pending_interactive_replay;
-mod permission_shortcuts;
 mod platform_actions;
 mod plugin_mentions;
 pub(crate) mod provider;
@@ -348,7 +334,6 @@ use self::agent_navigation::AgentNavigationState;
 use self::app_server_requests::PendingAppServerRequests;
 use self::loaded_threads::find_loaded_subagent_threads_for_primary;
 use self::pending_interactive_replay::PendingInteractiveReplayState;
-pub(crate) use self::platform_actions::WindowsSandboxHost;
 use self::platform_actions::*;
 use self::side::SideParentStatus;
 use self::side::SideParentStatusChange;
@@ -359,6 +344,7 @@ pub(crate) use self::thread_events::ThreadInterruptFailure;
 use self::thread_events::*;
 use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;
+use crate::thread_environment_host::ThreadEnvironmentHost;
 
 const EXTERNAL_EDITOR_HINT: &str = "Save and close external editor to continue.";
 const THREAD_EVENT_CHANNEL_CAPACITY: usize = 32768;
@@ -428,85 +414,6 @@ fn collab_receiver_is_not_found(
             _ => false,
         },
         _ => false,
-    }
-}
-
-fn default_exec_approval_decisions(
-    network_approval_context: Option<&codex_app_server_protocol::NetworkApprovalContext>,
-    proposed_execpolicy_amendment: Option<&codex_app_server_protocol::ExecPolicyAmendment>,
-    proposed_network_policy_amendments: Option<
-        &[codex_app_server_protocol::NetworkPolicyAmendment],
-    >,
-    additional_permissions: Option<&codex_app_server_protocol::AdditionalPermissionProfile>,
-) -> Vec<codex_app_server_protocol::CommandExecutionApprovalDecision> {
-    use codex_app_server_protocol::CommandExecutionApprovalDecision;
-    use codex_app_server_protocol::NetworkPolicyRuleAction;
-
-    if network_approval_context.is_some() {
-        let mut decisions = vec![
-            CommandExecutionApprovalDecision::Accept,
-            CommandExecutionApprovalDecision::AcceptForSession,
-        ];
-        if let Some(amendment) = proposed_network_policy_amendments.and_then(|amendments| {
-            amendments
-                .iter()
-                .find(|amendment| amendment.action == NetworkPolicyRuleAction::Allow)
-        }) {
-            decisions.push(
-                CommandExecutionApprovalDecision::ApplyNetworkPolicyAmendment {
-                    network_policy_amendment: amendment.clone(),
-                },
-            );
-        }
-        decisions.push(CommandExecutionApprovalDecision::Cancel);
-        return decisions;
-    }
-
-    if additional_permissions.is_some() {
-        return vec![
-            CommandExecutionApprovalDecision::Accept,
-            CommandExecutionApprovalDecision::Cancel,
-        ];
-    }
-
-    let mut decisions = vec![CommandExecutionApprovalDecision::Accept];
-    if let Some(execpolicy_amendment) = proposed_execpolicy_amendment {
-        decisions.push(
-            CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
-                execpolicy_amendment: execpolicy_amendment.clone(),
-            },
-        );
-    }
-    decisions.push(CommandExecutionApprovalDecision::Cancel);
-    decisions
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct AutoReviewMode {
-    approval_policy: AskForApproval,
-    approvals_reviewer: ApprovalsReviewer,
-    active_permission_profile: ActivePermissionProfile,
-}
-
-/// Enabling the Auto-review experiment in the TUI should also switch the
-/// current `/permissions` settings to the matching Auto-review mode. Users
-/// can still change `/permissions` afterward; this just assumes that opting into
-/// the experiment means they want Auto-review enabled immediately.
-fn auto_review_mode() -> AutoReviewMode {
-    AutoReviewMode {
-        approval_policy: AskForApproval::OnRequest,
-        approvals_reviewer: ApprovalsReviewer::AutoReview,
-        active_permission_profile: ActivePermissionProfile::new(
-            BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
-        ),
-    }
-}
-
-#[cfg(test)]
-impl AutoReviewMode {
-    fn permission_profile(&self) -> PermissionProfile {
-        builtin_permission_profile_for_active_permission_profile(&self.active_permission_profile)
-            .expect("auto-review mode should use a built-in permission profile")
     }
 }
 
@@ -659,8 +566,6 @@ pub(crate) struct App {
     /// so shutdown events from other threads still take the normal failover path.
     pending_shutdown_exit_thread_id: Option<ThreadId>,
 
-    windows_sandbox: WindowsSandboxState,
-
     threads: BackendThreads,
     background_voice: Option<side_capture::BackgroundVoice>,
     /// Track title generation across thread switches and deduplicate automatic requests.
@@ -725,7 +630,6 @@ struct PendingMcpLoginStart {
 struct RuntimePermissionProfileOverride {
     permission_profile: PermissionProfile,
     active_permission_profile: Option<ActivePermissionProfile>,
-    network: Option<crate::legacy_core::config::NetworkProxySpec>,
     turn_override: RuntimePermissionProfileTurnOverride,
 }
 
@@ -761,7 +665,6 @@ impl RuntimePermissionProfileOverride {
         Self {
             permission_profile: config.permissions.permission_profile().clone(),
             active_permission_profile: config.permissions.active_permission_profile(),
-            network: config.permissions.network.clone(),
             turn_override: RuntimePermissionProfileTurnOverride::LegacySandbox,
         }
     }
@@ -776,7 +679,6 @@ impl RuntimePermissionProfileOverride {
     fn matches_config(&self, config: &Config) -> bool {
         self.permission_profile == *config.permissions.permission_profile()
             && self.active_permission_profile == config.permissions.active_permission_profile()
-            && self.network == config.permissions.network
     }
 
     fn turn_permission_profile(&self) -> Option<&PermissionProfile> {
@@ -931,9 +833,6 @@ impl App {
         crate::markdown_render::preferences::set_document_links(
             self.transcript_view.document_links,
         );
-        let view = self.thread_views.current_mut();
-        view.transcript_view
-            .sync_patch_approval(view.chat_widget.current_patch_approval());
         // Input for a chooser or the previous prompt must not decide an unseen request.
         let queued_prompt_needs_draw =
             !self.overlay_owns_input() && self.chat_widget.queued_prompt_needs_draw();

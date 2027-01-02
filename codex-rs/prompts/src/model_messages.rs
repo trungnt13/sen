@@ -13,15 +13,12 @@ use codex_protocol::openai_models::PersistentTurnBudget;
 use codex_protocol::openai_models::ToolDescriptionPrefixes;
 use codex_protocol::openai_models::ToolMessage;
 use codex_utils_cached_str::CodexCachedStr;
-use permissions::ResolvedApprovalMessages;
-use permissions::ResolvedPermissionMessages;
 
 mod apps;
 mod collaboration;
 mod guardian;
 mod incremental_tools;
 mod multi_agent;
-pub(crate) mod permissions;
 mod plugins;
 
 pub use apps::ResolvedAppsInstructions;
@@ -107,20 +104,16 @@ impl<'a> ResolvedModelMessages<'a> {
         )
     }
 
-    /// Resolves approval messages and their bundled alternatives.
-    pub(crate) fn approvals(self) -> ResolvedApprovalMessages<'a> {
-        ResolvedApprovalMessages::new(
-            self.catalog_messages
-                .and_then(|messages| messages.approvals.as_ref()),
-        )
+    pub(crate) fn never_approval_instructions(self) -> Option<&'a str> {
+        self.catalog_messages?.approvals.as_ref()?.never.as_deref()
     }
 
-    /// Resolves permission templates without preparing runtime permission facts.
-    pub(crate) fn permissions(self) -> ResolvedPermissionMessages<'a> {
-        ResolvedPermissionMessages::new(
-            self.catalog_messages
-                .and_then(|messages| messages.permissions.as_ref()),
-        )
+    pub(crate) fn full_access_instructions(self) -> Option<&'a str> {
+        self.catalog_messages?
+            .permissions
+            .as_ref()?
+            .danger_full_access
+            .as_deref()
     }
 
     /// Resolves mode overrides while retaining bundled alternatives and absent values.
@@ -372,3 +365,7 @@ mod apps_tests;
 #[cfg(test)]
 #[path = "model_messages/plugins_tests.rs"]
 mod plugins_tests;
+
+#[cfg(test)]
+#[path = "permissions_instructions_tests.rs"]
+mod permissions_instructions_tests;

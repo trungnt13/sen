@@ -134,3 +134,8 @@ pub fn validate_https_endpoint_url(value: &str, field: &str) -> Result<Url, Stri
         .filter(|url| url.scheme() == "https")
         .ok_or_else(|| format!("{field} URLs must use HTTPS without userinfo or fragments"))
 }
+
+pub use crate::custom_ca::CUSTOM_CA_ENV_KEYS;
+pub use crate::network_policy::is_non_public_ip;
+pub use crate::outbound_proxy::DEFAULT_NO_PROXY_VALUE;
+pub use crate::outbound_proxy::PROXY_ENV_KEYS;

@@ -89,8 +89,6 @@ use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::SkillsListParams;
 use codex_app_server_protocol::SkillsListResponse;
 use codex_app_server_protocol::Thread;
-use codex_app_server_protocol::ThreadApproveGuardianDeniedActionParams;
-use codex_app_server_protocol::ThreadApproveGuardianDeniedActionResponse;
 use codex_app_server_protocol::ThreadArchiveParams;
 use codex_app_server_protocol::ThreadArchiveResponse;
 use codex_app_server_protocol::ThreadBackgroundTerminal;
@@ -158,7 +156,6 @@ use codex_app_server_protocol::UserInput;
 use codex_context_fragments::SideConversationPolicy;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::ThreadId;
-use codex_protocol::approvals::GuardianAssessmentEvent;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::ContentItem;
@@ -2167,67 +2164,9 @@ impl AppServerSession {
                             .permission_profile_for_cwd(&parent.cwd)
                             .is_ok_and(|child| child == parent.profile)))
         } else if let ForkPermissionMode::Launch(choices) = &permission_mode {
-            let layers = &config.config_layer_stack;
-            let requirements = layers.requirements();
-            let managed = layers.requirements_toml();
-            let allowed = &managed.allowed_permission_profiles;
-            let policy = response.approval_policy.to_core();
-            let reviewer = response.approvals_reviewer.to_core();
-            let active = response.active_permission_profile.as_ref().map(|p| &p.id);
-            let profile = response.sandbox.permission_profile_template();
-            let workspace = choices.workspace_write.as_ref();
-            // The legacy sandbox includes runtime roots. An unloaded parent has no
-            // environments in thread/read, so only the fork can report its restored roots.
-            let mut sandbox = response.sandbox.clone();
-            if let codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
-                writable_roots, ..
-            } = &mut sandbox
-            {
-                let roots = match fork_parent.as_ref().and_then(|p| p.environments.as_deref()) {
-                    Some([env]) => env.runtime_workspace_roots.as_slice(),
-                    None => reported_workspace_roots(
-                        &response.thread,
-                        &response.runtime_workspace_roots,
-                    ),
-                    Some(_) => &[],
-                };
-                writable_roots.retain(|root| !roots.contains(root));
-            }
-            let auto_review = requirements.auto_review_required_for_model(&response.model);
-            // A matching reviewer alone doesn't prevent prefix rules from bypassing review.
-            let requires_ignore = managed
-                .auto_review
-                .as_ref()
-                .and_then(|r| r.ignore_rules.as_ref())
-                .is_some_and(|models| models.contains(&response.model));
-            let missing_rule = requires_ignore
-                && !self
-                    .request_handle()
-                    .request_typed::<ConfigRequirementsReadResponse>(
-                        ClientRequest::ConfigRequirementsRead {
-                            request_id: self.next_request_id(),
-                            params: None,
-                        },
-                    )
-                    .await
-                    .ok()
-                    .and_then(|r| r.requirements?.auto_review?.ignore_rules)
-                    .is_some_and(|models| models.contains(&response.model));
-            !profile.is_ok_and(|p| {
-                requirements.permission_profile.can_set(&p).is_ok()
-                    && !(auto_review && p.file_system_sandbox_policy().has_full_disk_write_access())
-            }) || missing_rule
-                || requirements.approval_policy.can_set(&policy).is_err()
-                || requirements.approvals_reviewer.can_set(&reviewer).is_err()
-                || (auto_review
-                    && reviewer != codex_protocol::config_types::ApprovalsReviewer::AutoReview)
-                || choices.approval_policy.is_some_and(|value| policy != value)
-                || choices.approvals_reviewer.is_some_and(|r| r != reviewer)
-                || (choices.profile_id.is_some() && choices.profile_id.as_ref() != active)
-                || allowed
-                    .as_ref()
-                    .is_some_and(|ids| active.and_then(|id| ids.get(id)) != Some(&true))
-                || workspace.is_some_and(|expected| &sandbox != expected)
+            choices
+                .approvals_reviewer
+                .is_some_and(|reviewer| response.approvals_reviewer.to_core() != reviewer)
         } else {
             false
         };
@@ -2970,27 +2909,6 @@ impl AppServerSession {
         Ok(())
     }
 
-    pub(crate) async fn thread_approve_guardian_denied_action(
-        &mut self,
-        thread_id: ThreadId,
-        event: &GuardianAssessmentEvent,
-    ) -> Result<()> {
-        let request_id = self.next_request_id();
-        let _: ThreadApproveGuardianDeniedActionResponse = self
-            .request_handle
-            .request_typed(ClientRequest::ThreadApproveGuardianDeniedAction {
-                request_id,
-                params: ThreadApproveGuardianDeniedActionParams {
-                    thread_id: thread_id.to_string(),
-                    event: serde_json::to_value(event)
-                        .wrap_err("failed to serialize Auto Review denial event")?,
-                },
-            })
-            .await
-            .wrap_err("thread/approveGuardianDeniedAction failed in TUI")?;
-        Ok(())
-    }
-
     pub(crate) async fn list_background_terminals(
         &mut self,
         thread_id: ThreadId,
@@ -3681,7 +3599,7 @@ fn thread_resume_params_from_config(
         service_tier,
         cwd: thread_cwd_from_config(&config, thread_params_mode, remote_cwd_override),
         runtime_workspace_roots: thread_params_mode.workspace_roots_from_config(&config),
-        approval_policy: Some(config.permissions.approval_policy.value().into()),
+        approval_policy: launch_approval_policy(&config),
         approvals_reviewer: approvals_reviewer_override_from_config(&config),
         sandbox,
         permissions,
@@ -4104,7 +4022,7 @@ async fn thread_session_state_from_thread_response(
         read_only_history: false,
         thread_settings_confirmed: true,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::windows_sandbox::host_from_environments(environments),
+        environment_host: crate::thread_environment_host::host_from_environments(environments),
         default_environment_cwd: crate::session_state::default_environment_cwd(
             environments.unwrap_or_default(),
         ),

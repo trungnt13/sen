@@ -388,40 +388,10 @@ impl ChatWidget {
         if !self.quick_dials_available() {
             return;
         }
-        let permissions = self
-            .config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| -> Result<QuickDial, &'static str> {
-                let approval_policy =
-                    AskForApproval::from(self.config.permissions.approval_policy.value());
-                let approval_policy = match approval_policy {
-                    AskForApproval::UnlessTrusted => "untrusted".to_string(),
-                    AskForApproval::OnRequest => "on-request".to_string(),
-                    AskForApproval::Never => "never".to_string(),
-                    granular @ AskForApproval::Granular { .. } => serde_json::to_string(&granular)
-                        .map_err(|_| "The approval policy cannot be recalled.")?,
-                };
-                let profile_id = shlex::try_quote(&profile.id)
-                    .map_err(|_| "The permission profile name cannot be recalled.")?;
-                let approval_policy = shlex::try_quote(&approval_policy)
-                    .map_err(|_| "The approval policy cannot be recalled.")?;
-                let input = format!(
-                    "/permissions {profile_id} --approval-policy={approval_policy} --reviewer={}",
-                    self.config.approvals_reviewer
-                );
-                let dial = QuickDial { input, label: None };
-                dial.validate()?;
-                Ok(dial)
-            })
-            .unwrap_or(Err(
-                "Select a named permission profile with /permissions first.",
-            ));
         let terminal_title = self.current_terminal_title_quick_dial();
         let status_line = self.current_status_line_quick_dial();
         let items = [
             ("Current model", self.current_model_quick_dial()),
-            ("Current permissions", permissions),
             ("Current terminal title", terminal_title),
             ("Current status line", status_line),
         ]

@@ -1342,7 +1342,6 @@ fn shift_click_extends_from_the_fixed_in_cell_text_anchor() {
                 modifiers: KeyModifiers::SHIFT,
             },
             &cells,
-            /*patch_approval*/ None,
         );
         assert_eq!(view.selected_text(&cells).as_deref(), Some(expected));
     }
@@ -1401,7 +1400,6 @@ fn shift_click_replaces_the_cell_mark_at_the_same_endpoint() {
             modifiers: KeyModifiers::SHIFT,
         },
         &cells,
-        /*patch_approval*/ None,
     );
     let selection = view.selection.as_ref().unwrap();
     assert_eq!((selection.start, selection.end), bounds);

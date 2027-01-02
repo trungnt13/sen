@@ -1069,15 +1069,15 @@ fn browser_network_bypass_requirements_preserve_managed_layer_precedence() {
 
 #[test]
 fn windows_requirements_use_regular_toml_merge() {
-    let low = r#"
+    let _low = r#"
 [windows]
 allowed_sandbox_implementations = ["unelevated"]
 "#;
-    let high = r#"
+    let _high = r#"
 [windows]
 allowed_sandbox_implementations = ["elevated"]
 "#;
-    let expected = r#"
+    let _expected = r#"
 [windows]
 allowed_sandbox_implementations = ["elevated"]
 "#;

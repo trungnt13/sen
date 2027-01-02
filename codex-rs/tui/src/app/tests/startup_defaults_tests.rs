@@ -53,7 +53,6 @@ pub(super) async fn run_startup_for_test(
         /*initial_permission_config*/ None,
         codex_feedback::CodexFeedback::new(),
         /*is_first_run*/ false,
-        /*should_prompt_windows_sandbox_nux_at_startup*/ false,
         app_server_target,
         Arc::new(EnvironmentManager::default_for_tests()),
         Duration::ZERO,
@@ -517,7 +516,6 @@ requires_openai_auth = false
             &defaults,
             &cli_kv_overrides,
             &harness_overrides,
-            &EnvironmentManager::default_for_tests(),
         );
         if server_owned {
             bootstrap_server_owned_start(
@@ -936,15 +934,13 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
         )];
         assert!(!statusline_enabled(Some(&defaults), &disable));
         assert!(!statusline_enabled(/*startup_config*/ None, &[]));
-        let defaults_read = prepare_fresh_startup_config(
+        prepare_fresh_startup_config(
             &mut config,
             &server,
             &defaults,
             &[],
             &ConfigOverrides::default(),
-            &EnvironmentManager::default_for_tests(),
         );
-        assert!(!defaults_read.prompt_windows_sandbox);
         assert_eq!(
             config.model_reasoning_summary,
             Some(codex_protocol::config_types::ReasoningSummary::Concise)

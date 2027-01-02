@@ -314,31 +314,6 @@ async fn max_conversation_width_reloads_on_resume_picker_exit() -> Result<()> {
 }
 
 #[tokio::test]
-async fn max_conversation_width_keeps_full_access_dialog_centered_over_capped_backdrop()
--> Result<()> {
-    let mut app = make_test_app().await;
-    app.local_settings.tui.max_conversation_width = Some(20);
-    let preset = codex_utils_approval_presets::builtin_approval_presets()
-        .into_iter()
-        .find(|preset| preset.id == "full-access")
-        .unwrap();
-    app.chat_widget.open_full_access_confirmation(
-        preset, /*return_to_permissions*/ true, /*profile_selection*/ None,
-    );
-    let size = Size::new(/*width*/ 120, /*height*/ 20);
-    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
-    let area = app.render_chat_widget_frame(&mut tui, size)?;
-    assert_eq!(area.width, 20);
-    let mut buffer =
-        crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal).clone();
-    // Mask the capped backdrop's platform-dependent footer. Everything outside
-    // it should be blank except for the centered warning.
-    ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, &mut buffer);
-    insta::assert_snapshot!(transcript_composer::buffer_text(&buffer));
-    Ok(())
-}
-
-#[tokio::test]
 async fn max_conversation_width_replays_inline_history_on_resume_picker_exit() -> Result<()> {
     let mut app = make_test_app().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;

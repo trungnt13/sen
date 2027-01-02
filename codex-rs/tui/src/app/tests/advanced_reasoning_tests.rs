@@ -25,7 +25,7 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
     app.app_server_backend_id = Some(app_server.backend_id());
     app.configure_test_session(ThreadSessionState {
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         model: "gpt-5.4".to_string(),
         model_provider_id: app.config.model_provider_id.clone(),
         reasoning_effort: Some(ReasoningEffortConfig::Ultra),
@@ -80,14 +80,14 @@ async fn switching_from_ultra_thread_restores_configured_plan_effort() {
         .set_feature_enabled(Feature::CollaborationModes, /*enabled*/ true);
     let ultra_session = ThreadSessionState {
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         model: "gpt-5.4".to_string(),
         reasoning_effort: Some(ReasoningEffortConfig::Ultra),
         ..test_thread_session(ThreadId::new(), test_path_buf("/tmp/ultra"))
     };
     let normal_session = ThreadSessionState {
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         model: "gpt-5.4".to_string(),
         reasoning_effort: Some(ReasoningEffortConfig::Medium),
         ..test_thread_session(ThreadId::new(), test_path_buf("/tmp/normal"))

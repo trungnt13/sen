@@ -240,131 +240,6 @@ async fn turn_start_failure_is_shown_without_exiting() -> Result<()> {
 }
 
 #[tokio::test]
-async fn misalignment_policy_blocks_queued_turns_and_goal_resumption() -> Result<()> {
-    let (mut app, _app_event_rx, mut op_rx) = make_test_app_with_channels().await;
-    let checkout = tempfile::tempdir()?;
-    app.config.cwd = AbsolutePathBuf::from_absolute_path(checkout.path())?;
-    for args in [
-        vec!["init", "--quiet"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "initial",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(checkout.path())
-                .status()?
-                .success()
-        );
-    }
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
-    let started = app_server.start_thread(&app.config).await?;
-    let thread_id = started.session.thread_id;
-    let session = started.session.clone();
-    app.enqueue_primary_thread_session(started.session, started.turns)
-        .await?;
-    app_server
-        .thread_goal_set(
-            thread_id,
-            Some("Do not restart this stopped goal".to_string()),
-            Some(ThreadGoalStatus::Blocked),
-            /*token_budget*/ None,
-        )
-        .await?;
-    app.chat_widget
-        .restore_user_message_to_composer("queued before terminal failure".into());
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let queued_turn = next_user_turn_op(&mut op_rx);
-    let failed_turn = Turn {
-        error: Some(AppServerTurnError {
-            misalignment: None,
-            message: "misalignment policy violation".to_string(),
-            codex_error_info: Some(CodexErrorInfo::MisalignmentPolicyViolation),
-            additional_details: None,
-        }),
-        ..test_turn("turn-1", TurnStatus::Failed, Vec::new())
-    };
-    app.enqueue_primary_thread_session(session, vec![failed_turn])
-        .await?;
-    let precaution = render_bottom_popup(&app.chat_widget, /*width*/ 80);
-    let AppServerRequestId::Integer(next_request_id) = app_server.next_request_id() else {
-        unreachable!("embedded app-server request IDs are integers");
-    };
-
-    app.maybe_prompt_resume_paused_goal_after_resume(&mut app_server, thread_id)
-        .await;
-    for event in [
-        AppEvent::CodexOp(queued_turn),
-        AppEvent::CodexOp(crate::app_command::AppCommand::ExecApproval {
-            id: "queued-approval".to_string(),
-            turn_id: None,
-            decision: codex_app_server_protocol::CommandExecutionApprovalDecision::Accept,
-        }),
-        AppEvent::SetThreadGoalStatus {
-            thread_id,
-            status: ThreadGoalStatus::Active,
-        },
-        AppEvent::SetThreadGoalDraft {
-            thread_id,
-            draft: crate::goal_files::GoalDraft {
-                objective: "Do not replace this stopped goal".to_string(),
-                ..Default::default()
-            },
-            mode: crate::app_event::ThreadGoalSetMode::ReplaceExisting,
-        },
-        AppEvent::StartSide {
-            parent_thread_id: thread_id,
-            user_message: Some("Do not fork this stopped thread".into()),
-            mode: crate::app_event::SideStartMode::Reuse,
-        },
-        AppEvent::ForkCurrentSession { name: None },
-        AppEvent::StartManagedWorktree {
-            mode: crate::app_event::ManagedWorktreeMode::Fork,
-            name: None,
-        },
-        AppEvent::OpenAgentPicker,
-        AppEvent::SelectAgentThread(thread_id),
-    ] {
-        app.handle_event(&mut tui, &mut app_server, event).await?;
-    }
-
-    assert!(!app.config.codex_home.join("worktrees").exists());
-    assert_eq!(
-        app_server.next_request_id(),
-        AppServerRequestId::Integer(next_request_id + 1)
-    );
-    assert_eq!(
-        render_bottom_popup(&app.chat_widget, /*width*/ 80),
-        precaution
-    );
-    assert_eq!(
-        app_server
-            .thread_goal_get(thread_id)
-            .await?
-            .goal
-            .unwrap()
-            .status,
-        ThreadGoalStatus::Blocked
-    );
-
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn misalignment_policy_in_parent_stops_active_side_conversation() -> Result<()> {
     let (mut app, _app_event_rx, mut op_rx) = make_test_app_with_channels().await;
     let parent_thread_id = ThreadId::new();
@@ -648,5 +523,125 @@ async fn interrupt_after_steer_commit_follows_the_displayed_preview() -> Result<
             tui.set_owned_screen(/*owned*/ false)?;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn misalignment_policy_blocks_queued_turns_and_goal_resumption() -> Result<()> {
+    let (mut app, _app_event_rx, mut op_rx) = make_test_app_with_channels().await;
+    let checkout = tempfile::tempdir()?;
+    app.config.cwd = AbsolutePathBuf::from_absolute_path(checkout.path())?;
+    for args in [
+        vec!["init", "--quiet"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(checkout.path())
+                .status()?
+                .success()
+        );
+    }
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let started = app_server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
+    let session = started.session.clone();
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    app_server
+        .thread_goal_set(
+            thread_id,
+            Some("Do not restart this stopped goal".to_string()),
+            Some(ThreadGoalStatus::Blocked),
+            /*token_budget*/ None,
+        )
+        .await?;
+    app.chat_widget
+        .restore_user_message_to_composer("queued before terminal failure".into());
+    app.chat_widget
+        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let queued_turn = next_user_turn_op(&mut op_rx);
+    let failed_turn = Turn {
+        error: Some(AppServerTurnError {
+            misalignment: None,
+            message: "misalignment policy violation".to_string(),
+            codex_error_info: Some(CodexErrorInfo::MisalignmentPolicyViolation),
+            additional_details: None,
+        }),
+        ..test_turn("turn-1", TurnStatus::Failed, Vec::new())
+    };
+    app.enqueue_primary_thread_session(session, vec![failed_turn])
+        .await?;
+    let precaution = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let AppServerRequestId::Integer(next_request_id) = app_server.next_request_id() else {
+        unreachable!("embedded app-server request IDs are integers");
+    };
+
+    app.maybe_prompt_resume_paused_goal_after_resume(&mut app_server, thread_id)
+        .await;
+    for event in [
+        AppEvent::CodexOp(queued_turn),
+        AppEvent::SetThreadGoalStatus {
+            thread_id,
+            status: ThreadGoalStatus::Active,
+        },
+        AppEvent::SetThreadGoalDraft {
+            thread_id,
+            draft: crate::goal_files::GoalDraft {
+                objective: "Do not replace this stopped goal".to_string(),
+                ..Default::default()
+            },
+            mode: crate::app_event::ThreadGoalSetMode::ReplaceExisting,
+        },
+        AppEvent::StartSide {
+            parent_thread_id: thread_id,
+            user_message: Some("Do not fork this stopped thread".into()),
+            mode: crate::app_event::SideStartMode::Reuse,
+        },
+        AppEvent::ForkCurrentSession { name: None },
+        AppEvent::StartManagedWorktree {
+            mode: crate::app_event::ManagedWorktreeMode::Fork,
+            name: None,
+        },
+        AppEvent::OpenAgentPicker,
+        AppEvent::SelectAgentThread(thread_id),
+    ] {
+        app.handle_event(&mut tui, &mut app_server, event).await?;
+    }
+
+    assert!(!app.config.codex_home.join("worktrees").exists());
+    assert_eq!(
+        app_server.next_request_id(),
+        AppServerRequestId::Integer(next_request_id + 1)
+    );
+    assert_eq!(
+        render_bottom_popup(&app.chat_widget, /*width*/ 80),
+        precaution
+    );
+    assert_eq!(
+        app_server
+            .thread_goal_get(thread_id)
+            .await?
+            .goal
+            .unwrap()
+            .status,
+        ThreadGoalStatus::Blocked
+    );
+
+    app_server.shutdown().await?;
     Ok(())
 }

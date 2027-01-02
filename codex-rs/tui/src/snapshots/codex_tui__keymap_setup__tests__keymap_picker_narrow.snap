@@ -5,9 +5,9 @@ expression: "render_picker(params, 78)"
 
   Keymap
   All configurable shortcuts.
-  164 actions, 0 customized, 7 unbound.
+  160 actions, 0 customized, 5 unbound.
 
-   All   Common   Customized (0)   Unbound (7)   App   Composer   Editor   ›
+   All   Common   Customized (0)   Unbound (5)   App   Composer   Editor   ›
 
   Type to search shortcuts
 
@@ -25,8 +25,6 @@ expression: "render_picker(params, 78)"
   Chat           Interrupt Turn             esc
   Chat           Decrease Reasoning Effort  alt-,, shift-down
   Chat           Increase Reasoning Effort  alt-., shift-up
-  Chat         - Previous Permission Mode   unbound
-  Chat         - Next Permission Mode       unbound
   Chat           Edit Queued Message        shift-left, alt-up
   Chat           Prompt Stack Back          shift-right, alt-down
   Chat           Skip Question              ctrl-]
@@ -35,5 +33,7 @@ expression: "render_picker(params, 78)"
   Chat           Toggle Voice Mute          f9
   Chat         - Scroll Up                  unbound
   Chat         - Scroll Down                unbound
+  Composer       Submit                     enter
+  Composer       Queue                      tab
 ↓
   left/right group · enter edit shortcut · * custom · - unbound · esc close

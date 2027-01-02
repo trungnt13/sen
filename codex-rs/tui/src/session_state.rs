@@ -9,7 +9,6 @@ use std::sync::Arc;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ThreadEnvironment;
 use codex_protocol::ThreadId;
-use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
@@ -47,16 +46,6 @@ pub(crate) struct ConfirmedPermissions {
 }
 
 impl ConfirmedPermissions {
-    pub(crate) fn approval_label(&self) -> String {
-        if self.policy == AskForApproval::OnRequest {
-            return match self.reviewer {
-                ApprovalsReviewer::AutoReview => "Approve for me".into(),
-                ApprovalsReviewer::User => "Ask for approval".into(),
-            };
-        }
-        self.policy.to_core().to_string()
-    }
-
     pub(crate) fn from_update(
         settings: &codex_app_server_protocol::ThreadSettings,
         profile: &PermissionProfile,
@@ -107,7 +96,7 @@ pub(crate) struct ThreadSessionState {
     /// Inferred child sessions can carry settings copied from the primary thread.
     pub(crate) thread_settings_confirmed: bool,
     pub(crate) daybreak_enabled: bool,
-    pub(crate) windows_sandbox_host: crate::app::WindowsSandboxHost,
+    pub(crate) environment_host: crate::thread_environment_host::ThreadEnvironmentHost,
     pub(crate) thread_id: ThreadId,
     pub(crate) forked_from_id: Option<ThreadId>,
     pub(crate) fork_parent_title: Option<String>,

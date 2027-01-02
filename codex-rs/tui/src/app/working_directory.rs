@@ -350,13 +350,6 @@ impl App {
                         &defaults.config,
                         &self.cli_kv_overrides,
                     );
-                    crate::projectless::apply_defaults(
-                        &mut config,
-                        &self.harness_overrides,
-                        app_server,
-                        &self.environment_manager,
-                        &defaults,
-                    );
                     destination_defaults = Some(defaults);
                 }
                 Ok(None) => {}
@@ -557,6 +550,7 @@ impl App {
                     .map(|profile| profile.id.clone())
             })
             .map(|profile_id| PermissionProfileSelection {
+                #[cfg(test)]
                 display_label: profile_id.clone(),
                 profile_id,
                 approval_policy: Some(config.permissions.approval_policy.value().into()),

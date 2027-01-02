@@ -16,7 +16,7 @@ SEN is an opinionated agent runtime. Optimize for my actual workflows, not hypot
 - Code Mode Only for tool execution.
 - Memento (Notes and Recall) instead of context summarization.
 - Multi-agent V2 with SQLite message board, with no parallel legacy implementation.
-- Full Access by default, respecting explicit restrictions.
+- Full Access only. No sandbox, command rules or execution approvals.
 - Local-first state, owner visibility and no unsolicited telemetry.
 - Platforms: Linux x86-64 v3 and Apple Silicon (optional).
 

@@ -51,9 +51,6 @@ class PackageInputs:
     code_mode_host_bin: Path | None
     exec_server_bin: Path
     rg_bin: Path
-    bwrap_bin: Path | None
-    codex_command_runner_bin: Path | None
-    codex_windows_sandbox_setup_bin: Path | None
 
 
 PACKAGE_VARIANTS: dict[str, PackageVariant] = {

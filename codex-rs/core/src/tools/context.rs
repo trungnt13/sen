@@ -10,6 +10,7 @@ use codex_extension_api::ToolCallOutcome;
 use codex_features::Feature;
 use codex_features::Features;
 use codex_protocol::ResponseItemId;
+use codex_protocol::error::CodexErr;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -635,6 +636,19 @@ pub(super) fn function_tool_response(
         call_id: call_id.to_string(),
         output: FunctionCallOutputPayload { body, success },
     }
+}
+
+pub(crate) struct ToolCtx {
+    pub session: Arc<Session>,
+    pub step_context: Arc<StepContext>,
+    pub cancellation_token: CancellationToken,
+    pub call_id: String,
+}
+
+#[derive(Debug)]
+pub(crate) enum ToolError {
+    Rejected(String),
+    Codex(CodexErr),
 }
 
 #[cfg(test)]

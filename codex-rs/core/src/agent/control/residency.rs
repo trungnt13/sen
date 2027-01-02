@@ -79,17 +79,7 @@ impl ThreadManagerState {
             if paused
                 || session.external_runtime.is_busy()
                 || session.services.code_mode_service.has_executed()
-                || !session
-                    .services
-                    .network_approval
-                    .can_discard_session_policy()
                 || !session.services.tool_approvals.lock().await.is_empty()
-                || !session
-                    .services
-                    .granted_permissions_by_environment_id
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_empty()
                 || session.services.unified_exec_manager.has_processes().await
                 || session.hooks().has_pending_cleanup().await
             {

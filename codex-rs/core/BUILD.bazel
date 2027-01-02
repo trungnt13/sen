@@ -6,9 +6,7 @@ codex_rust_crate(
     crate_name = "codex_core",
     crate_srcs = glob(["src/**/*.rs"]),
     extra_binaries = [
-        "//codex-rs/bwrap:bwrap",
         "//codex-rs/code-mode-host:codex-code-mode-host",
-        "//codex-rs/linux-sandbox:codex-linux-sandbox",
         "//codex-rs/message-board-mcp:codex-message-board-mcp",
         "//codex-rs/rmcp-client:test_stdio_server",
         "//codex-rs/rmcp-client:test_streamable_http_server",
@@ -16,7 +14,6 @@ codex_rust_crate(
     ],
     integration_compile_data_extra = glob(["assets/**"]) + [
         "//codex-rs/message-board:tests/common/mod.rs",
-        "//codex-rs/prompts:templates/permissions/approval_policy/on_request_rule_request_permission.md",
     ],
     integration_test_timeout = "long",
     linux_python_tests = [

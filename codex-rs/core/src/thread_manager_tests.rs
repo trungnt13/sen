@@ -18,25 +18,20 @@ use crate::session::step_context::StepContext;
 use crate::session::tests::build_world_state_from_turn_context;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::tasks::interrupted_turn_history_marker;
-use crate::windows_sandbox::WindowsSandboxLevelExt;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::CloudConfigBundlePolicy;
 use codex_config::CloudConfigBundleSnapshot;
-use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_config::loader::load_guardian_policy_snapshot;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core_plugins::CompositePluginProvider;
 use codex_exec_server::LOCAL_FS;
-use codex_execpolicy::Decision;
-use codex_execpolicy::NetworkRuleProtocol;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::empty_extension_registry;
 use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_protocol::approvals::ExecPolicyAmendment;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -331,121 +326,6 @@ async fn shared_service_tier_is_published_by_registered_startup() {
         .expect("stop registered thread");
 }
 
-fn managed_stack(requirements: Option<RequirementsExecPolicy>) -> ConfigLayerStack {
-    let config = codex_config::ConfigRequirements {
-        exec_policy: requirements.map(|policy| {
-            codex_config::Sourced::new(policy, codex_config::RequirementSource::Unknown)
-        }),
-        ..Default::default()
-    };
-    ConfigLayerStack::new(Vec::new(), config, Default::default())
-        .unwrap()
-        .with_user_and_project_exec_policy_rules_ignored(
-            /*ignore_user_and_project_exec_policy_rules*/ true,
-        )
-}
-
-#[tokio::test]
-async fn child_and_grandchild_inherit_session_amendments_and_managed_rules() {
-    let (home, mut config, manager) = startup_fixture().await;
-    let mut managed = Policy::empty();
-    managed
-        .add_prefix_rule(&["rm".into()], Decision::Forbidden)
-        .unwrap();
-    let requirements = RequirementsExecPolicy::new(managed);
-    config.config_layer_stack = managed_stack(Some(requirements));
-    let source = ExecPolicyManager::load(&config.config_layer_stack)
-        .await
-        .unwrap();
-    source
-        .append_amendment_and_update(
-            home.path(),
-            &ExecPolicyAmendment::new(vec!["git".into(), "status".into()]),
-        )
-        .await
-        .unwrap();
-    let (mut policy, mut source_requirements) = source.snapshot();
-    // The child forwards its installed snapshot when it starts the grandchild.
-    for _ in 0..2 {
-        let mut options = StartThreadOptions::new(config.clone());
-        options.set_inherited_exec_policy(policy, source_requirements);
-        let runtime = manager.start_thread(options).await.unwrap();
-        (policy, source_requirements) = runtime.thread.session.services.exec_policy.snapshot();
-        assert!(policy.rules().contains_key("git"));
-        assert!(policy.rules().contains_key("rm"));
-    }
-}
-
-#[tokio::test]
-async fn policy_transfer_rejects_changed_sources_and_weakened_destination_rules() {
-    let mut managed = Policy::empty();
-    managed
-        .add_prefix_rule(&["git".into()], Decision::Forbidden)
-        .unwrap();
-    managed
-        .add_network_rule(
-            "example.org",
-            NetworkRuleProtocol::Https,
-            Decision::Forbidden,
-            /*justification*/ None,
-        )
-        .unwrap();
-    let requirements = RequirementsExecPolicy::new(managed.clone());
-    let stack = managed_stack(Some(requirements.clone()));
-    let require_rejection = async |policy, stack: &ConfigLayerStack| {
-        let snapshot = InheritedExecPolicy {
-            policy: Arc::new(policy),
-            source_requirements: Some(Arc::new(requirements.clone())),
-        };
-        let result = ExecPolicyManager::from_inherited(&snapshot, stack).await;
-        assert_eq!(
-            result.as_ref().err().map(CodexErrKind::from),
-            Some(CodexErrKind::InvalidRequest)
-        );
-    };
-    require_rejection(Policy::empty(), &stack).await;
-    require_rejection(managed.clone(), &managed_stack(/*requirements*/ None)).await;
-    require_rejection(
-        managed.clone(),
-        &stack
-            .clone()
-            .with_user_and_project_exec_policy_rules_ignored(
-                /*ignore_user_and_project_exec_policy_rules*/ false,
-            ),
-    )
-    .await;
-    let mut different_network = managed.clone();
-    different_network
-        .add_network_rule(
-            "another.org",
-            NetworkRuleProtocol::Https,
-            Decision::Forbidden,
-            /*justification*/ None,
-        )
-        .unwrap();
-    require_rejection(
-        managed.clone(),
-        &managed_stack(Some(RequirementsExecPolicy::new(different_network))),
-    )
-    .await;
-    let mut weakened = managed.clone();
-    weakened
-        .add_network_rule(
-            "example.org",
-            NetworkRuleProtocol::Https,
-            Decision::Allow,
-            /*justification*/ None,
-        )
-        .unwrap();
-    require_rejection(weakened, &stack).await;
-    if cfg!(unix) {
-        managed
-            .add_prefix_rule(&["/usr/bin/git".into()], Decision::Allow)
-            .unwrap();
-        require_rejection(managed, &stack).await;
-    }
-}
-
 #[tokio::test]
 async fn fixed_thread_text_supersedes_the_live_provider_and_isolated_helpers_reject_inheritance() {
     let (_home, config, manager) = startup_fixture().await;
@@ -475,13 +355,9 @@ async fn fixed_thread_text_supersedes_the_live_provider_and_isolated_helpers_rej
         let inherited = session.inherited_instructions().await;
         assert_eq!(inherited.thread, expected.map(instructions));
     }
-    let mut with_policy = StartThreadOptions::new(config.clone());
-    with_policy.config.config_layer_stack = managed_stack(/*requirements*/ None);
-    with_policy
-        .set_inherited_exec_policy(Arc::new(Policy::empty()), /*source_requirements*/ None);
     let mut with_instructions = StartThreadOptions::new(config);
     with_instructions.set_inherited_thread_instructions(instructions("captured"));
-    for mut isolated in [with_policy, with_instructions] {
+    for mut isolated in [with_instructions] {
         isolated
             .thread_extension_init
             .insert(SessionIsolation::Isolated);
@@ -782,7 +658,6 @@ async fn child_session_inherits_resumed_parent_auth(host_child: bool) {
                 crate::agent::host::PreparedChildInheritance {
                     spawn_service_tier: None,
                     instructions: parent.thread.session.inherited_instructions().await,
-                    exec_policy: None,
                     originator: parent.thread.session.originator().await,
                     attachment_source: None,
                 },
@@ -795,7 +670,6 @@ async fn child_session_inherits_resumed_parent_auth(host_child: bool) {
                 options,
                 control,
                 Some(parent.thread_id),
-                /*inherited_exec_policy*/ None,
                 /*spawn_service_tier*/ None,
             )
             .await
@@ -1484,51 +1358,6 @@ async fn start_thread_keeps_internal_threads_hidden_from_normal_lookups() {
 }
 
 #[tokio::test]
-async fn spawn_internal_guardian_session_preserves_windows_sandbox_proxy_settings() {
-    let temp_dir = tempdir().expect("tempdir");
-    let mut config = test_config().await;
-    config.codex_home = temp_dir.path().join("codex-home").abs();
-    config.cwd = config.codex_home.abs();
-    std::fs::create_dir_all(&config.codex_home).expect("create codex home");
-
-    let manager = ThreadManager::with_models_provider_and_home_for_tests(
-        CodexAuth::from_api_key("dummy"),
-        config.model_provider.clone(),
-        config.codex_home.to_path_buf(),
-        Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
-    );
-    let parent = manager
-        .start_thread(StartThreadOptions::new(config.clone()))
-        .await
-        .expect("start parent thread");
-    let reviewer = manager
-        .spawn_internal_session(
-            parent.thread_id,
-            StartThreadOptions {
-                session_source: Some(SessionSource::Internal(InternalSessionSource::Guardian)),
-                ..StartThreadOptions::new(config)
-            },
-        )
-        .await
-        .expect("start internal reviewer");
-
-    assert_eq!(
-        (
-            parent.thread.session.windows_sandbox_proxy_settings_mode,
-            reviewer.thread.session.windows_sandbox_proxy_settings_mode,
-        ),
-        (
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Preserve,
-        )
-    );
-
-    manager
-        .shutdown_all_threads_bounded(Duration::from_secs(10))
-        .await;
-}
-
-#[tokio::test]
 async fn fork_internal_session_uses_only_the_selected_history() {
     let temp_dir = tempdir().expect("tempdir");
     let mut config = test_config().await;
@@ -1643,15 +1472,7 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
     config.cwd = config.codex_home.abs();
     std::fs::create_dir_all(&config.codex_home).expect("create codex home");
 
-    let mut managed_exec_policy = codex_execpolicy::Policy::empty();
-    managed_exec_policy
-        .add_prefix_rule(&["rm".to_string()], codex_execpolicy::Decision::Forbidden)
-        .expect("add managed execution restriction");
     let mut requirements = config.config_layer_stack.requirements().clone();
-    requirements.exec_policy = Some(codex_config::Sourced::new(
-        codex_execpolicy::RequirementsExecPolicy::new(managed_exec_policy),
-        codex_config::RequirementSource::Unknown,
-    ));
     requirements.additional_developer_instructions = Some(codex_config::Sourced::new(
         "managed instructions must not shape the reviewer".to_string(),
         codex_config::RequirementSource::Unknown,
@@ -1739,12 +1560,9 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
             workspace_roots: reviewer_environment.workspace_roots.clone(),
             permission_profile: config.permissions.permission_profile_state().snapshot(),
             shell_environment_policy: Default::default(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&config),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
             windows_sandbox_type: config.permissions.windows_sandbox_type,
             use_legacy_landlock: config.features.use_legacy_landlock(),
-            exec_policy: Some(codex_execpolicy::RequirementsExecPolicy::new(
-                codex_execpolicy::Policy::empty(),
-            )),
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -1819,16 +1637,6 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
         (reviewer_snapshot.user, reviewer_snapshot.thread),
         (None, None)
     );
-    assert!(
-        reviewer
-            .thread
-            .session
-            .services
-            .exec_policy
-            .current()
-            .rules()
-            .contains_key("rm")
-    );
     let reviewer_turn = reviewer.thread.session.new_default_turn().await;
     let reviewer_world_state =
         build_world_state_from_turn_context(&reviewer.thread.session, &reviewer_turn).await;
@@ -1855,7 +1663,7 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
         .expect("reviewer should retain its selected environment");
     assert!(matches!(
         reviewer_environment.config,
-        EnvironmentConfigState::Ready(config) if config.exec_policy.is_some()
+        EnvironmentConfigState::Ready(_)
     ));
     assert!(
         reviewer
@@ -3415,7 +3223,6 @@ async fn new_uses_active_provider_for_model_refresh(with_cache: bool) {
                     .local_agent_runtime
                     .control(started.thread.session.session_id()),
                 Some(started.thread_id),
-                /*inherited_exec_policy*/ None,
                 /*spawn_service_tier*/ None,
             )
             .await

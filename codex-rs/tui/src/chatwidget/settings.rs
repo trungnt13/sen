@@ -5,6 +5,10 @@ use crate::app_event::AppEvent;
 use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::rate_limits::RATE_LIMIT_SWITCH_PROMPT_VIEW_ID;
 use crate::daybreak::DaybreakSupport;
+#[cfg(test)]
+use codex_protocol::models::ActivePermissionProfile;
+#[cfg(test)]
+use codex_protocol::models::PermissionProfile;
 
 // An inactive draft restores both fields before replay. Keep it in sync even
 // when a session refresh subsumes the notification that changed the mode.
@@ -146,7 +150,7 @@ impl ChatWidget {
             None
         }
     }
-    /// Set the approval policy in the widget's config copy.
+    #[cfg(test)]
     pub(crate) fn set_approval_policy(&mut self, policy: AskForApproval) {
         if let Err(err) = self
             .config
@@ -188,24 +192,6 @@ impl ChatWidget {
             )?;
         self.refresh_status_surfaces();
         Ok(())
-    }
-
-    pub(crate) fn set_permission_network(
-        &mut self,
-        network: Option<crate::legacy_core::config::NetworkProxySpec>,
-    ) {
-        self.config.permissions.network = network;
-    }
-
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) fn set_windows_sandbox_mode(&mut self, mode: Option<WindowsSandboxSetupMode>) {
-        self.windows_sandbox_config.mode = mode;
-        #[cfg(target_os = "windows")]
-        {
-            let enabled = self.builtin_command_flags().allow_elevate_sandbox;
-            self.bottom_pane
-                .set_windows_degraded_sandbox_active(enabled);
-        }
     }
 
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -374,8 +360,6 @@ impl ChatWidget {
         self.dismiss_stale_model_picker();
         let api_key_changed = self.daybreak_uses_api_key_auth()
             || status_account_display == Some(StatusAccountDisplay::ApiKey);
-        self.invalidate_permission_discovery();
-        self.permission_discovery = None;
         self.invalidate_plugin_inventory();
         self.clear_pending_rate_limit_reset_requests();
         self.clear_backend_banner();
@@ -653,7 +637,6 @@ impl ChatWidget {
         }
 
         let mut settings = notification.thread_settings;
-        self.invalidate_permission_discovery();
         let Ok(cwd) = crate::app_server_session::decode_thread_cwd(
             &settings.cwd,
             self.app_server_path_convention,
@@ -688,7 +671,6 @@ impl ChatWidget {
             && local != self.config.cwd
         {
             self.config.cwd = local;
-            self.permission_discovery = None;
         }
         if replay_kind.is_none()
             && let Some(envs) = settings.environments.as_deref()
@@ -785,15 +767,6 @@ impl ChatWidget {
         self.refresh_status_surfaces();
         self.sync_model_commands();
         if cwd_changed {
-            #[cfg(target_os = "windows")]
-            if self.windows_sandbox_local_server
-                && let Some(thread_id) = self.thread_id
-            {
-                self.windows_sandbox_config = Default::default();
-                self.set_windows_sandbox_mode(/*mode*/ None);
-                self.app_event_tx
-                    .send(AppEvent::RefreshWindowsSandbox { thread_id });
-            }
             self.invalidate_connector_scope();
             self.refresh_skills_for_current_cwd(/*force_reload*/ true);
             self.refresh_connector_mentions(/*force_refresh*/ false);

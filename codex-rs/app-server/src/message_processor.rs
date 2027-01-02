@@ -48,7 +48,6 @@ use crate::request_processors::ThreadRequestProcessor;
 use crate::request_processors::ThreadResumeTarget;
 use crate::request_processors::ThreadSearchDelivery;
 use crate::request_processors::TurnRequestProcessor;
-use crate::request_processors::WindowsSandboxRequestProcessor;
 use crate::request_processors::read_server_diagnostics;
 use crate::request_processors::thread_list_state::ThreadListState;
 use crate::request_serialization::QueuedInitializedRequest;
@@ -80,7 +79,6 @@ use codex_app_server_protocol::ThreadSearchCancelResponse;
 use codex_app_server_protocol::ThreadSearchParams;
 use codex_app_server_protocol::UserVerificationCancelResponse;
 use codex_app_server_protocol::experimental_required_message;
-use codex_arg0::Arg0DispatchPaths;
 use codex_code_mode::CodeModeSessionProvider;
 use codex_core::ThreadManager;
 use codex_core::ThreadStoreBuilder;
@@ -183,7 +181,6 @@ pub(crate) struct MessageProcessor {
     turn_processor: TurnRequestProcessor,
     _desktop_thread_messages: Arc<codex_mcp::McpToolDispatchHook>,
     native_login: crate::native_login::NativeLogin,
-    windows_sandbox_processor: WindowsSandboxRequestProcessor,
     request_serialization_queues: RequestSerializationQueues,
 }
 
@@ -296,7 +293,6 @@ pub(crate) struct ConnectionActivation {
 pub(crate) struct MessageProcessorArgs {
     pub(crate) cloud_skill_provider: Option<Arc<dyn codex_skills_extension::SkillProvider>>,
     pub(crate) outgoing: Arc<OutgoingMessageSender>,
-    pub(crate) arg0_paths: Arg0DispatchPaths,
     pub(crate) config: Arc<Config>,
     /// Original project context, retained even when startup falls back to defaults.
     pub(crate) startup_cwd: Option<std::path::PathBuf>,
@@ -326,7 +322,6 @@ impl MessageProcessor {
         let MessageProcessorArgs {
             cloud_skill_provider,
             outgoing,
-            arg0_paths,
             config,
             startup_cwd,
             config_manager,
@@ -543,10 +538,8 @@ impl MessageProcessor {
             model_catalog,
         );
         let command_exec_processor = CommandExecRequestProcessor::new(
-            arg0_paths.clone(),
             Arc::clone(&config),
             outgoing.clone(),
-            config_manager.clone(),
             Arc::clone(&environment_manager_for_requests),
         );
         let process_exec_processor = ProcessExecRequestProcessor::new(
@@ -606,7 +599,6 @@ impl MessageProcessor {
             auth_manager,
             Arc::clone(&thread_manager),
             outgoing.clone(),
-            arg0_paths,
             Arc::clone(&config),
             config_manager.clone(),
             Arc::clone(&thread_store),
@@ -668,11 +660,6 @@ impl MessageProcessor {
             Arc::clone(&environment_manager_for_requests),
             FsWatchManager::new(outgoing.clone()),
         );
-        let windows_sandbox_processor = WindowsSandboxRequestProcessor::new(
-            outgoing.clone(),
-            Arc::clone(&config),
-            config_manager,
-        );
 
         Self {
             turn_admission,
@@ -709,7 +696,6 @@ impl MessageProcessor {
             thread_processor,
             turn_processor,
             native_login: crate::native_login::NativeLogin::default(),
-            windows_sandbox_processor,
             request_serialization_queues,
         }
     }
@@ -1358,11 +1344,12 @@ impl MessageProcessor {
                 .read(params)
                 .await
                 .map(|response| Some(response.into())),
-            ClientRequest::WindowsSandboxReadiness { .. } => {
-                self.windows_sandbox_processor
-                    .windows_sandbox_readiness(&request_id)
-                    .await
-            }
+            ClientRequest::WindowsSandboxReadiness { .. } => Ok(Some(
+                codex_app_server_protocol::WindowsSandboxReadinessResponse {
+                    status: codex_app_server_protocol::WindowsSandboxReadiness::Ready,
+                }
+                .into(),
+            )),
             ClientRequest::ConfigValueWrite { params, .. } => {
                 self.config_processor.value_write(params).await.map(Some)
             }
@@ -2091,10 +2078,17 @@ impl MessageProcessor {
                     .mcp_server_tool_call(&request_id, params)
                     .await
             }
-            ClientRequest::WindowsSandboxSetupStart { params, .. } => {
-                self.windows_sandbox_processor
-                    .windows_sandbox_setup_start(&request_id, params)
-                    .await
+            ClientRequest::WindowsSandboxSetupStart { .. } => {
+                self.outgoing
+                    .send_server_notification_to_connections(
+                        &[request_id.connection_id],
+                        crate::request_processors::full_access_config_warning(),
+                    )
+                    .await;
+                Ok(Some(
+                    codex_app_server_protocol::WindowsSandboxSetupStartResponse { started: false }
+                        .into(),
+                ))
             }
             ClientRequest::LoginAccount { params, .. } => {
                 self.account_processor

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use crate::process_launch::ProcessLaunch;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
-use codex_sandboxing::WrappedSandboxCommand;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
@@ -19,8 +19,6 @@ use super::SNAPSHOT_RETRY_BACKOFF;
 use super::ShellSnapshotCache;
 use super::SnapshotReplay;
 use super::parse_snapshot;
-use crate::process_sandbox::prepare_exec_request_with_telemetry;
-use crate::process_telemetry::ProcessTelemetry;
 use crate::protocol::ExecEnvPolicy;
 use crate::protocol::ExecParams;
 use crate::protocol::ProcessId;
@@ -96,39 +94,20 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
                 "printf x >> \"$HOME/captures\"\nprofile_helper() { printf recovered; }\n",
             )?;
         }
-        let (mut prepared, _) = prepare_exec_request_with_telemetry(
-            &params,
-            params.env.clone(),
-            /*runtime_paths*/ None,
-            /*network_policy_decider*/ None,
-            /*network_policy_audit_observer*/ None,
-            &codex_network_proxy::RemoteCredentialBrokerCache::default(),
-            &ProcessTelemetry::default(),
-        )
-        .await
-        .expect("prepare capture");
-        let (mut concurrent, _) = prepare_exec_request_with_telemetry(
-            &params,
-            params.env.clone(),
-            /*runtime_paths*/ None,
-            /*network_policy_decider*/ None,
-            /*network_policy_audit_observer*/ None,
-            &codex_network_proxy::RemoteCredentialBrokerCache::default(),
-            &ProcessTelemetry::default(),
-        )
-        .await
-        .expect("prepare concurrent capture");
+        let mut prepared =
+            ProcessLaunch::prepare(&params, params.env.clone()).expect("prepare capture");
+        let mut concurrent = ProcessLaunch::prepare(&params, params.env.clone())
+            .expect("prepare concurrent capture");
         let prewarming = prewarm_fails_first && attempt == 1;
         let purpose = if prewarming {
             CapturePurpose::Prewarm
         } else {
             CapturePurpose::Execution
         };
-        let credential_brokers = codex_network_proxy::RemoteCredentialBrokerCache::default();
         let (first, second) = tokio::join!(
             biased;
-            cache.prepare(&params, &mut prepared, /*proxy*/ None, &telemetry, purpose, &credential_brokers),
-            cache.prepare(&params, &mut concurrent, /*proxy*/ None, &telemetry, CapturePurpose::Execution, &credential_brokers),
+            cache.prepare(&params, &mut prepared, &telemetry, purpose),
+            cache.prepare(&params, &mut concurrent, &telemetry, CapturePurpose::Execution),
         );
         let first = if prewarming {
             first.expect_err("prewarm must report failure without caching it");
@@ -137,14 +116,14 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
             first.expect("capture failure must preserve command fallback")
         };
         let second = second.expect("waiting command must complete even when prewarm fails");
-        let replay = |prepared: WrappedSandboxCommand, reader: Option<std::fs::File>| {
-            let mut request = prepared.into_command_request().expect("shell command");
+        let replay = |prepared: ProcessLaunch, reader: Option<std::fs::File>| {
+            let mut prepared = prepared;
             if let Some(reader) = reader {
                 let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
-                request.command[2] =
-                    request.command[2].replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
+                prepared.argv[2] =
+                    prepared.argv[2].replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
             }
-            (request.command, request.env)
+            (prepared.argv, prepared.env)
         };
         let (command, env) = replay(concurrent, second);
 
@@ -161,10 +140,8 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
                 .prepare(
                     &params,
                     &mut prepared,
-                    /*proxy*/ None,
                     &telemetry,
                     CapturePurpose::Execution,
-                    &credential_brokers,
                 )
                 .await
                 .expect("capture must stay cached during backoff");

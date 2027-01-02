@@ -139,7 +139,7 @@ async fn saved_workspace_is_discovered_once_and_not_the_default_account(
     )?;
     let mut env_overrides = vec![("OPENAI_API_KEY", None), ("CODEX_API_KEY", None)];
     env_overrides.extend(
-        codex_network_proxy::PROXY_ENV_KEYS
+        codex_http_client::PROXY_ENV_KEYS
             .iter()
             .map(|key| (*key, None)),
     );

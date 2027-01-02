@@ -37,7 +37,7 @@ async fn watch_events_invalidate_discovery_and_no_subscription_disables_caching(
     )?;
     let request = request(&root)?;
     let demo_skill = request.codex_home.join("skills/demo/SKILL.md")?;
-    let manager = CapabilityManager::new(LocalFileSystem::unsandboxed());
+    let manager = CapabilityManager::new(LocalFileSystem);
     manager.seed_prewarmed_locations(request.clone()).await?;
     let params = DiscoverV2CapabilitiesRequest {
         force_reload: false,
@@ -231,7 +231,7 @@ async fn watch_events_invalidate_discovery_and_no_subscription_disables_caching(
     }
 
     // Without a subscription, requests reload both membership and content.
-    let mut uncached = CapabilityManager::new(LocalFileSystem::unsandboxed());
+    let mut uncached = CapabilityManager::new(LocalFileSystem);
     Arc::get_mut(&mut uncached)
         .context("new manager unexpectedly shared")?
         .watchers
@@ -284,7 +284,7 @@ async fn failed_watch_registration_reloads_locations_and_contents() -> anyhow::R
         cwd: PathUri::from_host_native_path(&root)?,
         sandbox: None,
     };
-    let mut manager = CapabilityManager::new(LocalFileSystem::unsandboxed());
+    let mut manager = CapabilityManager::new(LocalFileSystem);
     // A subscriber exists, but no OS watches can be registered.
     Arc::get_mut(&mut manager)
         .context("new manager unexpectedly shared")?

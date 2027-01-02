@@ -14,8 +14,6 @@ use crate::agent::host::AgentTurnOutcomeReporter;
 use crate::agent::host::InheritedSessionId;
 use crate::agents_md_manager::AgentsMdManager;
 use crate::agents_md_manager::SessionInstructions;
-use crate::config::ConstraintError;
-use crate::config::is_builtin_permission_profile_name;
 use crate::environment_selection::ThreadEnvironments;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::hook_mcp_executor::CoreHookMcpExecutor;
@@ -36,7 +34,6 @@ use codex_protocol::SessionId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::mcp::ClientMcpExtensions;
-use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -44,7 +41,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelections;
-use codex_sandboxing::SandboxType;
+use codex_protocol::sandbox::SandboxType;
 use codex_skills::SkillError;
 use codex_thread_context_ids::ThreadContextIds;
 use codex_utils_cached_str::CodexCachedStr;
@@ -93,14 +90,12 @@ pub(crate) struct Session {
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
     /// Serializes rebuild/apply cycles for the running proxy; each cycle
     /// rebuilds from the current SessionState while holding this lock.
-    pub(super) managed_network_proxy_refresh_lock: Semaphore,
     /// The set of enabled features should be invariant for the lifetime of the
     /// session.
     pub(super) features: ManagedFeatures,
     pub(crate) isolation: codex_extension_api::SessionIsolation,
     pub(crate) tool_policy: Arc<codex_extension_api::ToolPolicy>,
-    pub(crate) windows_sandbox_proxy_settings_mode:
-        codex_sandboxing::WindowsSandboxProxySettingsMode,
+
     pub(super) multi_agent_version: OnceLock<MultiAgentVersion>,
     pub(super) saved_multi_agent_version: Option<MultiAgentVersion>,
     /// Owns invalidation and serializes refreshes without blocking captured calls.
@@ -207,10 +202,6 @@ impl SessionConfiguration {
         &self.legacy_fallback_cwd
     }
 
-    pub(crate) fn codex_home(&self) -> &AbsolutePathBuf {
-        &self.codex_home
-    }
-
     pub(super) fn inferred_environment_config(&self) -> EnvironmentConfig {
         EnvironmentConfig {
             environment_hooks: Default::default(),
@@ -219,11 +210,8 @@ impl SessionConfiguration {
             permission_profile: self.permission_profile_state.snapshot(),
             shell_environment_policy: self.shell_environment_policy.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
-            windows_sandbox_type: self
-                .original_config_do_not_use
-                .windows_sandbox_type_from_config(),
+            windows_sandbox_type: SandboxType::None,
             use_legacy_landlock: self.use_legacy_landlock,
-            exec_policy: None,
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -362,14 +350,7 @@ impl SessionConfiguration {
                 .original_config_do_not_use
                 .requested_approvals_reviewer,
             permission_profile: self.materialized_permission_profile(environment_selections),
-            // Resume must re-resolve a named fallback's read restrictions. Built-in
-            // fallbacks have no custom rules and can retain their saved policy.
-            active_permission_profile: self.active_permission_profile().or_else(|| {
-                self.permission_profile_state
-                    .constrained_profile()
-                    .filter(|profile| !is_builtin_permission_profile_name(&profile.id))
-                    .cloned()
-            }),
+            active_permission_profile: self.active_permission_profile(),
             cwd: self.legacy_fallback_cwd.clone(),
             runtime_workspace_roots: Some(self.runtime_workspace_roots.clone()),
             reasoning_effort: collaboration_mode.reasoning_effort(),
@@ -478,6 +459,13 @@ impl SessionConfiguration {
         if let Some(disabled_plugin_ids) = &updates.disabled_plugin_ids {
             next_configuration.disabled_plugin_ids = disabled_plugin_ids.clone();
         }
+        if let Some(policy) = updates.step_settings.approval_policy
+            && policy != self.original_config_do_not_use.mcp_approval_policy.value()
+        {
+            Arc::make_mut(&mut next_configuration.original_config_do_not_use)
+                .mcp_approval_policy
+                .set(policy)?;
+        }
         if let Some(windows_sandbox_level) = updates.windows_sandbox_level {
             next_configuration.windows_sandbox_level = windows_sandbox_level;
         }
@@ -498,46 +486,6 @@ impl SessionConfiguration {
             );
         }
 
-        if let Some(permission_profile) = updates.permission_profile.clone() {
-            let snapshot = match updates.active_permission_profile.clone() {
-                Some(active) => PermissionProfileSnapshot::active_with_profile_workspace_roots(
-                    permission_profile,
-                    active,
-                    updates.profile_workspace_roots.clone().unwrap_or_default(),
-                ),
-                None => PermissionProfileSnapshot::legacy(permission_profile),
-            };
-            next_configuration
-                .permission_profile_state
-                .set_permission_profile_snapshot(snapshot)?;
-            if let Some(active_permission_profile) = next_configuration.active_permission_profile()
-            {
-                let mut config = (*next_configuration.original_config_do_not_use).clone();
-                let permission_profile = next_configuration.permission_profile();
-                config.permissions.network = config
-                    .network_proxy_spec_for_active_permission_profile(
-                        &active_permission_profile,
-                        &permission_profile,
-                    )
-                    .map_err(|err| ConstraintError::InvalidValue {
-                        field_name: "default_permissions",
-                        candidate: active_permission_profile.id.clone(),
-                        allowed: format!(
-                            "configured permission profile with valid network policy ({err})"
-                        ),
-                        requirement_source: codex_config::RequirementSource::Unknown,
-                    })?;
-                config
-                    .permissions
-                    .set_permission_profile_from_session_snapshot(
-                        PermissionProfileSnapshot::active(
-                            permission_profile,
-                            active_permission_profile,
-                        ),
-                    )?;
-                next_configuration.original_config_do_not_use = Arc::new(config);
-            }
-        }
         if let Some(app_server_client_name) = updates.app_server_client_name.clone() {
             next_configuration.app_server_client_name = Some(app_server_client_name);
         }
@@ -657,11 +605,6 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) turn_extension_init: Option<ExtensionDataInit>,
     pub(crate) environments: Option<TurnEnvironmentSelections>,
     pub(crate) runtime_workspace_roots: Option<Vec<AbsolutePathBuf>>,
-    pub(crate) profile_workspace_roots: Option<Vec<ProfileWorkspaceRoot>>,
-    /// Compatibility input consumed when normalizing settings at admission.
-    pub(crate) sandbox_policy: Option<SandboxPolicy>,
-    pub(crate) permission_profile: Option<PermissionProfile>,
-    pub(crate) active_permission_profile: Option<ActivePermissionProfile>,
     pub(crate) windows_sandbox_level: Option<WindowsSandboxLevel>,
     pub(crate) service_tier_for_turn: Option<String>,
     /// An explicit thread edit can make even the current temporary effort durable.
@@ -703,8 +646,7 @@ async fn warm_plugins_and_skills_for_session_init(
         turn_environments,
     );
     let skills_input = skills_input.with_agent_role(session_source.get_agent_role());
-    let access =
-        fs.map(|environment| environment.fs_accessor(/*additional_permissions*/ None));
+    let access = fs.map(|environment| environment.fs_accessor());
     skills_service
         .snapshot_for_config_on_executor(
             &skills_input,
@@ -829,7 +771,6 @@ impl Session {
         runtime_auth: RuntimeAuthSlot,
         models_manager: SharedModelsManager,
         model_info: CatalogModel,
-        exec_policy: Arc<ExecPolicyManager>,
         tx_event: Sender<Event>,
         agent_status: watch::Sender<AgentStatus>,
         mut initial_history: InitialHistory,
@@ -856,7 +797,6 @@ impl Session {
         attestation_provider: Option<Arc<dyn AttestationProvider>>,
         external_time_provider: Option<Arc<dyn TimeProvider>>,
         multi_agent_version: Option<MultiAgentVersion>,
-        windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
     ) -> anyhow::Result<Arc<Self>> {
         debug!(
             "Configuring session: model={}; provider={:?}",
@@ -1546,17 +1486,6 @@ impl Session {
             if let Some(service_name) = session_configuration.metrics_service_name.as_deref() {
                 session_telemetry = session_telemetry.with_metrics_service_name(service_name);
             }
-            let network_proxy_audit_metadata = NetworkProxyAuditMetadata {
-                conversation_id: Some(thread_id.to_string()),
-                app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                user_account_id: account_id,
-                auth_mode: auth_mode.map(|mode| mode.to_string()),
-                originator: Some(originator),
-                user_email: account_email,
-                terminal_type: Some(terminal_type),
-                model: Some(session_model.clone()),
-                slug: Some(session_model),
-            };
             crate::config::emit_session_start_metrics(config.as_ref(), &session_telemetry);
             let is_worktree = session_configuration
                 .cwd()
@@ -1702,59 +1631,6 @@ impl Session {
             thread_extension_data.insert(Arc::clone(&state.session_configuration.dynamic_tools));
             state.base_instructions_provenance = base_instructions_provenance.clone();
             state.active_disabled_plugin_ids = session_configuration.disabled_plugin_ids.clone();
-            let managed_network_requirements_configured =
-                config.config_layer_stack.requirements().network.is_some();
-            let managed_network_requirements_enabled =
-                config.managed_network_requirements_enabled();
-            let network_approval = Arc::new(NetworkApprovalService::default());
-            // The managed proxy can call back into core for allowlist-miss decisions.
-            let network_policy_decider_session = if managed_network_requirements_configured {
-                config
-                    .permissions
-                    .network
-                    .as_ref()
-                    .map(|_| Arc::new(RwLock::new(std::sync::Weak::<Session>::new())))
-            } else {
-                None
-            };
-            let network_policy_decider =
-                network_policy_decider_session
-                    .as_ref()
-                    .map(|network_policy_decider_session| {
-                        build_network_policy_decider(
-                            Arc::clone(&network_approval),
-                            Arc::clone(network_policy_decider_session),
-                        )
-                    });
-            let (network_proxy, session_network_proxy) = if let Some(spec) = config
-                .permissions
-                .network
-                .as_ref()
-                .filter(|spec| spec.enabled())
-            {
-                let current_exec_policy = exec_policy.current();
-                let (network_proxy, session_network_proxy) = Self::start_managed_network_proxy(
-                    spec,
-                    current_exec_policy.as_ref(),
-                    config.permissions.permission_profile(),
-                    config.effective_local_windows_sandbox_type(),
-                    network_policy_decider.as_ref().map(Arc::clone),
-                    Some(build_blocked_request_observer(Arc::clone(&network_approval))),
-                    managed_network_requirements_configured,
-                    network_proxy_audit_metadata.clone(),
-                )
-                .instrument(info_span!(
-                    "session_init.network_proxy",
-                    otel.name = "session_init.network_proxy",
-                    session_init.managed_network_requirements_enabled =
-                        managed_network_requirements_enabled,
-                ))
-                .await?;
-                (Some(network_proxy), Some(session_network_proxy))
-            } else {
-                (None, None)
-            };
-
             // Hooks and extensions share one stable thread-owned MCP runtime handle.
             let mcp_runtime = Arc::new(McpRuntime::empty(
                 mcp_projection.config.prefix_mcp_tool_names,
@@ -1974,7 +1850,6 @@ impl Session {
                 rollout_thread_trace,
                 user_shell: Arc::new(default_shell),
                 show_raw_agent_reasoning: config.show_raw_agent_reasoning,
-                exec_policy,
                 auth_manager: Arc::clone(&auth_manager),
                 runtime_auth,
                 openai_file_upload_client_pool: if config
@@ -1997,7 +1872,6 @@ impl Session {
                 },
                 session_telemetry,
                 tool_approvals: Mutex::new(ApprovalStore::default()),
-                granted_permissions_by_environment_id: Arc::default(),
                 runtime_handle: tokio::runtime::Handle::current(),
                 skills_service,
                 agents_md_manager,
@@ -2013,10 +1887,6 @@ impl Session {
                 local_agent_runtime,
                 budget_policy,
                 agent_control,
-                network_proxy: arc_swap::ArcSwapOption::from(network_proxy.map(Arc::new)),
-                network_proxy_audit_metadata,
-                managed_network_requirements_configured,
-                network_approval: Arc::clone(&network_approval),
                 state_db: state_db_ctx.clone(),
                 live_thread: live_thread.clone(),
                 image_store,
@@ -2054,11 +1924,10 @@ impl Session {
                 initial_context_publication: Semaphore::new(/*permits*/ 1),
                 thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
                 code_mode_message_tasks: CodeModeMessageTasks::default(),
-                managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
                 features: config.features.clone(),
                 isolation,
                 tool_policy,
-                windows_sandbox_proxy_settings_mode,
+
                 multi_agent_version,
                 saved_multi_agent_version,
                 mcp_refresh: McpRefresh::new(),
@@ -2116,10 +1985,6 @@ impl Session {
                 }
                 return Err(err.into());
             }
-            if let Some(network_policy_decider_session) = network_policy_decider_session {
-                let mut guard = network_policy_decider_session.write().await;
-                *guard = Arc::downgrade(&sess);
-            }
             // Dispatch the SessionConfiguredEvent first and then report any errors.
             let thread_config = sess
                 .effective_thread_config_snapshot(
@@ -2142,11 +2007,7 @@ impl Session {
                     service_tier: thread_config.service_tier,
                     approval_policy: thread_config.approval_policy,
                     approvals_reviewer: thread_config.approvals_reviewer,
-                    network_proxy: session_network_proxy.filter(|_| {
-                        Self::managed_network_proxy_active_for_permission_profile(
-                            &thread_config.permission_profile,
-                        )
-                    }),
+                    network_proxy: None,
                     permission_profile: thread_config.permission_profile,
                     active_permission_profile: thread_config.active_permission_profile,
                     reasoning_effort: thread_config.reasoning_effort,

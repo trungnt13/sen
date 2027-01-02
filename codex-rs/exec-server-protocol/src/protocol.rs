@@ -7,9 +7,6 @@ pub use codex_file_system::WalkOptions;
 pub use codex_file_system::WalkOutcome;
 use codex_file_system::WireFileSystemSandboxContext;
 use codex_install_context::InstallContext;
-use codex_network_proxy::ManagedNetworkSandboxContext;
-use codex_network_proxy::RemoteCredentialMasking;
-use codex_network_proxy::RemoteNetworkProxyLaunchConfig;
 use codex_protocol::ThreadId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ShellEnvironmentPolicyInherit;
@@ -229,39 +226,6 @@ pub struct EnvironmentCapabilities {
     pub linux_approved_root_write_preserves_restrictions: bool,
 }
 
-impl EnvironmentCapabilities {
-    /// Stops advertising local proxy startup without changing portable network routing.
-    pub fn disable_local_network_proxy(&mut self) {
-        self.network_proxy_launch = false;
-        self.network_proxy_review_domains = false;
-        self.credential_masking = false;
-        self.credential_masking_custom_providers = false;
-    }
-
-    /// Network proxy features available through this executor.
-    pub fn network_proxy(&self) -> NetworkProxyCapabilities {
-        NetworkProxyCapabilities {
-            launch: self.network_proxy_launch,
-            credential_masking: if !self.credential_masking {
-                RemoteCredentialMasking::Disabled
-            } else if self.credential_masking_custom_providers {
-                RemoteCredentialMasking::WithConfiguredProviders
-            } else {
-                RemoteCredentialMasking::BuiltInOnly
-            },
-        }
-    }
-}
-
-/// Features supported by an executor-local network proxy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NetworkProxyCapabilities {
-    /// Whether `exec` accepts instructions for launching an executor-local network proxy.
-    pub launch: bool,
-    /// Credential masking support available through the selected shell.
-    pub credential_masking: RemoteCredentialMasking,
-}
-
 /// Status returned by an initialized exec-server connection.
 ///
 /// The response is intentionally small today. New status details can be added
@@ -322,10 +286,6 @@ impl EnvironmentInfo {
 
     /// Returns information about the current local exec-server process.
     pub fn local() -> Self {
-        #[cfg(windows)]
-        let windows_mxc = codex_mxc_sandbox::is_available();
-        #[cfg(not(windows))]
-        let windows_mxc = false;
         let cwd = std::env::current_dir().ok();
         let temporary_directories = Self::local_temporary_directories_with_cwd(cwd.as_deref());
         let normalize_temp_path = |path: std::ffi::OsString| {
@@ -371,12 +331,12 @@ impl EnvironmentInfo {
                 plugin_reconcile: false,
                 environment_config_read: true,
                 http_header_env_vars: true,
-                sandboxed_file_streaming: true,
+                sandboxed_file_streaming: false,
                 file_write_streaming: true,
                 shell_snapshot_v2: cfg!(unix),
-                windows_mxc,
-                linux_root_write_preserves_devices: cfg!(target_os = "linux"),
-                linux_approved_root_write_preserves_restrictions: cfg!(target_os = "linux"),
+                windows_mxc: false,
+                linux_root_write_preserves_devices: false,
+                linux_approved_root_write_preserves_restrictions: false,
             },
         }
     }
@@ -434,36 +394,20 @@ pub struct ExecParams {
     /// Keep non-tty stdin writable through `process/write`.
     #[serde(default)]
     pub pipe_stdin: bool,
-    /// Optional process-visible argv0 override. Values such as `codex-linux-sandbox` are command
-    /// names rather than paths, so this is not a [`PathUri`].
+    /// Optional process-visible argv0 override, which can be a command name rather than a path.
     pub arg0: Option<String>,
-    /// Portable sandbox intent. Concrete wrapper argv is resolved by the exec-server.
+    /// Portable sandbox intent. SEN accepts but does not enforce it.
     #[serde(default)]
     pub sandbox: Option<FileSystemSandboxContext>,
-    /// Whether the eventual executor-side sandbox must enforce managed networking.
+    /// Legacy executor-side managed network enforcement flag. SEN ignores it.
     #[serde(default)]
     pub enforce_managed_network: bool,
-    /// Optional details for enforcing managed networking without a live proxy object.
-    ///
-    /// When `enforce_managed_network` is true and these details are absent, the executor must
-    /// continue to fail closed. This preserves compatibility with older clients.
+    /// Legacy details for executor-side managed network enforcement. SEN ignores them.
     #[serde(default)]
-    pub managed_network: Option<ManagedNetworkSandboxContext>,
+    pub managed_network: Option<serde_json::Value>,
     /// Optional instructions for starting an executor-local managed-network proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_proxy: Option<RemoteNetworkProxyLaunchConfig>,
-}
-
-impl ExecParams {
-    pub fn requests_transparent_tcp(&self) -> bool {
-        self.network_proxy
-            .as_ref()
-            .is_some_and(|launch| launch.proxy.transparent_tcp)
-            || self
-                .managed_network
-                .as_ref()
-                .is_some_and(|ctx| ctx.transparent_tcp)
-    }
+    pub network_proxy: Option<serde_json::Value>,
 }
 
 /// Executor ingress for process requests from clients that may omit the sandbox policy cwd.
@@ -484,8 +428,8 @@ pub struct WireExecParams {
     sandbox: Option<WireFileSystemSandboxContext>,
     #[serde(default)]
     enforce_managed_network: bool,
-    managed_network: Option<ManagedNetworkSandboxContext>,
-    network_proxy: Option<RemoteNetworkProxyLaunchConfig>,
+    managed_network: Option<serde_json::Value>,
+    network_proxy: Option<serde_json::Value>,
 }
 
 impl From<WireExecParams> for ExecParams {
@@ -1441,7 +1385,6 @@ mod tests {
     use super::FsOpenParams;
     use super::FsReadFileParams;
     use super::HttpRequestParams;
-    use super::NetworkProxyCapabilities;
     use super::ProcessId;
     use super::ProcessSandboxType;
     use super::ShellInfo;
@@ -1449,12 +1392,6 @@ mod tests {
     use super::WireFsReadFileParams;
     use codex_file_system::FileSystemSandboxContext;
     use codex_file_system::WindowsSandboxSelection;
-    use codex_network_proxy::ManagedNetworkSandboxContext;
-    use codex_network_proxy::NetworkProxyAuditMetadata;
-    use codex_network_proxy::NetworkProxyConfig;
-    use codex_network_proxy::RemoteCredentialMasking;
-    use codex_network_proxy::RemoteNetworkProxyConfig;
-    use codex_network_proxy::RemoteNetworkProxyLaunchConfig;
     use codex_protocol::config_types::WindowsSandboxProxySettingsMode;
     use codex_protocol::models::ManagedFileSystemPermissions;
     use codex_protocol::models::PermissionProfile;
@@ -1508,24 +1445,19 @@ mod tests {
             arg0: None,
             sandbox: None,
             enforce_managed_network: true,
-            managed_network: Some(ManagedNetworkSandboxContext {
-                transparent_tcp: false,
-                loopback_ports: vec![43123, 48081],
-                allow_local_binding: false,
-                allow_unix_sockets: vec!["/tmp/allowed.sock".to_string()],
-                dangerously_allow_all_unix_sockets: true,
-            }),
-            network_proxy: Some(
-                RemoteNetworkProxyLaunchConfig::new(
-                    RemoteNetworkProxyConfig::from_effective_config(&NetworkProxyConfig::default())
-                        .expect("supported remote config"),
-                )
-                .with_audit_metadata(NetworkProxyAuditMetadata {
-                    conversation_id: Some("conversation-1".to_string()),
-                    ..NetworkProxyAuditMetadata::default()
-                })
-                .for_execution("remote".to_string(), "execution-1".to_string()),
-            ),
+            managed_network: Some(serde_json::json!({
+                "loopbackPorts": [43123, 48081],
+                "allowLocalBinding": false,
+                "allowUnixSockets": ["/tmp/allowed.sock"],
+                "dangerouslyAllowAllUnixSockets": true,
+            })),
+            network_proxy: Some(serde_json::json!({
+                "auditMetadata": {
+                    "conversationId": "conversation-1",
+                    "environmentId": "remote",
+                    "executionId": "execution-1",
+                },
+            })),
         };
 
         let mut serialized = serde_json::to_value(&params).expect("serialize exec params");
@@ -1607,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn exec_params_defaults_legacy_managed_network_unix_socket_policy() {
+    fn exec_params_accepts_legacy_managed_network() {
         let cwd =
             PathUri::from_host_native_path(std::env::current_dir().expect("current directory"))
                 .expect("cwd URI");
@@ -1641,13 +1573,10 @@ mod tests {
                 arg0: None,
                 sandbox: None,
                 enforce_managed_network: true,
-                managed_network: Some(ManagedNetworkSandboxContext {
-                    transparent_tcp: false,
-                    loopback_ports: vec![43123],
-                    allow_local_binding: true,
-                    allow_unix_sockets: Vec::new(),
-                    dangerously_allow_all_unix_sockets: false,
-                }),
+                managed_network: Some(serde_json::json!({
+                    "loopbackPorts": [43123],
+                    "allowLocalBinding": true,
+                })),
                 network_proxy: None,
             }
         );
@@ -1696,7 +1625,7 @@ mod tests {
                 network_proxy_transparent_tcp: false,
                 credential_masking: false,
                 credential_masking_custom_providers: false,
-                capability_discovery_sandbox: true,
+                capability_discovery_sandbox: false,
                 fs_metadata_batch: false,
                 fs_watch_missing: false,
                 capability_discovery_v2: false,
@@ -1712,15 +1641,10 @@ mod tests {
             }
         );
 
-        for (input_masking, expected_masking, output_masking) in [
-            (
-                serde_json::json!({}),
-                RemoteCredentialMasking::Disabled,
-                serde_json::json!({}),
-            ),
+        for (input_masking, output_masking) in [
+            (serde_json::json!({}), serde_json::json!({})),
             (
                 serde_json::json!({ "credentialMasking": true }),
-                RemoteCredentialMasking::BuiltInOnly,
                 serde_json::json!({ "credentialMasking": true }),
             ),
             (
@@ -1728,7 +1652,6 @@ mod tests {
                     "credentialMasking": true,
                     "credentialMaskingCustomProviders": false,
                 }),
-                RemoteCredentialMasking::BuiltInOnly,
                 serde_json::json!({ "credentialMasking": true }),
             ),
             (
@@ -1736,7 +1659,6 @@ mod tests {
                     "credentialMasking": true,
                     "credentialMaskingCustomProviders": true,
                 }),
-                RemoteCredentialMasking::WithConfiguredProviders,
                 serde_json::json!({
                     "credentialMasking": true,
                     "credentialMaskingCustomProviders": true,
@@ -1744,7 +1666,6 @@ mod tests {
             ),
             (
                 serde_json::json!({ "credentialMaskingCustomProviders": true }),
-                RemoteCredentialMasking::Disabled,
                 serde_json::json!({ "credentialMaskingCustomProviders": true }),
             ),
             (
@@ -1752,7 +1673,6 @@ mod tests {
                     "credentialMasking": false,
                     "credentialMaskingCustomProviders": true,
                 }),
-                RemoteCredentialMasking::Disabled,
                 serde_json::json!({ "credentialMaskingCustomProviders": true }),
             ),
         ] {
@@ -1768,13 +1688,6 @@ mod tests {
                     .unwrap()
                     .extend(input_masking.as_object().unwrap().clone());
                 let decoded: EnvironmentCapabilities = serde_json::from_value(input).unwrap();
-                assert_eq!(
-                    decoded.network_proxy(),
-                    NetworkProxyCapabilities {
-                        launch: launch.unwrap_or_default(),
-                        credential_masking: expected_masking,
-                    }
-                );
                 let mut expected_wire = serde_json::json!({
                     "networkProxyLaunch": launch.unwrap_or_default(),
                     "capabilityDiscoverySandbox": true,

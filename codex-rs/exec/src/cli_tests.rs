@@ -17,13 +17,11 @@ fn resume_parses_prompt_after_global_flags() {
         "--skip-git-repo-check",
         "--ephemeral",
         "--ignore-user-config",
-        "--ignore-rules",
         PROMPT,
     ]);
 
     assert!(cli.ephemeral);
     assert!(cli.ignore_user_config);
-    assert!(cli.ignore_rules);
     assert_eq!(
         cli.cyber_access_program,
         Some(CyberAccessProgramCliArg::DaybreakBlue)
@@ -99,15 +97,9 @@ fn fork_parses_prompt_after_global_flags() {
 
 #[test]
 fn parses_config_isolation_flags() {
-    let cli = Cli::parse_from([
-        "codex-exec",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "summarize",
-    ]);
+    let cli = Cli::parse_from(["codex-exec", "--ignore-user-config", "summarize"]);
 
     assert!(cli.ignore_user_config);
-    assert!(cli.ignore_rules);
 }
 
 #[test]

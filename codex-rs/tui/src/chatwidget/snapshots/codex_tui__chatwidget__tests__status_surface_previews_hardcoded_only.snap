@@ -2,5 +2,5 @@
 source: tui/src/chatwidget/tests/status_surface_previews.rs
 expression: snapshot
 ---
-status line: my-project·feat/awesome-feature·thread title·Permissions unknown·Approval mode unknown
+status line: my-project·feat/awesome-feature·thread title·Full Access
 terminal title: thread title | feat/awesome-feature | Tasks 0/0

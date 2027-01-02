@@ -33,8 +33,6 @@ use crate::config::Config;
 use crate::current_time::TimeProvider;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::environment_selection::default_thread_environment_requests;
-use crate::exec_policy::ExecPolicyManager;
-use crate::exec_policy::InheritedExecPolicy;
 use crate::mcp::McpManager;
 use crate::rollout::truncation;
 use crate::session::ChildServiceTier;
@@ -60,8 +58,6 @@ use codex_core_plugins::CompositePluginProvider;
 use codex_core_plugins::PluginProvider;
 use codex_core_plugins::PluginsManager;
 use codex_exec_server::EnvironmentManager;
-use codex_execpolicy::Policy;
-use codex_execpolicy::RequirementsExecPolicy;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ExtensionRegistry;
 use codex_extension_api::Instructions;
@@ -490,20 +486,6 @@ impl StartThreadOptions {
         self.thread_extension_init.insert(instructions);
     }
 
-    /// Start from a trusted host's snapshot of a managed-only session's rules and source requirements.
-    /// The destination validates compatibility before installing a new, independent manager.
-    /// Hosts must reapply both values on cold resume.
-    pub fn set_inherited_exec_policy(
-        &mut self,
-        policy: Arc<Policy>,
-        source_requirements: Option<Arc<RequirementsExecPolicy>>,
-    ) {
-        self.thread_extension_init.insert(InheritedExecPolicy {
-            policy,
-            source_requirements,
-        });
-    }
-
     pub fn new(config: Config) -> Self {
         Self {
             config,
@@ -548,7 +530,6 @@ enum ThreadReadyNotification {
 struct ThreadStartupContext {
     history_initialization: HistoryInitialization,
     instructions: SessionInstructions,
-    exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
     multi_agent_version: Option<MultiAgentVersion>,
     parent_rollout_thread_trace: codex_rollout_trace::ThreadTraceContext,
     originator: String,
@@ -577,7 +558,6 @@ struct ThreadSpawnRequest {
     inherited_environments: Option<TurnEnvironmentSnapshot>,
     fork_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
     inherited_instructions: Option<SessionInstructions>,
-    inherited_exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
     user_shell_override: Option<crate::shell::Shell>,
 }
 
@@ -683,7 +663,6 @@ impl ThreadSpawnRequest {
             inherited_environments: None,
             fork_model_id_mapping: None,
             inherited_instructions: None,
-            inherited_exec_policy: None,
             user_shell_override: None,
         }
     }
@@ -730,7 +709,6 @@ pub(crate) struct ResumeThreadWithHistoryOptions {
     pub(crate) environment_selections: Option<Vec<TurnEnvironmentSelection>>,
     pub(crate) inherited_environments: Option<TurnEnvironmentSnapshot>,
     pub(crate) inherited_instructions: Option<SessionInstructions>,
-    pub(crate) inherited_exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
     pub(crate) client_mcp_extensions: Option<ClientMcpExtensions>,
     pub(crate) portable_history: Option<crate::handoff::PortableHistory>,
 }
@@ -2763,7 +2741,6 @@ impl ThreadManagerState {
         mut options: StartThreadOptions,
         agent_control: LocalAgentControl,
         parent_thread_id: Option<ThreadId>,
-        inherited_exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
         spawn_service_tier: Option<String>,
     ) -> CodexResult<NewThread> {
         (options.client_mcp_extensions, options.prompt_cache_key) =
@@ -2773,7 +2750,6 @@ impl ThreadManagerState {
         let mut request = ThreadSpawnRequest::new(options, auth_manager, agent_control);
         request.inherited_runtime_auth = Some(runtime_auth);
         request.parent_thread_id = parent_thread_id;
-        request.inherited_exec_policy = inherited_exec_policy;
         request.child_service_tier = spawn_service_tier.map(ChildServiceTier::Requested);
         if forked {
             request.forked_from_thread_id = parent_thread_id;
@@ -2812,7 +2788,6 @@ impl ThreadManagerState {
             }
         };
         request.inherited_instructions = Some(inheritance.instructions);
-        request.inherited_exec_policy = inheritance.exec_policy;
         request.child_service_tier = inheritance
             .spawn_service_tier
             .map(ChildServiceTier::Requested);
@@ -2839,7 +2814,6 @@ impl ThreadManagerState {
             environment_selections,
             inherited_environments,
             inherited_instructions,
-            inherited_exec_policy,
             client_mcp_extensions,
             portable_history,
         } = options;
@@ -2872,7 +2846,6 @@ impl ThreadManagerState {
         request.child_service_tier = Some(ChildServiceTier::Reload);
         request.inherited_environments = inherited_environments;
         request.inherited_instructions = inherited_instructions;
-        request.inherited_exec_policy = inherited_exec_policy;
         self.spawn_thread(request).await
     }
 
@@ -2971,7 +2944,6 @@ impl ThreadManagerState {
             inherited_environments,
             fork_model_id_mapping,
             inherited_instructions,
-            inherited_exec_policy,
             user_shell_override,
         } = request;
         let history_initialization = if let Some(child) = &prepared_child {
@@ -3260,25 +3232,11 @@ impl ThreadManagerState {
         }
         let supplied_thread_instructions =
             thread_extension_init.remove::<InheritedThreadInstructions>();
-        let supplied_exec_policy = thread_extension_init.remove::<InheritedExecPolicy>();
-        if isolation != SessionIsolation::Inherit
-            && (supplied_exec_policy.is_some() || supplied_thread_instructions.is_some())
-        {
+        if isolation != SessionIsolation::Inherit && supplied_thread_instructions.is_some() {
             return Err(CodexErr::InvalidRequest(
                 "isolated sessions cannot install host-inherited startup settings".to_string(),
             ));
         }
-        let inherited_exec_policy = match (inherited_exec_policy, supplied_exec_policy) {
-            (Some(_), Some(_)) => {
-                return Err(CodexErr::InvalidRequest(
-                    "cannot combine a local and a transported execution policy".to_string(),
-                ));
-            }
-            (None, Some(snapshot)) => Some(Arc::new(
-                ExecPolicyManager::from_inherited(&snapshot, &config.config_layer_stack).await?,
-            )),
-            (local, None) => local,
-        };
         let agent_control = match (&self.agent_control_factory, agent_control) {
             (Some(factory), AgentControlInit::Local(local)) => {
                 let thread_id = match &initial_history {
@@ -3373,23 +3331,22 @@ impl ThreadManagerState {
                 Err(error) => return Err(error.into()),
             }
         }
-        let (exec_policy, multi_agent_version) = match isolation {
+        let multi_agent_version = match isolation {
             SessionIsolation::Isolated | SessionIsolation::Explicit => {
-                (None, Some(MultiAgentVersion::Disabled))
+                Some(MultiAgentVersion::Disabled)
             }
             SessionIsolation::Inherit if inherited_multi_agent_version.is_some() => {
-                (inherited_exec_policy, inherited_multi_agent_version)
+                inherited_multi_agent_version
             }
-            SessionIsolation::Inherit => (
-                inherited_exec_policy,
+            SessionIsolation::Inherit => {
                 self.initial_multi_agent_version_for_spawn(
                     &initial_history,
                     Some(&session_source),
                     parent_thread_id,
                     forked_from_thread_id,
                 )
-                .await,
-            ),
+                .await
+            }
         };
         let (originator, attachment_source) = match prepared_child {
             Some(child) => (child.originator, child.attachment_source),
@@ -3410,7 +3367,6 @@ impl ThreadManagerState {
         let startup_context = ThreadStartupContext {
             history_initialization,
             instructions,
-            exec_policy,
             multi_agent_version,
             parent_rollout_thread_trace: agent_control
                 .runtime()
@@ -3443,14 +3399,7 @@ impl ThreadManagerState {
             starting.retain(|runtime| runtime.strong_count() != 0);
             starting.push(Arc::downgrade(&startup_invalidations));
         }
-        let windows_sandbox_proxy_settings_mode = if matches!(
-            &session_source,
-            SessionSource::Internal(InternalSessionSource::Guardian)
-        ) {
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Preserve
-        } else {
-            codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile
-        };
+
         // A resumed actor and its descendants share an owner, not the harness default's credentials.
         let (runtime_auth, plugins_manager) = if Arc::ptr_eq(&auth_manager, &self.auth_manager) {
             (
@@ -3556,7 +3505,6 @@ impl ThreadManagerState {
             metrics_service_name,
             inherited_environments,
             inherited_model_id_mapping: fork_model_id_mapping,
-            inherited_exec_policy: startup_context.exec_policy,
             parent_rollout_thread_trace: startup_context.parent_rollout_thread_trace,
             user_shell_override,
             parent_trace,
@@ -3570,7 +3518,6 @@ impl ThreadManagerState {
             attestation_provider: self.attestation_provider.clone(),
             external_time_provider: self.external_time_provider.clone(),
             inherited_multi_agent_version: startup_context.multi_agent_version,
-            windows_sandbox_proxy_settings_mode,
         })
         .await;
         let (session, io) = match spawn_result {

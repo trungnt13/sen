@@ -335,15 +335,6 @@ impl App {
                 (settings.config.clone(), settings.local_settings.clone())
             }
         };
-        if let Some(defaults) = defaults.as_ref() {
-            crate::projectless::apply_defaults(
-                &mut config,
-                &self.harness_overrides,
-                app_server,
-                &self.environment_manager,
-                defaults,
-            );
-        }
         if let Err(error) = self.apply_runtime_policy_overrides_from(
             &mut config,
             RuntimePolicyOverrideScope::ExplicitOnly,

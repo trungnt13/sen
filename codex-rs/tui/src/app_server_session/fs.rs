@@ -101,8 +101,8 @@ impl AppServerFileSystem {
         let environments = response.thread.environments.as_deref();
         environments
             .filter(|_| {
-                crate::windows_sandbox::host_from_environments(environments)
-                    == crate::app::WindowsSandboxHost::Local
+                crate::thread_environment_host::host_from_environments(environments)
+                    == crate::thread_environment_host::ThreadEnvironmentHost::Local
             })
             .and_then(|envs| match envs {
                 [only] => only.cwd.to_inferred_path_uri(),

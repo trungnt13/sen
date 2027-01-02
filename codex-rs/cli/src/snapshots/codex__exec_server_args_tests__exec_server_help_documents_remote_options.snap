@@ -29,28 +29,6 @@ Options:
           Error out when config.toml contains fields that are not recognized by
           this version of Codex
 
-      --linux-sandbox-pid-namespace <MODE>
-          Linux PID namespace: isolate (default) or inherit. Inherit allows
-          signals to other same-UID processes; enable only when provisioning a
-          dedicated environment
-
-          [default: isolate]
-
-      --linux-sandbox-transparent-tcp
-          Route managed Linux sandbox TCP through the SOCKS proxy
-
-      --tcp-upstream-proxy <HOST:PORT>
-          Require this HTTP CONNECT proxy for raw TCP from the managed SOCKS
-          listener
-
-      --proxy-private-ips-via-upstream
-          Allow permitted private IP destinations to use the configured upstream
-          proxy. If no valid upstream proxy applies to the request protocol,
-          connect directly. Loopback stays local. This flag does not require
-          upstream routing
-
-          [env: CODEX_EXEC_SERVER_PROXY_PRIVATE_IPS_VIA_UPSTREAM]
-
       --concurrent-requests <COUNT>
           Concurrent requests per connection. Use 1 for sequential processing
 

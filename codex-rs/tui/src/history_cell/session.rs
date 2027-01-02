@@ -253,11 +253,6 @@ pub(crate) fn getting_started() -> PlainHistoryCell {
         ]),
         Line::from(vec![
             "  ".into(),
-            "/permissions".into(),
-            " - choose what SEN is allowed to do".dim(),
-        ]),
-        Line::from(vec![
-            "  ".into(),
             "/model".into(),
             " - choose what model and reasoning effort to use".dim(),
         ]),

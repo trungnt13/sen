@@ -2,17 +2,17 @@
 source: tui/src/keymap_setup.rs
 expression: snapshot
 ---
-tab: All (164 selectable)
-tab: Common (20 selectable)
+tab: All (160 selectable)
+tab: Common (19 selectable)
 tab: Customized (0) (0 selectable)
-tab: Unbound (7) (7 selectable)
-tab: App (24 selectable)
+tab: Unbound (5) (5 selectable)
+tab: App (22 selectable)
 tab: Composer (7 selectable)
 tab: Editor (17 selectable)
 tab: Vim (73 selectable)
 tab: Navigation (22 selectable)
 tab: Agents (13 selectable)
-tab: Approval (8 selectable)
+tab: Approval (6 selectable)
 tab: Debug (1 selectable)
 Open Agents | unbound | Global open_agents Open Agents Open and focus Command Center. A matching Agents binding takes priority there. unbound Default
 Open Transcript | ctrl-t | Global open_transcript Open Transcript Open the transcript overlay. ctrl-t Default

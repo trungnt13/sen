@@ -128,7 +128,7 @@ jobs:
             target: x86_64-unknown-linux-musl
             bundle: primary
             artifact_name: x86_64-unknown-linux-musl
-            binaries: "codex codex-code-mode-host codex-exec-server codex-responses-api-proxy bwrap"
+            binaries: "codex codex-code-mode-host codex-exec-server codex-responses-api-proxy"
             build_dmg: "false"
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
@@ -140,7 +140,7 @@ jobs:
             target: aarch64-unknown-linux-musl
             bundle: primary
             artifact_name: aarch64-unknown-linux-musl
-            binaries: "codex codex-code-mode-host codex-exec-server codex-responses-api-proxy bwrap"
+            binaries: "codex codex-code-mode-host codex-exec-server codex-responses-api-proxy"
             build_dmg: "false"
           - runner: ${{ github.event.repository.name }}-linux-arm64
             target: aarch64-unknown-linux-musl
@@ -182,13 +182,6 @@ jobs:
           echo "Total RAM: ${total_ram}"
           echo "Disk usage:"
           df -h .
-      - name: Install Linux bwrap build dependencies
-        if: ${{ runner.os == 'Linux' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update -y
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils pkg-config libcap-dev
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
         with:
@@ -241,28 +234,6 @@ jobs:
         shell: bash
         run: python3 "${GITHUB_WORKSPACE}/.github/scripts/prebuilt_v8_source.py"
 
-      - if: ${{ matrix.build-system == 'cargo' && contains(matrix.target, 'linux') }}
-        name: Build bwrap and export digest
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="${{ matrix.target }}"
-          cargo build --target "$target" --release --timings --bin bwrap
-
-          bwrap_path="target/${target}/release/bwrap"
-          if [[ ! -f "$bwrap_path" ]]; then
-            echo "bwrap binary ${bwrap_path} not found"
-            exit 1
-          fi
-
-          # Codex embeds this digest at build time and verifies the bundled
-          # bwrap resource before use. Strip bwrap before hashing so the digest
-          # covers the exact bytes that the release packages.
-          strip --strip-debug --strip-unneeded "$bwrap_path"
-          digest="$(sha256sum "$bwrap_path" | awk '{print $1}')"
-          echo "CODEX_BWRAP_SHA256=${digest}" >> "$GITHUB_ENV"
-          echo "Built bwrap ${bwrap_path} with sha256:${digest}"
-
       - name: Cargo build
         if: ${{ matrix.build-system == 'cargo' }}
         shell: bash
@@ -270,11 +241,6 @@ jobs:
           target="${{ matrix.target }}"
           build_args=()
           for binary in ${{ matrix.binaries }}; do
-            # bwrap was built, finalized, and hashed before this build so
-            # Codex can embed the digest of the bytes that will be packaged.
-            if [[ "$binary" == "bwrap" ]]; then
-              continue
-            fi
             build_args+=(--bin "$binary")
           done
           STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
@@ -299,21 +265,12 @@ jobs:
       - name: Build symbols archive and strip binaries
         shell: bash
         run: |
-          binaries=()
-          for binary in ${{ matrix.binaries }}; do
-            # bwrap is already stripped before hashing. Its symbols are not
-            # useful enough to justify a separate pre-Codex symbols pass.
-            if [[ "$binary" == "bwrap" ]]; then
-              continue
-            fi
-            binaries+=("$binary")
-          done
           bash "${GITHUB_WORKSPACE}/.github/scripts/archive-release-symbols-and-strip-binaries.sh" \
             --target "${{ matrix.target }}" \
             --artifact-name "${{ matrix.artifact_name }}" \
             --release-dir "target/${{ matrix.target }}/release" \
             --archive-dir "symbols-dist/${{ matrix.artifact_name }}" \
-            --binaries "${binaries[*]}"
+            --binaries "${{ matrix.binaries }}"
 
       - name: Check x86-64 CLI startup without AVX or BMI2
         if: matrix.target == 'x86_64-unknown-linux-musl' && matrix.bundle == 'primary'

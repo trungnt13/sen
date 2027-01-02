@@ -286,11 +286,7 @@ impl App {
             && current.transcript_view.press_uses_painted_rows(press)
             && current
                 .transcript_view
-                .handle_selection_mouse(
-                    press,
-                    &current.transcript_cells,
-                    /*patch_approval*/ None,
-                )
+                .handle_selection_mouse(press, &current.transcript_cells)
                 .is_some()
         {
             tui.frame_requester().schedule_frame();
@@ -314,11 +310,9 @@ impl App {
                 .is_some()
             {
                 let current = self.thread_views.current_mut();
-                current.transcript_view.handle_selection_mouse(
-                    press,
-                    &current.transcript_cells,
-                    /*patch_approval*/ None,
-                );
+                current
+                    .transcript_view
+                    .handle_selection_mouse(press, &current.transcript_cells);
                 tui.frame_requester().schedule_frame();
             } else {
                 self.handle_owned_transcript_event(tui, server, &TuiEvent::Mouse(press))?;

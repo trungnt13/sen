@@ -19,8 +19,6 @@ use codex_core::TurnInputSubmission;
 use codex_core::WaitForEnvironmentToolConfig;
 use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_core::config::Config;
-use codex_core::config::Constrained;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CopyOptions;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::EnvironmentObservedStatus;
@@ -51,8 +49,6 @@ use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
-use codex_network_proxy::NetworkProxyConfig;
-use codex_network_proxy::environment_policy_from_config;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::CollaborationMode;
@@ -60,7 +56,6 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ResponseItem;
@@ -72,13 +67,11 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
-use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ENVIRONMENTS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequest;
@@ -87,16 +80,12 @@ use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
-use codex_protocol::request_permissions::PermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use core_test_support::AnswerPrompt;
-use core_test_support::PathBufExt;
 use core_test_support::PathExt;
 use core_test_support::TestTargetOs;
 use core_test_support::responses::ResponseMock;
@@ -278,46 +267,6 @@ async fn submit_turn_with_approval_and_environments(
     Ok(())
 }
 
-async fn expect_patch_approval(
-    test: &TestCodex,
-    expected_call_id: &str,
-) -> ApplyPatchApprovalRequestEvent {
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
-        EventMsg::ApplyPatchApprovalRequest(approval) => {
-            assert_eq!(approval.call_id, expected_call_id);
-            approval
-        }
-        EventMsg::TurnComplete(_) => panic!("expected patch approval request before completion"),
-        other => panic!("unexpected event: {other:?}"),
-    }
-}
-
-async fn wait_for_completion_without_patch_approval(test: &TestCodex) {
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
-        EventMsg::TurnComplete(_) => {}
-        EventMsg::ApplyPatchApprovalRequest(event) => {
-            panic!("unexpected patch approval request: {:?}", event.call_id)
-        }
-        other => panic!("unexpected event: {other:?}"),
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_test_env_can_connect_and_use_filesystem() -> Result<()> {
     skip_if_no_remote_env!(Ok(()));
@@ -421,7 +370,7 @@ async fn remote_test_env_exposes_target_shell_and_exec_guidance_to_model() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn approved_remote_shell_runs_in_remote_cwd() -> Result<()> {
+async fn remote_shell_runs_in_remote_cwd() -> Result<()> {
     const CALL_ID: &str = "remote-explicit-shell";
 
     skip_if_no_remote_env!(Ok(()));
@@ -444,15 +393,9 @@ async fn approved_remote_shell_runs_in_remote_cwd() -> Result<()> {
         "shell": shell,
         "login": false,
         "yield_time_ms": 10_000,
-        "sandbox_permissions": SandboxPermissions::RequireEscalated,
-        "justification": "Test target-native command approval cwd.",
     }))?;
-    let mut builder = test_codex().with_config(|config| {
-        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-        config.approvals_reviewer = ApprovalsReviewer::User;
-    });
+    let mut builder = test_codex();
     let test = builder.build_with_auto_env(&server).await?;
-    let selection = test.executor_environment().selection().clone();
     let response_mock = mount_sse_sequence(
         &server,
         vec![
@@ -470,34 +413,7 @@ async fn approved_remote_shell_runs_in_remote_cwd() -> Result<()> {
     )
     .await;
 
-    submit_turn_with_approval_and_environments(
-        &test,
-        "run the remote shell in the remote cwd",
-        vec![selection.clone()],
-        AskForApproval::OnRequest,
-    )
-    .await?;
-
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-    let EventMsg::ExecApprovalRequest(approval) = event else {
-        panic!("expected remote command approval before completion: {event:?}");
-    };
-    assert_eq!(
-        approval.cwd.to_inferred_path_uri().as_ref(),
-        Some(&selection.cwd)
-    );
-    test.codex
-        .submit(Op::ExecApproval {
-            id: approval.effective_approval_id(),
-            turn_id: Some(approval.turn_id),
-            decision: ReviewDecision::Approved,
-        })
+    test.start_text_turn("run the remote shell in the remote cwd")
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -635,10 +551,9 @@ async fn environment_permissions_follow_configuration_ownership() -> Result<()> 
                         workspace_roots: selection.workspace_roots.clone(),
                         permission_profile: owner_permission_profile,
                         shell_environment_policy: Default::default(),
-                        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+                        windows_sandbox_level: WindowsSandboxLevel::Disabled,
                         windows_sandbox_type: test.config.permissions.windows_sandbox_type,
                         use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                        exec_policy: None,
                         plugins: Default::default(),
                         mcp_policy: None,
                         network_policy: None,
@@ -1841,10 +1756,9 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
             workspace_roots: selection.workspace_roots.clone(),
             permission_profile: permission_profile.clone(),
             shell_environment_policy: Default::default(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
             use_legacy_landlock: test.config.features.use_legacy_landlock(),
-            exec_policy: None,
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -1885,10 +1799,9 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
                     workspace_roots: selection.workspace_roots.clone(),
                     permission_profile: permission_profile.clone(),
                     shell_environment_policy: Default::default(),
-                    windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
                     windows_sandbox_type: test.config.permissions.windows_sandbox_type,
                     use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                    exec_policy: None,
                     plugins: Default::default(),
                     mcp_policy: None,
                     network_policy: None,
@@ -1913,10 +1826,9 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
                         workspace_roots: selection.workspace_roots.clone(),
                         permission_profile: permission_profile.clone(),
                         shell_environment_policy: Default::default(),
-                        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+                        windows_sandbox_level: WindowsSandboxLevel::Disabled,
                         windows_sandbox_type: test.config.permissions.windows_sandbox_type,
                         use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                        exec_policy: None,
                         plugins: Default::default(),
                         mcp_policy: None,
                         network_policy: None,
@@ -1976,10 +1888,9 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
                             workspace_roots: selection.workspace_roots.clone(),
                             permission_profile: permission_profile.clone(),
                             shell_environment_policy: Default::default(),
-                            windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+                            windows_sandbox_level: WindowsSandboxLevel::Disabled,
                             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
                             use_legacy_landlock: test.config.features.use_legacy_landlock(),
-                            exec_policy: None,
                             plugins: Default::default(),
                             mcp_policy: None,
                             network_policy: None,
@@ -2021,68 +1932,6 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
         ]
     );
 
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_network_policy_rejects_unsupported_environment_authority() -> Result<()> {
-    let server = start_mock_server().await;
-    let test = test_codex().build_with_auto_env(&server).await?;
-    let selections = test.codex.environment_selections().await;
-    let selection = selections
-        .first()
-        .context("thread should select its executor environment")?;
-    let owner_config = EnvironmentConfig {
-        environment_hooks: Default::default(),
-        allow_login_shell: test.config.permissions.allow_login_shell,
-        workspace_roots: selection.workspace_roots.clone(),
-        permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::Disabled),
-        shell_environment_policy: test.config.permissions.shell_environment_policy.clone(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
-        windows_sandbox_type: test.config.permissions.windows_sandbox_type,
-        use_legacy_landlock: test.config.features.use_legacy_landlock(),
-        exec_policy: None,
-        plugins: Default::default(),
-        mcp_policy: None,
-        network_policy: Some(environment_policy_from_config(
-            &NetworkProxyConfig::default(),
-            /*managed_allowed_domains_only*/ true,
-        )),
-        selected_capability_roots: Vec::new(),
-    };
-    let preview_error = test
-        .codex
-        .preview_thread_settings_overrides(CodexThreadSettingsOverrides {
-            environments: Some(TurnEnvironmentRequests::new(
-                test.config.cwd.clone(),
-                vec![TurnEnvironmentRequest {
-                    config: EnvironmentConfigState::Ready(owner_config.clone()),
-                    ..selection.clone().into_request()
-                }],
-            )),
-            ..Default::default()
-        })
-        .await
-        .err()
-        .context("preview must not accept an unsupported environment policy")?;
-    let ready_error = test
-        .codex
-        .environment_ready(selection, owner_config)
-        .await
-        .expect_err("readiness must not accept an unsupported environment policy");
-
-    let expected = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
-        "attachment-owned network policy requires a remote executor"
-    } else {
-        "environment network policy requires managed network enforcement"
-    };
-    for error in [preview_error.to_string(), ready_error.to_string()] {
-        assert!(
-            error.contains(expected),
-            "unexpected validation error: {error}"
-        );
-    }
-    assert_eq!(test.codex.environment_selections().await, selections);
     Ok(())
 }
 
@@ -2147,10 +1996,9 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
         workspace_roots: vec![selection.cwd.clone(), owner_workspace_root.clone()],
         permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::read_only()),
         shell_environment_policy: Default::default(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+        windows_sandbox_level: WindowsSandboxLevel::Disabled,
         windows_sandbox_type: test.config.permissions.windows_sandbox_type,
         use_legacy_landlock: test.config.features.use_legacy_landlock(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -2629,10 +2477,9 @@ async fn future_pending_environment_can_finish_without_retargeting_the_active_tu
         workspace_roots: selection.workspace_roots.clone(),
         permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::read_only()),
         shell_environment_policy: Default::default(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+        windows_sandbox_level: WindowsSandboxLevel::Disabled,
         windows_sandbox_type: test.config.permissions.windows_sandbox_type,
         use_legacy_landlock: test.config.features.use_legacy_landlock(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -2902,14 +2749,8 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
         .mount(&registry)
         .await;
 
-    let runtime_paths = ExecServerRuntimeOptions::new(
-        core_test_support::exec_server_helper_exe()?,
-        #[cfg(target_os = "linux")]
-        Some(core_test_support::find_codex_linux_sandbox_exe()?),
-        #[cfg(not(target_os = "linux"))]
-        /*codex_linux_sandbox_exe*/
-        None,
-    )?;
+    let runtime_paths =
+        ExecServerRuntimeOptions::new(core_test_support::exec_server_helper_exe()?)?;
     let remote_config = RemoteEnvironmentConfig::new(
         registry.uri(),
         REMOTE_ENVIRONMENT_ID.to_string(),
@@ -3109,18 +2950,6 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     let mut command_done = false;
     while !turn_done || !command_done {
         match wait_for_event(&resumed.thread, |_| true).await {
-            // Windows can require approval even for echo in a read-only workspace.
-            EventMsg::ExecApprovalRequest(request) => {
-                assert_eq!(request.call_id, COMMAND_ID);
-                resumed
-                    .thread
-                    .submit(Op::ExecApproval {
-                        id: request.effective_approval_id(),
-                        turn_id: Some(request.turn_id),
-                        decision: ReviewDecision::Approved,
-                    })
-                    .await?;
-            }
             EventMsg::ItemCompleted(completed) => {
                 let codex_protocol::items::TurnItem::CommandExecution(command) = completed.item
                 else {
@@ -3465,10 +3294,9 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
                 vec![owner_profile_workspace_root.into()],
             ),
             shell_environment_policy: Default::default(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
             use_legacy_landlock: test.config.features.use_legacy_landlock(),
-            exec_policy: None,
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -3948,22 +3776,6 @@ fn absolute_path(path: PathBuf) -> AbsolutePathBuf {
     AbsolutePathBuf::try_from(path).expect("path should be absolute")
 }
 
-fn read_only_sandbox(readable_root: PathBuf) -> FileSystemSandboxContext {
-    let readable_root = absolute_path(readable_root);
-    let cwd = PathUri::from_abs_path(&readable_root);
-    let permissions = PermissionProfile::from_runtime_permissions(
-        &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-            path: FileSystemPath::Path {
-                path: readable_root.into(),
-            },
-            access: FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        }]),
-        NetworkSandboxPolicy::Restricted,
-    );
-    FileSystemSandboxContext::from_permission_profile(permissions, cwd)
-}
-
 fn workspace_write_sandbox(writable_root: PathBuf) -> FileSystemSandboxContext {
     let writable_root = absolute_path(writable_root);
     let cwd = PathUri::from_abs_path(&writable_root);
@@ -3978,25 +3790,6 @@ fn workspace_write_sandbox(writable_root: PathBuf) -> FileSystemSandboxContext {
         NetworkSandboxPolicy::Restricted,
     );
     FileSystemSandboxContext::from_permission_profile(permissions, cwd)
-}
-
-fn assert_normalized_path_rejected(error: &std::io::Error) {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => assert!(
-            error.to_string().contains("No such file or directory"),
-            "unexpected not-found message: {error}",
-        ),
-        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => {
-            let message = error.to_string();
-            assert!(
-                message.contains("is not permitted")
-                    || message.contains("Operation not permitted")
-                    || message.contains("Permission denied"),
-                "unexpected rejection message: {message}",
-            );
-        }
-        other => panic!("unexpected normalized-path error kind: {other:?}: {error:?}"),
-    }
 }
 
 fn remote_exec(script: &str) -> Result<()> {
@@ -4301,220 +4094,6 @@ async fn remote_exec_materializes_target_roots_before_sandbox_selection() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_request_permissions_grant_unblocks_later_remote_exec() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    // TODO(anp): Remove after remote path fixtures use target-native paths.
-    skip_if_target_windows!(Ok(()), "requires the Docker-backed POSIX executor");
-    skip_if_no_remote_env!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mut builder = test_codex().with_config(|config| {
-        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-        config.approvals_reviewer = ApprovalsReviewer::User;
-        config
-            .features
-            .enable(Feature::ExecPermissionApprovals)
-            .expect("test config should allow feature update");
-        config
-            .features
-            .enable(Feature::RequestPermissionsTool)
-            .expect("test config should allow feature update");
-    });
-    let test = builder.build_with_remote_and_local_env(&server).await?;
-
-    let local_cwd = TempDir::new()?;
-    let remote_cwd = PathBuf::from(format!(
-        "/tmp/codex-remote-request-permissions-{}",
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
-    ))
-    .abs();
-    let relative_write_root = "granted";
-    let relative_target_path = "granted/request-permissions-output.txt";
-    let remote_write_root = remote_cwd.join(relative_write_root);
-    let remote_target_path = remote_cwd.join(relative_target_path);
-    let local_write_root = local_cwd.path().join(relative_write_root);
-    let local_target_path = local_cwd.path().join(relative_target_path);
-    fs::create_dir(&local_write_root)?;
-    let remote_write_root_uri = PathUri::from_host_native_path(&remote_write_root)?;
-    test.fs()
-        .create_directory(
-            &remote_write_root_uri,
-            CreateDirectoryOptions {
-                recursive: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    let expected_permissions = RequestPermissionProfile {
-        file_system: Some(FileSystemPermissions::from_read_write_roots(
-            Some(vec![]),
-            Some(vec![remote_write_root.clone()]),
-        )),
-        ..RequestPermissionProfile::default()
-    };
-    let approved_response = RequestPermissionsResponse {
-        permissions: expected_permissions.clone(),
-        scope: PermissionGrantScope::Turn,
-        strict_auto_review: false,
-    };
-    let command = format!(
-        "printf 'remote-request-permissions-ok' > {relative_target_path} && cat {relative_target_path}"
-    );
-    let response_mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-request-permissions-remote-1"),
-                ev_function_call(
-                    "permissions-call",
-                    "request_permissions",
-                    &json!({
-                        "environment_id": REMOTE_ENVIRONMENT_ID,
-                        "reason": "Allow writing inside the selected remote environment",
-                        "permissions": {
-                            "file_system": {
-                                "write": [relative_write_root],
-                            },
-                        },
-                    })
-                    .to_string(),
-                ),
-                ev_completed("resp-request-permissions-remote-1"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-request-permissions-remote-2"),
-                ev_function_call(
-                    "exec-call",
-                    "exec_command",
-                    &json!({
-                        "shell": "/bin/sh",
-                        "cmd": command,
-                        "login": false,
-                        "yield_time_ms": 1_000,
-                        "environment_id": REMOTE_ENVIRONMENT_ID,
-                    })
-                    .to_string(),
-                ),
-                ev_completed("resp-request-permissions-remote-2"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-request-permissions-remote-3"),
-                ev_assistant_message("msg-request-permissions-remote-1", "done"),
-                ev_completed("resp-request-permissions-remote-3"),
-            ]),
-        ],
-    )
-    .await;
-
-    submit_turn_with_approval_and_environments(
-        &test,
-        "request permissions, then write in the remote environment",
-        vec![
-            local(local_cwd.path().abs()),
-            TurnEnvironmentSelection {
-                selected_capability_roots: Default::default(),
-                environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
-                cwd: PathUri::from_abs_path(&remote_cwd),
-                workspace_roots: vec![PathUri::from_abs_path(&remote_cwd)],
-                config: EnvironmentConfigState::FromThread,
-            },
-        ],
-        AskForApproval::OnRequest,
-    )
-    .await?;
-
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::RequestPermissions(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-    let EventMsg::RequestPermissions(request) = event else {
-        panic!("expected remote request_permissions before completion: {event:?}");
-    };
-    assert_eq!(request.call_id, "permissions-call");
-    assert_eq!(
-        request.environment_id.as_deref(),
-        Some(REMOTE_ENVIRONMENT_ID)
-    );
-    let request_cwd = request.cwd.clone().expect("request cwd");
-    let expected_cwd = PathUri::from_abs_path(&remote_cwd);
-    assert_eq!(
-        request_cwd.as_str(),
-        expected_cwd.inferred_native_path_string()
-    );
-    let request_cwd: PathUri = request_cwd
-        .try_into()
-        .expect("request cwd should remain target-native");
-    assert_eq!(request_cwd, expected_cwd);
-    assert_eq!(request.permissions, expected_permissions);
-
-    test.codex
-        .answer_permissions(&request, approved_response.clone())
-        .await?;
-
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-    match event {
-        EventMsg::TurnComplete(_) => {}
-        EventMsg::ExecApprovalRequest(approval) => {
-            panic!("remote request_permissions grant should preapprove exec: {approval:?}");
-        }
-        other => panic!("unexpected event: {other:?}"),
-    }
-
-    let permissions_output: RequestPermissionsResponse = serde_json::from_str(
-        &response_mock
-            .function_call_output_text("permissions-call")
-            .expect("expected request_permissions output"),
-    )?;
-    assert_eq!(permissions_output, approved_response);
-    let exec_output = response_mock
-        .function_call_output_text("exec-call")
-        .expect("expected exec output");
-    assert!(
-        exec_output.contains("remote-request-permissions-ok"),
-        "unexpected exec output: {exec_output}",
-    );
-    assert_eq!(
-        test.fs()
-            .read_file_text(
-                &PathUri::from_host_native_path(&remote_target_path)?,
-                Default::default(),
-                /*sandbox*/ None,
-            )
-            .await?,
-        "remote-request-permissions-ok"
-    );
-    assert!(
-        !local_target_path.exists(),
-        "remote exec should not write through the local environment"
-    );
-
-    test.fs()
-        .remove(
-            &PathUri::from_abs_path(&remote_cwd),
-            RemoveOptions {
-                recursive: true,
-                force: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_patch_freeform_routes_to_selected_remote_environment() -> Result<()> {
     skip_if_no_network!(Ok(()));
     // TODO(anp): Remove after remote path fixtures use target-native paths.
@@ -4593,203 +4172,6 @@ async fn apply_patch_freeform_routes_to_selected_remote_environment() -> Result<
         "freeform apply_patch should not create the file in the local environment"
     );
 
-    test.fs()
-        .remove(
-            &remote_cwd_uri,
-            RemoveOptions {
-                recursive: true,
-                force: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn apply_patch_approvals_are_remembered_per_environment() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    // TODO(anp): Remove after remote path fixtures use target-native paths.
-    skip_if_target_windows!(Ok(()), "requires the Docker-backed POSIX executor");
-    skip_if_no_remote_env!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mut builder = test_codex().with_config(|config| {
-        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-        config.approvals_reviewer = ApprovalsReviewer::User;
-    });
-    let test = builder.build_with_remote_and_local_env(&server).await?;
-    let local_cwd = TempDir::new()?;
-    let remote_cwd = PathBuf::from(format!(
-        "/tmp/codex-remote-apply-patch-approval-cwd-{}",
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
-    ))
-    .abs();
-    let remote_cwd_uri = PathUri::from_host_native_path(&remote_cwd)?;
-    test.fs()
-        .create_directory(
-            &remote_cwd_uri,
-            CreateDirectoryOptions {
-                recursive: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    let target_path = PathBuf::from(format!(
-        "/tmp/codex-apply-patch-approval-scope-{}.txt",
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
-    ))
-    .abs();
-    let target_path_uri = PathUri::from_host_native_path(&target_path)?;
-    let _ = fs::remove_file(&target_path);
-    test.fs()
-        .remove(
-            &target_path_uri,
-            RemoveOptions {
-                recursive: false,
-                force: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    let environments = vec![
-        local(local_cwd.path().abs()),
-        TurnEnvironmentSelection {
-            selected_capability_roots: Default::default(),
-            environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
-            cwd: PathUri::from_abs_path(&remote_cwd),
-            workspace_roots: vec![PathUri::from_abs_path(&remote_cwd)],
-            config: EnvironmentConfigState::FromThread,
-        },
-    ];
-    let local_patch = format!(
-        "*** Begin Patch\n*** Environment ID: {LOCAL_ENVIRONMENT_ID}\n*** Add File: {}\n+local\n*** End Patch",
-        target_path.display()
-    );
-    let remote_patch = format!(
-        "*** Begin Patch\n*** Environment ID: {REMOTE_ENVIRONMENT_ID}\n*** Add File: {}\n+remote\n*** End Patch",
-        target_path.display()
-    );
-    let remote_update_patch = format!(
-        "*** Begin Patch\n*** Environment ID: {REMOTE_ENVIRONMENT_ID}\n*** Update File: {}\n@@\n-remote\n+remote updated\n*** End Patch",
-        target_path.display()
-    );
-
-    mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-local-1"),
-                ev_apply_patch_custom_tool_call("call-local", &local_patch),
-                ev_completed("resp-local-1"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-local-2"),
-                ev_assistant_message("msg-local", "done"),
-                ev_completed("resp-local-2"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-remote-1"),
-                ev_apply_patch_custom_tool_call("call-remote", &remote_patch),
-                ev_completed("resp-remote-1"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-remote-2"),
-                ev_assistant_message("msg-remote", "done"),
-                ev_completed("resp-remote-2"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-remote-3"),
-                ev_apply_patch_custom_tool_call("call-remote-followup", &remote_update_patch),
-                ev_completed("resp-remote-3"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-remote-4"),
-                ev_assistant_message("msg-remote-followup", "done"),
-                ev_completed("resp-remote-4"),
-            ]),
-        ],
-    )
-    .await;
-
-    submit_turn_with_approval_and_environments(
-        &test,
-        "apply patch in local environment",
-        environments.clone(),
-        AskForApproval::OnRequest,
-    )
-    .await?;
-    let approval = expect_patch_approval(&test, "call-local").await;
-    test.codex
-        .submit(Op::PatchApproval {
-            id: approval.call_id,
-            decision: ReviewDecision::ApprovedForSession,
-        })
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    assert_eq!(fs::read_to_string(&target_path)?, "local\n");
-
-    submit_turn_with_approval_and_environments(
-        &test,
-        "apply patch in remote environment",
-        environments.clone(),
-        AskForApproval::OnRequest,
-    )
-    .await?;
-    let approval = expect_patch_approval(&test, "call-remote").await;
-    test.codex
-        .submit(Op::PatchApproval {
-            id: approval.call_id,
-            decision: ReviewDecision::ApprovedForSession,
-        })
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    assert_eq!(
-        test.fs()
-            .read_file_text(&target_path_uri, Default::default(), /*sandbox*/ None)
-            .await?,
-        "remote\n"
-    );
-
-    submit_turn_with_approval_and_environments(
-        &test,
-        "apply patch again in remote environment",
-        environments,
-        AskForApproval::OnRequest,
-    )
-    .await?;
-    wait_for_completion_without_patch_approval(&test).await;
-    assert_eq!(
-        test.fs()
-            .read_file_text(&target_path_uri, Default::default(), /*sandbox*/ None)
-            .await?,
-        "remote updated\n"
-    );
-
-    let _ = fs::remove_file(&target_path);
-    test.fs()
-        .remove(
-            &target_path_uri,
-            RemoveOptions {
-                recursive: false,
-                force: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
     test.fs()
         .remove(
             &remote_cwd_uri,
@@ -4906,97 +4288,6 @@ async fn apply_patch_intercepted_exec_command_routes_to_selected_remote_environm
         )
         .await?;
 
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_test_env_sandboxed_read_allows_readable_root() -> Result<()> {
-    // TODO(anp): Remove after remote sandbox fixtures use target-native paths.
-    skip_if_target_windows!(Ok(()), "requires the Docker-backed POSIX executor");
-    skip_if_no_network!(Ok(()));
-    skip_if_no_remote_env!(Ok(()));
-
-    let test_env = test_env().await?;
-    let file_system = test_env.environment().get_filesystem();
-
-    let allowed_dir = PathBuf::from(format!("/tmp/codex-remote-readable-{}", std::process::id()));
-    let file_path = allowed_dir.join("note.txt");
-    let allowed_dir_uri = PathUri::from_host_native_path(&allowed_dir)?;
-    let file_path_uri = PathUri::from_host_native_path(&file_path)?;
-    file_system
-        .create_directory(
-            &allowed_dir_uri,
-            CreateDirectoryOptions {
-                recursive: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-    file_system
-        .write_file(
-            &file_path_uri,
-            b"sandboxed hello".to_vec(),
-            Default::default(),
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    let sandbox = read_only_sandbox(allowed_dir.clone());
-    let contents = file_system
-        .read_file(&file_path_uri, Default::default(), Some(&sandbox))
-        .await?;
-    assert_eq!(contents, b"sandboxed hello");
-
-    file_system
-        .remove(
-            &allowed_dir_uri,
-            RemoveOptions {
-                recursive: true,
-                force: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_test_env_sandboxed_read_rejects_symlink_parent_dotdot_escape() -> Result<()> {
-    skip_if_target_windows!(Ok(()), "tests POSIX symlink and parent traversal semantics");
-    skip_if_no_network!(Ok(()));
-    skip_if_no_remote_env!(Ok(()));
-
-    let test_env = test_env().await?;
-    let file_system = test_env.environment().get_filesystem();
-
-    let root = PathBuf::from(format!("/tmp/codex-remote-dotdot-{}", std::process::id()));
-    let allowed_dir = root.join("allowed");
-    let outside_dir = root.join("outside");
-    let secret_path = root.join("secret.txt");
-    remote_exec(&format!(
-        "rm -rf {root}; mkdir -p {allowed} {outside}; printf nope > {secret}; ln -s {outside} {allowed}/link",
-        root = root.display(),
-        allowed = allowed_dir.display(),
-        outside = outside_dir.display(),
-        secret = secret_path.display(),
-    ))?;
-
-    let requested_path =
-        PathUri::from_host_native_path(allowed_dir.join("link").join("..").join("secret.txt"))?;
-    let sandbox = read_only_sandbox(allowed_dir.clone());
-    let error = match file_system
-        .read_file(&requested_path, Default::default(), Some(&sandbox))
-        .await
-    {
-        Ok(_) => anyhow::bail!("read should fail after path normalization"),
-        Err(error) => error,
-    };
-    assert_normalized_path_rejected(&error);
-
-    remote_exec(&format!("rm -rf {}", root.display()))?;
     Ok(())
 }
 

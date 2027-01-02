@@ -4,29 +4,8 @@
 //! that block on user decisions.
 
 use super::*;
-use codex_app_server_protocol::CommandExecutionApprovalKind;
 
 impl ChatWidget {
-    pub(super) fn on_exec_approval_request(&mut self, _id: String, ev: ExecApprovalRequestEvent) {
-        self.defer_or_handle(
-            ev,
-            InterruptManager::push_exec_approval,
-            Self::handle_exec_approval_now,
-        );
-    }
-
-    pub(crate) fn on_apply_patch_approval_request(
-        &mut self,
-        _id: String,
-        ev: ApplyPatchApprovalRequestEvent,
-    ) {
-        self.defer_or_handle(
-            ev,
-            InterruptManager::push_apply_patch_approval,
-            Self::handle_apply_patch_approval_now,
-        );
-    }
-
     /// Handle guardian review lifecycle events for the current thread.
     ///
     /// In-progress assessments temporarily own the live status footer so the
@@ -159,9 +138,8 @@ impl ChatWidget {
         if ev.status == GuardianAssessmentStatus::TimedOut {
             let cell = if let Some(command) = guardian_command(&ev.action) {
                 history_cell::new_approval_decision_cell(
-                    history_cell::ApprovalDecisionSubject::Command(command),
+                    command,
                     crate::history_cell::ReviewDecision::TimedOut,
-                    history_cell::ApprovalDecisionActor::Guardian,
                 )
             } else {
                 match &ev.action {
@@ -206,12 +184,10 @@ impl ChatWidget {
         if ev.status != GuardianAssessmentStatus::Denied {
             return;
         }
-        self.review.recent_auto_review_denials.push(ev.clone());
         let cell = if let Some(command) = guardian_command(&ev.action) {
             history_cell::new_approval_decision_cell(
-                history_cell::ApprovalDecisionSubject::Command(command),
+                command,
                 crate::history_cell::ReviewDecision::Denied,
-                history_cell::ApprovalDecisionActor::Guardian,
             )
         } else {
             match &ev.action {
@@ -273,68 +249,6 @@ impl ChatWidget {
         );
     }
 
-    pub(super) fn on_request_permissions(&mut self, ev: PermissionsApprovalRequest) {
-        self.defer_or_handle(
-            ev,
-            InterruptManager::push_request_permissions,
-            Self::handle_request_permissions_now,
-        );
-    }
-
-    pub(crate) fn handle_exec_approval_now(&mut self, ev: ExecApprovalRequestEvent) {
-        self.flush_answer_stream_with_separator();
-        let subject = if ev.kind == CommandExecutionApprovalKind::WriteStdin {
-            "send terminal input".to_string()
-        } else if let Some(network) = &ev.network_approval_context {
-            format!("network access to {}", network.host)
-        } else {
-            strip_bash_lc_and_escape(&ev.command)
-        };
-        self.notify(Notification::ExecApprovalRequested { subject });
-
-        let available_decisions = ev.effective_available_decisions();
-        let request = ApprovalRequest::Exec(ExecApprovalRequest {
-            kind: ev.kind,
-            has_command_row: ev.kind == CommandExecutionApprovalKind::Command
-                && ev.network_approval_context.is_none()
-                && ev.approval_id.is_none()
-                && self.running_commands.contains_key(&ev.call_id),
-            thread_id: self.thread_id.unwrap_or_default(),
-            thread_label: None,
-            id: ev.effective_approval_id(),
-            environment_id: ev.environment_id,
-            command: ev.command,
-            reason: ev.reason,
-            available_decisions,
-            network_approval_context: ev.network_approval_context,
-            additional_permissions: ev.additional_permissions,
-        });
-        self.bottom_pane
-            .push_approval_request(request, &self.config.features);
-        self.request_redraw();
-    }
-
-    pub(crate) fn handle_apply_patch_approval_now(&mut self, ev: ApplyPatchApprovalRequestEvent) {
-        self.flush_answer_stream_with_separator();
-
-        let subject = match ev.changes.as_slice() {
-            [change] => compact_change_label(change, self.config.cwd.as_path()),
-            changes => format!("{} files", changes.len()),
-        };
-        let request = ApprovalRequest::ApplyPatch(ApplyPatchApprovalRequest {
-            thread_id: self.thread_id.unwrap_or_default(),
-            thread_label: None,
-            id: ev.call_id,
-            reason: ev.reason,
-            changes: ev.changes,
-            cwd: self.thread_id.map(|_| self.session_cwd().to_path_buf()),
-        });
-        self.bottom_pane
-            .push_approval_request(request, &self.config.features);
-        self.request_redraw();
-        self.notify(Notification::EditApprovalRequested { subject });
-    }
-
     pub(crate) fn handle_elicitation_request_now(
         &mut self,
         request_id: AppServerRequestId,
@@ -370,7 +284,7 @@ impl ChatWidget {
                     requested_schema,
                     ..
                 } => {
-                    let request = ApprovalRequest::McpElicitation(McpElicitationApprovalRequest {
+                    let request = ApprovalRequest {
                         has_required_fields: requested_schema
                             .required
                             .as_ref()
@@ -381,7 +295,7 @@ impl ChatWidget {
                         environment_id: params.environment_id,
                         request_id,
                         message,
-                    });
+                    };
                     self.bottom_pane
                         .push_approval_request(request, &self.config.features);
                 }
@@ -455,10 +369,5 @@ impl ChatWidget {
         self.notify(Notification::PlanModePrompt { title });
         self.bottom_pane.push_user_input_request(ev);
         self.request_redraw();
-    }
-
-    pub(crate) fn handle_request_permissions_now(&mut self, ev: PermissionsApprovalRequest) {
-        self.flush_answer_stream_with_separator();
-        self.push_approval_request(ApprovalRequest::Permissions(ev));
     }
 }

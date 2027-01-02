@@ -1,8 +1,7 @@
 """Strip packaged Unix executables without modifying their build outputs.
 
 Call only on package copies of first-party binaries. Prebuilt release inputs
-may already be signed, and resources such as bwrap have integrity hashes that
-must survive staging. Windows MSVC symbols live in separate PDB files.
+may already be signed. Windows MSVC symbols live in separate PDB files.
 """
 
 import platform

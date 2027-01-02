@@ -85,7 +85,6 @@ use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
 use codex_core::ThreadManager;
-use codex_core::check_execpolicy_for_warnings;
 use codex_core::config::Config;
 use codex_core::resolve_installation_id;
 use codex_exec_server::EnvironmentManager;
@@ -498,16 +497,7 @@ impl InProcessClientHandle {
 /// returning the handle, so callers receive a ready-to-use runtime. Rejected
 /// initialization shuts down the runtime and returns an `InvalidData` error.
 /// Transport failures while processing `initialized` also shut down the runtime.
-pub async fn start(mut args: InProcessStartArgs) -> IoResult<InProcessClientHandle> {
-    if let Ok(Some(err)) = check_execpolicy_for_warnings(&args.config.config_layer_stack).await {
-        let (path, range) = crate::exec_policy_warning_location(&err);
-        args.config_warnings.push(ConfigWarningNotification {
-            summary: "Error parsing rules; custom rules not applied.".to_string(),
-            details: Some(err.to_string()),
-            path,
-            range,
-        });
-    }
+pub async fn start(args: InProcessStartArgs) -> IoResult<InProcessClientHandle> {
     let initialize = args.initialize.clone();
     // Keep embedded startup state off callers' stacks, which are smaller on Windows.
     let client = Box::pin(start_uninitialized(args)).await?;
@@ -647,7 +637,6 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             let processor = Arc::new(MessageProcessor::new(MessageProcessorArgs {
                 cloud_skill_provider: None,
                 outgoing: Arc::clone(&processor_outgoing),
-                arg0_paths: args.arg0_paths,
                 config: args.config,
                 startup_cwd,
                 config_manager,

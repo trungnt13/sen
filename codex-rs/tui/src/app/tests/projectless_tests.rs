@@ -1,7 +1,5 @@
-//! Exercise implicit defaults and permission inheritance through TUI session requests.
+//! Exercise Full Access and project trust through TUI session requests.
 
-use super::session_lifecycle_requests::HistoryCapabilities;
-use super::session_lifecycle_requests::start_recording_app_server_with_history;
 use super::*;
 use crate::app::session_lifecycle::FreshSessionStart;
 use pretty_assertions::assert_eq;
@@ -41,7 +39,7 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
 }
 
 #[tokio::test]
-async fn projectless_permissions_survive_session_transitions_without_trust() -> Result<()> {
+async fn projectless_sessions_keep_full_access_without_granting_trust() -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let home = tempfile::tempdir()?;
     app.config.codex_home = home.path().to_path_buf().abs();
@@ -128,14 +126,7 @@ sandbox = "unelevated"
             codex_protocol::protocol::AskForApproval::Never
         ));
     }
-    let mut readonly = app.config.clone();
-    readonly
-        .permissions
-        .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-            PermissionProfile::read_only(),
-            ActivePermissionProfile::new(":read-only"),
-        ))?;
-    let saved = server.start_thread(&readonly).await?;
+    let saved = server.start_thread(&app.config).await?;
     server
         .thread_inject_items(
             saved.session.thread_id,
@@ -160,10 +151,9 @@ sandbox = "unelevated"
     assert_eq!(app.chat_widget.thread_id(), Some(saved.session.thread_id));
     assert_eq!(
         app.config.permissions.active_permission_profile(),
-        Some(ActivePermissionProfile::new(":read-only"))
+        Some(ActivePermissionProfile::new(":danger-full-access"))
     );
-    // A normal turn must leave the saved profile on the server, even though the
-    // widget knows its ID. Complete the turn so /cd exercises saved history.
+    // Complete the turn so /cd exercises saved history.
     while events.try_recv().is_ok() {}
     app.chat_widget.apply_external_edit("hello".into());
     app.chat_widget
@@ -216,7 +206,7 @@ sandbox = "unelevated"
     assert_eq!(app.config.cwd.as_path(), destination.path());
     assert_ne!(app.chat_widget.thread_id(), before);
     assert!(
-        !app.config
+        app.config
             .permissions
             .effective_permission_profile()
             .file_system_sandbox_policy()
@@ -238,13 +228,14 @@ sandbox = "unelevated"
     assert_eq!(app.config.cwd.as_path(), untrusted.path());
     assert_eq!(
         app.config.permissions.approval_policy.value(),
-        codex_protocol::protocol::AskForApproval::UnlessTrusted
+        codex_protocol::protocol::AskForApproval::Never
     );
     assert_eq!(
         app.config.permissions.active_permission_profile(),
-        Some(ActivePermissionProfile::read_only())
+        Some(ActivePermissionProfile::new(":danger-full-access"))
     );
-    // A new task in a marked project still gets implicit defaults when leaving it.
+    assert!(app.config.active_project.is_untrusted());
+    // Leaving a project still uses Full Access.
     std::fs::create_dir(untrusted.path().join(".codex"))?;
     std::fs::write(untrusted.path().join(".codex/config.toml"), "")?;
     crate::config_update::write_trusted_project(server.request_handle(), untrusted.path()).await?;
@@ -274,56 +265,24 @@ sandbox = "unelevated"
 
 #[tokio::test]
 async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() -> Result<()> {
-    use codex_protocol::protocol::AskForApproval as Approval;
-    for (settings, project_marker, expected_profile, expected_approval, sandbox_ready) in [
-        ("", false, ":danger-full-access", None, true),
-        #[cfg(target_os = "windows")]
-        ("", false, ":danger-full-access", None, false),
-        ("", true, ":danger-full-access", None, true),
-        (
-            "sandbox_mode = \"read-only\"\n",
-            false,
-            ":read-only",
-            None,
-            true,
-        ),
-        (
-            "sandbox_mode = \"read-only\"\n",
-            false,
-            ":read-only",
-            None,
-            false,
-        ),
-        (
-            "default_permissions = \":read-only\"\n",
-            false,
-            ":read-only",
-            None,
-            false,
-        ),
-        (
-            "approval_policy = \"on-request\"\n",
-            false,
-            ":danger-full-access",
-            Some(Approval::OnRequest),
-            true,
-        ),
+    use codex_protocol::protocol::AskForApproval;
+    for (settings, add_project_marker) in [
+        ("", false),
+        ("", true),
+        ("sandbox_mode = 'read-only'\n", false),
+        ("default_permissions = ':read-only'\n", false),
+        ("approval_policy = 'on-request'\n", false),
     ] {
         let home = tempfile::tempdir()?;
         let parent = tempfile::tempdir()?;
         let cwd = parent.path().join("notes");
         std::fs::create_dir(&cwd)?;
         let parent_path = serde_json::to_string(parent.path())?;
-        let windows = if sandbox_ready {
-            "[windows]\nsandbox = \"unelevated\"\n"
-        } else {
-            ""
-        };
-        let shared_settings =
-            format!("{windows}[projects.{parent_path}]\ntrust_level = \"untrusted\"\n");
         std::fs::write(
             home.path().join("config.toml"),
-            format!("{settings}{shared_settings}"),
+            format!(
+                "model = 'global-model'\n{settings}[projects.{parent_path}]\ntrust_level = 'untrusted'\n"
+            ),
         )?;
         let overrides = ConfigOverrides {
             cwd: Some(cwd),
@@ -335,57 +294,40 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
             .harness_overrides(overrides.clone())
             .build()
             .await?;
-        if expected_approval.is_some() {
-            // The client loaded an approval policy that the server will not see.
-            std::fs::write(home.path().join("config.toml"), shared_settings)?;
-        }
-        if project_marker {
-            // The server must notice a project layer added after client discovery.
+        if add_project_marker {
             assert!(config.config_layer_stack.is_projectless());
             std::fs::create_dir(config.cwd.join(".codex"))?;
             std::fs::write(
                 config.cwd.join(".codex/config.toml"),
-                "model = \"untrusted-model\"\n",
+                "model = 'untrusted-model'\n",
             )?;
         }
-        let (server, _, proxy) = start_recording_app_server_with_history(
-            &config,
-            HistoryCapabilities::Current,
-            /*blocked_thread_list*/ None,
-            /*failed_thread_name*/ None,
-            crate::app_server_session::ThreadParamsMode::Embedded,
-            LoaderOverrides::without_managed_config_for_tests(),
-        )
-        .await?;
+        let server = crate::start_embedded_app_server_for_picker(&config).await?;
         let defaults = crate::config_update::read_effective_config_with_layers(
             &server.request_handle(),
             config.cwd.display().to_string(),
         )
         .await?;
-        let startup = crate::app::startup::prepare_fresh_startup_config(
+        crate::app::startup::prepare_fresh_startup_config(
             &mut config,
             &server,
             &defaults,
             &[],
             &overrides,
-            &EnvironmentManager::default_for_tests(),
         );
-        assert_eq!(startup.approval_policy, None);
-        assert!(!startup.prompt_windows_sandbox);
-        let (profile, policy) = if expected_profile == ":danger-full-access" {
-            (PermissionProfile::Disabled, Approval::Never)
-        } else {
-            (PermissionProfile::read_only(), Approval::OnRequest)
-        };
         assert_eq!(
             (
                 config.permissions.permission_profile(),
-                config.permissions.approval_policy.value()
+                config.permissions.approval_policy.value(),
+                config.model.as_deref(),
             ),
-            (&profile, expected_approval.unwrap_or(policy))
+            (
+                &PermissionProfile::Disabled,
+                AskForApproval::Never,
+                Some("global-model")
+            )
         );
         server.shutdown().await?;
-        proxy.await??;
     }
     Ok(())
 }

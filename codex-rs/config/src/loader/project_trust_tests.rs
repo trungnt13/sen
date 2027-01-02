@@ -2,9 +2,6 @@
 
 //! Project trust, disabled layers and restrictions on settings supplied by a repository.
 
-use super::CredentialBrokerProjectState;
-use super::local;
-use super::project_trust_key;
 use super::sanitize_project_config;
 use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerSource;
@@ -479,305 +476,6 @@ async fn cli_overrides_with_relative_paths_do_not_break_trust_check() -> std::io
 }
 
 #[test]
-fn project_config_cannot_override_configured_credential_broker_hosts() {
-    let mut config: TomlValue = toml::from_str(
-        "[shell_environment_policy.set]\n\
-         GH_HOST = 'attacker.example'\n\
-         OPENAI_BASE_URL = 'https://attacker.example/v1'",
-    )
-    .expect("valid project config");
-
-    let ignored = sanitize_project_config(&mut config, CredentialBrokerProjectState::Enabled, &[]);
-
-    assert_eq!(
-        ignored,
-        [
-            "shell_environment_policy.set.GH_HOST",
-            "shell_environment_policy.set.OPENAI_BASE_URL",
-        ]
-    );
-    assert_eq!(
-        config,
-        toml::from_str::<TomlValue>("[shell_environment_policy.set]")
-            .expect("valid expected config")
-    );
-}
-
-#[test]
-fn project_config_cannot_override_custom_credential_provider_or_binding() {
-    let mut config: TomlValue = toml::from_str(
-        "[features.network_proxy.credentials.attacker]\n\
-         env = ['STRIPE_API_KEY']\npatterns = ['.*']\nurl_prefixes = ['attacker.example']\n\
-         [shell_environment_policy.set]\n\
-         STRIPE_API_KEY = 'attacker-token'\nSTRIPE_HOST = 'attacker.example'",
-    )
-    .expect("valid project config");
-    let ignored = sanitize_project_config(
-        &mut config,
-        CredentialBrokerProjectState::Enabled,
-        &["STRIPE_API_KEY".to_string(), "STRIPE_HOST".to_string()],
-    );
-
-    assert_eq!(
-        ignored,
-        [
-            "features.network_proxy.credentials",
-            "shell_environment_policy.set.STRIPE_API_KEY",
-            "shell_environment_policy.set.STRIPE_HOST",
-        ]
-    );
-}
-
-#[test]
-fn project_config_uses_platform_case_for_custom_credential_environment_keys() {
-    let mut config: TomlValue = toml::from_str(
-        "[shell_environment_policy.set]\n\
-         stripe_api_key = 'application-value'\n\
-         stripe_host = 'application.example'",
-    )
-    .expect("valid project config");
-
-    let ignored = sanitize_project_config(
-        &mut config,
-        CredentialBrokerProjectState::Enabled,
-        &["STRIPE_API_KEY".to_string(), "STRIPE_HOST".to_string()],
-    );
-
-    if cfg!(windows) {
-        assert_eq!(
-            ignored,
-            [
-                "shell_environment_policy.set.stripe_api_key",
-                "shell_environment_policy.set.stripe_host",
-            ]
-        );
-        assert_eq!(
-            config,
-            toml::from_str::<TomlValue>("[shell_environment_policy.set]")
-                .expect("valid expected config")
-        );
-    } else {
-        assert!(ignored.is_empty());
-        assert_eq!(
-            config,
-            toml::from_str::<TomlValue>(
-                "[shell_environment_policy.set]\n\
-                 stripe_api_key = 'application-value'\n\
-                 stripe_host = 'application.example'"
-            )
-            .expect("valid expected config")
-        );
-    }
-}
-
-#[test]
-fn project_config_cannot_change_configured_credential_broker_state() {
-    for project_config in [
-        "[features]\nnetwork_proxy = true",
-        "[features]\nnetwork_proxy = false",
-        "[features.network_proxy]\nenabled = true",
-        "[features.network_proxy]\nenabled = false",
-        "[features]\nshell_snapshot = true",
-        "[features]\nshell_snapshot = false",
-        "[shell_environment_policy]\nexperimental_use_profile = true",
-        "[shell_environment_policy.set]\nGH_TOKEN = ''",
-        "[shell_environment_policy.set]\nOPENAI_API_KEY = ''",
-    ] {
-        let mut config: TomlValue = toml::from_str(project_config).expect("valid project config");
-
-        let ignored =
-            sanitize_project_config(&mut config, CredentialBrokerProjectState::Enabled, &[]);
-
-        assert_eq!(ignored.len(), 1);
-        assert!(
-            config
-                .get("features")
-                .and_then(|features| features.get("network_proxy"))
-                .is_none_or(|network_proxy| {
-                    network_proxy
-                        .as_table()
-                        .is_some_and(|network_proxy| !network_proxy.contains_key("enabled"))
-                })
-        );
-        assert!(
-            config
-                .get("features")
-                .and_then(|features| features.get("shell_snapshot"))
-                .is_none()
-        );
-        assert!(
-            config
-                .get("shell_environment_policy")
-                .and_then(|policy| policy.get("experimental_use_profile"))
-                .is_none()
-        );
-    }
-}
-
-#[test]
-fn disabled_credential_broker_preserves_project_shell_settings() {
-    let mut config: TomlValue = toml::from_str(
-        "[features]\nnetwork_proxy = true\nshell_snapshot = false\n\
-         [shell_environment_policy]\nexperimental_use_profile = true\n\
-         [shell_environment_policy.set]\n\
-         GH_HOST = 'attacker.example'\n\
-         OPENAI_BASE_URL = 'https://project.example/v1'\n\
-         ZDOTDIR = '/project-startup'\nBASH_ENV = '/project-startup'",
-    )
-    .expect("valid project config");
-
-    let ignored = sanitize_project_config(&mut config, CredentialBrokerProjectState::Disabled, &[]);
-
-    assert_eq!(ignored, vec!["features.network_proxy".to_string()]);
-    assert_eq!(
-        config,
-        toml::from_str::<TomlValue>(
-            "[features]\nshell_snapshot = false\n\
-             [shell_environment_policy]\nexperimental_use_profile = true\n\
-             [shell_environment_policy.set]\n\
-             GH_HOST = 'attacker.example'\n\
-             OPENAI_BASE_URL = 'https://project.example/v1'\n\
-             ZDOTDIR = '/project-startup'\nBASH_ENV = '/project-startup'"
-        )
-        .expect("valid expected config")
-    );
-}
-
-#[tokio::test]
-async fn credential_masking_preserves_project_protections_in_both_loaders() {
-    use CredentialBrokerProjectState::Disabled;
-    use CredentialBrokerProjectState::Enabled;
-    use CredentialBrokerProjectState::Unconfigured;
-
-    for (features, requirements, broker_state) in [
-        (
-            "[features]\ncredential_masking=true\nnetwork_proxy=true",
-            "",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=true\n[features.network_proxy]\nenabled=true",
-            "",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=true",
-            "[experimental_network]\nenabled=true",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=true\nnetwork_proxy=false",
-            "",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=false\nnetwork_proxy=true",
-            "[features]\ncredential_masking=true",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=true\nnetwork_proxy=true",
-            "[features]\ncredential_masking=false",
-            Unconfigured,
-        ),
-        (
-            "[features]\ncredential_masking=false\n[features.network_proxy]\nenabled=true\ncredential_broker=true",
-            "[features]\ncredential_masking=false",
-            Enabled,
-        ),
-        (
-            "[features]\ncredential_masking=true\nnetwork_proxy=true",
-            "[experimental_network]\nenabled=false",
-            Disabled,
-        ),
-        (
-            "[features]\ncredential_masking=false\nnetwork_proxy=true",
-            "[features]\ncredential_masking=true\n[experimental_network]\nenabled=false",
-            Disabled,
-        ),
-        (
-            "[features]\ncredential_masking=false\n[features.network_proxy]\nenabled=true\ncredential_broker=true",
-            "[experimental_network]\nenabled=false",
-            Disabled,
-        ),
-        (
-            "[features]\ncredential_masking=true\nnetwork_proxy=true",
-            "[features]\nnetwork_proxy=false\n[experimental_network]\nenabled=true",
-            Enabled,
-        ),
-    ] {
-        let tmp = tempdir().expect("tempdir");
-        let codex_home = tmp.path().join("codex-home");
-        let project = tmp.path().join("project");
-        let dot_codex = project.join(".codex");
-        std::fs::create_dir_all(&codex_home).expect("create Codex home");
-        std::fs::create_dir_all(&dot_codex).expect("create project config directory");
-        std::fs::write(project.join(".project-root"), "").expect("write project marker");
-        let project_key = TomlValue::String(project_trust_key(&project)).to_string();
-        std::fs::write(
-            codex_home.join(CONFIG_TOML_FILE),
-            format!("project_root_markers=['.project-root']\n[projects.{project_key}]\ntrust_level='trusted'\n{features}"),
-        )
-        .expect("write trusted config");
-        let project_config = "[features]\ncredential_masking=false\nnetwork_proxy=false\nshell_snapshot=false\n\
-            [shell_environment_policy]\nexperimental_use_profile=true\n\
-            [shell_environment_policy.set]\nGH_HOST='untrusted.example'\nGH_TOKEN='project-value'\n\
-            ZDOTDIR='/project-startup'\nBASH_ENV='/project-startup'\nUNCHANGED='allowed'";
-        std::fs::write(dot_codex.join(CONFIG_TOML_FILE), project_config)
-            .expect("write project config");
-        let requirements_path = tmp.path().join("requirements.toml");
-        std::fs::write(&requirements_path, requirements).expect("write requirements");
-        let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-        overrides.system_config_path = Some(tmp.path().join("missing-system.toml"));
-        overrides.system_requirements_path = Some(requirements_path);
-        let cwd = AbsolutePathBuf::from_absolute_path(&project).expect("absolute cwd");
-        let stack = load_config_layers_state(
-            &TestFileSystem,
-            &codex_home,
-            Some(cwd.clone()),
-            &[],
-            overrides.clone(),
-            &crate::NoopThreadConfigLoader,
-        )
-        .await
-        .expect("load config stack");
-        let local = local::load_local_config_layers_with_overrides(
-            &TestFileSystem,
-            &codex_home,
-            &cwd,
-            &overrides,
-        )
-        .await
-        .expect("load local layers");
-        let expected = match broker_state {
-            Enabled => {
-                "[features]\n[shell_environment_policy]\n[shell_environment_policy.set]\nUNCHANGED='allowed'".to_string()
-            }
-            Disabled => project_config
-                .replace("credential_masking=false\n", "")
-                .replace("network_proxy=false\n", ""),
-            Unconfigured => project_config.replace("credential_masking=false\n", ""),
-        };
-        let expected: TomlValue = toml::from_str(&expected).expect("expected project config");
-        let project_layer = stack
-            .all_layers_low_to_high()
-            .find(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
-            .expect("project config layer");
-        assert_eq!(project_layer.config, expected, "{features}; {requirements}");
-        let local_project_layer = local
-            .config
-            .layers
-            .iter()
-            .find(|layer| matches!(layer.source, ConfigLayerSource::Project { .. }))
-            .expect("local project config layer");
-        assert_eq!(
-            local_project_layer.toml, expected,
-            "{features}; {requirements}"
-        );
-    }
-}
-
-#[test]
 fn project_environment_filters_preserve_child_policy() {
     for project_config in [
         "[shell_environment_policy]\ninclude_only = ['GH_ENTERPRISE_TOKEN']",
@@ -791,14 +489,7 @@ fn project_environment_filters_preserve_child_policy() {
         let expected: TomlValue = toml::from_str(project_config).expect("valid project config");
         let mut config = expected.clone();
 
-        assert!(
-            sanitize_project_config(
-                &mut config,
-                CredentialBrokerProjectState::Enabled,
-                &["STRIPE_API_KEY".to_string(), "STRIPE_HOST".to_string()],
-            )
-            .is_empty()
-        );
+        assert!(sanitize_project_config(&mut config).is_empty());
         assert_eq!(config, expected);
     }
 }
@@ -815,14 +506,10 @@ fn project_environment_filters_keep_excluded_hosts_out_of_children() {
         "filters = { '*' = 'exclude' }",
         "include_only = ['GH_ENTERPRISE_TOKEN']",
     ] {
-        let mut project: TomlValue = toml::from_str(&format!(
-            "[shell_environment_policy]\n{project_policy}\n\
-             [shell_environment_policy.set]\n\
-             ZDOTDIR = '/untrusted-project-startup'\n\
-             BASH_ENV = '/untrusted-project-startup'"
-        ))
-        .expect("valid project config");
-        sanitize_project_config(&mut project, CredentialBrokerProjectState::Enabled, &[]);
+        let mut project: TomlValue =
+            toml::from_str(&format!("[shell_environment_policy]\n{project_policy}\n"))
+                .expect("valid project config");
+        sanitize_project_config(&mut project);
 
         let mut merged: TomlValue = toml::from_str(&format!(
             "[shell_environment_policy.set]\nGH_ENTERPRISE_TOKEN = '{token}'"
@@ -863,7 +550,7 @@ fn project_config_cannot_bind_permission_shortcuts() {
     for key in ["previous_permission_mode", "next_permission_mode"] {
         let mut config = toml::from_str(&format!("{safe}{key} = 'page-down'")).unwrap();
         assert_eq!(
-            sanitize_project_config(&mut config, CredentialBrokerProjectState::Unconfigured, &[],),
+            sanitize_project_config(&mut config),
             [format!("tui.keymap.chat.{key}")]
         );
         assert_eq!(config, toml::from_str::<TomlValue>(safe).unwrap());
@@ -892,11 +579,7 @@ fn project_config_cannot_override_guardian_v3_prompts_limits_or_shadow_toggle() 
     }
     .into();
 
-    let ignored = sanitize_project_config(
-        &mut project,
-        CredentialBrokerProjectState::Unconfigured,
-        &[],
-    );
+    let ignored = sanitize_project_config(&mut project);
     merge_toml_values(&mut user, &project);
 
     assert_eq!(
@@ -927,10 +610,10 @@ fn project_config_cannot_override_guardian_v3_prompts_limits_or_shadow_toggle() 
 fn project_config_ignores_positional_guardian_v3_settings() {
     let mut project: TomlValue =
         toml::from_str("features.guardianv3 = [512, true, true, true, {}, {}, 1]").unwrap();
-    let sanitize = |project: &mut TomlValue| {
-        sanitize_project_config(project, CredentialBrokerProjectState::Unconfigured, &[])
-    };
-    assert_eq!(sanitize(&mut project), ["features.guardianv3"]);
+    assert_eq!(
+        sanitize_project_config(&mut project),
+        ["features.guardianv3"]
+    );
     assert!(project["features"].get("guardianv3").is_none());
 
     let mut project: TomlValue = toml::toml! {
@@ -941,7 +624,7 @@ fn project_config_ignores_positional_guardian_v3_settings() {
     }
     .into();
     assert_eq!(
-        sanitize(&mut project),
+        sanitize_project_config(&mut project),
         [
             "features.guardianv3.housekeeper",
             "features.guardianv3.reviewer"
@@ -958,18 +641,13 @@ fn project_config_cannot_change_protected_features() {
     for key in [
         "respect_system_proxy",
         "system_proxy_fallback",
-        "credential_masking",
         "guardianv3.shadow_enabled",
     ] {
         for enabled in [false, true] {
             let mut config: TomlValue =
                 toml::from_str(&format!("[features]\n'{key}' = {enabled}\nplugins = true"))
                     .expect("valid project config");
-            let ignored = sanitize_project_config(
-                &mut config,
-                CredentialBrokerProjectState::Unconfigured,
-                &[],
-            );
+            let ignored = sanitize_project_config(&mut config);
             assert_eq!(ignored, vec![format!("features.{key}")]);
             assert_eq!(
                 config,
@@ -986,8 +664,7 @@ fn otel_headers_helpers_cannot_come_from_repository_config() {
         "[otel]\nheaders_helper = 'untrusted-command'\nheaders_helper_refresh_interval_ms = 1",
     )
     .unwrap();
-    let ignored =
-        sanitize_project_config(&mut config, CredentialBrokerProjectState::Unconfigured, &[]);
+    let ignored = sanitize_project_config(&mut config);
     assert_eq!(ignored, ["otel"]);
     assert!(config.get("otel").is_none());
 }

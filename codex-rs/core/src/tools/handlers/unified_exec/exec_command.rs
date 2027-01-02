@@ -45,7 +45,6 @@ const EXEC_COMMAND_REJECTION_MAX_BYTES: usize = 900;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) allow_tty: bool,
-    pub(crate) exec_permission_approvals_enabled: bool,
     pub(crate) environment_id_description: Option<&'static str>,
     pub(crate) include_windows_shell_guidance: bool,
     pub(crate) has_powershell: bool,
@@ -190,7 +189,6 @@ impl ExecCommandHandler {
             context.cancellation_token.clone(),
             Some(&tracker),
             &context.call_id,
-            "exec_command",
         )
         .await;
         let intercepted_patch = match intercepted_patch {
@@ -233,11 +231,6 @@ impl ExecCommandHandler {
         }
         let reservation = manager.reserve_process_id().await;
         let request = ExecCommandRequest {
-            network: context
-                .step_context
-                .turn
-                .network_for(prepared.turn_environment.permission_profile())
-                .cloned(),
             prepared,
             reservation,
         };

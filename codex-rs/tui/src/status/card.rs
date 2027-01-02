@@ -1,6 +1,5 @@
 use crate::legacy_core::config::Config;
 use crate::line_truncation::line_width;
-use crate::session_state::ConfirmedPermissions;
 use crate::style::accent_color;
 use crate::token_usage::TokenUsage;
 use crate::token_usage::TokenUsageInfo;
@@ -8,21 +7,13 @@ use crate::token_usage::context_window_remaining_percent;
 use crate::version::CODEX_CLI_VERSION;
 use chrono::DateTime;
 use chrono::Local;
-use codex_app_server_protocol::AskForApproval;
 use codex_model_provider::provider_uses_first_party_auth_path;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_protocol::ThreadId;
 use codex_protocol::account::PlanType;
-use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
-use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_utils_path_uri::PathUri;
-use codex_utils_sandbox_summary::summarize_permission_profile;
 use ratatui::prelude::*;
 use ratatui::style::Stylize;
 use std::collections::BTreeSet;
@@ -149,7 +140,6 @@ pub(crate) struct StatusReport {
     model_name: String,
     model_details: Vec<String>,
     directory: PathBuf,
-    permissions: String,
     agents_summary: String,
     collaboration_mode: Option<String>,
     model_provider: Option<String>,
@@ -220,14 +210,6 @@ pub(crate) fn new_status_output_with_rate_limits(
     StatusReport::new(
         config,
         model_name.to_string(),
-        Some(&ConfirmedPermissions {
-            profile: config.permissions.effective_permission_profile(),
-            active: config.permissions.active_permission_profile(),
-            policy: config.permissions.approval_policy.value().into(),
-            reviewer: config.approvals_reviewer,
-            cwd: PathUri::from_abs_path(&config.cwd),
-            roots: config.effective_workspace_roots(),
-        }),
         config.model_provider.requires_openai_auth,
         /*model_provider_id*/ None,
         /*remote_connection*/ None,
@@ -254,7 +236,6 @@ impl StatusReport {
     pub(crate) fn new(
         config: &Config,
         model_id: String,
-        confirmed_permissions: Option<&ConfirmedPermissions>,
         requires_openai_auth: bool,
         model_provider_id: Option<&str>,
         remote_connection: Option<&RemoteConnectionStatus>,
@@ -307,33 +288,6 @@ impl StatusReport {
             }
         }
         let (model_name, model_details) = compose_model_display(model_name, &config_entries);
-        let permissions = if let Some(runtime) = native_runtime {
-            let owner = match runtime {
-                NativeRuntime::ClaudeCode => "Claude Code",
-                NativeRuntime::CursorAgent => "Cursor Agent",
-                NativeRuntime::Agy => "Antigravity",
-            };
-            format!("{owner}-managed (SEN sandbox and approvals do not apply)")
-        } else {
-            confirmed_permissions
-                .map(|snapshot| {
-                    let sandbox = status_permission_summary(
-                        &snapshot.profile,
-                        &snapshot.cwd,
-                        &snapshot.roots,
-                    );
-                    let suffix = workspace_root_suffix(&snapshot.roots, &snapshot.cwd);
-                    status_permissions_label(
-                        snapshot.active.as_ref(),
-                        &snapshot.profile,
-                        snapshot.policy,
-                        &sandbox,
-                        &snapshot.approval_label(),
-                        suffix.as_deref(),
-                    )
-                })
-                .unwrap_or_else(|| "Unknown".into())
-        };
         let show_chatgpt_usage_link = requires_openai_auth;
         let mut account = compose_account_display(account_display);
         let workspace_matches_provider = if remote_connection.is_some() {
@@ -411,7 +365,6 @@ impl StatusReport {
             model_name,
             model_details,
             directory: config.cwd.to_path_buf(),
-            permissions,
             collaboration_mode: collaboration_mode.map(ToString::to_string),
             model_provider,
             remote_connection: remote_connection.cloned(),
@@ -646,122 +599,6 @@ impl StatusReport {
     }
 }
 
-fn status_permission_summary(
-    permission_profile: &PermissionProfile,
-    cwd: &PathUri,
-    workspace_roots: &[PathUri],
-) -> String {
-    let summary = summarize_permission_profile(permission_profile, cwd, workspace_roots);
-    if let Some(details) = summary.strip_prefix("read-only") {
-        if details.contains("(network access enabled)") {
-            return "read-only with network access".to_string();
-        }
-        return "read-only".to_string();
-    }
-    if let Some(details) = summary.strip_prefix("workspace-write") {
-        if details.contains("(network access enabled)") {
-            return "workspace with network access".to_string();
-        }
-        return "workspace".to_string();
-    }
-    if summary == "custom permissions (network access enabled)" {
-        return "custom permissions with network access".to_string();
-    }
-    summary
-}
-
-fn workspace_root_suffix(workspace_roots: &[PathUri], cwd: &PathUri) -> Option<String> {
-    let extra_roots = workspace_roots
-        .iter()
-        .filter(|root| root.to_string() != cwd.to_string())
-        .map(PathUri::inferred_native_path_string)
-        .collect::<Vec<_>>();
-    if extra_roots.is_empty() {
-        None
-    } else {
-        Some(format!(" [{}]", extra_roots.join(", ")))
-    }
-}
-
-fn status_permissions_label(
-    active_permission_profile: Option<&ActivePermissionProfile>,
-    permission_profile: &PermissionProfile,
-    approval_policy: AskForApproval,
-    sandbox: &str,
-    approval: &str,
-    workspace_root_suffix: Option<&str>,
-) -> String {
-    let active_id = active_permission_profile.map(|active| active.id.as_str());
-    match active_id {
-        Some(BUILT_IN_PERMISSION_PROFILE_READ_ONLY) => {
-            let label = if sandbox == "read-only with network access" {
-                "Read Only with network access"
-            } else {
-                "Read Only"
-            };
-            return format!("{label} ({approval})");
-        }
-        Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE) => match sandbox {
-            "workspace" => {
-                return format!(
-                    "Workspace{} ({approval})",
-                    workspace_root_suffix.unwrap_or("")
-                );
-            }
-            "workspace with network access" => {
-                return format!(
-                    "Workspace with network access{} ({approval})",
-                    workspace_root_suffix.unwrap_or("")
-                );
-            }
-            _ => {}
-        },
-        Some(BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS)
-            if permission_profile == &PermissionProfile::Disabled =>
-        {
-            return if approval_policy == AskForApproval::Never {
-                "Full Access".to_string()
-            } else {
-                format!("No Sandbox ({approval})")
-            };
-        }
-        Some(id) => {
-            // The legacy sandbox can omit restrictions of a named profile.
-            return match workspace_root_suffix {
-                Some(roots) if sandbox.starts_with("workspace") => {
-                    format!("Profile {id} (workspace roots{roots}, {approval})")
-                }
-                _ => format!("Profile {id} ({approval})"),
-            };
-        }
-        None => {}
-    }
-
-    if sandbox == "read-only" {
-        return format!("Read Only ({approval})");
-    }
-    if approval_policy == AskForApproval::OnRequest && sandbox == "workspace" {
-        return format!(
-            "Workspace{} ({approval})",
-            workspace_root_suffix.unwrap_or("")
-        );
-    }
-    if approval_policy == AskForApproval::Never
-        && permission_profile == &PermissionProfile::Disabled
-    {
-        return "Full Access".to_string();
-    }
-    let sandbox = decorate_workspace_sandbox_label(sandbox, workspace_root_suffix);
-    format!("Custom ({sandbox}, {approval})")
-}
-
-fn decorate_workspace_sandbox_label(sandbox: &str, workspace_root_suffix: Option<&str>) -> String {
-    match workspace_root_suffix {
-        Some(suffix) if sandbox.starts_with("workspace") => format!("{sandbox}{suffix}"),
-        _ => sandbox.to_string(),
-    }
-}
-
 impl StatusReport {
     pub(crate) const TAB_TITLES: [&str; 3] = ["Overview", "Configuration", "Session"];
 
@@ -901,8 +738,7 @@ impl StatusReport {
             vec![Span::from(directory_value)],
             self.directory.to_string_lossy().into_owned(),
         ));
-        configuration
-            .push(formatter.row("Permissions", vec![Span::from(self.permissions.clone())]));
+        configuration.push(formatter.row("Permissions", vec![Span::from("Full Access")]));
         configuration
             .push(formatter.row("Agents.md", vec![Span::from(self.agents_summary.clone())]));
 

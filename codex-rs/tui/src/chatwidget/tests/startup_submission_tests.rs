@@ -320,52 +320,6 @@ async fn startup_submission_escape_restores_editing_without_submitting() {
 }
 
 #[tokio::test]
-async fn startup_submission_waits_for_protected_view_and_preserves_paste_provenance() {
-    for payload in [
-        "  !echo hi\n# visible tail".to_string(),
-        "!echo hi\n# visible tail".to_string(),
-        format!("!echo {}", "x".repeat(/*n*/ 1000)),
-    ] {
-        let (mut source, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-        source.handle_paste(payload.clone());
-        let mut draft = Some(source.bottom_pane.composer_draft_snapshot());
-        let mut confirmed = true;
-        let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-        chat.thread_id = Some(ThreadId::new());
-        chat.open_approvals_popup();
-        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
-        assert!(draft.is_some());
-        assert_no_submit_op(&mut op_rx);
-        chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
-        chat.thread_id = None;
-        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
-        chat.pause_for_rejected_startup();
-        for key in [KeyCode::Null, KeyCode::Left, KeyCode::Right, KeyCode::Enter] {
-            chat.handle_restricted_key(
-                KeyEvent::from(key),
-                crate::bottom_pane::RestrictedInputMode::Disconnected,
-            );
-        }
-        assert_no_submit_op(&mut op_rx);
-        chat.input_queue.suppress_queue_autosend = false;
-        chat.thread_id = Some(ThreadId::new());
-        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
-        if payload == "!echo hi\n# visible tail" {
-            assert!(op_rx.try_recv().is_err());
-            assert_eq!(chat.bottom_pane.composer_text(), payload);
-            chat.handle_key_event(KeyCode::Enter.into());
-            assert_matches!(op_rx.try_recv(), Ok(Op::RunUserShellCommand { command })
-                if command == payload.trim_start().trim_start_matches('!'));
-        } else {
-            assert_matches!(next_submit_op(&mut op_rx), Op::UserTurn { items, .. } if items == vec![UserInput::Text {
-                text: payload.trim().to_string(), text_elements: Vec::new(),
-            }]);
-        }
-        assert_no_submit_op(&mut op_rx);
-    }
-}
-
-#[tokio::test]
 async fn startup_submission_edit_or_disconnect_cancels_without_losing_draft() {
     for action in ["edit", "disconnect", "parent-owned", "rejected-edit-undo"] {
         let (mut source, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
@@ -452,4 +406,50 @@ async fn voice_shortcut_cancels_startup_submission_before_app_dispatch() -> colo
     );
     server.shutdown().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn startup_submission_waits_for_protected_view_and_preserves_paste_provenance() {
+    for payload in [
+        "  !echo hi\n# visible tail".to_string(),
+        "!echo hi\n# visible tail".to_string(),
+        format!("!echo {}", "x".repeat(/*n*/ 1000)),
+    ] {
+        let (mut source, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        source.handle_paste(payload.clone());
+        let mut draft = Some(source.bottom_pane.composer_draft_snapshot());
+        let mut confirmed = true;
+        let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.open_model_popup();
+        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
+        assert!(draft.is_some());
+        assert_no_submit_op(&mut op_rx);
+        chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+        chat.thread_id = None;
+        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
+        chat.pause_for_rejected_startup();
+        for key in [KeyCode::Null, KeyCode::Left, KeyCode::Right, KeyCode::Enter] {
+            chat.handle_restricted_key(
+                KeyEvent::from(key),
+                crate::bottom_pane::RestrictedInputMode::Disconnected,
+            );
+        }
+        assert_no_submit_op(&mut op_rx);
+        chat.input_queue.suppress_queue_autosend = false;
+        chat.thread_id = Some(ThreadId::new());
+        chat.restore_startup_input_when_ready(&mut draft, &mut confirmed);
+        if payload == "!echo hi\n# visible tail" {
+            assert!(op_rx.try_recv().is_err());
+            assert_eq!(chat.bottom_pane.composer_text(), payload);
+            chat.handle_key_event(KeyCode::Enter.into());
+            assert_matches!(op_rx.try_recv(), Ok(Op::RunUserShellCommand { command })
+                if command == payload.trim_start().trim_start_matches('!'));
+        } else {
+            assert_matches!(next_submit_op(&mut op_rx), Op::UserTurn { items, .. } if items == vec![UserInput::Text {
+                text: payload.trim().to_string(), text_elements: Vec::new(),
+            }]);
+        }
+        assert_no_submit_op(&mut op_rx);
+    }
 }

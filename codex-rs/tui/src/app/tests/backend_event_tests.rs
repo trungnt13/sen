@@ -107,7 +107,7 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
     let owned = ThreadId::new();
     assert!(app.backend_registry.observe(owner, owned));
     for target in [collision, owned] {
-        let request = exec_approval_request(target, "turn", "item", /*approval_id*/ None);
+        let request = request_user_input_request(target, "turn", "item");
         app.threads
             .pending_app_server_requests
             .note_server_request(&request);
@@ -193,7 +193,7 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let input = app.chat_widget.capture_thread_input_state();
     let hard_stop_generation = app.rate_limit_hard_stop_generation;
     let foreign = BackendId::new();
-    let request = exec_approval_request(id, "foreign-turn", "command", /*approval_id*/ None);
+    let request = request_user_input_request(id, "foreign-turn", "command");
     let loss: codex_app_server_protocol::ErrorNotification =
         serde_json::from_value(serde_json::json!({
             "threadId": id.to_string(), "turnId": "", "willRetry": false,

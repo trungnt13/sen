@@ -12,8 +12,7 @@ LTO means link-time optimization.
 | macOS CI | Apple Silicon | Upstream | Upstream | No |
 
 Leave Cargo profiles unchanged. Use one Cargo job for Linux CI. Local v3
-uses four jobs but runs Fat LTO for only one executable at a time. Build
-Bubblewrap separately without PGO. CI does not need training credentials or
+uses four jobs but runs Fat LTO for only one executable at a time. CI does not need training credentials or
 histories. Publish the indexed profile as a dependency, not as a CLI release.
 
 [`setup.py`](../../../../scripts/pgo/setup.py) fetches the musl profile pinned
@@ -78,7 +77,7 @@ supply the archive, bindings, checksum file, and
 `release.json` from the release used by
 [`setup-rusty-v8`](../../../../.github/actions/setup-rusty-v8/action.yml). The build uses
 only tracked Cargo configuration and a private release cache.
-It ignores host compiler flags and uses the tag's Bubblewrap source.
+It ignores host compiler flags.
 
 Follow the [host checks](contract.md#before-local-release-work). Use
 `SEN_V3_JOBS=1` for constrained builds. Keep the PGO validation report and
@@ -135,7 +134,7 @@ executable before packaging. It builds each SEN executable separately, so that
 one does not pull dependency features into another. The CLI and `codex-exec-server`
 use Cargo's level `z`, with faster levels for the crates listed in
 [the build script](../../../../scripts/build-release-v3.sh); `codex-app-server`
-and the Code Mode host use `s`. Bubblewrap keeps its default optimization. The
+and the Code Mode host use `s`. The
 build also compiles the pinned ripgrep, for x86-64-v3 and without unwind tables.
 
 [The linker wrapper](../../../../scripts/pgo/link-v3.py) removes unwind tables

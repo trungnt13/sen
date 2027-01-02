@@ -5,7 +5,6 @@ use super::parse_arguments;
 use crate::agent::control::LocalAgentRuntime;
 use crate::function_tool::FunctionCallError;
 use crate::function_tool::FunctionCallError::RespondToModel;
-use crate::mcp_tool_call::allows_mcp_elicitation;
 use crate::session::LiveTurn;
 use crate::session::ProposedSettings;
 use crate::session::SettingsDestination;
@@ -274,8 +273,7 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
             let can_confirm = invocation
                 .step_context
                 .tool_router
-                .exposes_tool(&Self::Update.tool_name())
-                && allows_mcp_elicitation(target.current.approval_policy());
+                .exposes_tool(&Self::Update.tool_name());
             let mut updatable = Vec::new();
             if can_confirm
                 && session.enabled(Feature::StepModelSwitching)

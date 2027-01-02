@@ -1,3 +1,4 @@
+use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -12,7 +13,6 @@ use codex_config::ConfigRequirementsToml;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
-use codex_core::config::Constrained;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecParams;
 use codex_exec_server::ExecProcessEvent;
@@ -30,7 +30,6 @@ use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
 use codex_features::Feature;
 use codex_login::CodexAuth;
-use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_models_manager::bundled_models_response;
 use codex_otel::OtelExporter;
 use codex_otel::OtelProvider;
@@ -41,7 +40,6 @@ use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ToolMode;
@@ -52,16 +50,10 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
-use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::ThreadSettingsOverrides;
-use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnSettingsUpdate;
-use codex_protocol::request_permissions::PermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::ExecutorSkillProvider;
 use codex_skills_extension::HostSkillProvider;
@@ -88,9 +80,7 @@ use codex_skills_extension::provider::SkillSearchRequest;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_string::approx_token_count;
-use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
-use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::responses;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
@@ -98,13 +88,11 @@ use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_websocket_server;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_remote;
 use core_test_support::skip_if_target_windows;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
-use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
@@ -1072,209 +1060,6 @@ async fn repository_skill_cache_cannot_read_inaccessible_files(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RepositoryGrant {
-    Turn,
-    Session,
-    NewNestedRepository,
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repository_skill_discovery_uses_session_grants() -> Result<()> {
-    repository_skill_grant_history(RepositoryGrant::Session, Default::default())
-        .await
-        .map(drop)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repository_skill_grant_excludes_a_parent_after_a_nested_repository_is_created()
--> Result<()> {
-    repository_skill_grant_history(RepositoryGrant::NewNestedRepository, Default::default())
-        .await
-        .map(drop)
-}
-
-pub(super) async fn repository_skill_grant_history(
-    case: RepositoryGrant,
-    layout: codex_config::SkillCatalogLayout,
-) -> Result<Option<(Vec<responses::ResponsesRequest>, PathUri)>> {
-    skip_if_no_network!(Ok(None));
-    skip_if_target_windows!(
-        Ok(None),
-        "restricted reads require the elevated Windows sandbox backend, unavailable in this fixture"
-    );
-    let scope = match case {
-        RepositoryGrant::Turn | RepositoryGrant::NewNestedRepository => PermissionGrantScope::Turn,
-        RepositoryGrant::Session => PermissionGrantScope::Session,
-    };
-    let (extensions, _events) =
-        catalog_extensions(SkillCatalog::default(), /*include_host_provider*/ true);
-    let harness = TestCodexHarness::with_auto_env_builder(
-        super::current_time_reminder::test_codex_with_fixed_clock()
-            .with_extensions(extensions)
-            .with_model_info_override("gpt-5.5", move |model| {
-                model.include_skills_usage_instructions = false;
-                model.skill_catalog_layout = Some(layout);
-            })
-            .with_config(move |config| {
-                configure_catalog_test(config);
-                if scope == PermissionGrantScope::Turn
-                    && layout == codex_config::SkillCatalogLayout::Legacy
-                {
-                    config
-                        .features
-                        .enable(Feature::SkillCatalogDeltas)
-                        .expect("catalog deltas");
-                }
-                config
-                    .features
-                    .enable(Feature::RequestPermissionsTool)
-                    .expect("permission tool");
-                config.permissions.approval_policy =
-                    Constrained::allow_any(AskForApproval::OnRequest);
-                config
-                    .permissions
-                    .set_permission_profile(PermissionProfile::from_runtime_permissions(
-                        &FileSystemSandboxPolicy::restricted(Vec::new()),
-                        NetworkSandboxPolicy::Restricted,
-                    ))
-                    .expect("no initial filesystem access");
-            }),
-    )
-    .await?;
-    harness.write_file(
-        ".agents/skills/approved-skill/SKILL.md",
-        "---\nname: approved-skill\ndescription: Approved repository instructions.\n---\n\nApproved skill body.",
-    ).await?;
-    let test = harness.test();
-    let nested = case == RepositoryGrant::NewNestedRepository;
-    let mut workspace = test.executor_environment().request();
-    if nested {
-        // The parent initially owns the skill. Add the inner marker while approval is pending.
-        harness.write_file(".git", "").await?;
-        harness.write_file("nested/README.md", "").await?;
-        workspace.cwd = workspace.cwd.join("nested")?;
-    }
-    let skill_root = test
-        .fs()
-        .canonicalize(
-            &test
-                .executor_environment()
-                .selection()
-                .cwd
-                .join(".agents/skills")?,
-            /*sandbox*/ None,
-        )
-        .await?;
-    let permissions = RequestPermissionProfile {
-        file_system: Some(FileSystemPermissions {
-            entries: vec![FileSystemSandboxEntry::new(
-                FileSystemPath::Path {
-                    path: skill_root.clone(),
-                },
-                FileSystemAccessMode::Read,
-            )],
-            glob_scan_max_depth: None,
-        }),
-        ..Default::default()
-    };
-    let grant = |id| {
-        sse(vec![
-            ev_response_created(id),
-            responses::ev_function_call(
-                id,
-                "request_permissions",
-                &json!({"reason": "Read repository skills", "permissions": permissions})
-                    .to_string(),
-            ),
-            ev_completed(id),
-        ])
-    };
-    let complete = |id| sse(vec![ev_response_created(id), ev_completed(id)]);
-    let reapprove = case == RepositoryGrant::Turn;
-    let mut steps = vec![grant("grant-skills"), complete("granted")];
-    if reapprove {
-        steps.push(grant("reapprove-skills"));
-    }
-    steps.push(complete("next-turn"));
-    let responses = responses::mount_sse_sequence(harness.server(), steps).await;
-    for (text, needs_approval) in [
-        ("Request access to the repository skills.", true),
-        ("Use $approved-skill.", reapprove),
-    ] {
-        let mut turn = TurnInputRequest::user_input(vec![UserInput::Text {
-            text: text.to_string(),
-            text_elements: Vec::new(),
-        }]);
-        if nested {
-            turn.thread_settings.environments = Some(TurnEnvironmentRequests::new(
-                test.config.cwd.clone(),
-                vec![workspace.clone()],
-            ));
-        }
-        test.codex.start_or_steer_turn(turn).await?;
-        if needs_approval {
-            let event = wait_for_event(&test.codex, |event| {
-                matches!(
-                    event,
-                    EventMsg::RequestPermissions(_) | EventMsg::TurnComplete(_)
-                )
-            })
-            .await;
-            let EventMsg::RequestPermissions(request) = event else {
-                panic!("expected permission request: {event:?}");
-            };
-            assert_eq!(request.permissions, permissions);
-            if nested {
-                harness.write_file("nested/.git", "").await?;
-            }
-            test.codex
-                .answer_permissions(
-                    &request,
-                    RequestPermissionsResponse {
-                        permissions: permissions.clone(),
-                        scope,
-                        strict_auto_review: false,
-                    },
-                )
-                .await?;
-        }
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
-    }
-    let requests = responses.requests();
-    let advertised = requests
-        .iter()
-        .map(|request| {
-            request
-                .message_input_texts("developer")
-                .join("\n")
-                .contains(if layout == codex_config::SkillCatalogLayout::Legacy {
-                    "- approved-skill:"
-                } else {
-                    "- approved-skill ["
-                })
-        })
-        .collect::<Vec<_>>();
-    // Earlier catalog entries remain in the request history after access expires.
-    let expected: &[bool] = match case {
-        RepositoryGrant::Turn => &[false, true, true, true],
-        RepositoryGrant::Session => &[false, true, true],
-        RepositoryGrant::NewNestedRepository => &[false, false, false],
-    };
-    assert_eq!(advertised, expected);
-    assert_eq!(
-        requests[2]
-            .message_input_texts("user")
-            .join("\n")
-            .contains("Approved skill body."),
-        scope == PermissionGrantScope::Session,
-    );
-    Ok(Some((requests, skill_root)))
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_plugin_skill_prompt_stays_bounded_without_skills_extension() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1865,446 +1650,8 @@ async fn executor_only_provider_preserves_structured_repo_skill_without_discover
 #[derive(Clone, Copy)]
 enum ExecutorReferenceRead {
     Allowed,
-    Denied,
-    Granted,
     Continuation,
     EditedContinuation,
-    DeniedContinuation,
-}
-
-/// Live references and continuation pages use the step's captured permissions after discovery
-/// materialized the main prompt. Continuations preserve the cached snapshot across file edits.
-#[test_case(ExecutorReferenceRead::Allowed; "full disk read")]
-#[test_case(ExecutorReferenceRead::Denied; "denied reference")]
-#[test_case(ExecutorReferenceRead::Granted; "grant captured by the next model step")]
-#[test_case(ExecutorReferenceRead::Continuation; "unchanged continuation")]
-#[test_case(ExecutorReferenceRead::EditedContinuation; "edited continuation")]
-#[test_case(ExecutorReferenceRead::DeniedContinuation; "denied continuation")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn executor_skill_tool_reads_references_under_current_permissions(
-    read: ExecutorReferenceRead,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    if matches!(
-        read,
-        ExecutorReferenceRead::Denied
-            | ExecutorReferenceRead::Granted
-            | ExecutorReferenceRead::DeniedContinuation
-    ) {
-        skip_if_target_windows!(
-            Ok(()),
-            "restricted reads require the elevated Windows sandbox backend, unavailable in this fixture"
-        );
-    }
-
-    const REFERENCE_CONTENTS: &str = "Live executor reference instructions.";
-    let contents = match read {
-        ExecutorReferenceRead::Allowed
-        | ExecutorReferenceRead::Denied
-        | ExecutorReferenceRead::Granted => REFERENCE_CONTENTS.to_string(),
-        ExecutorReferenceRead::Continuation
-        | ExecutorReferenceRead::EditedContinuation
-        | ExecutorReferenceRead::DeniedContinuation => "reference line\n".repeat(800),
-    };
-    let restricted_path_access = match read {
-        ExecutorReferenceRead::Denied => FileSystemAccessMode::Deny,
-        ExecutorReferenceRead::Allowed
-        | ExecutorReferenceRead::Granted
-        | ExecutorReferenceRead::Continuation
-        | ExecutorReferenceRead::EditedContinuation
-        | ExecutorReferenceRead::DeniedContinuation => FileSystemAccessMode::Read,
-    };
-    let server = responses::start_mock_server().await;
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    install_with_providers(
-        &mut extensions,
-        SkillProviders::new().with_executor_provider(Arc::new(
-            ExecutorSkillProvider::new_with_restriction_product(/*restriction_product*/ None),
-        )),
-        |config: &Config| SkillsExtensionConfig {
-            include_instructions: config.include_skill_instructions,
-            catalog_layout: config.skill_catalog_layout,
-            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
-            omit_descriptions: false,
-            max_context_tokens: config.skill_max_context_tokens,
-            bundled_skills_enabled: false,
-            cloud_skill_enabled: false,
-        },
-    );
-    let mut builder = test_codex()
-        .with_extensions(Arc::new(extensions.build()))
-        .with_model_info_override("gpt-5.4", |model_info| {
-            model_info.truncation_policy = TruncationPolicyConfig::bytes(/*limit*/ 8192);
-        })
-        .with_config(configure_catalog_test);
-    let test = builder.build_with_auto_env(&server).await?;
-    let selection = test
-        .codex
-        .environment_selections()
-        .await
-        .into_iter()
-        .next()
-        .expect("thread should select an executor environment");
-    let file_system = test.fs();
-    let skill_dir = selection.cwd.join("skill")?;
-    file_system
-        .create_directory(
-            &skill_dir,
-            CreateDirectoryOptions {
-                recursive: true,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-    // Discovery retains the selected root's spelling, including macOS /var aliases.
-    // Only permission entries should use the canonical path.
-    let policy_skill_dir = file_system
-        .canonicalize(&skill_dir, /*sandbox*/ None)
-        .await?;
-    for (name, contents) in [
-        (
-            "SKILL.md",
-            "---\nname: skill\ndescription: Read executor references.\n---\n\nRead reference.md.\n",
-        ),
-        ("reference.md", contents.as_str()),
-    ] {
-        let directory = if name == "reference.md" && matches!(read, ExecutorReferenceRead::Granted)
-        {
-            &selection.cwd
-        } else {
-            &skill_dir
-        };
-        file_system
-            .write_file(
-                &directory.join(name)?,
-                contents.as_bytes().to_vec(),
-                Default::default(),
-                /*sandbox*/ None,
-            )
-            .await?;
-    }
-    if matches!(read, ExecutorReferenceRead::Granted) {
-        // The package directory must be listable for discovery. Put the reference outside it so
-        // it still requires a separate grant; create the link on the executor, including remotely.
-        let process = test
-            .executor_environment()
-            .environment()
-            .get_exec_backend()
-            .start(ExecParams {
-                process_id: ProcessId::from("link-grant-reference"),
-                metadata: None,
-                argv: ["/bin/ln", "-s", "../reference.md", "skill/reference.md"]
-                    .map(str::to_string)
-                    .to_vec(),
-                cwd: selection.cwd.clone(),
-                env_policy: None,
-                shell_snapshot: None,
-                env: Default::default(),
-                tty: false,
-                pipe_stdin: false,
-                arg0: None,
-                sandbox: None,
-                enforce_managed_network: false,
-                managed_network: None,
-                network_proxy: None,
-            })
-            .await?
-            .process;
-        let mut events = process.subscribe_events();
-        loop {
-            match events.recv().await? {
-                ExecProcessEvent::Exited { exit_code, .. } => {
-                    assert_eq!(exit_code, 0, "link the reference on the executor");
-                    break;
-                }
-                ExecProcessEvent::Output(_) => {}
-                event @ (ExecProcessEvent::Closed { .. } | ExecProcessEvent::Failed(_)) => {
-                    panic!("reference symlink process did not exit: {event:?}")
-                }
-            }
-        }
-    }
-    let package = format!(
-        "skill://reference-root/{}",
-        skill_dir
-            .inferred_native_path_string()
-            .replace('\\', "/")
-            .trim_start_matches('/')
-    );
-    let resource = format!("{package}/reference.md");
-    let mut thread_extension_init = ExtensionDataInit::new();
-    thread_extension_init.insert(vec![SelectedCapabilityRoot {
-        id: "reference-root".to_string(),
-        location: CapabilityRootLocation::Environment {
-            environment_id: selection.environment_id.clone(),
-            path: if matches!(read, ExecutorReferenceRead::Granted) {
-                skill_dir.clone()
-            } else {
-                selection.cwd.clone()
-            },
-        },
-    }]);
-    let mut config = test.config.clone();
-    if matches!(read, ExecutorReferenceRead::Granted) {
-        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-        config.features.enable(Feature::RequestPermissionsTool)?;
-    }
-    let (root_access, restricted_path) = if matches!(read, ExecutorReferenceRead::Granted) {
-        (FileSystemAccessMode::Deny, policy_skill_dir.clone())
-    } else {
-        (
-            FileSystemAccessMode::Read,
-            policy_skill_dir.join("reference.md")?,
-        )
-    };
-    config
-        .permissions
-        .set_permission_profile(PermissionProfile::from_runtime_permissions(
-            &FileSystemSandboxPolicy::restricted(vec![
-                FileSystemSandboxEntry::new(
-                    FileSystemPath::Special {
-                        value: FileSystemSpecialPath::Root,
-                    },
-                    root_access,
-                ),
-                FileSystemSandboxEntry::new(
-                    FileSystemPath::Path {
-                        path: restricted_path,
-                    },
-                    restricted_path_access,
-                ),
-            ]),
-            NetworkSandboxPolicy::Restricted,
-        ))?;
-    let thread = test
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            environments: Some(vec![selection.into_request()]),
-            thread_extension_init,
-            ..StartThreadOptions::new(config)
-        })
-        .await?;
-    let requested_permissions = RequestPermissionProfile {
-        file_system: Some(FileSystemPermissions::from_read_write_path_uris(
-            Some(vec![if matches!(read, ExecutorReferenceRead::Granted) {
-                policy_skill_dir
-                    .parent()
-                    .expect("skill directory has a parent")
-                    .join("reference.md")?
-            } else {
-                policy_skill_dir.join("reference.md")?
-            }]),
-            /*write*/ None,
-        )),
-        ..Default::default()
-    };
-    let mut response_sequence = Vec::new();
-    if matches!(read, ExecutorReferenceRead::Granted) {
-        // Separate responses ensure the denied read finishes before approval can be requested.
-        response_sequence.push(sse(vec![
-            ev_response_created("resp-before-grant"),
-            responses::ev_function_call_with_namespace(
-                "read-before-grant",
-                "skills",
-                "read",
-                &json!({"package": package, "resource": resource}).to_string(),
-            ),
-            ev_completed("resp-before-grant"),
-        ]));
-        response_sequence.push(sse(vec![
-            ev_response_created("resp-grant"),
-            responses::ev_function_call(
-                "grant-reference",
-                "request_permissions",
-                &json!({"reason": "Read", "permissions": requested_permissions}).to_string(),
-            ),
-            ev_completed("resp-grant"),
-        ]));
-    }
-    // The next model step captures any newly approved permissions.
-    response_sequence.push(sse(vec![
-        ev_response_created("resp-read"),
-        responses::ev_function_call_with_namespace(
-            "read-reference",
-            "skills",
-            "read",
-            &json!({ "package": package, "resource": resource }).to_string(),
-        ),
-        ev_completed("resp-read"),
-    ]));
-    response_sequence.push(sse(vec![
-        ev_response_created("resp-2"),
-        ev_completed("resp-2"),
-    ]));
-    let response = responses::mount_sse_sequence(&server, response_sequence).await;
-    thread
-        .thread
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Read the executor skill reference.".to_string(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    if matches!(read, ExecutorReferenceRead::Granted) {
-        let event = wait_for_event(&thread.thread, |event| {
-            matches!(
-                event,
-                EventMsg::RequestPermissions(_) | EventMsg::TurnComplete(_)
-            )
-        })
-        .await;
-        let EventMsg::RequestPermissions(request) = event else {
-            panic!("expected request_permissions before completion: {event:?}");
-        };
-        thread
-            .thread
-            .answer_permissions(
-                &request,
-                RequestPermissionsResponse {
-                    permissions: requested_permissions,
-                    scope: PermissionGrantScope::Turn,
-                    strict_auto_review: false,
-                },
-            )
-            .await?;
-    }
-    wait_for_event(&thread.thread, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let output = response
-        .requests()
-        .last()
-        .expect("final model request includes the reference read")
-        .function_call_output_text("read-reference")
-        .expect("skills.read should return a tool result");
-    if matches!(read, ExecutorReferenceRead::Granted) {
-        assert_eq!(
-            response.requests()[1]
-                .function_call_output_text("read-before-grant")
-                .expect("the earlier skills.read should return a tool result"),
-            "failed to read skill resource",
-        );
-    }
-    if matches!(read, ExecutorReferenceRead::Denied) {
-        assert_eq!(output, "failed to read skill resource");
-    } else if matches!(
-        read,
-        ExecutorReferenceRead::Allowed | ExecutorReferenceRead::Granted
-    ) {
-        assert_eq!(
-            serde_json::from_str::<Value>(&output)?,
-            json!({
-                "resource": resource,
-                "contents": contents,
-                "skill_root": skill_dir.inferred_native_path_string(),
-                "next_cursor": null,
-            })
-        );
-    } else {
-        let page: Value = serde_json::from_str(&output)?;
-        let cursor = page["next_cursor"]
-            .as_str()
-            .expect("reference needs another page");
-        let first_contents = page["contents"].as_str().expect("first page contents");
-        assert_eq!(
-            page,
-            json!({
-                "resource": resource,
-                "contents": &contents[..first_contents.len()],
-                "skill_root": skill_dir.inferred_native_path_string(),
-                "next_cursor": cursor,
-            })
-        );
-        if matches!(read, ExecutorReferenceRead::EditedContinuation) {
-            file_system
-                .write_file(
-                    &skill_dir.join("reference.md")?,
-                    b"edited reference".to_vec(),
-                    Default::default(),
-                    /*sandbox*/ None,
-                )
-                .await?;
-        }
-        let response = responses::mount_sse_sequence(
-            &server,
-            vec![
-                sse(vec![
-                    ev_response_created("resp-3"),
-                    responses::ev_function_call_with_namespace(
-                        "continue-reference",
-                        "skills",
-                        "read",
-                        &json!({"package": package, "resource": resource, "cursor": cursor})
-                            .to_string(),
-                    ),
-                    ev_completed("resp-3"),
-                ]),
-                sse(vec![ev_response_created("resp-4"), ev_completed("resp-4")]),
-            ],
-        )
-        .await;
-        let mut input = TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Read the next page of the executor reference.".to_string(),
-            text_elements: Vec::new(),
-        }]);
-        if matches!(read, ExecutorReferenceRead::DeniedContinuation) {
-            let permissions = PermissionProfile::from_runtime_permissions(
-                &FileSystemSandboxPolicy::restricted(vec![
-                    FileSystemSandboxEntry::new(
-                        FileSystemPath::Special {
-                            value: FileSystemSpecialPath::Root,
-                        },
-                        FileSystemAccessMode::Read,
-                    ),
-                    FileSystemSandboxEntry::new(
-                        FileSystemPath::Path {
-                            path: policy_skill_dir.join("reference.md")?,
-                        },
-                        FileSystemAccessMode::Deny,
-                    ),
-                ]),
-                NetworkSandboxPolicy::Restricted,
-            );
-            let (sandbox_policy, permission_profile) =
-                turn_permission_fields(permissions, test.config.cwd.as_path());
-            input = input.with_thread_settings(ThreadSettingsOverrides {
-                sandbox_policy: Some(sandbox_policy),
-                permission_profile,
-                ..Default::default()
-            });
-        }
-        thread.thread.start_or_steer_turn(input).await?;
-        wait_for_event(&thread.thread, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
-        let output = response.requests()[1]
-            .function_call_output_text("continue-reference")
-            .expect("skills.read continuation should return a tool result");
-        match read {
-            ExecutorReferenceRead::Continuation | ExecutorReferenceRead::EditedContinuation => {
-                assert_eq!(
-                    serde_json::from_str::<Value>(&output)?,
-                    json!({
-                        "resource": resource,
-                        "contents": &contents[first_contents.len()..],
-                        "skill_root": skill_dir.inferred_native_path_string(),
-                        "next_cursor": null,
-                    })
-                )
-            }
-            ExecutorReferenceRead::DeniedContinuation => {
-                assert_eq!(output, "failed to read skill resource")
-            }
-            ExecutorReferenceRead::Allowed
-            | ExecutorReferenceRead::Denied
-            | ExecutorReferenceRead::Granted => {
-                unreachable!("single-page cases handled above")
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Live executor prompts reject oversized resources without rewriting earlier injected content.
@@ -3947,5 +3294,208 @@ async fn production_turn_fairly_shortens_extension_catalog_descriptions(
     Ok(())
 }
 
-#[path = "skills_extension/discovery_grants_tests.rs"]
-mod discovery_grants_tests;
+#[test_case::test_case(ExecutorReferenceRead::Allowed; "single page")]
+#[test_case::test_case(ExecutorReferenceRead::Continuation; "continuation")]
+#[test_case::test_case(ExecutorReferenceRead::EditedContinuation; "edited continuation")]
+#[tokio::test]
+async fn executor_skill_tool_reads_reference(read: ExecutorReferenceRead) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let contents = match read {
+        ExecutorReferenceRead::Allowed => "Live executor reference instructions.".to_string(),
+        ExecutorReferenceRead::Continuation | ExecutorReferenceRead::EditedContinuation => {
+            "reference line\n".repeat(800)
+        }
+    };
+    let server = responses::start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    install_with_providers(
+        &mut extensions,
+        SkillProviders::new().with_executor_provider(Arc::new(
+            ExecutorSkillProvider::new_with_restriction_product(/*restriction_product*/ None),
+        )),
+        |config: &Config| SkillsExtensionConfig {
+            include_instructions: config.include_skill_instructions,
+            catalog_layout: config.skill_catalog_layout,
+            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
+            omit_descriptions: false,
+            max_context_tokens: config.skill_max_context_tokens,
+            bundled_skills_enabled: false,
+            cloud_skill_enabled: false,
+        },
+    );
+    let mut builder = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.4", |model_info| {
+            model_info.truncation_policy = TruncationPolicyConfig::bytes(/*limit*/ 8192);
+        })
+        .with_config(configure_catalog_test);
+    let test = builder.build_with_auto_env(&server).await?;
+    let selection = test
+        .codex
+        .environment_selections()
+        .await
+        .into_iter()
+        .next()
+        .expect("thread should select an executor environment");
+    let file_system = test.fs();
+    let skill_dir = selection.cwd.join("skill")?;
+    file_system
+        .create_directory(
+            &skill_dir,
+            CreateDirectoryOptions {
+                recursive: true,
+                follow_symlinks: true,
+            },
+            /*sandbox*/ None,
+        )
+        .await?;
+    for (name, contents) in [
+        (
+            "SKILL.md",
+            "---\nname: skill\ndescription: Read executor references.\n---\n\nRead reference.md.\n",
+        ),
+        ("reference.md", contents.as_str()),
+    ] {
+        file_system
+            .write_file(
+                &skill_dir.join(name)?,
+                contents.as_bytes().to_vec(),
+                Default::default(),
+                /*sandbox*/ None,
+            )
+            .await?;
+    }
+    let package = format!(
+        "skill://reference-root/{}",
+        skill_dir
+            .inferred_native_path_string()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let resource = format!("{package}/reference.md");
+    let mut thread_extension_init = ExtensionDataInit::new();
+    thread_extension_init.insert(vec![SelectedCapabilityRoot {
+        id: "reference-root".to_string(),
+        location: CapabilityRootLocation::Environment {
+            environment_id: selection.environment_id.clone(),
+            path: selection.cwd.clone(),
+        },
+    }]);
+    let thread = test
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            environments: Some(vec![selection.into_request()]),
+            thread_extension_init,
+            ..StartThreadOptions::new(test.config.clone())
+        })
+        .await?;
+    let mut response_sequence = Vec::new();
+    response_sequence.push(sse(vec![
+        ev_response_created("resp-read"),
+        responses::ev_function_call_with_namespace(
+            "read-reference",
+            "skills",
+            "read",
+            &json!({ "package": package, "resource": resource }).to_string(),
+        ),
+        ev_completed("resp-read"),
+    ]));
+    response_sequence.push(sse(vec![
+        ev_response_created("resp-2"),
+        ev_completed("resp-2"),
+    ]));
+    let response = responses::mount_sse_sequence(&server, response_sequence).await;
+    thread
+        .thread
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Read the executor skill reference.".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    wait_for_event(&thread.thread, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let output = response
+        .requests()
+        .last()
+        .expect("final model request includes the reference read")
+        .function_call_output_text("read-reference")
+        .expect("skills.read should return a tool result");
+    if matches!(read, ExecutorReferenceRead::Allowed) {
+        assert_eq!(
+            serde_json::from_str::<Value>(&output)?,
+            json!({
+                "resource": resource,
+                "contents": contents,
+                "skill_root": skill_dir.inferred_native_path_string(),
+                "next_cursor": null,
+            })
+        );
+    } else {
+        let page: Value = serde_json::from_str(&output)?;
+        let cursor = page["next_cursor"]
+            .as_str()
+            .expect("reference needs another page");
+        let first_contents = page["contents"].as_str().expect("first page contents");
+        assert_eq!(
+            page,
+            json!({
+                "resource": resource,
+                "contents": &contents[..first_contents.len()],
+                "skill_root": skill_dir.inferred_native_path_string(),
+                "next_cursor": cursor,
+            })
+        );
+        if matches!(read, ExecutorReferenceRead::EditedContinuation) {
+            file_system
+                .write_file(
+                    &skill_dir.join("reference.md")?,
+                    b"edited reference".to_vec(),
+                    Default::default(),
+                    /*sandbox*/ None,
+                )
+                .await?;
+        }
+        let response = responses::mount_sse_sequence(
+            &server,
+            vec![
+                sse(vec![
+                    ev_response_created("resp-3"),
+                    responses::ev_function_call_with_namespace(
+                        "continue-reference",
+                        "skills",
+                        "read",
+                        &json!({"package": package, "resource": resource, "cursor": cursor})
+                            .to_string(),
+                    ),
+                    ev_completed("resp-3"),
+                ]),
+                sse(vec![ev_response_created("resp-4"), ev_completed("resp-4")]),
+            ],
+        )
+        .await;
+        let input = TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Read the next page of the executor reference.".to_string(),
+            text_elements: Vec::new(),
+        }]);
+        thread.thread.start_or_steer_turn(input).await?;
+        wait_for_event(&thread.thread, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+        let output = response.requests()[1]
+            .function_call_output_text("continue-reference")
+            .expect("skills.read continuation should return a tool result");
+        assert_eq!(
+            serde_json::from_str::<Value>(&output)?,
+            json!({
+                "resource": resource,
+                "contents": &contents[first_contents.len()..],
+                "skill_root": skill_dir.inferred_native_path_string(),
+                "next_cursor": null,
+            })
+        );
+    }
+    Ok(())
+}

@@ -49,7 +49,7 @@ pub(in crate::app) fn attach_thread(app: &mut App, thread_id: ThreadId) {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,

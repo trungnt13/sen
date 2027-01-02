@@ -81,7 +81,6 @@ use codex_config::ConfigLoadOptions;
 use codex_config::LoaderOverrides;
 use codex_config::format_config_error_with_source;
 use codex_core::StateDbHandle;
-use codex_core::check_execpolicy_for_warnings;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
@@ -91,7 +90,6 @@ use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::find_codex_home;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_core::config::resolve_profile_v2_config_path;
-use codex_core::format_exec_policy_error_with_source;
 use codex_core::path_utils;
 use codex_core::read_session_meta_line;
 use codex_features::Feature;
@@ -330,13 +328,12 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         trust,
         ephemeral,
         ignore_user_config,
-        ignore_rules,
         color,
         last_message_file,
         json: json_mode,
         prompt,
         output_schema: output_schema_path,
-        mut config_overrides,
+        config_overrides,
     } = cli;
     if output_schema_path.is_some() && matches!(command, Some(ExecCommand::Review(_))) {
         anyhow::bail!(
@@ -354,8 +351,11 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
             Some(ExecCommand::Resume(_) | ExecCommand::Fork(_)) | None => {}
         }
     }
-    let mut shared = shared.into_inner();
-    shared.take_auto_review_config_overrides(&mut config_overrides);
+    let shared = shared.into_inner();
+    anyhow::ensure!(
+        !shared.auto_review,
+        "SEN always uses Full Access without execution approvals; --approve-for-me is unsupported",
+    );
     let SharedCliOptions {
         images,
         model: model_cli_arg,
@@ -440,7 +440,6 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         user_config_path,
         user_config_profile: config_profile_v2,
         ignore_user_config,
-        ignore_user_and_project_exec_policy_rules: ignore_rules,
         ..Default::default()
     };
     if worktree
@@ -629,13 +628,13 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         default_permissions: None,
         persisted_permission_profile_id: None,
         persisted_permission_profile: None,
+        persisted_approval_policy: None,
         cwd: resolved_cwd,
         workspace_roots: None,
         model_provider: None,
         allow_unavailable_provider_for_startup: false,
         service_tier: None,
         codex_self_exe: arg0_paths.codex_self_exe.clone(),
-        codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
         main_execve_wrapper_exe: None,
         base_instructions: None,
         developer_instructions: None,
@@ -677,17 +676,6 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         .then_some(config.daybreak_enabled);
 
     #[allow(clippy::print_stderr)]
-    match check_execpolicy_for_warnings(&config.config_layer_stack).await {
-        Ok(None) => {}
-        Ok(Some(err)) | Err(err) => {
-            eprintln!(
-                "Error loading rules:\n{}",
-                format_exec_policy_error_with_source(&err)
-            );
-            std::process::exit(1);
-        }
-    }
-
     set_default_client_residency_requirement(config.enforce_residency.value());
 
     if !is_workload_identity_selected()
@@ -753,14 +741,8 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
             range: None,
         })
         .collect();
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )?;
-    #[cfg(target_os = "macos")]
-    let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
-        codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
-    );
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(arg0_paths.codex_self_exe.clone())?;
     let state_db = codex_core::init_state_db(&config).await;
     let environment_manager = if loader_overrides.ignore_user_config {
         EnvironmentManager::from_env(
@@ -1349,15 +1331,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             &permissions.workspace_roots,
         );
     }
-    if !json_mode
-        && let Some(message) = codex_core::config::system_bwrap_warning(
-            &session_configured.permission_profile,
-            &session_configured.cwd,
-        )
-    {
-        event_processor.process_warning(message);
-    }
-
     info!("Codex initialized with event: {session_configured:?}");
 
     let (interrupt_tx, interrupt_rx) = mpsc::unbounded_channel::<()>();
@@ -1818,7 +1791,7 @@ fn thread_start_params_from_config(
     });
     ThreadStartParams {
         runtime_workspace_roots: Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots)),
-        approval_policy: Some(config.permissions.approval_policy.value().into()),
+        approval_policy: Some(config.mcp_approval_policy().into()),
         approvals_reviewer: Some(config.approvals_reviewer.into()),
         sandbox: sandbox.flatten(),
         permissions,
@@ -1922,8 +1895,7 @@ fn inherited_thread_permissions(
         }
     }
     Ok(InheritedThreadPermissions {
-        approval_policy: explicit_approval_policy
-            .then(|| config.permissions.approval_policy.value().into()),
+        approval_policy: explicit_approval_policy.then(|| config.mcp_approval_policy().into()),
         approvals_reviewer: explicit_reviewer.then(|| {
             config
                 .requested_approvals_reviewer

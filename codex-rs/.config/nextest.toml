@@ -48,9 +48,6 @@ max-threads = 4
 [test-groups.core_apply_patch_cli_integration]
 max-threads = 1
 
-[test-groups.windows_sandbox_accounts]
-max-threads = 1
-
 [test-groups.windows_process_heavy]
 max-threads = 2
 
@@ -63,10 +60,6 @@ slow-timeout = { period = "1m", terminate-after = 4 }
 # This end-to-end case launches several CLI subprocesses and checks cloud policy.
 filter = 'package(codex-exec) & test(worktree_start_and_fork_use_host_pool_and_preserve_legacy_resume)'
 slow-timeout = { period = "30s", terminate-after = 4 }
-
-[[profile.default.overrides]]
-filter = 'test(approval_matrix_covers_all_modes)'
-slow-timeout = { period = "30s", terminate-after = 2 }
 
 [[profile.default.overrides]]
 filter = 'package(codex-app-server-protocol) & (test(typescript_schema_fixtures_match_generated) | test(json_schema_fixtures_match_generated) | test(generate_ts_with_experimental_api_retains_experimental_entries) | test(generated_ts_optional_nullable_fields_only_in_params) | test(generate_json_filters_experimental_fields_and_methods))'
@@ -89,16 +82,6 @@ test-group = 'app_server_integration_local'
 # sensitive to Windows runner process-startup stalls when many cases launch at once.
 filter = 'package(codex-core) & kind(test) & test(apply_patch_cli)'
 test-group = 'core_apply_patch_cli_integration'
-
-[[profile.default.overrides]]
-# These cases share the runner's elevated sandbox accounts. Queue them before
-# starting their timeout; their file lock still coordinates other test processes.
-platform = 'cfg(windows)'
-filter = '''
-    (package(codex-core) & binary(windows_sandbox)) |
-    (package(codex-exec-server) & test(file_system_elevated_relative_read_denial_uses_policy_cwd))
-'''
-test-group = 'windows_sandbox_accounts'
 
 [[profile.default.overrides]]
 # This Codex-home startup path still exceeded the broader Windows-heavy ceiling

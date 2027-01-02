@@ -36,10 +36,10 @@ pub(super) fn try_parse_from(
     }
     let mut matches = command.try_get_matches_from_mut(&args)?;
     crate::queue_cmd::validate_options(&command, &matches)?;
-    if supplied(&matches, "approvals_reviewer") && supplied(&matches, "auto_review") {
+    if supplied(&matches, "auto_review") {
         return Err(command.error(
-            clap::error::ErrorKind::ArgumentConflict,
-            "--approvals-reviewer cannot be combined with --approve-for-me",
+            clap::error::ErrorKind::InvalidValue,
+            "SEN always uses Full Access without execution approvals; --approve-for-me is unsupported",
         ));
     }
     let mut cli = MultitoolCli::from_arg_matches_mut(&mut matches)

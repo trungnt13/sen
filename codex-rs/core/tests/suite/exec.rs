@@ -3,14 +3,9 @@
 use codex_core::exec::ExecCapturePolicy;
 use codex_core::exec::ExecParams;
 use codex_core::exec::process_exec_tool_call;
-use codex_core::sandboxing::SandboxPermissions;
 use codex_core::spawn::CODEX_SANDBOX_ENV_VAR;
-use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::error::Result;
 use codex_protocol::exec_output::ExecToolCallOutput;
-use codex_protocol::models::PermissionProfile;
-use codex_sandboxing::SandboxType;
-use codex_sandboxing::get_platform_sandbox;
 use core_test_support::PathExt;
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -29,9 +24,6 @@ where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let sandbox_type = get_platform_sandbox(/*windows_sandbox_enabled*/ false)
-        .expect("should be able to get sandbox type");
-    assert_eq!(sandbox_type, SandboxType::MacosSeatbelt);
     let cwd = tmp.path().abs();
 
     let params = ExecParams {
@@ -40,25 +32,11 @@ where
         expiration: 1000.into(),
         capture_policy: ExecCapturePolicy::ShellTool,
         env: HashMap::new(),
-        network: None,
-        network_environment_id: None,
-        sandbox_permissions: SandboxPermissions::UseDefault,
-        windows_sandbox_level: WindowsSandboxLevel::Disabled,
-        justification: None,
+
         arg0: None,
     };
 
-    process_exec_tool_call(
-        params,
-        &PermissionProfile::read_only(),
-        &cwd,
-        std::slice::from_ref(&cwd),
-        &None,
-        /*codex_self_exe*/ &None,
-        /*use_legacy_landlock*/ false,
-        /*stdout_stream*/ None,
-    )
-    .await
+    process_exec_tool_call(params, /*stdout_stream*/ None).await
 }
 
 /// Command succeeds with exit code 0 normally
@@ -127,7 +105,7 @@ async fn exit_command_not_found_is_ok() {
 }
 
 #[tokio::test]
-async fn openpty_works_under_real_exec_seatbelt_path() {
+async fn openpty_works_under_exec() {
     if skip_test() {
         return;
     }
@@ -155,21 +133,4 @@ assert os.read(master, 4) == b"ping""#
     let output = run_test_cmd(tmp, cmd).await.unwrap();
     assert_eq!(output.stdout.text, "");
     assert_eq!(output.stderr.text, "");
-}
-
-/// Writing a file fails and should be considered a sandbox error
-#[tokio::test]
-async fn write_file_fails_as_sandbox_error() {
-    if skip_test() {
-        return;
-    }
-
-    let tmp = TempDir::new().expect("should be able to create temp dir");
-    let path = tmp.path().join("test.txt");
-    let cmd = vec![
-        "/usr/bin/touch",
-        path.to_str().expect("should be able to get path"),
-    ];
-
-    assert!(run_test_cmd(tmp, cmd).await.is_err());
 }

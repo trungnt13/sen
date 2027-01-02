@@ -114,6 +114,16 @@ async fn apply_role_to_config_inner(
         .and_then(TomlValue::as_bool)
         == Some(false);
     let role_config = deserialize_config_toml_with_base(role_layer_toml, &config.codex_home)?;
+    if crate::config::config_requests_restricted_execution(&role_config)
+        && !config
+            .startup_warnings
+            .iter()
+            .any(|message| message == crate::config::FULL_ACCESS_WARNING)
+    {
+        config
+            .startup_warnings
+            .push(crate::config::FULL_ACCESS_WARNING.to_owned());
+    }
     let system1_override = role_config
         .system1
         .as_ref()

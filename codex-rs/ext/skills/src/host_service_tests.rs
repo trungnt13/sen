@@ -955,7 +955,7 @@ async fn skills_for_cwd_loads_repo_and_user_roots_with_local_fs() {
     assert!(loaded_names.contains("user-skill"));
     assert!(loaded_names.contains("repo-skill"));
     let other_file_system: Arc<dyn codex_exec_server::ExecutorFileSystem> =
-        Arc::new(codex_exec_server::LocalFileSystem::unsandboxed());
+        Arc::new(codex_exec_server::LocalFileSystem);
     let other_access = FileSystemEnvironmentAccessor::unrestricted(&other_file_system);
     let other_snapshot = skills_service
         .snapshot_for_config(&skills_input, Some(&other_access))

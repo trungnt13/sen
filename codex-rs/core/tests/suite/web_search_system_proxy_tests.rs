@@ -41,7 +41,7 @@ async fn standalone_web_search_resolves_redirect_routes() -> Result<()> {
         // system proxy route can reach the fake API origin.
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("--exact").arg(TEST_NAME);
-        for key in codex_network_proxy::PROXY_ENV_KEYS {
+        for key in codex_http_client::PROXY_ENV_KEYS {
             command.env_remove(key);
         }
         let output = timeout(

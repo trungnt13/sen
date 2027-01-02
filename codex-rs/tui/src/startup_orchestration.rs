@@ -165,19 +165,10 @@ pub(super) async fn run_main_inner(
         && loader_overrides_are_default(&launch_loader_overrides)
         && !strict_config
         && !cli.bypass_hook_trust;
-    // Only explicit launch overrides participate in daemon selection.
     if cli.auto_review {
-        let mut config = cli.config_overrides.clone();
-        cli.shared.take_auto_review_config_overrides(&mut config);
-        if cli.agents_overview {
-            // The overview has no initial thread. Keep its invocation defaults locally.
-            cli_kv_overrides = config.parse_overrides().map_err(std::io::Error::other)?;
-        } else {
-            cli.initial_approval_preset = Some(InitialApprovalPreset {
-                config,
-                overrides_root_permissions: false,
-            });
-        }
+        return Err(std::io::Error::other(
+            "SEN always uses Full Access without execution approvals; --approve-for-me is unsupported",
+        ));
     }
     // Like --model, --search applies to the thread without configuring the daemon.
     // Append it after explicit -c overrides to preserve its precedence.
@@ -380,10 +371,8 @@ pub(super) async fn run_main_inner(
         .clone()
         .filter(|_| matches!(app_server_target, AppServerTarget::Remote { .. }));
 
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(arg0_paths.codex_self_exe.clone())?;
     // The pre-paint bootstrap used these same local/remote config inputs. Reuse it here;
     // implicit daemon discovery above changes transport, not the client configuration cwd.
     let screen_reader_result = if !loader_overrides.ignore_user_config {
@@ -418,7 +407,6 @@ pub(super) async fn run_main_inner(
         sandbox_mode,
         cwd: cwd_override,
         codex_self_exe: arg0_paths.codex_self_exe.clone(),
-        codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
         bypass_hook_trust: cli.bypass_hook_trust.then_some(true),
         additional_writable_roots: additional_dirs,
         ..Default::default()
@@ -582,10 +570,6 @@ pub(super) async fn run_main_inner(
                 )
             })
         });
-    #[cfg(target_os = "macos")]
-    let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
-        codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
-    );
     // MCP can send sensitive headers independently of the server's model provider.
     let http = local_settings
         .http_client_factory(&config.application_network_policy)

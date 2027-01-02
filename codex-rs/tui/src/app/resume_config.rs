@@ -361,9 +361,7 @@ impl App {
                 AppRunControl::Continue
             })?;
             #[cfg(target_os = "windows")]
-            if result.directory_trust_persisted && self.current_displayed_thread_id().is_none() {
-                self.windows_sandbox.prompt_after_trust = true;
-            }
+            if result.directory_trust_persisted && self.current_displayed_thread_id().is_none() {}
             let local_settings = local_settings
                 .reloaded(&config.config_layer_stack)
                 .map_err(|error| {

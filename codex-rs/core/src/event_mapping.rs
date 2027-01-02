@@ -28,14 +28,14 @@ use codex_protocol::protocol::TOOLS_OPEN_TAG;
 use codex_protocol::user_input::UserInput;
 use tracing::warn;
 
-use crate::context::APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX;
 use crate::context::is_contextual_user_fragment;
 use crate::context::parse_visible_hook_prompt_message;
 use crate::web_search::web_search_action_detail;
 
 const CONTEXTUAL_DEVELOPER_PREFIXES: &[&str] = &[
     "<permissions instructions>",
-    APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX,
+    // Older rollouts can still contain this command approval context.
+    "Approved command prefix saved:",
     "<model_switch>",
     "<current_agent ",
     "<managed_developer_instructions>",
@@ -72,7 +72,7 @@ pub(crate) fn contextual_dev_fragments<'a>(
     message.iter().enumerate().map(|(index, item)| {
         kinds
             .get(index)
-            .is_some_and(|kind| kind.0 == crate::context::SAVED_PREFIX_KIND)
+            .is_some_and(|kind| kind.0 == "permissions.approved_command_prefix_saved")
             || is_contextual_dev_fragment(item)
     })
 }

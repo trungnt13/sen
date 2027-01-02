@@ -6,7 +6,6 @@ use tokio::sync::Mutex;
 use tokio::time::Duration;
 use tokio::time::Instant;
 use tokio::time::Sleep;
-use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::UnifiedExecContext;
 use super::process::OutputBuffers;
@@ -135,8 +134,6 @@ pub(crate) fn exit_watcher(
     plugin_attribution: Option<PluginCommandAttribution>,
     output_buffer: Arc<Mutex<OutputBuffers>>,
     started_at: Instant,
-    network_denial_monitor: Option<tokio::task::JoinHandle<()>>,
-    publication: Option<TaskTrackerToken>,
 ) -> impl Future<Output = ()> + Send + 'static + use<> {
     let session_ref = Arc::clone(&context.session);
     let turn_ref = Arc::clone(&context.step_context.turn);
@@ -147,16 +144,12 @@ pub(crate) fn exit_watcher(
     let interaction_lock = process.interaction_lock();
 
     async move {
-        let _publication = publication;
         exit_token.cancelled().await;
         output_drained.notified().await;
         process.wait_for_graceful_termination().await;
         // Deferred network denial deliberately remains observable for a short
         // window after process exit. Do not classify the terminal event until
         // that monitor has settled, even when output closes immediately.
-        if let Some(network_denial_monitor) = network_denial_monitor {
-            let _ = network_denial_monitor.await;
-        }
         let _interaction_guard = interaction_lock.lock_owned().await;
 
         let duration = Instant::now().saturating_duration_since(started_at);

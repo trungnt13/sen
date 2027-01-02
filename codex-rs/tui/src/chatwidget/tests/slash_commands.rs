@@ -545,15 +545,6 @@ async fn assert_cancelled_queued_menu_drains_next_input(
     complete_turn_with_message(&mut chat, "turn-1", Some("done"));
 
     assert_eq!(chat.input_queue.queued_user_messages.len(), 1);
-    if command.trim() == "/permissions" {
-        assert!(
-            std::iter::from_fn(|| rx.try_recv().ok())
-                .any(|event| matches!(event, AppEvent::OpenPermissionsPopup)),
-            "permission menu must go through the app"
-        );
-        assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
-        chat.open_permissions_popup();
-    }
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     assert!(
         popup.contains(expected_popup_text),
@@ -581,22 +572,6 @@ async fn assert_cancelled_queued_menu_drains_next_input(
         other => panic!("expected queued message after cancelling {command}, got {other:?}"),
     }
     assert!(chat.input_queue.queued_user_messages.is_empty());
-}
-
-#[tokio::test]
-async fn queued_slash_menu_cancel_drains_next_input() {
-    assert_cancelled_queued_menu_drains_next_input(
-        "/model",
-        "Select Model",
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-    )
-    .await;
-    assert_cancelled_queued_menu_drains_next_input(
-        "/permissions   ",
-        "Update Model Permissions",
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -844,16 +819,6 @@ async fn ctrl_d_quits_without_prompt() {
 
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_matches!(rx.try_recv(), Ok(AppEvent::Exit(ExitMode::ShutdownFirst)));
-}
-
-#[tokio::test]
-async fn ctrl_d_with_modal_open_does_not_quit() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    chat.open_approvals_popup();
-    chat.handle_key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-
-    assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
 }
 
 #[tokio::test]
@@ -4410,4 +4375,30 @@ async fn temporary_side_rejects_service_tier_dispatch() {
     );
     assert!(rx.try_recv().is_err());
     assert!(op_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn queued_slash_menu_cancel_drains_next_input() {
+    assert_cancelled_queued_menu_drains_next_input(
+        "/model",
+        "Select Model",
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+    )
+    .await;
+    assert_cancelled_queued_menu_drains_next_input(
+        "/model   ",
+        "Select Model",
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ctrl_d_with_modal_open_does_not_quit() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+
+    chat.open_model_popup();
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+
+    assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
 }

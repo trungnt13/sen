@@ -1,8 +1,7 @@
 //! Own a capture process group until its output and exit status are validated.
 //! Keep the leader unreaped while cleanup is armed, so its group ID cannot be
 //! reused. Successful captures release startup helpers; escaped groups and
-//! executor death are outside this guard's scope. This includes bubblewrap's
-//! separate session when it inherits the host PID namespace.
+//! executor death are outside this guard's scope.
 
 use std::io;
 use std::os::unix::process::ExitStatusExt;

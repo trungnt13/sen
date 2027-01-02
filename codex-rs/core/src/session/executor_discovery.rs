@@ -99,7 +99,7 @@ impl ExecutorDiscoveryPrewarm {
                     DiscoverV2CapabilitiesRequest {
                         force_reload: false,
                         cwd: selected.cwd().clone(),
-                        sandbox: Some(selected.sandbox_context(/*additional_permissions*/ None)),
+                        sandbox: Some(selected.sandbox_context()),
                     },
                     self.reconciliation
                         .mode(&info.capabilities, DiscoveryPass::Prewarm),

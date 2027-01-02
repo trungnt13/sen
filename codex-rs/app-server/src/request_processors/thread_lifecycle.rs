@@ -730,7 +730,7 @@ async fn start_listener(
                             // their queued resolutions while any observer is subscribed.
                             let pending_responses = {
                                 let state = thread_state.lock().await;
-                                !state.response_tasks.is_empty() || !state.network_approvals.is_empty()
+                                !state.response_tasks.is_empty()
                             };
                             let guard = requests.try_write_owned();
                             if pending_responses || guard.is_err() {

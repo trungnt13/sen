@@ -2,34 +2,23 @@
 use codex_apply_patch::CODEX_CORE_APPLY_PATCH_ARG1;
 #[cfg(unix)]
 use codex_exec_server::CODEX_ARG0_EXEC_HELPER_ARG1;
-use codex_exec_server::CODEX_FS_HELPER_ARG1;
-use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 use codex_test_binary_support::TestBinaryDispatchGuard;
 use codex_test_binary_support::TestBinaryDispatchMode;
 use codex_test_binary_support::configure_test_binary_dispatch;
 use ctor::ctor;
 
 // This code runs before any other tests are run.
-// It allows the test binary to behave like codex and dispatch to apply_patch and codex-linux-sandbox
+// It allows the test binary to behave like codex and dispatch to apply_patch and the exec helper
 // based on the arg0.
 // NOTE: this doesn't work on ARM
 #[ctor]
 pub static CODEX_ALIASES_TEMP_DIR: Option<TestBinaryDispatchGuard> = {
-    configure_test_binary_dispatch("codex-core-tests", |exe_name, argv1| {
+    configure_test_binary_dispatch("codex-core-tests", |_exe_name, argv1| {
         if argv1 == Some(CODEX_CORE_APPLY_PATCH_ARG1) {
             return TestBinaryDispatchMode::DispatchArg0Only;
         }
         #[cfg(unix)]
         if argv1 == Some(CODEX_ARG0_EXEC_HELPER_ARG1) {
-            return TestBinaryDispatchMode::DispatchArg0Only;
-        }
-        if argv1 == Some(CODEX_FS_HELPER_ARG1) {
-            return TestBinaryDispatchMode::DispatchArg0Only;
-        }
-        if argv1 == Some(codex_sandboxing::CODEX_WINDOWS_MXC_ARG1) {
-            return TestBinaryDispatchMode::DispatchArg0Only;
-        }
-        if exe_name == CODEX_LINUX_SANDBOX_ARG0 {
             return TestBinaryDispatchMode::DispatchArg0Only;
         }
         TestBinaryDispatchMode::InstallAliases
@@ -53,21 +42,18 @@ mod apply_patch_cli;
 mod apply_patch_serialization;
 #[cfg(target_os = "macos")]
 mod apply_patch_system_aliases;
-#[cfg(not(target_os = "windows"))]
-mod approvals;
 mod apps_catalog_persistence;
 mod audio_duration_store;
 mod audio_truncation;
 mod auth_recovery_policy;
-mod auto_review;
 mod base_instructions;
-mod catalog_permission_messages;
+mod builtin_model_catalog;
+mod canonical_plugin_connectors;
 mod cli_stream;
 mod client;
 mod client_websockets;
 mod cloud_config;
 mod code_mode;
-mod code_mode_elicitation;
 mod code_mode_model_messages;
 mod codex_apps_protocol;
 mod codex_delegate;
@@ -76,31 +62,22 @@ mod compact;
 mod compact_remote;
 mod compact_resume_fork;
 mod context_annotations;
+mod critical_path_runtime;
 mod current_time_reminder;
 mod cyber_access_program;
-mod cyber_exec_policy;
 mod daybreak_access;
 mod deprecation_notice;
 mod dynamic_tool_cancellation;
 mod exec;
-mod exec_policy;
+mod exec_empty_commands;
 #[cfg(not(target_os = "windows"))]
-mod extension_sandbox;
+mod extension_image_generation;
+#[cfg(not(target_os = "windows"))]
 mod external_auth;
 mod fork_thread;
-mod reasoning_replay_metrics;
-// Uses the same command-approval harness as guardian_review below.
-mod builtin_model_catalog;
-mod canonical_plugin_connectors;
-mod critical_path_runtime;
 mod gateway_auth;
 #[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "windows"))]
 mod hooks;
-#[cfg(not(target_os = "windows"))]
 mod hooks_executor;
 #[cfg(not(target_os = "windows"))]
 mod hooks_mcp;
@@ -138,16 +115,12 @@ mod models_cache_ttl;
 mod models_etag_responses;
 mod multi_agent_mode;
 mod multi_agent_resume;
-#[cfg(unix)]
-mod multi_exec_server_sandbox;
-mod network_approval;
 mod openai_file_mcp;
 mod otel;
 mod output_token_replay;
 mod override_updates;
 mod pending_input;
 mod pending_input_persistence;
-mod permissions_messages;
 mod personality;
 mod plugins;
 mod prompt_cache_key;
@@ -161,13 +134,12 @@ mod realtime_misalignment;
 mod realtime_sideband_endpoint;
 mod realtime_system_proxy;
 mod reasoning_effort_override;
+mod reasoning_replay_metrics;
 mod remote_env;
 mod remote_models;
 mod request_compression;
 #[cfg(not(target_os = "windows"))]
-mod request_permissions;
 #[cfg(not(target_os = "windows"))]
-mod request_permissions_tool;
 mod request_plugin_install;
 mod request_user_input;
 mod request_user_input_async;
@@ -191,7 +163,6 @@ mod safety_check_downgrade;
 mod scenarios;
 mod search_tool;
 mod settings_commits;
-mod settings_constraints;
 #[cfg(unix)]
 mod shell_snapshot;
 mod skills;
@@ -222,12 +193,7 @@ mod turn_state;
 mod unified_exec;
 #[path = "unified_exec_launch_failure_tests.rs"]
 mod unified_exec_launch_failure;
-#[cfg(windows)]
-#[path = "unified_exec_mxc_powershell_tests.rs"]
-mod unified_exec_mxc_powershell;
 mod unified_exec_process_events;
-mod unified_exec_stdin_approval;
-mod unified_exec_stdin_review_size;
 mod unstable_features_warning;
 mod user_notification;
 mod user_shell_cmd;

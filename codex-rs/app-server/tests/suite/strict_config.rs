@@ -37,7 +37,7 @@ async fn ignored_config_fields_emit_startup_and_project_warnings() -> Result<()>
 
     server.start_thread(ThreadStartParams::default()).await?;
     // Config warnings are sent before the thread/start response. Other startup
-    // warnings (e.g. missing bubblewrap on Linux) may still be buffered here.
+    // warnings may still be buffered here.
     while server
         .pending_notification_methods()
         .iter()

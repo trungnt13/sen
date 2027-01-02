@@ -138,18 +138,13 @@ impl TurnMetadataState {
         session_source: &SessionSource,
         thread_source: Option<ThreadSource>,
         turn_id: String,
-        cwd: AbsolutePathBuf,
-        permission_profile: &PermissionProfile,
-        windows_sandbox_selection: impl Into<WindowsSandboxSelection>,
-        enforce_managed_network: bool,
+        _cwd: AbsolutePathBuf,
+        _permission_profile: &PermissionProfile,
+        _windows_sandbox_selection: impl Into<WindowsSandboxSelection>,
+        _enforce_managed_network: bool,
         model_info: &ModelInfo,
     ) -> Self {
-        let sandbox_tags = SandboxTags::new(
-            permission_profile,
-            cwd.as_path(),
-            windows_sandbox_selection.into(),
-            enforce_managed_network,
-        );
+        let sandbox_tags = SandboxTags::FULL_ACCESS;
         Self {
             session_id,
             thread_id,

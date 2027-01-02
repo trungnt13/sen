@@ -95,10 +95,7 @@ async fn processor_exit_reports_closed_virtual_stream() -> Result<()> {
             instance_id: 7,
         },
         /*tasks*/ None,
-        ConnectionProcessor::new(ExecServerRuntimeOptions::new(
-            std::env::current_exe()?,
-            /*codex_linux_sandbox_exe*/ None,
-        )?),
+        ConnectionProcessor::new(ExecServerRuntimeOptions::new(std::env::current_exe()?)?),
         physical_outgoing_tx,
         closed_stream_tx,
         executor_transport,

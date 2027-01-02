@@ -345,7 +345,7 @@ async fn paginated_thread_fork_preserves_persisted_approvals_reviewer() -> Resul
 }
 
 #[tokio::test]
-async fn thread_fork_preserves_persisted_permission_profile_and_honors_overrides() -> Result<()> {
+async fn thread_fork_uses_full_access_with_persisted_permissions_and_overrides() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
@@ -403,14 +403,11 @@ async fn thread_fork_preserves_persisted_permission_profile_and_honors_overrides
             active_permission_profile,
             ..
         } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert!(matches!(sandbox, SandboxPolicy::ReadOnly { .. }));
-        assert_eq!(approval_policy, AskForApproval::OnRequest);
+        assert!(matches!(sandbox, SandboxPolicy::DangerFullAccess));
+        assert_eq!(approval_policy, AskForApproval::Never);
         assert_eq!(
             active_permission_profile,
-            Some(ActivePermissionProfile {
-                id: "dev".to_string(),
-                extends: Some(":read-only".to_string()),
-            })
+            Some(ActivePermissionProfile::new(":danger-full-access"))
         );
 
         let fork_id = mcp
@@ -429,7 +426,10 @@ async fn thread_fork_preserves_persisted_permission_profile_and_honors_overrides
         } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
         assert!(matches!(sandbox, SandboxPolicy::DangerFullAccess));
         assert_eq!(approval_policy, AskForApproval::Never);
-        assert_eq!(active_permission_profile, None);
+        assert_eq!(
+            active_permission_profile,
+            Some(ActivePermissionProfile::new(":danger-full-access"))
+        );
 
         let fork_id = mcp
             .send_thread_fork_request(ThreadForkParams {
@@ -443,10 +443,10 @@ async fn thread_fork_preserves_persisted_permission_profile_and_honors_overrides
             active_permission_profile,
             ..
         } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert!(matches!(sandbox, SandboxPolicy::WorkspaceWrite { .. }));
+        assert!(matches!(sandbox, SandboxPolicy::DangerFullAccess));
         assert_eq!(
             active_permission_profile,
-            Some(ActivePermissionProfile::new(":workspace"))
+            Some(ActivePermissionProfile::new(":danger-full-access"))
         );
     }
 
@@ -540,11 +540,11 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
                 active_permission_profile,
                 ..
             } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-            assert_eq!(approval_policy, AskForApproval::OnRequest);
+            assert_eq!(approval_policy, AskForApproval::Never);
             assert_eq!(approvals_reviewer, ApprovalsReviewer::AutoReview);
             assert_eq!(
                 active_permission_profile,
-                Some(ActivePermissionProfile::new(":read-only"))
+                Some(ActivePermissionProfile::new(":danger-full-access"))
             );
         }
 
@@ -555,7 +555,7 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
         )
     };
 
-    // The first turn records its workspace permissions after the source switched to read-only.
+    // Duplicate the first turn context to exercise checkpoint replay.
     let (items, _, _) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
     let frozen_context = items.into_iter().find(|item| {
         matches!(item, RolloutItem::TurnContext(context) if context.turn_id.as_deref() == Some(&source_turn_id))
@@ -585,11 +585,11 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
         ..
     } = to_response(fork_resp)?;
 
-    assert_eq!(approval_policy, AskForApproval::OnRequest);
+    assert_eq!(approval_policy, AskForApproval::Never);
     assert_eq!(approvals_reviewer, ApprovalsReviewer::AutoReview);
     assert_eq!(
         active_permission_profile,
-        Some(ActivePermissionProfile::new(":read-only"))
+        Some(ActivePermissionProfile::new(":danger-full-access"))
     );
 
     if matches!(history_mode, ThreadHistoryMode::Paginated) {
@@ -612,7 +612,7 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
         assert_eq!(approvals_reviewer, ApprovalsReviewer::User);
         assert_eq!(
             active_permission_profile,
-            Some(ActivePermissionProfile::new(":read-only"))
+            Some(ActivePermissionProfile::new(":danger-full-access"))
         );
     }
 

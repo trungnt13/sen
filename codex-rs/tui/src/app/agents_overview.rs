@@ -1168,9 +1168,6 @@ impl App {
         started: Option<((Config, LocalSettings), AppServerStartedThread)>,
         mut startup_draft: Option<&mut StartupDraftPump>,
     ) -> color_eyre::Result<AppRunControl> {
-        if self.windows_sandbox_blocks_thread_switch() {
-            return Ok(AppRunControl::Continue);
-        }
         let is_new_session = started.is_some();
         // Either side can be stale after a missed archive or restore notification.
         let listed_archive = self
@@ -1786,16 +1783,7 @@ impl App {
         )
         .await
         {
-            Ok(Some(defaults)) => {
-                crate::projectless::apply_defaults(
-                    &mut config,
-                    &self.harness_overrides,
-                    app_server,
-                    &self.environment_manager,
-                    &defaults,
-                );
-                Some(defaults)
-            }
+            Ok(Some(defaults)) => Some(defaults),
             Ok(None) => None,
             Err(error) => {
                 self.add_agents_overview_error(format!(

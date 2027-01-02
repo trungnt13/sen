@@ -2431,20 +2431,20 @@ mod tests {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
         let items = vec![SelectionItem {
-            name: "Read Only".to_string(),
-            description: Some("Codex can read files".to_string()),
+            name: "Default".to_string(),
+            description: Some("Use the default settings".to_string()),
             is_current: true,
             dismiss_on_select: true,
             ..Default::default()
         }];
         let footer_note = Line::from(vec![
             "Note: ".dim(),
-            "Use /setup-default-sandbox".cyan(),
-            " to allow network access.".dim(),
+            "Open /help".cyan(),
+            " for available commands.".dim(),
         ]);
         let view = new_view(
             SelectionViewParams {
-                title: Some("Select Approval Mode".to_string()),
+                title: Some("Select a preset".to_string()),
                 footer_note: Some(footer_note),
                 footer_hint: Some(standard_popup_hint_line()),
                 items,
@@ -2680,131 +2680,6 @@ mod tests {
     }
 
     #[test]
-    fn space_appends_to_active_search_instead_of_toggling_selected_item() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut view = ListSelectionView::new(
-            SelectionViewParams {
-                items: vec![SelectionItem {
-                    name: "Plugin".to_string(),
-                    toggle: Some(SelectionToggle {
-                        is_on: false,
-                        action: Box::new(|_enabled, tx: &_| {
-                            tx.send(AppEvent::OpenApprovalsPopup);
-                        }),
-                    }),
-                    ..Default::default()
-                }],
-                is_searchable: true,
-                ..Default::default()
-            },
-            tx,
-            crate::keymap::RuntimeKeymap::default_list(),
-        );
-        view.set_search_query("plugin".to_string());
-
-        view.handle_key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-
-        assert_eq!(view.search_query, "plugin ");
-        assert!(
-            !view.active_items()[0]
-                .toggle
-                .as_ref()
-                .is_some_and(|toggle| toggle.is_on),
-            "expected Space to leave the toggle state unchanged while search is active"
-        );
-        assert!(
-            rx.try_recv().is_err(),
-            "expected Space with an active search query to avoid firing the toggle action"
-        );
-    }
-
-    #[test]
-    fn configured_list_binding_takes_precedence_over_search_toggle_key() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut keymap = crate::keymap::RuntimeKeymap::default_list();
-        keymap.move_down = vec![crate::key_hint::plain(KeyCode::Tab)];
-        let mut view = ListSelectionView::new(
-            SelectionViewParams {
-                items: vec![
-                    SelectionItem {
-                        name: "Plugin".to_string(),
-                        toggle: Some(SelectionToggle {
-                            is_on: false,
-                            action: Box::new(|_enabled, tx: &_| {
-                                tx.send(AppEvent::OpenApprovalsPopup);
-                            }),
-                        }),
-                        ..Default::default()
-                    },
-                    SelectionItem {
-                        name: "Next".to_string(),
-                        ..Default::default()
-                    },
-                ],
-                is_searchable: true,
-                search_toggle_key: Some(crate::key_hint::plain(KeyCode::Tab)),
-                ..Default::default()
-            },
-            tx,
-            keymap,
-        );
-
-        view.handle_key_event(KeyEvent::from(KeyCode::Tab));
-
-        assert_eq!(view.selected_actual_idx(), Some(1));
-        assert!(
-            !view.active_items()[0]
-                .toggle
-                .as_ref()
-                .is_some_and(|toggle| toggle.is_on),
-            "expected the configured move-down binding to leave the toggle unchanged"
-        );
-        assert!(
-            rx.try_recv().is_err(),
-            "expected the configured move-down binding not to fire the toggle action"
-        );
-    }
-
-    #[test]
-    fn configured_cancel_binding_takes_precedence_over_space_toggle() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut keymap = crate::keymap::RuntimeKeymap::default_list();
-        keymap.cancel = vec![crate::key_hint::plain(KeyCode::Char(' '))];
-        let mut view = ListSelectionView::new(
-            SelectionViewParams {
-                items: vec![SelectionItem {
-                    name: "Animations".to_string(),
-                    toggle: Some(SelectionToggle {
-                        is_on: true,
-                        action: Box::new(|_enabled, tx: &_| {
-                            tx.send(AppEvent::OpenApprovalsPopup);
-                        }),
-                    }),
-                    checkbox_toggle: true,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            tx,
-            keymap,
-        );
-
-        view.handle_key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-
-        assert_eq!(view.completion, Some(ViewCompletion::Cancelled));
-        assert!(
-            view.active_items()[0]
-                .toggle
-                .as_ref()
-                .is_some_and(|toggle| toggle.is_on)
-        );
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
     fn single_line_row_display_truncates_instead_of_wrapping() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
@@ -2923,66 +2798,6 @@ mod tests {
         assert!(
             widened_col > auto_col,
             "expected name column override to push the description right:\nauto:\n{auto_rendered}\n\nwidened:\n{widened_rendered}"
-        );
-    }
-
-    #[test]
-    fn enter_with_no_matches_triggers_cancel_callback() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut view = new_view(
-            SelectionViewParams {
-                items: vec![SelectionItem {
-                    name: "Read Only".to_string(),
-                    dismiss_on_select: true,
-                    ..Default::default()
-                }],
-                is_searchable: true,
-                on_cancel: Some(Box::new(|tx: &_| {
-                    tx.send(AppEvent::OpenApprovalsPopup);
-                })),
-                ..Default::default()
-            },
-            tx,
-        );
-        view.set_search_query("no-matches".to_string());
-
-        view.handle_key_event(KeyEvent::from(KeyCode::Enter));
-
-        assert!(view.is_complete());
-        match rx.try_recv() {
-            Ok(AppEvent::OpenApprovalsPopup) => {}
-            Ok(other) => panic!("expected OpenApprovalsPopup cancel event, got {other:?}"),
-            Err(err) => panic!("expected cancel callback event, got {err}"),
-        }
-    }
-
-    #[test]
-    fn move_down_without_selection_change_does_not_fire_callback() {
-        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut view = new_view(
-            SelectionViewParams {
-                items: vec![SelectionItem {
-                    name: "Only choice".to_string(),
-                    dismiss_on_select: true,
-                    ..Default::default()
-                }],
-                on_selection_changed: Some(Box::new(|_idx, tx: &_| {
-                    tx.send(AppEvent::OpenApprovalsPopup);
-                })),
-                ..Default::default()
-            },
-            tx,
-        );
-
-        while rx.try_recv().is_ok() {}
-
-        view.handle_key_event(KeyEvent::from(KeyCode::Down));
-
-        assert!(
-            rx.try_recv().is_err(),
-            "moving down in a single-item list should not fire on_selection_changed",
         );
     }
 
@@ -3704,6 +3519,191 @@ mod tests {
         let cell = &buf[(area.x + width - 1, area.y)];
         assert_eq!(cell.symbol(), " ");
         assert_eq!(cell.style().bg, Some(Color::Reset));
+    }
+
+    #[test]
+    fn space_appends_to_active_search_instead_of_toggling_selected_item() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut view = ListSelectionView::new(
+            SelectionViewParams {
+                items: vec![SelectionItem {
+                    name: "Plugin".to_string(),
+                    toggle: Some(SelectionToggle {
+                        is_on: false,
+                        action: Box::new(|_enabled, tx: &_| {
+                            tx.send(AppEvent::OpenAllModelsPopup);
+                        }),
+                    }),
+                    ..Default::default()
+                }],
+                is_searchable: true,
+                ..Default::default()
+            },
+            tx,
+            crate::keymap::RuntimeKeymap::default_list(),
+        );
+        view.set_search_query("plugin".to_string());
+
+        view.handle_key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+
+        assert_eq!(view.search_query, "plugin ");
+        assert!(
+            !view.active_items()[0]
+                .toggle
+                .as_ref()
+                .is_some_and(|toggle| toggle.is_on),
+            "expected Space to leave the toggle state unchanged while search is active"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "expected Space with an active search query to avoid firing the toggle action"
+        );
+    }
+
+    #[test]
+    fn configured_list_binding_takes_precedence_over_search_toggle_key() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut keymap = crate::keymap::RuntimeKeymap::default_list();
+        keymap.move_down = vec![crate::key_hint::plain(KeyCode::Tab)];
+        let mut view = ListSelectionView::new(
+            SelectionViewParams {
+                items: vec![
+                    SelectionItem {
+                        name: "Plugin".to_string(),
+                        toggle: Some(SelectionToggle {
+                            is_on: false,
+                            action: Box::new(|_enabled, tx: &_| {
+                                tx.send(AppEvent::OpenAllModelsPopup);
+                            }),
+                        }),
+                        ..Default::default()
+                    },
+                    SelectionItem {
+                        name: "Next".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                is_searchable: true,
+                search_toggle_key: Some(crate::key_hint::plain(KeyCode::Tab)),
+                ..Default::default()
+            },
+            tx,
+            keymap,
+        );
+
+        view.handle_key_event(KeyEvent::from(KeyCode::Tab));
+
+        assert_eq!(view.selected_actual_idx(), Some(1));
+        assert!(
+            !view.active_items()[0]
+                .toggle
+                .as_ref()
+                .is_some_and(|toggle| toggle.is_on),
+            "expected the configured move-down binding to leave the toggle unchanged"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "expected the configured move-down binding not to fire the toggle action"
+        );
+    }
+
+    #[test]
+    fn configured_cancel_binding_takes_precedence_over_space_toggle() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut keymap = crate::keymap::RuntimeKeymap::default_list();
+        keymap.cancel = vec![crate::key_hint::plain(KeyCode::Char(' '))];
+        let mut view = ListSelectionView::new(
+            SelectionViewParams {
+                items: vec![SelectionItem {
+                    name: "Animations".to_string(),
+                    toggle: Some(SelectionToggle {
+                        is_on: true,
+                        action: Box::new(|_enabled, tx: &_| {
+                            tx.send(AppEvent::OpenAllModelsPopup);
+                        }),
+                    }),
+                    checkbox_toggle: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            tx,
+            keymap,
+        );
+
+        view.handle_key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+
+        assert_eq!(view.completion, Some(ViewCompletion::Cancelled));
+        assert!(
+            view.active_items()[0]
+                .toggle
+                .as_ref()
+                .is_some_and(|toggle| toggle.is_on)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn enter_with_no_matches_triggers_cancel_callback() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut view = new_view(
+            SelectionViewParams {
+                items: vec![SelectionItem {
+                    name: "Read Only".to_string(),
+                    dismiss_on_select: true,
+                    ..Default::default()
+                }],
+                is_searchable: true,
+                on_cancel: Some(Box::new(|tx: &_| {
+                    tx.send(AppEvent::OpenAllModelsPopup);
+                })),
+                ..Default::default()
+            },
+            tx,
+        );
+        view.set_search_query("no-matches".to_string());
+
+        view.handle_key_event(KeyEvent::from(KeyCode::Enter));
+
+        assert!(view.is_complete());
+        match rx.try_recv() {
+            Ok(AppEvent::OpenAllModelsPopup) => {}
+            Ok(other) => panic!("expected OpenApprovalsPopup cancel event, got {other:?}"),
+            Err(err) => panic!("expected cancel callback event, got {err}"),
+        }
+    }
+
+    #[test]
+    fn move_down_without_selection_change_does_not_fire_callback() {
+        let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx_raw);
+        let mut view = new_view(
+            SelectionViewParams {
+                items: vec![SelectionItem {
+                    name: "Only choice".to_string(),
+                    dismiss_on_select: true,
+                    ..Default::default()
+                }],
+                on_selection_changed: Some(Box::new(|_idx, tx: &_| {
+                    tx.send(AppEvent::OpenAllModelsPopup);
+                })),
+                ..Default::default()
+            },
+            tx,
+        );
+
+        while rx.try_recv().is_ok() {}
+
+        view.handle_key_event(KeyEvent::from(KeyCode::Down));
+
+        assert!(
+            rx.try_recv().is_err(),
+            "moving down in a single-item list should not fire on_selection_changed",
+        );
     }
 }
 

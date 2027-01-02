@@ -87,15 +87,11 @@ impl ChatWidget {
         display: SessionConfiguredDisplay,
         fork_parent_title: Option<String>,
     ) {
-        self.windows_sandbox_host =
-            if !self.windows_sandbox_local_server && self.remote_connection.is_some() {
-                crate::app::WindowsSandboxHost::Remote
-            } else {
-                session.windows_sandbox_host
-            };
-        self.invalidate_permission_discovery();
-        self.permission_discovery = None;
-        self.permission_profiles_menu_opened = false;
+        self.environment_host = if self.remote_connection.is_some() {
+            crate::thread_environment_host::ThreadEnvironmentHost::Remote
+        } else {
+            session.environment_host
+        };
         self.transcript.reset_copy_history();
         let history_metadata = session.message_history.unwrap_or_default();
         self.bottom_pane.set_history_metadata(
@@ -149,16 +145,6 @@ impl ChatWidget {
         self.daybreak_enabled = self.config.features.enabled(Feature::CliDaybreak)
             && session.daybreak_enabled
             && !matches!(display, SessionConfiguredDisplay::SideConversation);
-        #[cfg(target_os = "windows")]
-        if self.windows_sandbox_local_server
-            && matches!(self.codex_op_target, CodexOpTarget::AppEvent)
-        {
-            self.windows_sandbox_config = Default::default();
-            self.set_windows_sandbox_mode(/*mode*/ None);
-            self.app_event_tx.send(AppEvent::RefreshWindowsSandbox {
-                thread_id: session.thread_id,
-            });
-        }
         self.bottom_pane
             .set_queue_submissions(/*queue_submissions*/ false);
         // A server-only provider may already match the catalog even though bootstrap used
@@ -189,7 +175,6 @@ impl ChatWidget {
             self.backend_banner_notice_model = None;
             self.automatic_model_switch_state =
                 backend_banners::AutomaticModelSwitchState::default();
-            self.review.recent_auto_review_denials = RecentAutoReviewDenials::default();
             self.dismiss_status_view();
             self.clear_thread_usage_state();
         }

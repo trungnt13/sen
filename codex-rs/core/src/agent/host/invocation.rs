@@ -238,8 +238,6 @@ pub(crate) async fn prepare(
         let instructions = step.loaded_agents_md.as_deref();
         #[allow(deprecated)]
         let cwd = turn.cwd.clone();
-        let (exec_policy, exec_policy_source_requirements) =
-            thread.session.services.exec_policy.snapshot();
         Ok(PreparedChildContext {
             model_overrides,
             multi_agent_version: turn.multi_agent_version,
@@ -258,8 +256,6 @@ pub(crate) async fn prepare(
             resolved_permission_profile: turn.config.permissions.permission_profile().clone(),
             approval_policy: step.settings.approval_policy(),
             approvals_reviewer: step.settings.approvals_reviewer(),
-            exec_policy,
-            exec_policy_source_requirements,
             dynamic_tools,
             disabled_plugin_ids: turn.disabled_plugin_ids.clone(),
         })

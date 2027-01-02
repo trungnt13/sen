@@ -27,7 +27,6 @@ pub use model_messages::ResolvedPluginRecommendationMessages;
 pub use model_messages::ResolvedSelectedPluginMessages;
 pub use multi_agent_instructions::MULTI_AGENT_WAIT_POLICY;
 pub use multi_agent_instructions::MultiAgentRoleInstructions;
-pub use permissions_instructions::ApprovalPromptContext;
 pub use permissions_instructions::PermissionsInstructions;
 pub use realtime::BACKEND_PROMPT;
 pub use realtime::END_INSTRUCTIONS;

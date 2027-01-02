@@ -198,7 +198,7 @@ impl ThreadConfigSnapshot {
                 self.cwd().as_path(),
             );
         }
-        codex_sandboxing::compatibility_sandbox_policy_for_permission_profile(
+        codex_protocol::permissions::compatibility_sandbox_policy_for_permission_profile(
             &self.permission_profile,
             self.cwd().as_path(),
         )
@@ -1158,13 +1158,13 @@ impl CodexThread {
             turn_extension_init,
             environments: environment_requests,
             runtime_workspace_roots,
-            profile_workspace_roots,
+            profile_workspace_roots: _,
             approval_policy,
             approvals_reviewer,
             requested_approvals_reviewer,
-            sandbox_policy,
-            permission_profile,
-            active_permission_profile,
+            sandbox_policy: _,
+            permission_profile: _,
+            active_permission_profile: _,
             windows_sandbox_level,
             model,
             effort,
@@ -1191,10 +1191,6 @@ impl CodexThread {
             environments: environment_requests
                 .map(|requests| requests.select(&self.session.services.selected_capability_roots)),
             runtime_workspace_roots,
-            profile_workspace_roots,
-            sandbox_policy,
-            permission_profile,
-            active_permission_profile,
             windows_sandbox_level,
             disabled_plugin_ids,
             ..Default::default()
@@ -1637,11 +1633,6 @@ impl CodexThread {
 
     pub async fn resume_config_snapshot(&self) -> (ThreadConfigSnapshot, Option<String>) {
         self.session.resume_config_snapshot().await
-    }
-
-    /// Fail a pending command prompt when the client could not provide a decision.
-    pub async fn fail_exec_approval(&self, approval_id: &str, turn_id: &str) {
-        self.session.fail_exec_approval(approval_id, turn_id).await;
     }
 
     /// Returns the active turn's reviewer, including live updates, or the thread default.

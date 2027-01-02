@@ -740,7 +740,7 @@ async fn submission_preserves_text_elements_and_local_images() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -863,7 +863,7 @@ async fn submission_includes_configured_active_permission_profile() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -929,7 +929,7 @@ async fn submission_omits_active_permission_profile_for_legacy_snapshot() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -985,7 +985,7 @@ async fn submission_with_remote_and_local_images_keeps_local_placeholder_numberi
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1096,7 +1096,7 @@ async fn enter_with_only_remote_images_submits_user_turn() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1179,7 +1179,7 @@ async fn shift_enter_with_only_remote_images_does_not_submit_user_turn() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1231,7 +1231,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_modal_is_active() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1283,7 +1283,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_input_disabled() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1338,7 +1338,7 @@ async fn submission_prefers_selected_duplicate_skill_path() {
         confirmed_permissions: None,
         default_environment_cwd: None,
         daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+        environment_host: crate::thread_environment_host::ThreadEnvironmentHost::Local,
         thread_id,
         forked_from_id: None,
         fork_parent_title: None,
@@ -1859,46 +1859,6 @@ async fn startup_draft_handoff_syncs_file_search_with_restored_interior_cursor()
 
     assert_eq!(chat.bottom_pane.composer_draft_snapshot(), startup_draft);
     assert!(!chat.bottom_pane.no_modal_or_popup_active());
-    assert!(
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::StartFileSearch(query) if query == "src"))
-    );
-}
-
-#[tokio::test]
-async fn startup_draft_file_search_waits_for_protected_view_and_enabled_input() {
-    let (mut startup_chat, _startup_rx, _startup_op_rx) =
-        make_chatwidget_manual(/*model_override*/ None).await;
-    startup_chat
-        .bottom_pane
-        .set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
-    let mut pending_draft = Some(startup_chat.bottom_pane.composer_draft_snapshot());
-
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.open_approvals_popup();
-    while rx.try_recv().is_ok() {}
-
-    chat.restore_startup_draft_when_ready(&mut pending_draft);
-    assert!(chat.has_active_view());
-    assert!(pending_draft.is_some());
-    assert!(rx.try_recv().is_err());
-
-    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(!chat.has_active_view());
-    chat.bottom_pane
-        .set_composer_input_enabled(/*enabled*/ false, /*placeholder*/ None);
-    chat.restore_startup_draft_when_ready(&mut pending_draft);
-    assert!(pending_draft.is_some());
-    assert!(
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .all(|event| !matches!(event, AppEvent::StartFileSearch(_)))
-    );
-
-    chat.bottom_pane
-        .set_composer_input_enabled(/*enabled*/ true, /*placeholder*/ None);
-    chat.restore_startup_draft_when_ready(&mut pending_draft);
-
-    assert!(pending_draft.is_none());
     assert!(
         std::iter::from_fn(|| rx.try_recv().ok())
             .any(|event| matches!(event, AppEvent::StartFileSearch(query) if query == "src"))
@@ -3583,4 +3543,44 @@ async fn provider_error_recovers_the_rejected_initial_prompt() {
     assert_eq!(chat.queued_user_message_texts(), vec!["Keep this prompt"]);
     assert!(!chat.input_queue.user_turn_pending_start);
     assert!(operations.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn startup_draft_file_search_waits_for_protected_view_and_enabled_input() {
+    let (mut startup_chat, _startup_rx, _startup_op_rx) =
+        make_chatwidget_manual(/*model_override*/ None).await;
+    startup_chat
+        .bottom_pane
+        .set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
+    let mut pending_draft = Some(startup_chat.bottom_pane.composer_draft_snapshot());
+
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.open_model_popup();
+    while rx.try_recv().is_ok() {}
+
+    chat.restore_startup_draft_when_ready(&mut pending_draft);
+    assert!(chat.has_active_view());
+    assert!(pending_draft.is_some());
+    assert!(rx.try_recv().is_err());
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!chat.has_active_view());
+    chat.bottom_pane
+        .set_composer_input_enabled(/*enabled*/ false, /*placeholder*/ None);
+    chat.restore_startup_draft_when_ready(&mut pending_draft);
+    assert!(pending_draft.is_some());
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .all(|event| !matches!(event, AppEvent::StartFileSearch(_)))
+    );
+
+    chat.bottom_pane
+        .set_composer_input_enabled(/*enabled*/ true, /*placeholder*/ None);
+    chat.restore_startup_draft_when_ready(&mut pending_draft);
+
+    assert!(pending_draft.is_none());
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::StartFileSearch(query) if query == "src"))
+    );
 }

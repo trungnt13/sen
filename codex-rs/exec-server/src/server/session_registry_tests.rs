@@ -120,7 +120,6 @@ impl DirectResumeFixture {
             registry: SessionRegistry::new(ExecServerTelemetry::default()),
             runtime_paths: ExecServerRuntimeOptions::new(
                 std::env::current_exe().expect("current exe"),
-                /*codex_linux_sandbox_exe*/ None,
             )
             .expect("runtime paths"),
             harness_key: NoiseChannelIdentity::generate()

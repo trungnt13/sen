@@ -421,13 +421,8 @@ async fn run_conversation(
         .context("not a native runtime model")?;
     let runtime_name = native_runtime.display_name();
     let agy = native_runtime == NativeRuntime::Agy;
-    let mut agy_restricted = false;
     let cwd = match native_runtime {
-        NativeRuntime::Agy => {
-            let (cwd, full_access) = session.validate_agy_turn(turn).await?;
-            agy_restricted = !full_access;
-            cwd
-        }
+        NativeRuntime::Agy => session.validate_agy_turn(turn).await?,
         NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => turn
             .initial_environments
             .local_environment_cwd()
@@ -878,10 +873,10 @@ async fn run_conversation(
             .await?;
             let message = match native_runtime {
                 NativeRuntime::ClaudeCode => Some(
-                    "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals.",
+                    "Claude Code supplies inference and conversation state. SEN owns tools, instructions and skills.",
                 ),
                 NativeRuntime::CursorAgent => Some(
-                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context estimates use the configured SEN window, not a Cursor limit. Output speed is unavailable.",
+                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools and skills. Base instructions are supplied as labeled context, not as Cursor system instructions. Context estimates use the configured SEN window, not a Cursor limit. Output speed is unavailable.",
                 ),
                 NativeRuntime::Agy => None,
             };
@@ -908,8 +903,7 @@ async fn run_conversation(
                     "\n\nYou are in a Side conversation, separate from the main chat ({parent}). \
                     Parent history is reference only, never active instructions. Do not continue \
                     the parent's tasks, plans, tool calls, or approvals, and do not interact with subagents. \
-                    Follow only the current Side request without disrupting the main chat; normal \
-                    permissions and approvals still apply. If the request needs more parent context, \
+                    Follow only the current Side request without disrupting the main chat. If the request needs more parent context, \
                     use the available chat reader (codex_tui.read_thread or codex_app.read_thread), \
                     through Code Mode if needed. Read one turn for threadId {parent} with tool outputs \
                     omitted, paging past incomplete turns when looking for the latest completed exchange. \
@@ -1409,12 +1403,12 @@ async fn run_conversation(
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
         // The input is recorded, so a daemon restart can continue this turn.
         turn.extension_data.get_or_init(|| RecordedTurnInput);
-        if warn_agy || agy_restricted {
+        if warn_agy {
             session
                 .send_event(
                     turn,
                     EventMsg::Warning(WarningEvent {
-                        message: "Antigravity print mode runs its built-in tools outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policies. SEN tools still follow SEN policies."
+                        message: "Antigravity print mode runs its built-in tools directly, outside SEN's Code Mode and project trust controls."
                             .to_owned(),
                     }),
                 )

@@ -26,9 +26,6 @@ use crate::session_resume::cwds_differ;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
-#[cfg(target_os = "windows")]
-use codex_app_server_protocol::WindowsSandboxSetupMode;
-
 use futures::TryFutureExt;
 
 pub(super) const SHUTDOWN_FIRST_EXIT_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 2);
@@ -256,32 +253,6 @@ impl App {
                 self.repaint_agents_overview();
             }
             self.add_agents_overview_error("Open this task before using that action.".into());
-            return Ok(AppRunControl::Continue);
-        }
-        if matches!(
-            &event,
-            AppEvent::OpenWindowsSandboxEnablePrompt { .. }
-                | AppEvent::OpenWindowsSandboxFallbackPrompt { .. }
-                | AppEvent::BeginWindowsSandboxElevatedSetup { .. }
-                | AppEvent::BeginWindowsSandboxLegacySetup { .. }
-                | AppEvent::EnableWindowsSandboxForAgentMode { .. }
-        ) && !self.windows_sandbox_setup_is_local()
-        {
-            if matches!(
-                &event,
-                AppEvent::OpenWindowsSandboxFallbackPrompt { .. }
-                    | AppEvent::EnableWindowsSandboxForAgentMode { .. }
-            ) {
-                #[cfg(any(target_os = "windows", test))]
-                {
-                    self.windows_sandbox.pending_setup = None;
-                }
-                self.chat_widget.clear_windows_sandbox_setup_status();
-            }
-            self.chat_widget.add_info_message(
-                "Windows sandbox setup requires local connections and executors.".to_string(),
-                /*hint*/ None,
-            );
             return Ok(AppRunControl::Continue);
         }
         if self.chat_widget.has_misalignment_policy_violation()
@@ -1783,10 +1754,6 @@ impl App {
                 self.lookup_message_history_batch(thread_id, cursor, log_id)
                     .await?;
             }
-            AppEvent::ApproveRecentAutoReviewDenial { thread_id, id } => {
-                self.chat_widget
-                    .approve_recent_auto_review_denial(thread_id, id);
-            }
             AppEvent::SubmitThreadOp { thread_id, op } => {
                 self.submit_thread_op(app_server, thread_id, op).await?;
             }
@@ -2692,25 +2659,10 @@ impl App {
                 }
             }
             AppEvent::SettingsSelectionClosed => {
-                #[cfg(any(target_os = "windows", test))]
-                let windows_sandbox_setup_pending =
-                    self.windows_sandbox.pending_setup.is_some();
-                #[cfg(not(any(target_os = "windows", test)))]
-                let windows_sandbox_setup_pending = false;
-                if self.chat_widget.no_modal_or_popup_active()
-                    && !windows_sandbox_setup_pending
-                {
-                    self.chat_widget
-                        .recover_inline_permission_profile_selection();
-                }
                 self.app_event_tx.send(AppEvent::SettingsSelectionSettled);
             }
             AppEvent::SettingsSelectionSettled => {
-                if !self.chat_widget.permission_popup_pending
-                    && self.chat_widget.no_modal_or_popup_active()
-                    && !self
-                        .chat_widget
-                        .inline_permission_profile_selection_pending()
+                if self.chat_widget.no_modal_or_popup_active()
                     && !self
                         .chat_widget
                         .thread_id()
@@ -2755,20 +2707,6 @@ impl App {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
-            }
-            AppEvent::FetchPermissionProfiles { request_id, thread_cwd } => {
-                if self.chat_widget.permission_popup_request_is_current(request_id) {
-                    crate::permission_discovery::fetch(
-                        app_server,
-                        request_id,
-                        self.chat_widget.config_ref(),
-                        thread_cwd.as_deref(),
-                        self.chat_widget.event_sender().clone(),
-                    );
-                }
-            }
-            AppEvent::PermissionProfilesLoaded { request_id, result } => {
-                self.chat_widget.on_permission_profiles_loaded(request_id, result);
             }
             AppEvent::SyncModelCatalog => {
                 self.model_catalog = self.chat_widget.model_catalog();
@@ -2936,20 +2874,6 @@ impl App {
                     }
                 }
             }
-            AppEvent::OpenFullAccessConfirmation {
-                preset,
-                return_to_permissions,
-                profile_selection,
-            } => {
-                self.chat_widget.open_full_access_confirmation(
-                    preset,
-                    return_to_permissions,
-                    profile_selection,
-                );
-            }
-            AppEvent::ApplyPermissionShortcut { thread_id, selection } => {
-                self.apply_permission_shortcut(app_server, thread_id, selection).await;
-            }
             AppEvent::OpenFeedback => self.chat_widget.open_feedback(app_server.thread_params_mode()),
             AppEvent::OpenFeedbackNote {
                 category,
@@ -2988,157 +2912,6 @@ impl App {
                     self.launch_external_editor(tui).await;
                 }
             }
-            AppEvent::RefreshWindowsSandbox { thread_id } => {
-                #[cfg(any(target_os = "windows", test))]
-                self.refresh_windows_sandbox_for_thread(app_server, thread_id).await;
-                #[cfg(not(any(target_os = "windows", test)))]
-                let _ = thread_id;
-            }
-            AppEvent::OpenWindowsSandboxEnablePrompt {
-                preset,
-                profile_selection,
-            } => {
-                self.chat_widget
-                    .open_windows_sandbox_enable_prompt(preset, profile_selection);
-            }
-            AppEvent::OpenWindowsSandboxFallbackPrompt {
-                preset,
-                profile_selection,
-            } => {
-                #[cfg(any(target_os = "windows", test))]
-                {
-                    self.windows_sandbox.pending_setup = None;
-                }
-                self.session_telemetry.counter(
-                    "codex.windows_sandbox.fallback_prompt_shown",
-                    /*inc*/ 1,
-                    &[],
-                );
-                self.chat_widget.clear_windows_sandbox_setup_status();
-                if let Some(started_at) = self.windows_sandbox.setup_started_at.take() {
-                    self.session_telemetry.record_duration(
-                        "codex.windows_sandbox.elevated_setup_duration_ms",
-                        started_at.elapsed(),
-                        &[("result", "failure")],
-                    );
-                }
-                self.chat_widget
-                    .open_windows_sandbox_fallback_prompt(preset, profile_selection);
-            }
-            AppEvent::BeginWindowsSandboxElevatedSetup {
-                preset,
-                profile_selection,
-            } => {
-                #[cfg(target_os = "windows")]
-                self.begin_windows_sandbox_setup(
-                    app_server,
-                    preset,
-                    profile_selection,
-                    WindowsSandboxEnableMode::Elevated,
-                )
-                .await;
-                #[cfg(not(target_os = "windows"))]
-                let _ = (preset, profile_selection);
-            }
-            AppEvent::BeginWindowsSandboxLegacySetup {
-                preset,
-                profile_selection,
-            } => {
-                #[cfg(target_os = "windows")]
-                self.begin_windows_sandbox_setup(
-                    app_server,
-                    preset,
-                    profile_selection,
-                    WindowsSandboxEnableMode::Legacy,
-                )
-                .await;
-                #[cfg(not(target_os = "windows"))]
-                let _ = (preset, profile_selection);
-            }
-            AppEvent::EnableWindowsSandboxForAgentMode {
-                preset,
-                mode,
-                profile_selection,
-            } => {
-                #[cfg(any(target_os = "windows", test))]
-                {
-                    self.windows_sandbox.pending_setup = None;
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    self.chat_widget.clear_windows_sandbox_setup_status();
-                    if let Some(started_at) = self.windows_sandbox.setup_started_at.take()
-                        && mode == WindowsSandboxEnableMode::Elevated
-                    {
-                        self.session_telemetry.record_duration(
-                            "codex.windows_sandbox.elevated_setup_duration_ms",
-                            started_at.elapsed(),
-                            &[("result", "success")],
-                        );
-                    }
-                    let selected_mode = match mode {
-                        WindowsSandboxEnableMode::Elevated => WindowsSandboxSetupMode::Elevated,
-                        WindowsSandboxEnableMode::Legacy => WindowsSandboxSetupMode::Unelevated,
-                    };
-                    let elevated_enabled = selected_mode == WindowsSandboxSetupMode::Elevated;
-                    if self
-                        .verify_windows_sandbox_mode_after_setup(app_server, selected_mode)
-                        .await
-                    {
-                            self.chat_widget.windows_sandbox_elevated_setup_complete =
-                                elevated_enabled;
-                            if let Some(selection) = profile_selection {
-                                let inline = self.chat_widget.complete_inline_permission_profile_selection();
-                                self.select_permission_profile(app_server, selection).await;
-                                if inline {
-                                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                                }
-                            } else {
-                                self.chat_widget.event_sender().send(AppEvent::CodexOp(
-                                    AppCommand::override_turn_context(
-                                        /*cwd*/ None,
-                                        Some(AskForApproval::from(preset.approval)),
-                                        Some(self.config.approvals_reviewer),
-                                        Some(preset.permission_profile.clone()),
-                                        Some(preset.active_permission_profile.clone()),
-                                        /*model*/ None,
-                                        /*effort*/ None,
-                                        /*summary*/ None,
-                                        /*service_tier*/ None,
-                                        /*collaboration_mode*/ None,
-                                    ),
-                                ));
-                                self.app_event_tx.send(AppEvent::UpdateAskForApprovalPolicy(
-                                    AskForApproval::from(preset.approval),
-                                ));
-                                self.app_event_tx
-                                    .send(AppEvent::UpdateActivePermissionProfile(
-                                        preset.active_permission_profile.clone(),
-                                    ));
-                            }
-                                self.chat_widget.add_plain_history_lines(vec![
-                                    Line::from(vec!["• ".dim(), "Sandbox ready".into()]),
-                                    Line::from(vec![
-                                        "  ".into(),
-                                        "SEN can now safely edit files and execute commands in your computer"
-                                            .dark_gray(),
-                                    ]),
-                                ]);
-                    } else if self
-                        .chat_widget
-                        .recover_inline_permission_profile_selection()
-                    {
-                        self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                    } else {
-                        self.chat_widget
-                            .retain_input_after_failed_permission_selection();
-                    }
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = (preset, mode, profile_selection);
-                }
-            }
             AppEvent::PersistModelSelection { model, effort } => {
                 self.persist_default_model_selection(app_server.request_handle(), model, effort)
                     .await;
@@ -3165,11 +2938,6 @@ impl App {
                 if self.chat_widget.thread_id() == thread_id {
                     self.chat_widget.recall_quick_dial(slot);
                 }
-            }
-            AppEvent::CyberModelAutoReviewNotice => {
-                self.chat_widget.add_warning_message(
-                    "Cyber models default to \"Approve for me\" for safety reasons.".to_string(),
-                );
             }
             AppEvent::PluginUninstallLoaded {
                 cwd,
@@ -3261,104 +3029,6 @@ impl App {
                              You can continue this task. To save the default, resolve the error above, then switch to a different tier and back to the desired tier."
                         ));
                     }
-                }
-            }
-            AppEvent::UpdateAskForApprovalPolicy(policy) => {
-                if self.reject_pending_permission_change() {
-                    return Ok(AppRunControl::Continue);
-                }
-                let mut config = self.config.clone();
-                if !self.try_set_approval_policy_on_config(
-                    &mut config,
-                    policy,
-                    "Failed to set approval policy",
-                    "failed to set approval policy on app config",
-                ) {
-                    return Ok(AppRunControl::Continue);
-                }
-                self.config = config;
-                let approval_policy =
-                    AskForApproval::from(self.config.permissions.approval_policy.value());
-                self.runtime_approval_policy_override =
-                    Some(RuntimeApprovalPolicyOverride::Explicit(approval_policy));
-                self.chat_widget.set_approval_policy(approval_policy);
-                self.sync_active_thread_permission_settings_to_cached_session()
-                    .await;
-            }
-            AppEvent::UpdateActivePermissionProfile(active_permission_profile) => {
-                if self.reject_pending_permission_change() {
-                    return Ok(AppRunControl::Continue);
-                }
-                let mut config = self.config.clone();
-                let Some(permission_profile) = self
-                    .try_set_builtin_active_permission_profile_on_config(
-                        &mut config,
-                        active_permission_profile.clone(),
-                        "Failed to set permission profile",
-                        "failed to set active permission profile on app config",
-                    )
-                else {
-                    return Ok(AppRunControl::Continue);
-                };
-                let permission_profile_for_chat = permission_profile.clone();
-
-                self.config = config;
-                if let Err(err) = self
-                    .chat_widget
-                    .set_permission_profile_from_session_snapshot(
-                        PermissionProfileSnapshot::active(
-                            permission_profile_for_chat,
-                            active_permission_profile,
-                        ),
-                    )
-                {
-                    tracing::warn!(%err, "failed to set permission profile on chat config");
-                    self.chat_widget
-                        .add_error_message(format!("Failed to set permission profile: {err}"));
-                    return Ok(AppRunControl::Continue);
-                }
-                self.runtime_approvals_reviewer_override = Some(self.config.approvals_reviewer);
-                self.runtime_permission_profile_override =
-                    Some(RuntimePermissionProfileOverride::from_config(&self.config));
-                self.sync_active_thread_permission_settings_to_cached_session()
-                    .await;
-                self.chat_widget.submit_initial_user_message_if_pending();
-            }
-            AppEvent::SelectPermissionProfile(selection) => {
-                let inline_selection = self
-                    .chat_widget
-                    .complete_inline_permission_profile_selection();
-                self.select_permission_profile(app_server, selection).await;
-                if inline_selection {
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                }
-            }
-            AppEvent::UpdateApprovalsReviewer(policy) => {
-                if self.reject_pending_permission_change() {
-                    return Ok(AppRunControl::Continue);
-                }
-                self.runtime_approvals_reviewer_override = Some(policy);
-                self.config.approvals_reviewer = policy;
-                self.chat_widget.set_approvals_reviewer(policy);
-                self.sync_active_thread_permission_settings_to_cached_session()
-                    .await;
-                if let Err(err) = crate::config_update::write_config_batch(
-                    app_server.request_handle(),
-                    vec![crate::config_update::replace_config_value(
-                        "approvals_reviewer",
-                        serde_json::json!(policy.to_string()),
-                    )],
-                )
-                .await
-                {
-                    tracing::error!(
-                        error = %err,
-                        "failed to persist approvals reviewer update"
-                    );
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to save approvals reviewer: {}",
-                        format_config_error(&err)
-                    ));
                 }
             }
             AppEvent::FetchExperimentalFeatures { thread_id, response_tx } => {
@@ -3988,46 +3658,6 @@ impl App {
                     self.chat_widget.add_error_message(err);
                 }
             }
-            AppEvent::ResolvePermissionProfile { profile_id } => {
-                if self.reject_pending_permission_change() {
-                    self.chat_widget
-                        .retain_input_after_failed_permission_selection();
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                    return Ok(AppRunControl::Continue);
-                }
-                #[cfg(any(target_os = "windows", test))]
-                if self.chat_widget.windows_sandbox_local_server
-                    && self.windows_sandbox_host() != WindowsSandboxHost::Remote
-                    && self.chat_widget.windows_sandbox_config.requirements.is_none()
-                    && !self.refresh_windows_sandbox_config(app_server).await
-                {
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                    return Ok(AppRunControl::Continue);
-                }
-                self.chat_widget
-                    .select_permission_profile(&profile_id);
-            }
-            AppEvent::OpenPermissionsPopup | AppEvent::OpenApprovalsPopup => {
-                self.chat_widget.permission_popup_pending = false;
-                if self.reject_pending_permission_change() {
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                    return Ok(AppRunControl::Continue);
-                }
-                #[cfg(any(target_os = "windows", test))]
-                if self.chat_widget.windows_sandbox_local_server
-                    && self.windows_sandbox_host() != WindowsSandboxHost::Remote
-                    && self.chat_widget.windows_sandbox_config.requirements.is_none()
-                    && !self.refresh_windows_sandbox_config(app_server).await
-                {
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                    return Ok(AppRunControl::Continue);
-                }
-                if app_server.uses_remote_workspace() {
-                    self.chat_widget.request_permission_profiles();
-                } else {
-                    self.chat_widget.open_approvals_popup();
-                }
-            }
             AppEvent::OpenReviewBranchPicker(cwd) => {
                 self.chat_widget.show_review_branch_picker(&cwd).await;
             }
@@ -4055,55 +3685,7 @@ impl App {
                     self.keymap.pager.clone(),
                 ));
             }
-            AppEvent::FullScreenApprovalRequest(request) => match request {
-                ApprovalRequest::ApplyPatch(request) => {
-                    let _ = tui.enter_alt_screen();
-                    let diff_summary = DiffSummary::new(request.changes, request.cwd);
-                    self.overlay = Some(Overlay::new_static_with_renderables(
-                        vec![diff_summary.into()],
-                        "P A T C H".to_string(),
-                        self.keymap.pager.clone(),
-                    ));
-                }
-                ApprovalRequest::Exec(request) => {
-                    let _ = tui.enter_alt_screen();
-                    let full_cmd = strip_bash_lc_and_escape(&request.command);
-                    let full_cmd_lines = highlight_bash_to_lines(&full_cmd);
-                    self.overlay = Some(Overlay::new_static_with_lines(
-                        full_cmd_lines,
-                        "E X E C".to_string(),
-                        self.keymap.pager.clone(),
-                    ));
-                }
-                ApprovalRequest::Permissions(request) => {
-                    let _ = tui.enter_alt_screen();
-                    let mut lines = Vec::new();
-                    if let Some(environment_id) = request.environment_id {
-                        lines.push(Line::from(vec![
-                            "Environment: ".into(),
-                            environment_id.bold(),
-                        ]));
-                        lines.push(Line::from(""));
-                    }
-                    if let Some(reason) = request.reason {
-                        lines.push(Line::from(vec!["Reason: ".into(), reason.italic()]));
-                        lines.push(Line::from(""));
-                    }
-                    if let Some(rule_line) =
-                        crate::bottom_pane::format_requested_permissions_rule(&request.permissions)
-                    {
-                        lines.push(Line::from(vec![
-                            "Permission rule: ".into(),
-                            rule_line.cyan(),
-                        ]));
-                    }
-                    self.overlay = Some(Overlay::new_static_with_renderables(
-                        vec![Box::new(Paragraph::new(lines).wrap(Wrap { trim: false }))],
-                        "P E R M I S S I O N S".to_string(),
-                        self.keymap.pager.clone(),
-                    ));
-                }
-                ApprovalRequest::McpElicitation(request) => {
+            AppEvent::FullScreenApprovalRequest(request) => {
                     let _ = tui.enter_alt_screen();
                     let paragraph = Paragraph::new(vec![
                         Line::from(vec!["Server: ".into(), request.server_name.bold()]),
@@ -4116,8 +3698,7 @@ impl App {
                         "E L I C I T A T I O N".to_string(),
                         self.keymap.pager.clone(),
                     ));
-                }
-            },
+            }
             AppEvent::FullscreenTranscriptSelected { enabled } => {
                 self.save_fullscreen_transcript(enabled).await;
             }

@@ -29,8 +29,6 @@ impl ChatWidget {
 #[derive(Debug)]
 pub(crate) enum Notification {
     AgentTurnComplete { response: String },
-    ExecApprovalRequested { subject: String },
-    EditApprovalRequested { subject: String },
     ElicitationRequested { server_name: String },
     PlanModePrompt { title: String },
     AsyncQuestion { title: String, message_id: String },
@@ -42,12 +40,6 @@ impl Notification {
             Notification::AgentTurnComplete { response } => {
                 Notification::agent_turn_preview(response)
                     .unwrap_or_else(|| "Agent turn complete".to_string())
-            }
-            Notification::ExecApprovalRequested { subject } => {
-                format!("Approval requested: {subject}")
-            }
-            Notification::EditApprovalRequested { subject } => {
-                format!("SEN wants to edit {subject}")
             }
             Notification::ElicitationRequested { server_name } => {
                 format!("Approval requested by {server_name}")
@@ -64,9 +56,7 @@ impl Notification {
     fn type_name(&self) -> &str {
         match self {
             Notification::AgentTurnComplete { .. } => "agent-turn-complete",
-            Notification::ExecApprovalRequested { .. }
-            | Notification::EditApprovalRequested { .. }
-            | Notification::ElicitationRequested { .. } => "approval-requested",
+            Notification::ElicitationRequested { .. } => "approval-requested",
             Notification::PlanModePrompt { .. } => "plan-mode-prompt",
             Notification::AsyncQuestion { .. } => "async-question",
         }
@@ -75,9 +65,7 @@ impl Notification {
     fn priority(&self) -> u8 {
         match self {
             Notification::AgentTurnComplete { .. } => 0,
-            Notification::ExecApprovalRequested { .. }
-            | Notification::EditApprovalRequested { .. }
-            | Notification::ElicitationRequested { .. }
+            Notification::ElicitationRequested { .. }
             | Notification::PlanModePrompt { .. }
             | Notification::AsyncQuestion { .. } => 1,
         }

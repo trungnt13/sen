@@ -2,12 +2,10 @@ use super::*;
 use crate::app::THREAD_EVENT_CHANNEL_CAPACITY;
 use crate::app::Turn;
 use crate::app::TurnStatus;
-use crate::test_support::PathBufExt;
-use crate::test_support::test_path_buf;
 use codex_app_server_protocol::AgentMessageDeltaNotification;
-use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerRequest;
+use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartedNotification;
 use codex_protocol::ThreadId;
@@ -32,31 +30,16 @@ fn turn_started_notification(thread_id: ThreadId, turn_id: &str) -> ServerNotifi
     })
 }
 
-fn exec_approval_request(
-    thread_id: ThreadId,
-    turn_id: &str,
-    item_id: &str,
-    approval_id: Option<&str>,
-) -> ServerRequest {
-    ServerRequest::CommandExecutionRequestApproval {
+fn user_input_request(thread_id: ThreadId, turn_id: &str, item_id: &str) -> ServerRequest {
+    ServerRequest::ToolRequestUserInput {
         request_id: AppServerRequestId::Integer(1),
-        params: CommandExecutionRequestApprovalParams {
-            kind: Default::default(),
+        params: ToolRequestUserInputParams {
             thread_id: thread_id.to_string(),
             turn_id: turn_id.to_string(),
             item_id: item_id.to_string(),
-            started_at_ms: 0,
-            approval_id: approval_id.map(str::to_string),
-            environment_id: None,
-            reason: Some("needs approval".to_string()),
-            network_approval_context: None,
-            command: Some("echo hello".to_string()),
-            cwd: Some(test_path_buf("/tmp/project").abs().into()),
-            command_actions: None,
-            additional_permissions: None,
-            proposed_execpolicy_amendment: None,
-            proposed_network_policy_amendments: None,
-            available_decisions: None,
+            questions: Vec::new(),
+            is_blocking: true,
+            auto_resolution_ms: None,
         },
     }
 }
@@ -64,7 +47,7 @@ fn exec_approval_request(
 #[test]
 fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     let thread_id = ThreadId::new();
-    // One outstanding approval and six coalesced text chunks.
+    // One outstanding question and six coalesced text chunks.
     let mut store = ThreadEventStore::new(/*capacity*/ 7);
     let delta = |turn_id: &str, item_id: &str, text: &str| {
         ServerNotification::AgentMessageDelta(AgentMessageDeltaNotification {
@@ -75,8 +58,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             delta_encoded: None,
         })
     };
-    let approval =
-        exec_approval_request(thread_id, "turn-2", "approval-1", /*approval_id*/ None);
+    let approval = user_input_request(thread_id, "turn-2", "approval-1");
     let other_thread_delta = ServerNotification::AgentMessageDelta(AgentMessageDeltaNotification {
         thread_id: ThreadId::new().to_string(),
         turn_id: "turn-2".to_string(),
@@ -124,7 +106,11 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
                 .expect("delta should serialize"),
         ]
     );
-    assert!(store.has_pending_thread_approvals());
+    assert!(
+        store
+            .pending_interactive_replay
+            .has_pending_thread_user_input()
+    );
 
     let remaining = MAX_COALESCED_AGENT_MESSAGE_DELTA_BYTES - "after approval".len();
     let exact_limit = "é".repeat(remaining / "é".len());
@@ -155,7 +141,11 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             serde_json::to_value(delta("turn-2", "item-2", "🙂")).expect("delta should serialize"),
         ]
     );
-    assert!(store.has_pending_thread_approvals());
+    assert!(
+        store
+            .pending_interactive_replay
+            .has_pending_thread_user_input()
+    );
 
     // A refreshed snapshot already includes earlier deltas. Later deltas for the same item
     // must still replay, even if buffering the live turn evicts an event before the boundary.
@@ -172,12 +162,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     );
 
     let mut store = ThreadEventStore::new(/*capacity*/ THREAD_EVENT_CHANNEL_CAPACITY);
-    let approval = exec_approval_request(
-        thread_id,
-        "turn-budget",
-        "approval-budget",
-        /*approval_id*/ None,
-    );
+    let approval = user_input_request(thread_id, "turn-budget", "approval-budget");
     store.push_request(approval.clone());
     for chunk in 0..65 {
         let fragment = format!("{chunk:08}");
@@ -200,15 +185,18 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             }))
             .collect::<Vec<_>>()
     );
-    assert!(store.has_pending_thread_approvals());
+    assert!(
+        store
+            .pending_interactive_replay
+            .has_pending_thread_user_input()
+    );
 
     let mut store = ThreadEventStore::new(/*capacity*/ 4);
     store.push_notification(turn_started_notification(thread_id, "turn-oversized"));
-    store.push_request(exec_approval_request(
+    store.push_request(user_input_request(
         thread_id,
         "turn-oversized",
         "approval-oversized",
-        /*approval_id*/ None,
     ));
     store.push_notification(delta("turn-oversized", "item-oversized", "retained"));
     let expected_events = snapshot_events(&store);
@@ -218,7 +206,11 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     store.push_notification_ref(&delta("turn-oversized", "item-oversized", &oversized));
 
     assert_eq!(snapshot_events(&store), expected_events);
-    assert!(store.has_pending_thread_approvals());
+    assert!(
+        store
+            .pending_interactive_replay
+            .has_pending_thread_user_input()
+    );
     assert_eq!(store.buffered_agent_message_delta_bytes, "retained".len());
 
     store.push_notification(delta("turn-oversized", "item-oversized", " text"));
@@ -227,16 +219,19 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
         vec![
             serde_json::to_value(turn_started_notification(thread_id, "turn-oversized"))
                 .expect("turn notification should serialize"),
-            serde_json::to_value(exec_approval_request(
+            serde_json::to_value(user_input_request(
                 thread_id,
                 "turn-oversized",
                 "approval-oversized",
-                /*approval_id*/ None,
             ))
             .expect("approval should serialize"),
             serde_json::to_value(delta("turn-oversized", "item-oversized", "retained text"))
                 .expect("delta should serialize"),
         ]
     );
-    assert!(store.has_pending_thread_approvals());
+    assert!(
+        store
+            .pending_interactive_replay
+            .has_pending_thread_user_input()
+    );
 }

@@ -8,7 +8,6 @@ use crate::CapabilityRootsDiscoverParams;
 use crate::CapabilityRootsDiscoverResponse;
 use crate::CopyOptions;
 use crate::CreateDirectoryOptions;
-use crate::ExecServerRuntimeOptions;
 use crate::ExecutorFileSystem;
 use crate::GetMetadataOptions;
 use crate::ReadFileOptions;
@@ -64,9 +63,9 @@ pub(crate) struct FileSystemHandler {
 }
 
 impl FileSystemHandler {
-    pub(crate) fn new(runtime_paths: ExecServerRuntimeOptions) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            file_system: LocalFileSystem::with_runtime_paths(runtime_paths),
+            file_system: LocalFileSystem,
             file_handles: FileHandleManager::default(),
         }
     }
@@ -79,44 +78,6 @@ impl FileSystemHandler {
         &self,
         params: CapabilityRootsDiscoverParams,
     ) -> Result<CapabilityRootsDiscoverResponse, JSONRPCErrorError> {
-        let sandbox = params
-            .roots
-            .first()
-            .and_then(|root| root.sandbox.as_ref())
-            .filter(|sandbox| {
-                sandbox
-                    .validate_file_system_paths_for_current_host()
-                    .is_ok()
-                    && sandbox.should_read_from_sandbox()
-                    && (!cfg!(target_os = "windows") || sandbox.windows_sandbox_is_requested())
-                    && params
-                        .roots
-                        .iter()
-                        .all(|root| root.sandbox.as_ref() == Some(*sandbox))
-            })
-            .cloned();
-
-        if let Some(sandbox) = sandbox {
-            let mut batched_params = params.clone();
-            for root in &mut batched_params.roots {
-                root.sandbox = None;
-            }
-            let result = match self.file_system.sandboxed() {
-                Ok(file_system) => {
-                    file_system
-                        .discover_capability_roots(batched_params, &sandbox)
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            match result {
-                Ok(response) => return Ok(response),
-                Err(error) => {
-                    tracing::warn!(%error, "batched capability discovery failed; retrying roots separately");
-                }
-            }
-        }
-
         crate::discover_capability_roots(&self.file_system, params)
             .await
             .map_err(|error| invalid_request(error.to_string()))
@@ -138,11 +99,7 @@ impl FileSystemHandler {
         registration: FileOpenRegistration,
     ) -> Result<FsOpenResponse, JSONRPCErrorError> {
         let handle_id = registration
-            .open(self.file_system.open_file(
-                &params.path,
-                params.mode.into(),
-                params.sandbox.as_ref(),
-            ))
+            .open(self.file_system.open_file(&params.path, params.mode.into()))
             .await
             .map_err(map_fs_error)?;
         Ok(FsOpenResponse { handle_id })
@@ -276,7 +233,12 @@ impl FileSystemHandler {
             result => result,
         }
         .map_err(map_fs_error)?;
-        Ok(crate::fs_helper::encode_metadata_batch(results))
+        Ok(FsGetMetadataBatchResponse {
+            results: results
+                .into_iter()
+                .map(|result| result.map_err(map_fs_error))
+                .collect(),
+        })
     }
 
     pub(crate) async fn get_metadata(
@@ -426,12 +388,7 @@ mod tests {
     #[tokio::test]
     async fn no_platform_sandbox_policies_do_not_require_configured_sandbox_helper() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
-        let runtime_paths = ExecServerRuntimeOptions::new(
-            std::env::current_exe().expect("current exe"),
-            /*codex_linux_sandbox_exe*/ None,
-        )
-        .expect("runtime paths");
-        let handler = FileSystemHandler::new(runtime_paths);
+        let handler = FileSystemHandler::new();
         let sandbox_cwd = PathUri::from_host_native_path(temp_dir.path()).expect("tempdir URI");
         let sandbox_context = |permissions| {
             FileSystemSandboxContext::from_permission_profile(permissions, sandbox_cwd.clone())

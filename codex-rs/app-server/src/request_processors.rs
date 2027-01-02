@@ -299,15 +299,8 @@ use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnSteerParams;
 use codex_app_server_protocol::TurnSteerResponse;
 use codex_app_server_protocol::UserInput as V2UserInput;
-use codex_app_server_protocol::WindowsSandboxReadiness;
-use codex_app_server_protocol::WindowsSandboxReadinessResponse;
-use codex_app_server_protocol::WindowsSandboxSetupCompletedNotification;
-use codex_app_server_protocol::WindowsSandboxSetupMode;
-use codex_app_server_protocol::WindowsSandboxSetupStartParams;
-use codex_app_server_protocol::WindowsSandboxSetupStartResponse;
 use codex_app_server_protocol::WorkspaceMessage;
 use codex_app_server_protocol::WorkspaceMessageType;
-use codex_arg0::Arg0DispatchPaths;
 use codex_backend_client::AddCreditsNudgeCreditType as BackendAddCreditsNudgeCreditType;
 use codex_backend_client::Client as BackendClient;
 use codex_backend_client::CodexWorkspaceMessage as BackendWorkspaceMessage;
@@ -321,7 +314,6 @@ use codex_backend_client::TokenUsageProfile;
 use codex_chatgpt::connectors;
 use codex_config::CloudConfigBundleLoadError;
 use codex_config::CloudConfigBundleLoadErrorCode;
-use codex_config::ConfigLayerStack;
 use codex_config::loader::project_trust_key;
 use codex_config::types::McpServerTransportConfig;
 use codex_connectors::AppInfo;
@@ -343,23 +335,15 @@ use codex_core::TurnInputSubmission;
 use codex_core::TurnStartOptions;
 use codex_core::config::Config;
 use codex_core::config::ConfigOverrides;
-use codex_core::config::NetworkProxyAuditMetadata;
 use codex_core::config::edit::ConfigEdit;
 use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::connectors::AccessibleConnectorsStatus;
-use codex_core::exec::ExecCapturePolicy;
 use codex_core::exec::ExecExpiration;
-use codex_core::exec::ExecParams;
 use codex_core::exec_env::create_env;
 use codex_core::path_utils;
-use codex_core::sandboxing::SandboxPermissions;
 use codex_core::truncate_rollout_after_turn_id;
 use codex_core::truncate_rollout_before_turn_id;
 use codex_core::validate_environment_ids_and_cwds;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
-use codex_core::windows_sandbox::WindowsSandboxSetupMode as CoreWindowsSandboxSetupMode;
-use codex_core::windows_sandbox::WindowsSandboxSetupRequest;
-use codex_core::windows_sandbox::sandbox_setup_is_complete;
 use codex_core_plugins::PluginInstallError as CorePluginInstallError;
 use codex_core_plugins::PluginInstallRequest;
 use codex_core_plugins::PluginReadRequest;
@@ -422,7 +406,6 @@ use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::TrustLevel;
-use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ResponseItem;
@@ -575,7 +558,6 @@ mod thread_read_state;
 mod thread_sections;
 mod token_usage_replay;
 mod turn_processor;
-mod windows_sandbox_processor;
 
 pub(crate) use account_processor::AccountRequestProcessor;
 pub(crate) use apps_processor::AppsRequestProcessor;
@@ -603,7 +585,6 @@ pub(crate) use thread_processor::ThreadResumeTarget;
 pub(crate) use thread_processor::ThreadSearchDelivery;
 pub(crate) use thread_queue_processor::ThreadQueueRequestProcessor;
 pub(crate) use turn_processor::TurnRequestProcessor;
-pub(crate) use windows_sandbox_processor::WindowsSandboxRequestProcessor;
 
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
@@ -783,4 +764,27 @@ fn desktop_speed_selection(client: Option<&str>, tier: Option<&str>) -> bool {
         client,
         Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
     ) && matches!(tier, Some("fast" | "priority" | "flex" | "ultrafast"))
+}
+
+pub(crate) fn full_access_config_warning() -> ServerNotification {
+    ServerNotification::ConfigWarning(ConfigWarningNotification {
+        summary: codex_core::config::FULL_ACCESS_WARNING.to_owned(),
+        details: None,
+        path: None,
+        range: None,
+    })
+}
+
+async fn warn_thread_full_access(
+    thread_state_manager: &ThreadStateManager,
+    outgoing: &OutgoingMessageSender,
+    thread_id: ThreadId,
+    connection_id: ConnectionId,
+) {
+    let state = thread_state_manager.thread_state(thread_id).await;
+    if state.lock().await.mark_full_access_warned() {
+        outgoing
+            .send_server_notification_to_connections(&[connection_id], full_access_config_warning())
+            .await;
+    }
 }

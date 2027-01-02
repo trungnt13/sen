@@ -36,7 +36,6 @@ use crate::session::tests::make_session_and_context;
 use crate::session::tests::mcp_config_for_test;
 use crate::session::turn_context::TurnContext;
 use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
-use crate::tools::handlers::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::WaitForEnvironmentHandler;
@@ -1195,7 +1194,7 @@ async fn multiple_environments_expose_environment_selectors(per_environment: boo
         })
         .await;
         assert!(plan.has_terminal_controls);
-        for name in ["exec_command", "view_image", "permissions"] {
+        for name in ["exec_command", "view_image"] {
             let tool = match plan.visible_spec(name) {
                 ToolSpec::Function(tool) => tool,
                 ToolSpec::Namespace(namespace) => {
@@ -1215,8 +1214,6 @@ async fn multiple_environments_expose_environment_selectors(per_environment: boo
                 .get("environment_id");
             let expected_description = if per_environment || environment_count > 1 {
                 Some(ENVIRONMENT_ID_DESCRIPTION)
-            } else if tool.name == "request_permissions" {
-                Some(LEGACY_ENVIRONMENT_ID_DESCRIPTION)
             } else {
                 None
             };

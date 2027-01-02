@@ -4,20 +4,14 @@
 use std::collections::HashMap;
 
 use crate::app_command::AppCommand;
-use crate::app_server_approval_conversions::granted_permission_profile_from_request;
 use crate::history_cell;
 use codex_app_server_client::AppServerReplyHandle;
 use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
-use codex_app_server_protocol::FileChangeRequestApprovalResponse;
 use codex_app_server_protocol::McpServerElicitationRequest;
 use codex_app_server_protocol::McpServerElicitationRequestResponse;
-use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
-use codex_protocol::request_permissions::PermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
 
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +19,9 @@ pub(super) struct AppServerRequestResolution {
     pub(super) request_id: AppServerRequestId,
     pub(super) result: serde_json::Value,
 }
+
+pub(super) const EXECUTION_APPROVALS_UNSUPPORTED: &str =
+    "SEN no longer supports execution approvals.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct UnsupportedAppServerRequest {
@@ -34,18 +31,6 @@ pub(super) struct UnsupportedAppServerRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedAppServerRequest {
-    ExecApproval {
-        thread_id: String,
-        id: String,
-    },
-    FileChangeApproval {
-        thread_id: String,
-        id: String,
-    },
-    PermissionsApproval {
-        thread_id: String,
-        request_id: AppServerRequestId,
-    },
     UserInput {
         request_id: AppServerRequestId,
     },
@@ -82,9 +67,6 @@ impl BufferedServerRequest {
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAppServerRequests {
-    exec_approvals: HashMap<(String, String), PendingServerRequest>,
-    file_change_approvals: HashMap<(String, String), PendingServerRequest>,
-    permissions_approvals: HashMap<(String, AppServerRequestId), PendingServerRequest>,
     user_inputs: HashMap<(String, AppServerRequestId), PendingUserInputRequest>,
     mcp_requests: HashMap<McpRequestKey, PendingServerRequest>,
     pub(super) user_verification: super::user_verification_requests::UserVerificationRequests,
@@ -103,11 +85,6 @@ impl PendingAppServerRequests {
     }
 
     pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.exec_approvals.retain(|(thread, _), _| keep(thread));
-        self.file_change_approvals
-            .retain(|(thread, _), _| keep(thread));
-        self.permissions_approvals
-            .retain(|(thread, _), _| keep(thread));
         self.user_inputs.retain(|(thread, _), _| keep(thread));
         self.mcp_requests.retain(|key, _| keep(&key.thread_id));
         self.user_verification.retain_threads(keep);
@@ -142,49 +119,6 @@ impl PendingAppServerRequests {
             reply: reply.clone(),
         };
         match request {
-            ServerRequest::CommandExecutionRequestApproval { request_id, params } => {
-                let approval_id = params
-                    .approval_id
-                    .clone()
-                    .unwrap_or_else(|| params.item_id.clone());
-                self.exec_approvals.insert(
-                    (Self::canonical_thread_id(&params.thread_id), approval_id),
-                    pending(request_id),
-                );
-                None
-            }
-            ServerRequest::FileChangeRequestApproval { request_id, params } => {
-                self.file_change_approvals.insert(
-                    (
-                        Self::canonical_thread_id(&params.thread_id),
-                        params.item_id.clone(),
-                    ),
-                    pending(request_id),
-                );
-                None
-            }
-            ServerRequest::PermissionsRequestApproval { request_id, params } => {
-                // TODO(anp): Remove this duplicate validation once core permission paths remain
-                // PathUri after crossing the app-server boundary. Native permission paths do not
-                // yet have an ingress validation step, so validate them here before recording the
-                // request as pending. Discovering an invalid path later in a UI delivery path
-                // would leave the app-server RPC waiting without a clean rejection path.
-                if let Err(err) = CoreRequestPermissionProfile::try_from(params.permissions.clone())
-                {
-                    return Some(UnsupportedAppServerRequest {
-                        request_id: request_id.clone(),
-                        message: format!("failed to localize requested filesystem paths: {err}"),
-                    });
-                }
-                self.permissions_approvals.insert(
-                    (
-                        Self::canonical_thread_id(&params.thread_id),
-                        request_id.clone(),
-                    ),
-                    pending(request_id),
-                );
-                None
-            }
             ServerRequest::ToolRequestUserInput { request_id, params } => {
                 self.user_inputs.insert(
                     (
@@ -227,18 +161,14 @@ impl PendingAppServerRequests {
                     message: "Attestation generation is not available in TUI.".to_string(),
                 })
             }
-            ServerRequest::ApplyPatchApproval { request_id, .. } => {
+            ServerRequest::CommandExecutionRequestApproval { request_id, .. }
+            | ServerRequest::FileChangeRequestApproval { request_id, .. }
+            | ServerRequest::PermissionsRequestApproval { request_id, .. }
+            | ServerRequest::ApplyPatchApproval { request_id, .. }
+            | ServerRequest::ExecCommandApproval { request_id, .. } => {
                 Some(UnsupportedAppServerRequest {
                     request_id: request_id.clone(),
-                    message: "Legacy patch approval requests are not available in TUI yet."
-                        .to_string(),
-                })
-            }
-            ServerRequest::ExecCommandApproval { request_id, .. } => {
-                Some(UnsupportedAppServerRequest {
-                    request_id: request_id.clone(),
-                    message: "Legacy command approval requests are not available in TUI yet."
-                        .to_string(),
+                    message: EXECUTION_APPROVALS_UNSUPPORTED.to_string(),
                 })
             }
         }
@@ -341,71 +271,6 @@ impl PendingAppServerRequests {
                 .remove(&thread_id, server_name, request_id);
         }
         let resolution = match &op {
-            AppCommand::ExecApproval { id, decision, .. } => self
-                .exec_approvals
-                .remove(&(thread_id.clone(), id.clone()))
-                .map(|request| {
-                    Ok::<PendingResolution, String>(PendingResolution {
-                        request,
-                        history: None,
-                        result: serde_json::to_value(CommandExecutionRequestApprovalResponse {
-                            decision: decision.clone(),
-                        })
-                        .map_err(|err| {
-                            format!(
-                                "failed to serialize command execution approval response: {err}"
-                            )
-                        })?,
-                    })
-                })
-                .transpose()?,
-            AppCommand::PatchApproval { id, decision } => self
-                .file_change_approvals
-                .remove(&(thread_id.clone(), id.clone()))
-                .map(|request| {
-                    Ok::<PendingResolution, String>(PendingResolution {
-                        request,
-                        history: None,
-                        result: serde_json::to_value(FileChangeRequestApprovalResponse {
-                            decision: decision.clone(),
-                        })
-                        .map_err(|err| {
-                            format!("failed to serialize file change approval response: {err}")
-                        })?,
-                    })
-                })
-                .transpose()?,
-            AppCommand::RequestPermissionsResponse { id, response } => self
-                .permissions_approvals
-                .remove(&(thread_id.clone(), id.clone()))
-                .map(|request| {
-                    let message = if response.permissions.is_empty() {
-                        "You did not grant additional permissions"
-                    } else if response.strict_auto_review {
-                        "You granted additional permissions with strict auto review"
-                    } else if response.scope == PermissionGrantScope::Session {
-                        "You granted additional permissions for this session"
-                    } else {
-                        "You granted additional permissions"
-                    };
-                    Ok::<PendingResolution, String>(PendingResolution {
-                        request,
-                        history: Some(Box::new(history_cell::PlainHistoryCell::new(vec![
-                            message.into(),
-                        ]))),
-                        result: serde_json::to_value(PermissionsRequestApprovalResponse {
-                            permissions: granted_permission_profile_from_request(
-                                response.permissions.clone(),
-                            ),
-                            scope: response.scope.into(),
-                            strict_auto_review: response.strict_auto_review.then_some(true),
-                        })
-                        .map_err(|err| {
-                            format!("failed to serialize permissions approval response: {err}")
-                        })?,
-                    })
-                })
-                .transpose()?,
             AppCommand::UserInputAnswer { id, response } => self
                 .user_inputs
                 .remove(&(thread_id.clone(), id.clone()))
@@ -462,43 +327,7 @@ impl PendingAppServerRequests {
         request_id: &AppServerRequestId,
     ) -> Option<ResolvedThreadAppServerRequest> {
         let thread_id = Self::canonical_thread_id(thread_id);
-        if let Some(key) = self.exec_approvals.iter().find_map(|(key, value)| {
-            (key.0 == thread_id && &value.request_id == request_id).then(|| key.clone())
-        }) {
-            self.exec_approvals.remove(&key);
-            return Some(ResolvedThreadAppServerRequest {
-                thread_id: key.0.clone(),
-                request: ResolvedAppServerRequest::ExecApproval {
-                    thread_id: key.0,
-                    id: key.1,
-                },
-            });
-        }
-
-        if let Some(key) = self.file_change_approvals.iter().find_map(|(key, value)| {
-            (key.0 == thread_id && &value.request_id == request_id).then(|| key.clone())
-        }) {
-            self.file_change_approvals.remove(&key);
-            return Some(ResolvedThreadAppServerRequest {
-                thread_id: key.0.clone(),
-                request: ResolvedAppServerRequest::FileChangeApproval {
-                    thread_id: key.0,
-                    id: key.1,
-                },
-            });
-        }
-
         let key = (thread_id.clone(), request_id.clone());
-        if self.permissions_approvals.remove(&key).is_some() {
-            return Some(ResolvedThreadAppServerRequest {
-                thread_id: thread_id.clone(),
-                request: ResolvedAppServerRequest::PermissionsApproval {
-                    thread_id,
-                    request_id: request_id.clone(),
-                },
-            });
-        }
-
         if self.user_inputs.remove(&key).is_some() {
             return Some(ResolvedThreadAppServerRequest {
                 thread_id,
@@ -541,28 +370,6 @@ impl PendingAppServerRequests {
 
     fn pending_request(&self, request: &ServerRequest) -> Option<&PendingServerRequest> {
         match request {
-            ServerRequest::CommandExecutionRequestApproval { request_id, params } => {
-                let approval_id = params.approval_id.as_ref().unwrap_or(&params.item_id);
-                self.exec_approvals
-                    .get(&(
-                        Self::canonical_thread_id(&params.thread_id),
-                        approval_id.clone(),
-                    ))
-                    .filter(|pending| &pending.request_id == request_id)
-            }
-            ServerRequest::FileChangeRequestApproval { request_id, params } => self
-                .file_change_approvals
-                .get(&(
-                    Self::canonical_thread_id(&params.thread_id),
-                    params.item_id.clone(),
-                ))
-                .filter(|pending| &pending.request_id == request_id),
-            ServerRequest::PermissionsRequestApproval { request_id, params } => {
-                self.permissions_approvals.get(&(
-                    Self::canonical_thread_id(&params.thread_id),
-                    request_id.clone(),
-                ))
-            }
             ServerRequest::ToolRequestUserInput { request_id, params } => self
                 .user_inputs
                 .get(&(
@@ -580,6 +387,9 @@ impl PendingAppServerRequests {
             ServerRequest::ChatgptAuthTokensRefresh { .. } => None,
             ServerRequest::DynamicToolCall { .. }
             | ServerRequest::AttestationGenerate { .. }
+            | ServerRequest::CommandExecutionRequestApproval { .. }
+            | ServerRequest::FileChangeRequestApproval { .. }
+            | ServerRequest::PermissionsRequestApproval { .. }
             | ServerRequest::ApplyPatchApproval { .. }
             | ServerRequest::ExecCommandApproval { .. } => None,
         }
@@ -626,350 +436,18 @@ mod tests {
     use super::PendingAppServerRequests;
     use super::ResolvedAppServerRequest;
     use super::ResolvedThreadAppServerRequest;
-    use super::UnsupportedAppServerRequest;
     use crate::app_command::AppCommand as Op;
-    use codex_app_server_protocol::AdditionalFileSystemPermissions;
-    use codex_app_server_protocol::AdditionalNetworkPermissions;
-    use codex_app_server_protocol::CommandExecutionApprovalDecision;
-    use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
-    use codex_app_server_protocol::FileChangeApprovalDecision;
-    use codex_app_server_protocol::FileChangeRequestApprovalParams;
     use codex_app_server_protocol::McpElicitationObjectType;
     use codex_app_server_protocol::McpElicitationSchema;
     use codex_app_server_protocol::McpServerElicitationAction;
     use codex_app_server_protocol::McpServerElicitationRequest;
     use codex_app_server_protocol::McpServerElicitationRequestParams;
-    use codex_app_server_protocol::PermissionGrantScope;
-    use codex_app_server_protocol::PermissionsRequestApprovalParams;
-    use codex_app_server_protocol::PermissionsRequestApprovalResponse;
     use codex_app_server_protocol::RequestId as AppServerRequestId;
     use codex_app_server_protocol::ServerRequest;
-    use codex_app_server_protocol::ToolRequestUserInputAnswer;
     use codex_app_server_protocol::ToolRequestUserInputParams;
-    use codex_app_server_protocol::ToolRequestUserInputResponse;
-    use codex_protocol::models::FileSystemPermissions;
-    use codex_protocol::models::NetworkPermissions;
-    use codex_protocol::request_permissions::RequestPermissionProfile;
-    use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    #[test]
-    fn resolves_exec_approval_through_app_server_request_id() {
-        let mut pending = PendingAppServerRequests::default();
-        let request = ServerRequest::CommandExecutionRequestApproval {
-            request_id: AppServerRequestId::Integer(41),
-            params: CommandExecutionRequestApprovalParams {
-                kind: Default::default(),
-                thread_id: "thread-1".to_string(),
-                turn_id: "turn-1".to_string(),
-                item_id: "call-1".to_string(),
-                started_at_ms: 0,
-                approval_id: Some("approval-1".to_string()),
-                environment_id: None,
-                reason: None,
-                network_approval_context: None,
-                command: Some("ls".to_string()),
-                cwd: None,
-                command_actions: None,
-                additional_permissions: None,
-                proposed_execpolicy_amendment: None,
-                proposed_network_policy_amendments: None,
-                available_decisions: None,
-            },
-        };
-
-        assert_eq!(pending.note_server_request(&request), None);
-
-        let resolution = pending
-            .take_resolution(
-                "thread-1",
-                &Op::ExecApproval {
-                    id: "approval-1".to_string(),
-                    turn_id: None,
-                    decision: CommandExecutionApprovalDecision::Accept,
-                },
-            )
-            .expect("resolution should serialize")
-            .expect("request should be pending");
-
-        assert_eq!(resolution.request_id, AppServerRequestId::Integer(41));
-        assert_eq!(resolution.result, json!({ "decision": "accept" }));
-    }
-
-    #[test]
-    fn colliding_approvals_resolve_only_on_their_own_thread() {
-        let approvals = [
-            (
-                "item/commandExecution/requestApproval",
-                Op::ExecApproval {
-                    id: "shared-id".to_string(),
-                    turn_id: None,
-                    decision: CommandExecutionApprovalDecision::Accept,
-                },
-            ),
-            (
-                "item/fileChange/requestApproval",
-                Op::PatchApproval {
-                    id: "shared-id".to_string(),
-                    decision: FileChangeApprovalDecision::Accept,
-                },
-            ),
-            (
-                "item/permissions/requestApproval",
-                Op::RequestPermissionsResponse {
-                    id: AppServerRequestId::Integer(1),
-                    response: codex_protocol::request_permissions::RequestPermissionsResponse {
-                        permissions: RequestPermissionProfile::default(),
-                        scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
-                        strict_auto_review: false,
-                    },
-                },
-            ),
-        ];
-
-        for (method, op) in approvals {
-            let mut pending = PendingAppServerRequests::default();
-            let thread_ids = [
-                codex_protocol::ThreadId::new().to_string(),
-                codex_protocol::ThreadId::new().to_string(),
-            ];
-            for (index, thread_id) in thread_ids.iter().enumerate() {
-                let wire_thread_id = if index == 0 {
-                    thread_id.to_ascii_uppercase()
-                } else {
-                    thread_id.replace('-', "")
-                };
-                let request: ServerRequest = serde_json::from_value(json!({
-                    "method": method,
-                    "id": 1,
-                    "params": {
-                        "threadId": wire_thread_id,
-                        "turnId": "turn-1",
-                        "itemId": "shared-id",
-                        "startedAtMs": 0,
-                        "cwd": if cfg!(windows) { r"C:\tmp" } else { "/tmp" },
-                        "permissions": {},
-                    },
-                }))
-                .expect("approval request should deserialize");
-                assert_eq!(pending.note_server_request(&request), None);
-                assert!(pending.contains_server_request(&request));
-            }
-            assert!(
-                pending
-                    .take_resolution("unrelated-thread", &op)
-                    .unwrap()
-                    .is_none()
-            );
-            let [remote, local] = thread_ids;
-            let id = AppServerRequestId::Integer(1);
-            let resolved = pending.resolve_notification(&remote, &id).unwrap();
-            assert_eq!(resolved.thread_id, remote);
-            assert_eq!(pending.take_resolution(&remote, &op).unwrap(), None);
-            let resolution = pending
-                .take_resolution(&local, &op)
-                .unwrap()
-                .expect("the other thread's approval should still be pending");
-            assert_eq!(resolution.request_id, id);
-        }
-    }
-
-    #[test]
-    fn rejects_permissions_with_paths_that_cannot_be_localized() {
-        let mut pending = PendingAppServerRequests::default();
-        let request_id = AppServerRequestId::Integer(7);
-        let permissions = codex_app_server_protocol::RequestPermissionProfile {
-            network: None,
-            file_system: Some(AdditionalFileSystemPermissions {
-                read: Some(vec![
-                    serde_json::from_value(json!("relative/path"))
-                        .expect("relative API path should deserialize"),
-                ]),
-                write: None,
-                glob_scan_max_depth: None,
-                entries: None,
-            }),
-        };
-        let localization_error =
-            RequestPermissionProfile::try_from(permissions.clone()).expect_err("relative path");
-        let cwd = AbsolutePathBuf::try_from(PathBuf::from(if cfg!(windows) {
-            r"C:\tmp"
-        } else {
-            "/tmp"
-        }))
-        .expect("path must be absolute");
-
-        assert_eq!(
-            pending.note_server_request(&ServerRequest::PermissionsRequestApproval {
-                request_id: request_id.clone(),
-                params: PermissionsRequestApprovalParams {
-                    thread_id: "thread-1".to_string(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: "perm-1".to_string(),
-                    environment_id: None,
-                    started_at_ms: 0,
-                    cwd: cwd.into(),
-                    reason: None,
-                    permissions,
-                },
-            }),
-            Some(UnsupportedAppServerRequest {
-                request_id,
-                message: format!(
-                    "failed to localize requested filesystem paths: {localization_error}"
-                ),
-            })
-        );
-    }
-
-    #[test]
-    fn resolves_permissions_and_user_input_through_app_server_request_id() {
-        let mut pending = PendingAppServerRequests::default();
-        let read_path = if cfg!(windows) {
-            r"C:\tmp\read-only"
-        } else {
-            "/tmp/read-only"
-        };
-        let write_path = if cfg!(windows) {
-            r"C:\tmp\write"
-        } else {
-            "/tmp/write"
-        };
-        let absolute_path = |path: &str| {
-            AbsolutePathBuf::try_from(PathBuf::from(path)).expect("path must be absolute")
-        };
-
-        let permission = |id| ServerRequest::PermissionsRequestApproval {
-            request_id: AppServerRequestId::Integer(id),
-            params: PermissionsRequestApprovalParams {
-                thread_id: "thread-1".to_string(),
-                turn_id: "turn-1".to_string(),
-                item_id: "perm-1".to_string(),
-                environment_id: None,
-                started_at_ms: 0,
-                cwd: absolute_path(if cfg!(windows) { r"C:\tmp" } else { "/tmp" }).into(),
-                reason: None,
-                permissions: serde_json::from_value(json!({
-                    "network": { "enabled": null }
-                }))
-                .expect("valid permissions"),
-            },
-        };
-        // A later request can reuse the same item ID while the first is still visible.
-        assert_eq!(pending.note_server_request(&permission(/*id*/ 7)), None);
-        assert_eq!(pending.note_server_request(&permission(/*id*/ 9)), None);
-        assert!(
-            pending
-                .resolve_notification("thread-1", &AppServerRequestId::Integer(9))
-                .is_some()
-        );
-        assert_eq!(
-            pending.note_server_request(&ServerRequest::ToolRequestUserInput {
-                request_id: AppServerRequestId::Integer(8),
-                params: ToolRequestUserInputParams {
-                    thread_id: "thread-1".to_string(),
-                    turn_id: "turn-2".to_string(),
-                    item_id: "tool-1".to_string(),
-                    questions: Vec::new(),
-                    is_blocking: true,
-                    auto_resolution_ms: None,
-                },
-            }),
-            None
-        );
-
-        let permissions = pending
-            .take_resolution(
-                "thread-1",
-                &Op::RequestPermissionsResponse {
-                    id: AppServerRequestId::Integer(7),
-                    response: codex_protocol::request_permissions::RequestPermissionsResponse {
-                        permissions: RequestPermissionProfile {
-                            network: Some(NetworkPermissions {
-                                enabled: Some(true),
-                            }),
-                            file_system: Some(FileSystemPermissions::from_read_write_roots(
-                                Some(vec![absolute_path(read_path)]),
-                                Some(vec![absolute_path(write_path)]),
-                            )),
-                        },
-                        scope: codex_protocol::request_permissions::PermissionGrantScope::Session,
-                        strict_auto_review: false,
-                    },
-                },
-            )
-            .expect("permissions response should serialize")
-            .expect("permissions request should be pending");
-        assert_eq!(permissions.request_id, AppServerRequestId::Integer(7));
-        assert_eq!(
-            serde_json::from_value::<PermissionsRequestApprovalResponse>(permissions.result)
-                .expect("permissions response should decode"),
-            PermissionsRequestApprovalResponse {
-                permissions: codex_app_server_protocol::GrantedPermissionProfile {
-                    network: Some(AdditionalNetworkPermissions {
-                        enabled: Some(true),
-                    }),
-                    file_system: Some(AdditionalFileSystemPermissions {
-                        read: Some(vec![absolute_path(read_path).into()]),
-                        write: Some(vec![absolute_path(write_path).into()]),
-                        glob_scan_max_depth: None,
-                        entries: Some(vec![
-                            codex_app_server_protocol::FileSystemSandboxEntry {
-                                path: codex_app_server_protocol::FileSystemPath::Path {
-                                    path: absolute_path(read_path).into(),
-                                },
-                                access: codex_app_server_protocol::FileSystemAccessMode::Read,
-                            },
-                            codex_app_server_protocol::FileSystemSandboxEntry {
-                                path: codex_app_server_protocol::FileSystemPath::Path {
-                                    path: absolute_path(write_path).into(),
-                                },
-                                access: codex_app_server_protocol::FileSystemAccessMode::Write,
-                            },
-                        ]),
-                    }),
-                },
-                scope: PermissionGrantScope::Session,
-                strict_auto_review: None,
-            }
-        );
-
-        let user_input = pending
-            .take_resolution(
-                "thread-1",
-                &Op::UserInputAnswer {
-                    id: AppServerRequestId::Integer(8),
-                    response: ToolRequestUserInputResponse {
-                        answers: std::iter::once((
-                            "question".to_string(),
-                            ToolRequestUserInputAnswer {
-                                answers: vec!["yes".to_string()],
-                            },
-                        ))
-                        .collect(),
-                    },
-                },
-            )
-            .expect("user input response should serialize")
-            .expect("user input request should be pending");
-        assert_eq!(user_input.request_id, AppServerRequestId::Integer(8));
-        assert_eq!(
-            serde_json::from_value::<ToolRequestUserInputResponse>(user_input.result)
-                .expect("user input response should decode"),
-            ToolRequestUserInputResponse {
-                answers: std::iter::once((
-                    "question".to_string(),
-                    ToolRequestUserInputAnswer {
-                        answers: vec!["yes".to_string()],
-                    },
-                ))
-                .collect(),
-            }
-        );
-    }
 
     #[test]
     fn correlates_mcp_elicitation_server_request_with_resolution() {
@@ -1035,87 +513,6 @@ mod tests {
                     previous_account_id: Some("workspace-1".to_string()),
                 },
             }),
-            None
-        );
-    }
-
-    #[test]
-    fn resolves_patch_approval_through_app_server_request_id() {
-        let mut pending = PendingAppServerRequests::default();
-        assert_eq!(
-            pending.note_server_request(&ServerRequest::FileChangeRequestApproval {
-                request_id: AppServerRequestId::Integer(13),
-                params: FileChangeRequestApprovalParams {
-                    thread_id: "thread-1".to_string(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: "patch-1".to_string(),
-                    started_at_ms: 0,
-                    reason: None,
-                    grant_root: None,
-                },
-            }),
-            None
-        );
-
-        let resolution = pending
-            .take_resolution(
-                "thread-1",
-                &Op::PatchApproval {
-                    id: "patch-1".to_string(),
-                    decision: FileChangeApprovalDecision::Cancel,
-                },
-            )
-            .expect("resolution should serialize")
-            .expect("request should be pending");
-
-        assert_eq!(resolution.request_id, AppServerRequestId::Integer(13));
-        assert_eq!(resolution.result, json!({ "decision": "cancel" }));
-    }
-
-    #[test]
-    fn resolve_notification_returns_resolved_exec_request() {
-        let mut pending = PendingAppServerRequests::default();
-        let thread_id = codex_protocol::ThreadId::new().to_string();
-        assert_eq!(
-            pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
-                request_id: AppServerRequestId::Integer(41),
-                params: CommandExecutionRequestApprovalParams {
-                    kind: Default::default(),
-                    thread_id: thread_id.to_ascii_uppercase(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: "call-1".to_string(),
-                    started_at_ms: 0,
-                    approval_id: Some("approval-1".to_string()),
-                    environment_id: None,
-                    reason: None,
-                    network_approval_context: None,
-                    command: Some("ls".to_string()),
-                    cwd: None,
-                    command_actions: None,
-                    additional_permissions: None,
-                    proposed_execpolicy_amendment: None,
-                    proposed_network_policy_amendments: None,
-                    available_decisions: None,
-                },
-            }),
-            None
-        );
-
-        assert_eq!(
-            pending.resolve_notification(
-                &thread_id.replace('-', ""),
-                &AppServerRequestId::Integer(41)
-            ),
-            Some(ResolvedThreadAppServerRequest {
-                thread_id: thread_id.clone(),
-                request: ResolvedAppServerRequest::ExecApproval {
-                    thread_id: thread_id.clone(),
-                    id: "approval-1".to_string(),
-                },
-            })
-        );
-        assert_eq!(
-            pending.resolve_notification(&thread_id, &AppServerRequestId::Integer(41)),
             None
         );
     }

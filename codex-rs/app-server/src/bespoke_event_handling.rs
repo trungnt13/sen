@@ -3,31 +3,21 @@ use crate::outgoing_message::ClientRequestResult;
 use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
 use crate::request_processors::thread_settings_updated_notification;
 use crate::server_request_error::is_turn_transition_server_request_error;
-use crate::thread_state::PendingNetworkApproval;
 use crate::thread_state::ThreadState;
 use crate::thread_state::finish_prompt;
 use crate::thread_state::resolve_server_request_on_thread_listener;
 use crate::thread_status::ThreadWatchActiveGuard;
 use crate::thread_status::ThreadWatchManager;
 use codex_app_server_protocol::AccountRateLimitsUpdatedNotification;
-use codex_app_server_protocol::AdditionalPermissionProfile as V2AdditionalPermissionProfile;
 use codex_app_server_protocol::AuthRecoveryNotification;
 use codex_app_server_protocol::CodexErrorInfo as V2CodexErrorInfo;
 use codex_app_server_protocol::CommandAction as V2ParsedCommand;
-use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
-use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::CommandExecutionSource;
 use codex_app_server_protocol::CommandExecutionStatus;
 use codex_app_server_protocol::DeprecationNoticeNotification;
 use codex_app_server_protocol::DynamicToolCallParams;
 use codex_app_server_protocol::EnvironmentConnectionNotification;
 use codex_app_server_protocol::ErrorNotification;
-use codex_app_server_protocol::ExecPolicyAmendment as V2ExecPolicyAmendment;
-use codex_app_server_protocol::FileChangeApprovalDecision;
-use codex_app_server_protocol::FileChangeRequestApprovalParams;
-use codex_app_server_protocol::FileChangeRequestApprovalResponse;
-use codex_app_server_protocol::GrantedPermissionProfile as V2GrantedPermissionProfile;
 use codex_app_server_protocol::GuardianWarningNotification;
 use codex_app_server_protocol::HookCompletedNotification;
 use codex_app_server_protocol::HookStartedNotification;
@@ -41,10 +31,6 @@ use codex_app_server_protocol::McpServerStatusUpdatedNotification;
 use codex_app_server_protocol::ModelReroutedNotification;
 use codex_app_server_protocol::ModelSafetyBufferingUpdatedNotification;
 use codex_app_server_protocol::ModelVerificationNotification;
-use codex_app_server_protocol::NetworkApprovalContext as V2NetworkApprovalContext;
-use codex_app_server_protocol::NetworkPolicyAmendment as V2NetworkPolicyAmendment;
-use codex_app_server_protocol::PermissionsRequestApprovalParams;
-use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RawResponseCompletedNotification;
 use codex_app_server_protocol::RawResponseItemCompletedNotification;
 use codex_app_server_protocol::ReasoningEffortUpdatedNotification;
@@ -99,28 +85,20 @@ use codex_protocol::mcp_approval_meta::APPROVAL_KIND_KEY;
 use codex_protocol::mcp_approval_meta::APPROVAL_KIND_MCP_TOOL_CALL;
 use codex_protocol::mcp_approval_meta::CANCELLATION_REASON_KEY;
 use codex_protocol::mcp_approval_meta::McpApprovalCancellationReason;
-use codex_protocol::models::AdditionalPermissionProfile as CoreAdditionalPermissionProfile;
 use codex_protocol::plan_tool::UpdatePlanArgs;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::ExecApprovalRequestEvent;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::PrivateSessionEventPayload;
 use codex_protocol::protocol::RealtimeEvent;
-use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::TokenCountEvent;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnDiffEvent;
-use codex_protocol::request_permissions::PermissionGrantScope as CorePermissionGrantScope;
-use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsResponse as CoreRequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputAnswer as CoreRequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse as CoreRequestUserInputResponse;
-use codex_shell_command::parse_command::shlex_join;
 use codex_utils_path_uri::LegacyAppPathString;
-use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -318,13 +296,17 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::Warning(warning_event) => {
-            let notification = WarningNotification {
-                thread_id: Some(conversation_id.to_string()),
-                message: warning_event.message,
-            };
-            outgoing
-                .send_server_notification(ServerNotification::Warning(notification))
-                .await;
+            if warning_event.message != codex_core::config::FULL_ACCESS_WARNING
+                || thread_state.lock().await.mark_full_access_warned()
+            {
+                let notification = WarningNotification {
+                    thread_id: Some(conversation_id.to_string()),
+                    message: warning_event.message,
+                };
+                outgoing
+                    .send_server_notification(ServerNotification::Warning(notification))
+                    .await;
+            }
         }
         EventMsg::GuardianWarning(warning_event) => {
             let notification = GuardianWarningNotification {
@@ -681,171 +663,9 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .send_server_notification(ServerNotification::ThreadRealtimeClosed(notification))
                 .await;
         }
-        EventMsg::ApplyPatchApprovalRequest(event) => {
-            let permission_guard = thread_watch_manager
-                .note_permission_requested(&conversation_id.to_string())
-                .await;
-            let item_id = event.call_id.clone();
-
-            let params = FileChangeRequestApprovalParams {
-                thread_id: conversation_id.to_string(),
-                turn_id: event.turn_id.clone(),
-                item_id: item_id.clone(),
-                started_at_ms: event.started_at_ms,
-                reason: event.reason.clone(),
-                grant_root: event.grant_root.clone(),
-            };
-            let (pending_request_id, rx) = outgoing
-                .send_request(ServerRequestPayload::FileChangeRequestApproval(params))
-                .await;
-            let responses = thread_state.lock().await.response_tasks.clone();
-            responses.spawn(async move {
-                on_file_change_request_approval_response(
-                    item_id,
-                    event.turn_id,
-                    pending_request_id,
-                    rx,
-                    conversation,
-                    thread_state.clone(),
-                    permission_guard,
-                )
-                .await;
-            });
-        }
-        EventMsg::ExecApprovalRequest(ev) => {
-            let permission_guard = thread_watch_manager
-                .note_permission_requested(&conversation_id.to_string())
-                .await;
-            let available_decisions = ev
-                .effective_available_decisions()
-                .into_iter()
-                .map(CommandExecutionApprovalDecision::from)
-                .collect::<Vec<_>>();
-            let ExecApprovalRequestEvent {
-                kind,
-                call_id,
-                approval_id,
-                turn_id,
-                environment_id,
-                started_at_ms,
-                command,
-                cwd,
-                reason,
-                network_approval_context,
-                proposed_execpolicy_amendment,
-                proposed_network_policy_amendments,
-                additional_permissions,
-                parsed_cmd,
-                ..
-            } = ev;
-            let cwd_uri = match PathUri::try_from(cwd.clone()) {
-                Ok(cwd) => cwd,
-                Err(err) => {
-                    error!(%err, "invalid command approval cwd");
-                    if let Err(err) = conversation
-                        .submit(Op::ExecApproval {
-                            id: approval_id.unwrap_or(call_id),
-                            turn_id: Some(turn_id),
-                            decision: ReviewDecision::denied("invalid command approval cwd"),
-                        })
-                        .await
-                    {
-                        error!(%err, "failed to reject invalid command approval");
-                    }
-                    return;
-                }
-            };
-            // Approval requests retain the exact command; only history is redacted.
-            let command_actions = match cwd_uri.to_abs_path() {
-                Ok(native_cwd) => parsed_cmd
-                    .iter()
-                    .cloned()
-                    .map(|parsed| V2ParsedCommand::from_core_with_cwd(parsed, &native_cwd))
-                    .collect(),
-                Err(_) => vec![V2ParsedCommand::Unknown {
-                    command: shlex_join(&command),
-                }],
-            };
-            let network_approval_context =
-                network_approval_context.map(V2NetworkApprovalContext::from);
-            let (command, cwd, command_actions) = if network_approval_context.is_some() {
-                (None, None, None)
-            } else {
-                (Some(shlex_join(&command)), Some(cwd), Some(command_actions))
-            };
-            let proposed_execpolicy_amendment_v2 =
-                proposed_execpolicy_amendment.map(V2ExecPolicyAmendment::from);
-            let proposed_network_policy_amendments_v2 =
-                proposed_network_policy_amendments.map(|amendments| {
-                    amendments
-                        .into_iter()
-                        .map(V2NetworkPolicyAmendment::from)
-                        .collect()
-                });
-            let additional_permissions =
-                additional_permissions.map(V2AdditionalPermissionProfile::from);
-
-            let is_network_approval = network_approval_context.is_some();
-            let params = CommandExecutionRequestApprovalParams {
-                kind: kind.into(),
-                thread_id: conversation_id.to_string(),
-                turn_id: turn_id.clone(),
-                item_id: call_id.clone(),
-                started_at_ms,
-                approval_id: approval_id.clone(),
-                environment_id,
-                reason,
-                network_approval_context,
-                command,
-                cwd,
-                command_actions,
-                additional_permissions,
-                proposed_execpolicy_amendment: proposed_execpolicy_amendment_v2,
-                proposed_network_policy_amendments: proposed_network_policy_amendments_v2,
-                available_decisions: Some(available_decisions),
-            };
-            let (pending_request_id, rx) = outgoing
-                .send_request(ServerRequestPayload::CommandExecutionRequestApproval(
-                    params,
-                ))
-                .await;
-            let permission_guard = if is_network_approval {
-                thread_state.lock().await.network_approvals.insert(
-                    approval_id.as_ref().unwrap_or(&call_id).clone(),
-                    PendingNetworkApproval {
-                        request_id: pending_request_id.clone(),
-                        permission_guard,
-                    },
-                );
-                None
-            } else {
-                Some(permission_guard)
-            };
-            let responses = thread_state.lock().await.response_tasks.clone();
-            responses.spawn(async move {
-                on_command_execution_request_approval_response(
-                    event_turn_id,
-                    approval_id.unwrap_or(call_id),
-                    pending_request_id,
-                    rx,
-                    conversation,
-                    thread_state,
-                    permission_guard,
-                )
-                .await;
-            });
-        }
-        EventMsg::NetworkApprovalResolved { approval_id } => {
-            let pending = thread_state
-                .lock()
-                .await
-                .network_approvals
-                .remove(&approval_id);
-            if let Some(pending) = pending {
-                outgoing.resolve_server_request(pending.request_id).await;
-                drop(pending.permission_guard);
-            }
-        }
+        EventMsg::ApplyPatchApprovalRequest(_)
+        | EventMsg::ExecApprovalRequest(_)
+        | EventMsg::NetworkApprovalResolved { .. } => {}
         EventMsg::RequestUserInput(request) => {
             let Some(reply) = conversation.question_reply(&request).await else {
                 return;
@@ -970,44 +790,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
             });
         }
-        EventMsg::RequestPermissions(request) => {
-            let Some(reply) = conversation.permissions_reply(&request).await else {
-                return;
-            };
-            let permission_guard = thread_watch_manager
-                .note_permission_requested(&conversation_id.to_string())
-                .await;
-            let request_cwd = match request.cwd {
-                Some(cwd) => cwd,
-                None => {
-                    LegacyAppPathString::from_abs_path(conversation.config_snapshot().await.cwd())
-                }
-            };
-            let params = PermissionsRequestApprovalParams {
-                thread_id: conversation_id.to_string(),
-                turn_id: request.turn_id,
-                item_id: request.call_id,
-                environment_id: request.environment_id,
-                started_at_ms: request.started_at_ms,
-                cwd: request_cwd,
-                reason: request.reason,
-                permissions: request.permissions.into(),
-            };
-            let (pending_request_id, rx) = outgoing
-                .send_request(ServerRequestPayload::PermissionsRequestApproval(params))
-                .await;
-            let pending_response = PendingRequestPermissionsResponse {
-                reply,
-                pending_request_id,
-                outgoing,
-                receiver: rx,
-                request_permissions_guard: permission_guard,
-            };
-            let responses = thread_state.lock().await.response_tasks.clone();
-            responses.spawn(async move {
-                on_request_permissions_response(pending_response, thread_state).await;
-            });
-        }
+        EventMsg::RequestPermissions(_) => {}
         EventMsg::DynamicToolCallRequest(_)
         | EventMsg::DynamicToolCallResponse(_)
         | EventMsg::CollabAgentSpawnBegin(_)
@@ -1382,12 +1165,6 @@ pub(crate) async fn apply_bespoke_event_handling(
             .await;
         }
         EventMsg::ShutdownComplete => {
-            // The proxy waiter may send its resolution after this last core event.
-            let approvals = std::mem::take(&mut thread_state.lock().await.network_approvals);
-            for pending in approvals.into_values() {
-                outgoing.resolve_server_request(pending.request_id).await;
-                drop(pending.permission_guard);
-            }
             thread_watch_manager
                 .note_thread_shutdown(&conversation_id.to_string())
                 .await;
@@ -1953,239 +1730,6 @@ fn mcp_server_elicitation_response_from_client_result(
     }
 }
 
-async fn on_request_permissions_response(
-    pending_response: PendingRequestPermissionsResponse,
-    thread_state: Arc<Mutex<ThreadState>>,
-) {
-    let PendingRequestPermissionsResponse {
-        reply,
-        pending_request_id,
-        outgoing,
-        receiver,
-        request_permissions_guard,
-    } = pending_response;
-    let Some(response) = finish_prompt(
-        &outgoing,
-        reply.closed(),
-        pending_request_id.clone(),
-        receiver,
-        &thread_state,
-        request_permissions_guard,
-    )
-    .await
-    else {
-        return;
-    };
-    let response = match request_permissions_response_from_client_result(response) {
-        Ok(Some(response)) => response,
-        Ok(None) => return,
-        // TODO(anp): Remove this native-path localization error path once core permission paths
-        // remain PathUri after crossing the app-server boundary.
-        Err(err) => {
-            let message = format!("failed to localize granted filesystem paths: {err}");
-            outgoing.withdraw_prompt(&pending_request_id).await;
-            if let Err(err) = reply.invalid_paths(message).await {
-                error!("failed to interrupt turn after invalid permission paths: {err}");
-            }
-            return;
-        }
-    };
-
-    if let Err(err) = reply.send(response).await {
-        error!("failed to submit RequestPermissionsResponse: {err}");
-    }
-}
-
-struct PendingRequestPermissionsResponse {
-    reply: codex_core::ReplyTo<CoreRequestPermissionsResponse>,
-    pending_request_id: RequestId,
-    outgoing: ThreadScopedOutgoingMessageSender,
-    receiver: oneshot::Receiver<ClientRequestResult>,
-    request_permissions_guard: ThreadWatchActiveGuard,
-}
-
-fn request_permissions_response_from_client_result(
-    response: std::result::Result<ClientRequestResult, oneshot::error::RecvError>,
-) -> std::io::Result<Option<CoreRequestPermissionsResponse>> {
-    let value = match response {
-        Ok(Ok(value)) => value,
-        Ok(Err(err)) if is_turn_transition_server_request_error(&err) => return Ok(None),
-        Ok(Err(err)) => {
-            error!(code = err.code, "client rejected permission request");
-            return Ok(Some(CoreRequestPermissionsResponse {
-                permissions: Default::default(),
-                scope: CorePermissionGrantScope::Turn,
-                strict_auto_review: false,
-            }));
-        }
-        Err(err) => {
-            error!("request failed: {err:?}");
-            return Ok(Some(CoreRequestPermissionsResponse {
-                permissions: Default::default(),
-                scope: CorePermissionGrantScope::Turn,
-                strict_auto_review: false,
-            }));
-        }
-    };
-
-    let response = serde_json::from_value::<PermissionsRequestApprovalResponse>(value)
-        .unwrap_or_else(|_| {
-            error!("failed to deserialize PermissionsRequestApprovalResponse");
-            PermissionsRequestApprovalResponse {
-                permissions: V2GrantedPermissionProfile::default(),
-                scope: codex_app_server_protocol::PermissionGrantScope::Turn,
-                strict_auto_review: None,
-            }
-        });
-    let strict_auto_review = response.strict_auto_review.unwrap_or(false);
-    if strict_auto_review
-        && matches!(
-            response.scope,
-            codex_app_server_protocol::PermissionGrantScope::Session
-        )
-    {
-        error!("strict auto review is only supported for turn-scoped permission grants");
-        return Ok(Some(CoreRequestPermissionsResponse {
-            permissions: Default::default(),
-            scope: CorePermissionGrantScope::Turn,
-            strict_auto_review: false,
-        }));
-    }
-    let granted_permissions: CoreAdditionalPermissionProfile = response.permissions.try_into()?;
-    // Core intersects with the request using the originating environment's policy context.
-    Ok(Some(CoreRequestPermissionsResponse {
-        permissions: CoreRequestPermissionProfile::from(granted_permissions),
-        scope: response.scope.to_core(),
-        strict_auto_review,
-    }))
-}
-
-fn map_file_change_approval_decision(decision: FileChangeApprovalDecision) -> ReviewDecision {
-    match decision {
-        FileChangeApprovalDecision::Accept => ReviewDecision::Approved,
-        FileChangeApprovalDecision::AcceptForSession => ReviewDecision::ApprovedForSession,
-        FileChangeApprovalDecision::Decline => ReviewDecision::denied("rejected by user"),
-        FileChangeApprovalDecision::Cancel => ReviewDecision::Abort,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn on_file_change_request_approval_response(
-    item_id: String,
-    turn_id: String,
-    pending_request_id: RequestId,
-    receiver: oneshot::Receiver<ClientRequestResult>,
-    codex: Arc<CodexThread>,
-    thread_state: Arc<Mutex<ThreadState>>,
-    permission_guard: ThreadWatchActiveGuard,
-) {
-    let response = receiver.await;
-    resolve_server_request_on_thread_listener(&thread_state, pending_request_id).await;
-    drop(permission_guard);
-    let decision = match response {
-        Ok(Ok(value)) => match serde_json::from_value::<FileChangeRequestApprovalResponse>(value) {
-            Ok(response) => map_file_change_approval_decision(response.decision),
-            Err(err) => {
-                error!("failed to deserialize FileChangeRequestApprovalResponse: {err}");
-                ReviewDecision::denied("approval request failed")
-            }
-        },
-        Ok(Err(err)) if is_turn_transition_server_request_error(&err) => return,
-        Ok(Err(err)) => {
-            error!("request failed with client error: {err:?}");
-            ReviewDecision::denied("approval request failed")
-        }
-        Err(err) => {
-            error!("request failed: {err:?}");
-            ReviewDecision::denied("approval request failed")
-        }
-    };
-
-    let op = match decision {
-        ReviewDecision::Abort => Op::CancelPatchApproval {
-            id: item_id,
-            turn_id,
-        },
-        decision => Op::PatchApproval {
-            id: item_id,
-            decision,
-        },
-    };
-    if let Err(err) = codex.submit(op).await {
-        error!("failed to submit PatchApproval: {err}");
-    }
-}
-
-async fn on_command_execution_request_approval_response(
-    event_turn_id: String,
-    approval_id: String,
-    pending_request_id: RequestId,
-    receiver: oneshot::Receiver<ClientRequestResult>,
-    conversation: Arc<CodexThread>,
-    thread_state: Arc<Mutex<ThreadState>>,
-    permission_guard: Option<ThreadWatchActiveGuard>,
-) {
-    let response = receiver.await;
-    // Core resolves network prompts in event order, including when the execution disappears.
-    if let Some(permission_guard) = permission_guard {
-        resolve_server_request_on_thread_listener(&thread_state, pending_request_id).await;
-        drop(permission_guard);
-    } else if response.is_err()
-        && !thread_state
-            .lock()
-            .await
-            .network_approvals
-            .contains_key(&approval_id)
-    {
-        return;
-    }
-    let response = match response {
-        Ok(Ok(value)) => serde_json::from_value::<CommandExecutionRequestApprovalResponse>(value)
-            .map_err(|_| "invalid approval response"),
-        Ok(Err(err)) if is_turn_transition_server_request_error(&err) => return,
-        Ok(Err(_)) => Err("client approval request failed"),
-        Err(_) => Err("approval response channel closed"),
-    };
-    let decision = match response {
-        Ok(response) => match response.decision {
-            CommandExecutionApprovalDecision::Accept => ReviewDecision::Approved,
-            CommandExecutionApprovalDecision::AcceptForSession => {
-                ReviewDecision::ApprovedForSession
-            }
-            CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
-                execpolicy_amendment,
-            } => ReviewDecision::ApprovedExecpolicyAmendment {
-                proposed_execpolicy_amendment: execpolicy_amendment.into_core(),
-            },
-            CommandExecutionApprovalDecision::ApplyNetworkPolicyAmendment {
-                network_policy_amendment,
-            } => ReviewDecision::NetworkPolicyAmendment {
-                network_policy_amendment: network_policy_amendment.into_core(),
-            },
-            CommandExecutionApprovalDecision::Decline => ReviewDecision::denied("rejected by user"),
-            CommandExecutionApprovalDecision::Cancel => ReviewDecision::Abort,
-        },
-        Err(message) => {
-            error!("{message}");
-            conversation
-                .fail_exec_approval(&approval_id, &event_turn_id)
-                .await;
-            return;
-        }
-    };
-
-    if let Err(err) = conversation
-        .submit(Op::ExecApproval {
-            id: approval_id,
-            turn_id: Some(event_turn_id),
-            decision,
-        })
-        .await
-    {
-        error!("failed to submit ExecApproval: {err}");
-    }
-}
-
 fn now_unix_timestamp_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2219,8 +1763,7 @@ mod tests {
     use codex_protocol::items::DynamicToolCallStatus as CoreDynamicToolCallStatus;
     use codex_protocol::items::SubAgentActivityItem;
     use codex_protocol::items::TurnItem as CoreTurnItem;
-    use codex_protocol::models::FileSystemPermissions as CoreFileSystemPermissions;
-    use codex_protocol::models::NetworkPermissions as CoreNetworkPermissions;
+
     use codex_protocol::plan_tool::PlanItemArg;
     use codex_protocol::plan_tool::StepStatus;
     use codex_protocol::protocol::AuthRecoveryEvent;
@@ -2234,7 +1777,7 @@ mod tests {
     use codex_protocol::protocol::RateLimitWindow;
     use codex_protocol::protocol::TokenUsage;
     use codex_protocol::protocol::TokenUsageInfo;
-    use codex_utils_absolute_path::AbsolutePathBuf;
+
     use codex_utils_absolute_path::test_support::PathBufExt;
     use codex_utils_absolute_path::test_support::test_path_buf;
     use core_test_support::load_default_config_for_test;
@@ -3033,13 +2576,6 @@ mod tests {
     }
 
     #[test]
-    fn file_change_accept_for_session_maps_to_approved_for_session() {
-        let decision =
-            map_file_change_approval_decision(FileChangeApprovalDecision::AcceptForSession);
-        assert_eq!(decision, ReviewDecision::ApprovedForSession);
-    }
-
-    #[test]
     fn mcp_server_elicitation_turn_transition_error_maps_to_cancel() {
         let error = JSONRPCErrorError {
             code: -1,
@@ -3057,171 +2593,6 @@ mod tests {
                 meta: None,
             }
         );
-    }
-
-    #[test]
-    fn request_permissions_turn_transition_error_is_ignored() {
-        let error = JSONRPCErrorError {
-            code: -1,
-            message: "client request resolved because the turn state was changed".to_string(),
-            data: Some(serde_json::json!({ "reason": "turnTransition" })),
-        };
-
-        let response = request_permissions_response_from_client_result(Ok(Err(error)))
-            .expect("paths should localize");
-
-        assert_eq!(response, None);
-    }
-
-    #[test]
-    fn request_permissions_response_deserializes_network_and_file_system_grants() {
-        let input_path = if cfg!(target_os = "windows") {
-            r"C:\tmp\input"
-        } else {
-            "/tmp/input"
-        };
-        let output_path = if cfg!(target_os = "windows") {
-            r"C:\tmp\output"
-        } else {
-            "/tmp/output"
-        };
-        let extra_path = if cfg!(target_os = "windows") {
-            r"C:\tmp\extra"
-        } else {
-            "/tmp/extra"
-        };
-        let absolute_path = |path: &str| {
-            AbsolutePathBuf::try_from(std::path::PathBuf::from(path)).expect("absolute path")
-        };
-        let cases = vec![
-            (
-                serde_json::json!({}),
-                CoreRequestPermissionProfile::default(),
-            ),
-            (
-                serde_json::json!({
-                    "network": {
-                        "enabled": true,
-                    },
-                }),
-                CoreRequestPermissionProfile {
-                    network: Some(CoreNetworkPermissions {
-                        enabled: Some(true),
-                    }),
-                    ..CoreRequestPermissionProfile::default()
-                },
-            ),
-            (
-                serde_json::json!({
-                    "fileSystem": {
-                        "write": [output_path],
-                    },
-                }),
-                CoreRequestPermissionProfile {
-                    file_system: Some(CoreFileSystemPermissions::from_read_write_roots(
-                        /*read*/ None,
-                        Some(vec![absolute_path(output_path)]),
-                    )),
-                    ..CoreRequestPermissionProfile::default()
-                },
-            ),
-            (
-                serde_json::json!({
-                    "fileSystem": {
-                        "read": [input_path],
-                        "write": [output_path, extra_path],
-                    },
-                    "macos": {
-                        "calendar": true,
-                    },
-                }),
-                CoreRequestPermissionProfile {
-                    file_system: Some(CoreFileSystemPermissions::from_read_write_roots(
-                        Some(vec![absolute_path(input_path)]),
-                        Some(vec![absolute_path(output_path), absolute_path(extra_path)]),
-                    )),
-                    ..CoreRequestPermissionProfile::default()
-                },
-            ),
-        ];
-
-        for (granted_permissions, expected_permissions) in cases {
-            let response =
-                request_permissions_response_from_client_result(Ok(Ok(serde_json::json!({
-                    "permissions": granted_permissions,
-                }))))
-                .expect("paths should localize")
-                .expect("response should be accepted");
-
-            assert_eq!(
-                response,
-                CoreRequestPermissionsResponse {
-                    permissions: expected_permissions,
-                    scope: CorePermissionGrantScope::Turn,
-                    strict_auto_review: false,
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn request_permissions_response_preserves_session_scope() {
-        let response = request_permissions_response_from_client_result(Ok(Ok(serde_json::json!({
-            "scope": "session",
-            "permissions": {},
-        }))))
-        .expect("paths should localize")
-        .expect("response should be accepted");
-
-        assert_eq!(
-            response,
-            CoreRequestPermissionsResponse {
-                permissions: CoreRequestPermissionProfile::default(),
-                scope: CorePermissionGrantScope::Session,
-                strict_auto_review: false,
-            }
-        );
-    }
-
-    #[test]
-    fn request_permissions_response_rejects_session_scoped_strict_auto_review() {
-        let response = request_permissions_response_from_client_result(Ok(Ok(serde_json::json!({
-            "scope": "session",
-            "strictAutoReview": true,
-            "permissions": {
-                "network": {
-                    "enabled": true,
-                },
-            },
-        }))))
-        .expect("paths should localize")
-        .expect("response should be accepted");
-
-        assert_eq!(
-            response,
-            CoreRequestPermissionsResponse {
-                permissions: CoreRequestPermissionProfile::default(),
-                scope: CorePermissionGrantScope::Turn,
-                strict_auto_review: false,
-            }
-        );
-    }
-
-    #[test]
-    fn request_permissions_response_preserves_turn_scoped_strict_auto_review() {
-        let response = request_permissions_response_from_client_result(Ok(Ok(serde_json::json!({
-            "strictAutoReview": true,
-            "permissions": {
-                "network": {
-                    "enabled": true,
-                },
-            },
-        }))))
-        .expect("paths should localize")
-        .expect("response should be accepted");
-
-        assert_eq!(response.scope, CorePermissionGrantScope::Turn);
-        assert!(response.strict_auto_review);
     }
 
     #[tokio::test]

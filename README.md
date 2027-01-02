@@ -2,7 +2,7 @@
 
 SEN is Trung Ngo's personal fork of [OpenAI Codex](https://github.com/openai/codex), a coding agent that runs locally. SEN shares configuration and state with Codex.
 
-**Execution defaults:** New SEN sessions default to Full Access without approval prompts. Commands can write outside the workspace and access the network with your account’s privileges. Setting only `approval_policy` does not restrict access. To limit writes and allow approval requests, set `sandbox_mode = "workspace-write"` and `approval_policy = "on-request"` in `config.toml`.
+**Full Access only:** SEN has no sandbox and no command approval prompts. Commands can write anywhere and access the network with your account’s privileges. Permission settings shared with Codex, such as `sandbox_mode`, do not restrict SEN.
 
 ## Install or update SEN
 
@@ -29,7 +29,7 @@ curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh 
 - `sen-app-server` runs the headless app-server with its bundled helpers and resources, without the TUI.
 - `sen-exec-server` runs the standalone executor without the CLI, app-server, or Code Mode host.
 
-Both packages include private copies of `rg` and, on Linux, `bwrap`. They do not install these tools on your shell’s PATH. Linux sandboxing still requires permission to create user namespaces.
+Both packages include a private copy of `rg`. They do not install it on your shell’s PATH.
 
 Run `sen-app-server update` or `sen-exec-server update` on the server host. Each command switches only its own installation to the latest release, including bundled helpers. Running processes keep their old version until restarted.
 

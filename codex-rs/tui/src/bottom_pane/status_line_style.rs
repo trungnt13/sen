@@ -79,7 +79,6 @@ impl StatusLineAccent {
                 Self::Mode
             }
             StatusLineItem::Permissions => Self::Mode,
-            StatusLineItem::ApprovalMode => Self::Mode,
             StatusLineItem::ThreadName
             | StatusLineItem::ThreadTitle
             | StatusLineItem::WorkspaceHeadline => Self::Thread,

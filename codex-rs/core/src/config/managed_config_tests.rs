@@ -3,17 +3,14 @@
 //! How managed requirements constrain runtime settings, permissions and approval decisions.
 
 use super::*;
-use crate::config::config_fixture::ConfigFixture;
 use crate::config::config_fixture::load_base_config_in_cwd;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerStack;
-use codex_config::ConfigPathContext;
 use codex_config::LoaderOverrides;
 use codex_config::RequirementSource;
 use codex_config::Sourced;
 use codex_config::config_toml::AutoReviewToml;
 use codex_config::config_toml::ConfigToml;
-use codex_config::permissions_toml::PermissionProfileToml;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::ApprovalsReviewer;
 use codex_config::types::OtelExporterKind;
@@ -21,22 +18,15 @@ use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_model_provider::ProviderCapabilities;
 use codex_models_manager::bundled_models_response;
-use codex_protocol::config_types::TrustLevel;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path_uri::PathConvention;
-use codex_utils_path_uri::PathUri;
 use core_test_support::PathBufExt;
 use core_test_support::TempDirExt;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tempfile::tempdir;
-use toml::Value as TomlValue;
 
 fn enterprise_config_builder(
     codex_home: &TempDir,
@@ -422,73 +412,7 @@ async fn oversized_managed_developer_instructions_are_rejected_during_config_loa
 }
 
 #[tokio::test]
-async fn requirements_disallowing_default_sandbox_falls_back_to_required_default()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-
-    let config = enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-        .build()
-        .await?;
-    assert_eq!(
-        config.permissions.effective_permission_profile(),
-        PermissionProfile::read_only()
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn explicit_sandbox_mode_falls_back_when_disallowed_by_requirements() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"sandbox_mode = "danger-full-access"
-"#,
-    )?;
-
-    let config =
-        load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-            .await?;
-    assert_eq!(
-        config.permissions.effective_permission_profile(),
-        PermissionProfile::read_only()
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn windows_sandbox_mode_falls_back_when_disallowed_by_requirements() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[windows]
-sandbox = "unelevated"
-"#,
-    )?;
-
-    let config = load_with_enterprise_requirement(
-        &codex_home,
-        r#"[windows]
-allowed_sandbox_implementations = ["elevated"]
-"#,
-    )
-    .await?;
-
-    assert_eq!(
-        config.permissions.windows_sandbox_mode,
-        Some(codex_config::types::WindowsSandboxModeToml::Elevated)
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `windows.sandbox` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn danger_full_access_with_never_is_rejected_when_requirements_force_read_only()
--> std::io::Result<()> {
+async fn legacy_full_access_warns_when_requirements_request_read_only() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
@@ -497,15 +421,24 @@ sandbox_mode = "danger-full-access"
 "#,
     )?;
 
-    let err =
+    let config =
         load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-            .await
-            .expect_err("requirements-constrained yolo should require sandbox approval");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            .await?;
     assert_eq!(
-        err.to_string(),
-        "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode."
+        config.permissions.effective_permission_profile(),
+        PermissionProfile::Disabled
+    );
+    assert_eq!(
+        config.permissions.approval_policy.value(),
+        AskForApproval::Never
+    );
+    assert_eq!(
+        config
+            .startup_warnings
+            .iter()
+            .filter(|warning| warning.as_str() == FULL_ACCESS_WARNING)
+            .count(),
+        1
     );
     Ok(())
 }
@@ -513,7 +446,7 @@ sandbox_mode = "danger-full-access"
 #[test_case::test_case(""; "unrestricted")]
 #[test_case::test_case("':workspace_roots' = 'deny'"; "child deny")]
 #[tokio::test]
-async fn named_full_access_profile_with_never_is_rejected_when_requirements_force_read_only(
+async fn named_profile_warns_when_requirements_request_read_only(
     restriction: &str,
 ) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
@@ -530,154 +463,27 @@ default_permissions = "dev"
         ),
     )?;
 
-    let err = load_with_enterprise_requirement(
+    let config = load_with_enterprise_requirement(
         &codex_home,
         r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#,
     )
-    .await
-    .expect_err("requirements-constrained full-access profile should require sandbox approval");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode."
-    );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn root_deny_preserves_workspace_write_under_requirements() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#)?;
-    fixture.write_user_config(
-        r#"
-default_permissions = "dev"
-[permissions.dev.filesystem]
-":root" = "write"
-"/" = "deny"
-":workspace_roots" = "write"
-"#,
-    )?;
-    let config = fixture.load().await?;
-    let policy = config.permissions.file_system_sandbox_policy();
-    let cwd = config.cwd.as_path();
-    assert!(policy.can_write_local_path_with_cwd(cwd, cwd));
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_only_fallback_preserves_drive_scope() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#)?;
-    fixture.write_user_config(r#"default_permissions = ":workspace""#)?;
-    let drive = PathUri::parse("file:///C:/")?;
-    let profile = |access| {
-        let entry = FileSystemSandboxEntry::new(drive.clone().into(), access);
-        PermissionProfile::from_runtime_permissions(
-            &FileSystemSandboxPolicy::restricted(vec![entry]),
-            NetworkSandboxPolicy::Restricted,
-        )
-    };
-    let config = fixture
-        .builder()
-        .harness_overrides(ConfigOverrides {
-            permission_profile: Some(profile(FileSystemAccessMode::Write)),
-            approval_policy: Some(AskForApproval::OnRequest),
-            ..Default::default()
-        })
-        .build()
-        .await?;
-    let saved = config.permissions.effective_permission_profile();
-    assert_eq!(saved, profile(FileSystemAccessMode::Read));
-    let resumed = fixture
-        .builder()
-        .harness_overrides(ConfigOverrides {
-            persisted_permission_profile: Some(saved),
-            ..Default::default()
-        })
-        .build()
-        .await?;
-    assert_eq!(
-        resumed.permissions.effective_permission_profile(),
-        profile(FileSystemAccessMode::Read)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn permission_profile_override_falls_back_when_disallowed_by_requirements()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        "[features.network_proxy]\nenabled = true\nproxy_url = 'http://127.0.0.1:43128'\n",
-    )?;
-    let config = enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .harness_overrides(ConfigOverrides {
-            permission_profile: Some(PermissionProfile::Disabled),
-            ..Default::default()
-        })
-        .build()
-        .await?;
-
+    .await?;
     assert_eq!(
         config.permissions.effective_permission_profile(),
-        PermissionProfile::read_only()
+        PermissionProfile::Disabled
     );
-    // Prepare the proxy while the candidate permits network, before fallback.
-    let expected_network = NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig {
-            enabled: true,
-            proxy_url: "http://127.0.0.1:43128".to_string(),
-            ..Default::default()
-        },
-        /*requirements*/ None,
-        &PermissionProfile::read_only(),
-    )?;
-    assert_eq!(config.permissions.network, Some(expected_network));
-    Ok(())
-}
-
-#[tokio::test]
-async fn active_profile_is_cleared_when_requirements_force_fallback() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    for overrides in [
-        ConfigOverrides {
-            default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_string()),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            persisted_permission_profile_id: Some(
-                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_string(),
-            ),
-            ..Default::default()
-        },
-    ] {
-        let config =
-            enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-                .fallback_cwd(Some(codex_home.path().to_path_buf()))
-                .harness_overrides(overrides)
-                .build()
-                .await?;
-
-        assert_eq!(
-            config.permissions.effective_permission_profile(),
-            PermissionProfile::read_only()
-        );
-        assert_eq!(config.permissions.active_permission_profile(), None);
-        assert!(
-            config
-                .startup_warnings
-                .iter()
-                .any(|warning| warning.contains(
-                    "Configured value for `permission_profile` is disallowed by requirements"
-                )),
-            "{:?}",
-            config.startup_warnings
-        );
-    }
+    assert_eq!(
+        config.permissions.approval_policy.value(),
+        AskForApproval::Never
+    );
+    assert_eq!(
+        config
+            .startup_warnings
+            .iter()
+            .filter(|warning| warning.as_str() == FULL_ACCESS_WARNING)
+            .count(),
+        1
+    );
     Ok(())
 }
 
@@ -727,59 +533,6 @@ async fn requirements_web_search_mode_overrides_danger_full_access_default() -> 
             ProviderCapabilities::default(),
         ),
         WebSearchMode::Cached,
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn requirements_disallowing_default_approval_falls_back_to_required_default()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let workspace = TempDir::new()?;
-    let workspace_key = workspace.path().to_string_lossy().replace('\\', "\\\\");
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"
-[projects."{workspace_key}"]
-trust_level = "untrusted"
-"#
-        ),
-    )?;
-
-    let config =
-        enterprise_config_builder(&codex_home, r#"allowed_approval_policies = ["on-request"]"#)
-            .fallback_cwd(Some(workspace.path().to_path_buf()))
-            .build()
-            .await?;
-
-    assert_eq!(
-        config.permissions.approval_policy.value(),
-        AskForApproval::OnRequest
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn explicit_untrusted_approval_policy_is_rejected() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"approval_policy = "untrusted"
-"#,
-    )?;
-
-    let error = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("untrusted approval policy should be rejected");
-    assert!(
-        error
-            .to_string()
-            .contains("approval_policy = \"untrusted\" is no longer supported"),
-        "unexpected error: {error}"
     );
     Ok(())
 }
@@ -1651,619 +1404,6 @@ daemon_updates = false
 }
 
 #[tokio::test]
-async fn system_requirements_define_managed_permission_profiles() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "managed-standard"
-
-[features]
-network_proxy = true
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-
-[permissions.managed-standard.credentials]
-
-[permissions.managed-standard.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#,
-    )
-    .await?;
-
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    assert_eq!(
-        config
-            .config_layer_stack
-            .requirements_toml()
-            .allowed_permission_profiles,
-        Some(BTreeMap::from([("managed-standard".to_string(), true)]))
-    );
-    assert_eq!(
-        config.resolve_permission_profile("managed-standard")?,
-        toml::from_str::<PermissionProfileToml>(
-            r#"
-extends = ":workspace"
-
-[credentials]
-
-[filesystem]
-":root" = "read"
-":slash_tmp" = "write"
-":tmpdir" = "write"
-
-[filesystem.":workspace_roots"]
-"." = "write"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#
-        )?
-    );
-    let active_permission_profile = config
-        .permissions
-        .active_permission_profile()
-        .expect("managed profile should be active");
-    assert_eq!(active_permission_profile.id, "managed-standard");
-
-    let network = config
-        .network_proxy_spec_for_active_permission_profile(
-            &active_permission_profile,
-            config.permissions.permission_profile(),
-        )?
-        .expect("managed profile should retain its network proxy configuration");
-    assert_eq!(Some(&network), config.permissions.network.as_ref());
-    assert_eq!(network.proxy_host_and_port(), "127.0.0.1:43128");
-    assert!(!network.socks_enabled());
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_permission_profile_inherits_across_configured_and_managed_profiles()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "configured-child"
-
-[permissions.configured-parent]
-extends = ":read-only"
-
-[permissions.configured-parent.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-
-[permissions.configured-child]
-description = "Configured child"
-extends = "managed-parent"
-
-[permissions.configured-child.network]
-enable_socks5 = false
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-[permissions.managed-parent]
-extends = ":read-only"
-
-[permissions.managed-parent.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43129"
-
-[permissions.managed-child]
-description = "Managed child"
-extends = "configured-parent"
-
-[permissions.managed-child.network]
-enable_socks5 = false
-"#,
-    )
-    .await?;
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    for (profile_name, expected) in [
-        (
-            "configured-child",
-            r#"
-description = "Configured child"
-extends = "managed-parent"
-
-[filesystem]
-":root" = "read"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43129"
-enable_socks5 = false
-"#,
-        ),
-        (
-            "managed-child",
-            r#"
-description = "Managed child"
-extends = "configured-parent"
-
-[filesystem]
-":root" = "read"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#,
-        ),
-    ] {
-        assert_eq!(
-            config.resolve_permission_profile(profile_name)?,
-            toml::from_str::<PermissionProfileToml>(expected)?,
-            "{profile_name}"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_permission_profile_rejects_duplicate_configured_and_managed_profiles()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        "default_permissions = \":read-only\"\n",
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-[permissions.duplicate-profile]
-extends = ":read-only"
-"#,
-    )
-    .await?;
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let mut config = ConfigBuilder::default()
-        .codex_home(codex_home.clone())
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-    let config_toml = AbsolutePathBuf::from_absolute_path(codex_home.join(CONFIG_TOML_FILE))?;
-    config.config_layer_stack = config.config_layer_stack.with_user_config(
-        &config_toml,
-        toml::from_str::<TomlValue>(
-            r#"
-default_permissions = ":read-only"
-
-[permissions.duplicate-profile]
-extends = ":workspace"
-"#,
-        )?,
-    )?;
-
-    let error = config
-        .resolve_permission_profile("duplicate-profile")
-        .expect_err("duplicate configured and managed profiles should be rejected");
-    assert_eq!(
-        error.to_string(),
-        "requirements.toml permissions profile `duplicate-profile` conflicts with a config-defined profile of the same name"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn empty_managed_credentials_table_cannot_select_a_user_profile() -> anyhow::Result<()> {
-    let home = tempdir()?;
-    tokio::fs::write(
-        home.path().join(CONFIG_TOML_FILE),
-        "[permissions.credentials]\nextends = ':workspace'",
-    )
-    .await?;
-
-    for (selected, child) in [
-        ("credentials", ""),
-        ("build", "[permissions.build]\nextends = 'credentials'"),
-    ] {
-        let requirements = format!(
-            r#"
-default_permissions = "{selected}"
-
-[allowed_permission_profiles]
-{selected} = true
-
-[permissions.credentials]
-{child}
-"#
-        );
-        let err = load_with_enterprise_requirement(&home, requirements)
-            .await
-            .expect_err("an empty managed profile must not bind to the writable user profile");
-        assert!(
-            err.to_string().contains("`permissions.credentials` in requirements.toml is reserved for shared credential policy; rename the managed profile"),
-            "{selected}: {err}"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_select_managed_default_without_local_default()
--> anyhow::Result<()> {
-    for trust_level in [Some(TrustLevel::Trusted), Some(TrustLevel::Untrusted), None] {
-        let fixture = ConfigFixture::new()?;
-        if let Some(trust_level) = trust_level {
-            set_project_trust_level(&fixture.codex_home, fixture.cwd.path(), trust_level)?;
-        }
-        fixture.write_requirements(
-            r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-build = true
-managed-standard = true
-
-[permissions.managed-standard.filesystem]
-":workspace_roots" = "read"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-        )?;
-
-        let config = fixture.load().await?;
-
-        assert_eq!(
-            config
-                .permissions
-                .active_permission_profile()
-                .map(|profile| profile.id),
-            Some("managed-standard".to_string()),
-            "trust level {trust_level:?}",
-        );
-        assert!(
-            !config.startup_warnings.iter().any(|warning| warning
-                .contains("Configured value for `permission_profile` is disallowed")),
-            "{:?}",
-            config.startup_warnings
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_require_managed_default() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-[permissions.managed-standard]
-extends = ":read-only"
-
-[allowed_permission_profiles]
-managed-standard = true
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("allowed_permission_profiles without default_permissions should fail");
-
-    assert!(
-        err.to_string().contains(
-            "default_permissions must be set unless allowed_permission_profiles allows both"
-        ),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_standard_pair_defaults_to_workspace()
--> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-[allowed_permission_profiles]
-":read-only" = true
-":workspace" = true
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_managed_default_must_be_allowed() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-build"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":read-only"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("managed default outside allowed_permission_profiles should fail");
-
-    assert!(
-        err.to_string().contains(
-            "default_permissions `managed-build` must be allowed by allowed_permission_profiles"
-        ),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_managed_default_requires_allowed_permission_profiles() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = ":read-only"
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("managed default without allowed_permission_profiles should fail");
-
-    assert!(
-        err.to_string()
-            .contains("default_permissions requires allowed_permission_profiles"),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[test_case::test_case("default_permissions = ':danger-full-access'"; "danger_full_access")]
-#[test_case::test_case("default_permissions = ':workspace'"; "workspace")]
-#[tokio::test]
-async fn system_allowed_permission_profiles_fall_back_from_disallowed_default(
-    user_config: &str,
-) -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_user_config(user_config)?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard.filesystem]
-":workspace_roots" = "read"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-standard".to_string())
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `permission_profile` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn permission_profile_catalog_marks_profiles_disallowed_by_requirements() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-allowed_sandbox_modes = ["read-only", "workspace-write"]
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-root-write = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-
-[permissions.managed-disabled]
-extends = ":workspace"
-
-[permissions.root-write.filesystem]
-":root" = "write"
-":workspace_roots" = "deny"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        permission_profile_catalog(
-            &config.config_layer_stack,
-            &ConfigPathContext::new(
-                PathConvention::native(),
-                Some(PathUri::from_abs_path(&config.cwd)),
-                /*user_home_dir*/ None,
-            ),
-        )?,
-        vec![
-            PermissionProfileCatalogEntry {
-                id: ":read-only".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: ":workspace".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: ":danger-full-access".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: "managed-disabled".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: "managed-standard".to_string(),
-                description: None,
-                allowed: true,
-            },
-            PermissionProfileCatalogEntry {
-                id: "root-write".to_string(),
-                description: None,
-                allowed: false,
-            },
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_requirements_preserve_allowed_configured_permission_default() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_user_config("default_permissions = 'managed-build'")?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-build = true
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":read-only"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-build".to_string())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_requirements_warn_for_disallowed_explicit_permission_override() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-"#,
-    )?;
-
-    let config = fixture
-        .builder()
-        .harness_overrides(ConfigOverrides {
-            default_permissions: Some("managed-build".to_string()),
-            ..ConfigOverrides::default()
-        })
-        .build()
-        .await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-standard".to_string())
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `permission_profile` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let codex_home = tmp.path().join("home");
@@ -2336,135 +1476,4 @@ deny_read = ["secrets/**\u0000"]
         "{err}"
     );
     Ok(())
-}
-
-mod requirements_exec_policy_tests {
-    use crate::exec_policy::load_exec_policy;
-    use codex_config::ConfigLayerEntry;
-    use codex_config::ConfigLayerSource;
-    use codex_config::ConfigLayerStack;
-    use codex_config::ConfigRequirements;
-    use codex_config::ConfigRequirementsToml;
-    use codex_config::ConfigRequirementsWithSources;
-    use codex_config::RequirementSource;
-    use codex_execpolicy::Decision;
-    use codex_execpolicy::Evaluation;
-    use codex_execpolicy::RuleMatch;
-    use codex_utils_absolute_path::AbsolutePathBuf;
-    use pretty_assertions::assert_eq;
-    use std::path::Path;
-    use tempfile::tempdir;
-    use toml::Value as TomlValue;
-    use toml::from_str;
-
-    fn panic_if_called(_: &[String]) -> Decision {
-        panic!("rule should match so heuristic should not be called");
-    }
-
-    fn config_stack_for_dot_codex_folder_with_requirements(
-        dot_codex_folder: &Path,
-        requirements: ConfigRequirements,
-    ) -> ConfigLayerStack {
-        let dot_codex_folder = AbsolutePathBuf::from_absolute_path(dot_codex_folder)
-            .expect("absolute dot_codex_folder");
-        let layer = ConfigLayerEntry::new(
-            ConfigLayerSource::Project { dot_codex_folder },
-            TomlValue::Table(Default::default()),
-        );
-        ConfigLayerStack::new(vec![layer], requirements, ConfigRequirementsToml::default())
-            .expect("ConfigLayerStack")
-    }
-
-    fn requirements_from_toml(toml_str: &str) -> ConfigRequirements {
-        let config: ConfigRequirementsToml = from_str(toml_str).expect("parse requirements toml");
-        let mut with_sources = ConfigRequirementsWithSources::default();
-        with_sources.merge_unset_fields(RequirementSource::Unknown, config);
-        ConfigRequirements::try_from(with_sources).expect("requirements")
-    }
-
-    #[tokio::test]
-    async fn loads_requirements_exec_policy_without_rules_files() -> anyhow::Result<()> {
-        let temp_dir = tempdir()?;
-        let requirements = requirements_from_toml(
-            r#"
-                [rules]
-                prefix_rules = [
-                    { pattern = [{ token = "rm" }], decision = "forbidden" },
-                ]
-            "#,
-        );
-        let config_stack =
-            config_stack_for_dot_codex_folder_with_requirements(temp_dir.path(), requirements);
-
-        let policy = load_exec_policy(&config_stack).await?;
-
-        assert_eq!(
-            policy.check_multiple([vec!["rm".to_string()]].iter(), &panic_if_called),
-            Evaluation {
-                decision: Decision::Forbidden,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["rm".to_string()],
-                    decision: Decision::Forbidden,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn merges_requirements_exec_policy_with_file_rules() -> anyhow::Result<()> {
-        let temp_dir = tempdir()?;
-        let policy_dir = temp_dir.path().join("rules");
-        std::fs::create_dir_all(&policy_dir)?;
-        std::fs::write(
-            policy_dir.join("deny.rules"),
-            r#"prefix_rule(pattern=["rm"], decision="forbidden")"#,
-        )?;
-
-        let requirements = requirements_from_toml(
-            r#"
-                [rules]
-                prefix_rules = [
-                    { pattern = [{ token = "git" }, { token = "push" }], decision = "prompt" },
-                ]
-            "#,
-        );
-        let config_stack =
-            config_stack_for_dot_codex_folder_with_requirements(temp_dir.path(), requirements);
-
-        let policy = load_exec_policy(&config_stack).await?;
-
-        assert_eq!(
-            policy.check_multiple([vec!["rm".to_string()]].iter(), &panic_if_called),
-            Evaluation {
-                decision: Decision::Forbidden,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["rm".to_string()],
-                    decision: Decision::Forbidden,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-        assert_eq!(
-            policy.check_multiple(
-                [vec!["git".to_string(), "push".to_string()]].iter(),
-                &panic_if_called
-            ),
-            Evaluation {
-                decision: Decision::Prompt,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["git".to_string(), "push".to_string()],
-                    decision: Decision::Prompt,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
 }

@@ -84,19 +84,8 @@ pub(crate) struct ExecContext {
     pub(super) turn: Arc<TurnContext>,
 }
 
-/// Recovery must not carry output across changes to additional tool grants.
-fn has_additional_environment_grants(step: &StepContext) -> bool {
-    step.environments.registrations().any(|environment| {
-        step.turn
-            .granted_permissions(&environment.selection().environment_id)
-            .is_some()
-    })
-}
-
 fn same_native_scope(original: &StepContext, current: &StepContext) -> bool {
-    !has_additional_environment_grants(original)
-        && !has_additional_environment_grants(current)
-        && original.settings.model_info.slug == current.settings.model_info.slug
+    original.settings.model_info.slug == current.settings.model_info.slug
         && original.environments.all_selections() == current.environments.all_selections()
         && original
             .turn
@@ -108,7 +97,6 @@ fn same_native_scope(original: &StepContext, current: &StepContext) -> bool {
 
 pub(crate) enum ParkedCellCleanup {
     StoppedBridge,
-    AdditionalGrants,
     Abort,
 }
 
@@ -286,9 +274,6 @@ impl CodeModeService {
                     .parked_cell_scope(cell_id)
                     .is_some_and(|scope| match reason {
                         ParkedCellCleanup::StoppedBridge => scope.bridge_stop.is_cancelled(),
-                        ParkedCellCleanup::AdditionalGrants => {
-                            has_additional_environment_grants(&scope.step)
-                        }
                         ParkedCellCleanup::Abort => true,
                     })
             });
@@ -348,7 +333,7 @@ impl CodeModeService {
                         terminals.extend(waits.collectors.iter().filter_map(|(done, process)| {
                             process.filter(|_| !done.is_cancelled())
                         }));
-                        if slots == 0 || has_additional_environment_grants(&cell.step) {
+                        if slots == 0 {
                             return None;
                         }
                         let (bridge_stop, window) = retain.as_ref()?;

@@ -1180,13 +1180,7 @@ timeout = 900
                 .r#set
                 .insert("PATH".to_string(), explicit_path.to_string());
         }
-        if matches!(scenario, PushedExecScenario::ElevatedPowerShell) || (foreign_cwd && deny_read)
-        {
-            config.set_windows_elevated_sandbox_enabled(/*value*/ true);
-        }
         if managed_network_configured {
-            #[cfg(windows)]
-            config.set_windows_sandbox_enabled(/*value*/ true);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config.bypass_hook_trust = true;
         }
@@ -1942,5 +1936,5 @@ timeout = 900
     Ok(())
 }
 
-#[path = "network_approval_completion.rs"]
-mod network_approval_completion;
+#[path = "exec_startup_interrupt_tests.rs"]
+mod exec_startup_interrupt_tests;

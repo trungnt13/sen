@@ -236,13 +236,13 @@ async fn with_proxy(
     let mut command = Command::new(std::env::current_exe()?);
     // Materialize inherited variables so launchers that take an env map can use get_envs().
     command.env_clear().envs(std::env::vars_os());
-    for &key in codex_network_proxy::PROXY_ENV_KEYS {
+    for &key in codex_http_client::PROXY_ENV_KEYS {
         command.env_remove(key);
     }
     command
         .env(PROBE_SERVER, server.uri())
         .env("HTTPS_PROXY", proxy_url)
-        .env("NO_PROXY", codex_network_proxy::DEFAULT_NO_PROXY_VALUE)
+        .env("NO_PROXY", codex_http_client::DEFAULT_NO_PROXY_VALUE)
         .env("CODEX_CA_CERTIFICATE", ca_path);
     let result = run(command).await;
     proxy_tasks.shutdown().await;

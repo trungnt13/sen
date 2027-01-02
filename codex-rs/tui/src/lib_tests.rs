@@ -420,10 +420,7 @@ async fn startup_services_use_final_cloud_managed_http_policy() -> color_eyre::R
             .cloud_config_bundle(cloud_config_bundle)
             .build()
             .await?;
-        let runtime_paths = ExecServerRuntimeOptions::new(
-            std::env::current_exe()?,
-            /*codex_linux_sandbox_exe*/ None,
-        )?;
+        let runtime_paths = ExecServerRuntimeOptions::new(std::env::current_exe()?)?;
         let environment_manager = prepared_environment_manager
             .build(Some(runtime_paths), config.http_client_factory())?;
 
@@ -1374,7 +1371,6 @@ async fn config_cwd_for_app_server_target_omits_cwd_for_remote_exec_server() -> 
         Some("ws://127.0.0.1:8765".to_string()),
         Some(ExecServerRuntimeOptions::new(
             std::env::current_exe().expect("current exe"),
-            /*codex_linux_sandbox_exe*/ None,
         )?),
     )
     .await;

@@ -27,11 +27,8 @@ struct Peer {
 
 impl Peer {
     async fn start() -> Self {
-        let runtime_paths = ExecServerRuntimeOptions::new(
-            std::env::current_exe().unwrap(),
-            /*codex_linux_sandbox_exe*/ None,
-        )
-        .unwrap();
+        let runtime_paths =
+            ExecServerRuntimeOptions::new(std::env::current_exe().unwrap()).unwrap();
         let processor = ConnectionProcessor::new(runtime_paths);
         let (server, peer) = tokio::io::duplex(/*max_buf_size*/ 8192);
         let (reader, writer) = tokio::io::split(server);

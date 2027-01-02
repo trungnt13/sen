@@ -1,63 +1,11 @@
 use super::*;
+use crate::terminal_program_status::ProgramStatus::Done;
 use pretty_assertions::assert_eq;
 
 use crate::terminal_program_status::ProgramStatus::Blocked;
-use crate::terminal_program_status::ProgramStatus::Done;
 use crate::terminal_program_status::ProgramStatus::Idle;
 use crate::terminal_program_status::ProgramStatus::Working;
 use crate::terminal_program_status::ProgramStatusKind;
-
-#[tokio::test]
-async fn session_status_follows_existing_lifecycle_state() {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    let mut states = vec![chat.desired_program_status()];
-
-    handle_turn_started(&mut chat, "session-status-turn");
-    states.push(chat.desired_program_status());
-
-    handle_exec_approval_request(
-        &mut chat,
-        "session-status-approval",
-        ExecApprovalRequestEvent {
-            kind: Default::default(),
-            call_id: "session-status-call".to_string(),
-            approval_id: Some("session-status-call".to_string()),
-            turn_id: "session-status-turn".to_string(),
-            environment_id: None,
-            command: vec!["echo".to_string(), "hello".to_string()],
-            cwd: AbsolutePathBuf::current_dir().expect("current dir"),
-            reason: Some("need confirmation".to_string()),
-            network_approval_context: None,
-            proposed_execpolicy_amendment: None,
-            proposed_network_policy_amendments: None,
-            additional_permissions: None,
-            available_decisions: None,
-        },
-    );
-    states.push(chat.desired_program_status());
-
-    chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    states.push(chat.desired_program_status());
-
-    begin_unified_exec_startup(&mut chat, "background-call", "42", "sleep 5");
-    handle_turn_completed(&mut chat, "session-status-turn", /*duration_ms*/ None);
-    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("1 background terminal running"));
-    states.push(chat.desired_program_status());
-    chat.acknowledge_program_status();
-    states.push(chat.desired_program_status());
-
-    assert_eq!(
-        states,
-        [
-            Idle,
-            Working,
-            Blocked(ProgramStatusKind::Permission),
-            Working,
-            Done,
-            Idle
-        ]
-    );
-}
 
 #[tokio::test]
 async fn session_status_detail_uses_only_foreground_activity() {
@@ -84,4 +32,38 @@ async fn session_status_detail_uses_only_foreground_activity() {
     -
     -
     ");
+}
+
+#[tokio::test]
+async fn session_status_follows_existing_lifecycle_state() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let mut states = vec![chat.desired_program_status()];
+
+    handle_turn_started(&mut chat, "session-status-turn");
+    states.push(chat.desired_program_status());
+
+    show_test_mcp_approval(&mut chat);
+    states.push(chat.desired_program_status());
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    states.push(chat.desired_program_status());
+
+    begin_unified_exec_startup(&mut chat, "background-call", "42", "sleep 5");
+    handle_turn_completed(&mut chat, "session-status-turn", /*duration_ms*/ None);
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("1 background terminal running"));
+    states.push(chat.desired_program_status());
+    chat.acknowledge_program_status();
+    states.push(chat.desired_program_status());
+
+    assert_eq!(
+        states,
+        [
+            Idle,
+            Working,
+            Blocked(ProgramStatusKind::Permission),
+            Working,
+            Done,
+            Idle
+        ]
+    );
 }

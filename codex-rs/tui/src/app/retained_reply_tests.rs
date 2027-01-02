@@ -8,10 +8,6 @@ use crate::app_server_session::ThreadParamsMode;
 use crate::chatwidget::tests::helpers::set_active_cell;
 use crate::history_cell;
 use codex_app_server_client::AppServerEvent;
-use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
-use codex_app_server_protocol::FileChangeApprovalDecision;
-use codex_app_server_protocol::FileChangeRequestApprovalParams;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::ToolRequestUserInputParams;
@@ -75,114 +71,84 @@ async fn connection() -> color_eyre::Result<(
     ))
 }
 
-fn patch_request(thread_id: ThreadId) -> ServerRequest {
-    ServerRequest::FileChangeRequestApproval {
+fn question_request(thread_id: ThreadId) -> ServerRequest {
+    ServerRequest::ToolRequestUserInput {
         request_id: AppServerRequestId::Integer(7),
-        params: FileChangeRequestApprovalParams {
+        params: ToolRequestUserInputParams {
             thread_id: thread_id.to_string(),
             turn_id: "turn".into(),
-            item_id: "patch".into(),
-            started_at_ms: 0,
-            reason: None,
-            grant_root: None,
+            item_id: "question".into(),
+            questions: Vec::new(),
+            is_blocking: true,
+            auto_resolution_ms: None,
         },
     }
 }
 
-fn command_request(thread_id: ThreadId) -> ServerRequest {
-    ServerRequest::CommandExecutionRequestApproval {
-        request_id: AppServerRequestId::Integer(7),
-        params: CommandExecutionRequestApprovalParams {
-            kind: Default::default(),
-            thread_id: thread_id.to_string(),
-            turn_id: "turn".into(),
-            item_id: "command".into(),
-            started_at_ms: 0,
-            approval_id: None,
-            environment_id: None,
-            reason: None,
-            network_approval_context: None,
-            command: Some("echo hello".into()),
-            cwd: None,
-            command_actions: None,
-            additional_permissions: None,
-            proposed_execpolicy_amendment: None,
-            proposed_network_policy_amendments: None,
-            available_decisions: None,
+fn answer_question() -> AppCommand {
+    AppCommand::user_input_answer(
+        AppServerRequestId::Integer(7),
+        ToolRequestUserInputResponse {
+            answers: Default::default(),
         },
-    }
+    )
 }
 
 #[tokio::test]
 async fn direct_and_buffered_colliding_ids_reply_on_their_origin() -> color_eyre::Result<()> {
     let (mut app, _events, _ops) = crate::app::tests::make_test_app_with_channels().await;
-    let (command_server, mut command_replies, command_task) = connection().await?;
-    let (mut patch_server, mut patch_replies, patch_task) = connection().await?;
-    let command_thread = ThreadId::new();
-    let patch_thread = ThreadId::new();
-    app.primary_thread_id = Some(command_thread);
-    app.bind_thread_view(Some(command_thread));
-    app.ensure_thread_channel(command_thread);
-    app.ensure_thread_channel(patch_thread);
+    let (direct_server, mut direct_replies, direct_task) = connection().await?;
+    let (mut buffered_server, mut buffered_replies, buffered_task) = connection().await?;
+    let direct_thread = ThreadId::new();
+    let buffered_thread = ThreadId::new();
+    app.primary_thread_id = Some(direct_thread);
+    app.bind_thread_view(Some(direct_thread));
+    app.ensure_thread_channel(direct_thread);
+    app.ensure_thread_channel(buffered_thread);
     app.threads
         .overview
         .dispatched_requests
-        .entry(patch_thread)
+        .entry(buffered_thread)
         .or_default();
 
     app.handle_app_server_event(
-        &command_server,
-        AppServerEvent::ServerRequest(Box::new(command_request(command_thread))),
+        &direct_server,
+        AppServerEvent::ServerRequest(Box::new(question_request(direct_thread))),
     )
     .await;
     app.handle_app_server_event(
-        &patch_server,
-        AppServerEvent::ServerRequest(Box::new(patch_request(patch_thread))),
+        &buffered_server,
+        AppServerEvent::ServerRequest(Box::new(question_request(buffered_thread))),
     )
     .await;
 
-    app.submit_thread_op(
-        &mut patch_server,
-        command_thread,
-        AppCommand::ExecApproval {
-            id: "command".into(),
-            turn_id: None,
-            decision: CommandExecutionApprovalDecision::Decline,
-        },
-    )
-    .await?;
-    app.primary_thread_id = Some(patch_thread);
-    app.bind_thread_view(Some(patch_thread));
-    app.replay_agents_overview_requests(&command_server, patch_thread)
+    app.submit_thread_op(&mut buffered_server, direct_thread, answer_question())
+        .await?;
+    app.primary_thread_id = Some(buffered_thread);
+    app.bind_thread_view(Some(buffered_thread));
+    app.replay_agents_overview_requests(&direct_server, buffered_thread)
         .await;
-    app.submit_thread_op(
-        &mut patch_server,
-        patch_thread,
-        AppCommand::PatchApproval {
-            id: "patch".into(),
-            decision: FileChangeApprovalDecision::Accept,
-        },
-    )
-    .await?;
+    app.submit_thread_op(&mut buffered_server, buffered_thread, answer_question())
+        .await?;
 
     assert_eq!(
-        timeout(Duration::from_secs(/*secs*/ 5), command_replies.recv()).await?,
+        timeout(Duration::from_secs(/*secs*/ 5), direct_replies.recv()).await?,
         Some(JSONRPCMessage::Response(JSONRPCResponse {
             id: AppServerRequestId::Integer(7),
-            result: json!({"decision":"decline"})
+            result: json!({"answers":{}})
         }))
     );
     assert_eq!(
-        timeout(Duration::from_secs(/*secs*/ 5), patch_replies.recv()).await?,
+        timeout(Duration::from_secs(/*secs*/ 5), buffered_replies.recv()).await?,
         Some(JSONRPCMessage::Response(JSONRPCResponse {
             id: AppServerRequestId::Integer(7),
-            result: json!({"decision":"accept"})
+            result: json!({"answers":{}})
         }))
     );
-    command_server.shutdown().await?;
-    patch_server.shutdown().await?;
-    command_task.await??;
-    patch_task.await??;
+    direct_server.shutdown().await?;
+    buffered_server.shutdown().await?;
+    direct_task.await??;
+    buffered_task.await??;
     Ok(())
 }
 
@@ -191,7 +157,7 @@ async fn closed_origin_consumes_reply_without_falling_through() -> color_eyre::R
     let (mut app, _events, _ops) = crate::app::tests::make_test_app_with_channels().await;
     let (original, _replies, task) = connection().await?;
     let thread = ThreadId::new();
-    let request = BufferedServerRequest::new(patch_request(thread), &original.request_handle());
+    let request = BufferedServerRequest::new(question_request(thread), &original.request_handle());
     app.threads
         .pending_app_server_requests
         .note_buffered_request(&request);
@@ -200,14 +166,8 @@ async fn closed_origin_consumes_reply_without_falling_through() -> color_eyre::R
     task.await??;
 
     assert!(
-        app.try_resolve_app_server_request(
-            thread,
-            &AppCommand::PatchApproval {
-                id: "patch".into(),
-                decision: FileChangeApprovalDecision::Accept,
-            },
-        )
-        .await?
+        app.try_resolve_app_server_request(thread, &answer_question(),)
+            .await?
     );
     assert!(
         app.threads.thread_event_channels[&thread]

@@ -370,31 +370,6 @@ impl AppServerSession {
                 .get_or_insert_default()
                 .insert("web_search".into(), "live".into());
         }
-        // A fresh load applies managed rules. A loaded thread's sandbox summary
-        // cannot confirm its proxy rules or filesystem restrictions.
-        if permission_overrides.confirm_preset
-            && metadata
-                .as_ref()
-                .is_none_or(|thread| thread.status != ThreadStatus::NotLoaded)
-        {
-            if config.managed_network_requirements_enabled() {
-                color_eyre::eyre::bail!(
-                    "Cannot verify managed network restrictions for --approve-for-me. Unload the conversation and retry."
-                );
-            }
-            let profile = config.permissions.permission_profile();
-            if profile.to_legacy_sandbox_policy_template().is_err() {
-                // Account for metadata protections on fixed writable roots.
-                let policy = profile.to_legacy_sandbox_policy(config.cwd.as_path())?;
-                if profile.file_system_sandbox_policy()
-                    != codex_protocol::permissions::FileSystemSandboxPolicy::from(&policy)
-                {
-                    color_eyre::eyre::bail!(
-                        "Cannot verify sandbox restrictions for --approve-for-me."
-                    );
-                }
-            }
-        }
         let known_legacy = cached_legacy
             && (!self.uses_embedded_app_server()
                 || (rollout_maintenance_guard.is_some()

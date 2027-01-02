@@ -3,18 +3,17 @@ use std::time::Duration;
 
 use codex_async_utils::CancelErr;
 use codex_async_utils::OrCancelExt;
-use codex_network_proxy::PROXY_ACTIVE_ENV_KEY;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
 use uuid::Uuid;
 
 use crate::exec::ExecCapturePolicy;
+use crate::exec::ExecParams;
 use crate::exec::StdoutStream;
+use crate::exec::process_exec_tool_call;
 use crate::exec_env::create_env;
 use crate::exec_env::inject_apply_patch_env;
 use crate::exec_env::inject_session_env;
-use crate::sandboxing::ExecRequest;
-use crate::sandboxing::execute_env;
 use crate::session::TurnInput;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
@@ -22,7 +21,6 @@ use crate::state::TaskKind;
 use crate::tools::runtimes::RuntimePathPrepends;
 #[cfg(unix)]
 use crate::tools::runtimes::apply_package_path_prepend;
-use crate::tools::runtimes::strip_managed_proxy_env;
 use crate::user_shell_command::user_shell_command_record_item;
 use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::exec_output::StreamOutput;
@@ -32,14 +30,12 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandSource;
-use codex_sandboxing::SandboxType;
 use codex_shell_command::parse_command::parse_command;
 use codex_thread_store::PersistContext;
 
 use super::SessionTask;
 use super::SessionTaskResult;
 use crate::session::session::Session;
-use codex_protocol::models::PermissionProfile;
 
 const USER_SHELL_TIMEOUT_MS: u64 = 60 * 60 * 1000; // 1 hour
 
@@ -144,9 +140,6 @@ pub(crate) async fn execute_user_shell_command(
     let mut exec_env_map = create_env(shell_environment_policy, Some(session.thread_id));
     inject_session_env(&mut exec_env_map, session.session_id());
     inject_apply_patch_env(&mut exec_env_map);
-    if exec_env_map.contains_key(PROXY_ACTIVE_ENV_KEY) {
-        strip_managed_proxy_env(&mut exec_env_map);
-    }
     // On non-Unix targets, arg0 has already prepended the package path to the process PATH.
     #[cfg(unix)]
     apply_package_path_prepend(&mut exec_env_map, &mut RuntimePathPrepends::default());
@@ -179,20 +172,15 @@ pub(crate) async fn execute_user_shell_command(
         )
         .await;
 
-    let permission_profile = PermissionProfile::Disabled;
-    // `/shell` is the explicit full-access escape hatch, so it must not inherit a managed proxy.
-    let exec_env = ExecRequest::new(
-        display_command.clone(),
-        cwd.clone(),
-        exec_env_map,
-        timeout_ms.unwrap_or(USER_SHELL_TIMEOUT_MS).into(),
-        ExecCapturePolicy::ShellTool,
-        SandboxType::None,
-        Vec::new(),
-        turn_context.windows_sandbox_level,
-        permission_profile,
-        /*arg0*/ None,
-    );
+    let exec_env = ExecParams {
+        command: display_command.clone(),
+        cwd: cwd.clone(),
+        env: exec_env_map,
+        expiration: timeout_ms.unwrap_or(USER_SHELL_TIMEOUT_MS).into(),
+        capture_policy: ExecCapturePolicy::ShellTool,
+
+        arg0: None,
+    };
 
     let stdout_stream = Some(StdoutStream {
         sub_id: turn_context.sub_id.clone(),
@@ -200,7 +188,7 @@ pub(crate) async fn execute_user_shell_command(
         tx_event: session.get_tx_event(),
     });
 
-    let exec_result = execute_env(exec_env, stdout_stream)
+    let exec_result = process_exec_tool_call(exec_env, stdout_stream)
         .or_cancel(&cancellation_token)
         .await;
 
@@ -253,7 +241,7 @@ pub(crate) async fn execute_user_shell_command(
                     turn_context.as_ref(),
                     TurnItem::CommandExecution(CommandExecutionItem {
                         model_context: None,
-                        sandbox_type: Some(SandboxType::None),
+                        sandbox_type: Some(codex_protocol::sandbox::SandboxType::None),
                         executor_environment_id: None,
                         id: call_id.clone(),
                         plugin_id: None,

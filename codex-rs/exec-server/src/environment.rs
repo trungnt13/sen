@@ -45,7 +45,6 @@ use crate::environment_provider::EnvironmentProviderEntry;
 use crate::environment_provider::EnvironmentProviderSnapshot;
 use crate::environment_provider::normalize_exec_server_url;
 use crate::environment_toml::environment_provider_from_codex_home;
-use crate::local_file_system::LocalFileSystem;
 use crate::local_process::LocalProcess;
 use crate::process::ExecBackend;
 use crate::protocol::EnvironmentInfo;
@@ -414,17 +413,9 @@ impl EnvironmentManager {
         self.local_environment.as_ref().map(Arc::clone)
     }
 
-    /// Host-owned files use the host's sandbox helpers even with no local executor selected.
-    /// Callers must still supply the sandbox context for the operation.
+    /// Access files on the host even when no local executor is selected.
     pub fn host_filesystem(&self) -> Arc<dyn ExecutorFileSystem> {
-        if let Some(local) = &self.local_environment {
-            return local.get_filesystem();
-        }
-        match &self.local_runtime_paths {
-            Some(paths) => Arc::new(LocalFileSystem::with_runtime_paths(paths.clone())),
-            // Without helpers, LocalFileSystem rejects reads that require a sandbox.
-            None => Arc::clone(&crate::LOCAL_FS),
-        }
+        Arc::clone(&crate::LOCAL_FS)
     }
 
     /// Whether the host configured a local runtime at startup. A local app can
@@ -760,7 +751,7 @@ impl Environment {
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::default()),
-            filesystem: Arc::new(LocalFileSystem::unsandboxed()),
+            filesystem: Arc::clone(&crate::LOCAL_FS),
             // Test-only construction has no application config from which to resolve proxy policy.
             http_client: Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
                 OutboundProxyPolicy::ReqwestDefault,
@@ -844,9 +835,7 @@ impl Environment {
             exec_backend: Arc::new(LocalProcess::with_local_runtime_paths(
                 local_runtime_paths.clone(),
             )),
-            filesystem: Arc::new(LocalFileSystem::with_runtime_paths(
-                local_runtime_paths.clone(),
-            )),
+            filesystem: Arc::clone(&crate::LOCAL_FS),
             http_client: Arc::new(RouteAwareHttpClient::new(http_client_factory)),
             local_runtime_paths: Some(local_runtime_paths),
         }
@@ -1146,33 +1135,7 @@ impl Environment {
             Some(client) => {
                 let connection_state = client.subscribe_connection_state();
                 let client = client.get().await?;
-                let discover = || async {
-                    if params.roots.iter().any(|root| {
-                        root.sandbox.as_ref().is_some_and(|sandbox| {
-                            sandbox.windows_sandbox_selection == crate::WindowsSandboxSelection::Mxc
-                        })
-                    }) {
-                        let info = client.environment_info().await?;
-                        crate::sandbox_selection::validate_remote_mxc(&info)
-                            .map_err(|error| ExecServerError::Protocol(error.to_string()))?;
-                    }
-                    if params.roots.iter().any(|root| {
-                        root.sandbox
-                            .as_ref()
-                            .is_some_and(crate::FileSystemSandboxContext::should_read_from_sandbox)
-                    }) && !client
-                        .environment_info()
-                        .await?
-                        .capabilities
-                        .capability_discovery_sandbox
-                    {
-                        return Err(ExecServerError::Protocol(
-                            "exec-server does not support sandboxed capability discovery"
-                                .to_string(),
-                        ));
-                    }
-                    client.discover_capability_roots(params.clone()).await
-                };
+                let discover = || async { client.discover_capability_roots(params.clone()).await };
                 self.discover_with_recovery(connection_state, discover)
                     .await
             }
@@ -1327,11 +1290,8 @@ mod tests {
     }
 
     fn test_runtime_paths() -> ExecServerRuntimeOptions {
-        ExecServerRuntimeOptions::new(
-            std::env::current_exe().expect("current exe"),
-            /*codex_linux_sandbox_exe*/ None,
-        )
-        .expect("runtime paths")
+        ExecServerRuntimeOptions::new(std::env::current_exe().expect("current exe"))
+            .expect("runtime paths")
     }
 
     fn assert_local_environment_unavailable(manager: &EnvironmentManager) {

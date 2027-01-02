@@ -1,17 +1,6 @@
 //! Exercise the shipped executor through its public stdio interface, including child re-exec.
 
 use anyhow::Context;
-use codex_exec_server::FileSystemSandboxContext;
-#[cfg(unix)]
-use codex_protocol::models::PermissionProfile;
-#[cfg(unix)]
-use codex_protocol::permissions::FileSystemAccessMode;
-#[cfg(unix)]
-use codex_protocol::permissions::FileSystemSandboxEntry;
-#[cfg(unix)]
-use codex_protocol::permissions::NetworkSandboxPolicy;
-#[cfg(unix)]
-use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::cargo_bin;
 use codex_utils_process::background_command;
 use pretty_assertions::assert_eq;
@@ -143,38 +132,7 @@ async fn standalone_initializes_reports_version_and_runs_helpers() -> anyhow::Re
         format!("codex-exec-server {}\n", env!("CARGO_PKG_VERSION"))
     );
 
-    // The unsandboxed case also runs on Windows. Unix additionally verifies that
-    // sandboxed children and filesystem helpers can re-execute the standalone binary.
-    #[cfg(not(unix))]
-    let sandboxes: Vec<Option<FileSystemSandboxContext>> = vec![None];
-    #[cfg(unix)]
-    let sandboxes = {
-        let mut sandboxes = vec![None];
-        if codex_sandboxing::system_bwrap_warning(&PermissionProfile::read_only(), directory.path())
-            .is_none()
-        {
-            // Restrict reads as well, so fs/readFile must dispatch the filesystem helper.
-            let hidden = directory.path().join("hidden.txt");
-            std::fs::write(&hidden, "private")?;
-            let mut policy = PermissionProfile::read_only().file_system_sandbox_policy();
-            policy.entries.push(FileSystemSandboxEntry::new(
-                AbsolutePathBuf::try_from(hidden)?.into(),
-                FileSystemAccessMode::Deny,
-            ));
-            let permissions = PermissionProfile::from_runtime_permissions(
-                &policy,
-                NetworkSandboxPolicy::Restricted,
-            );
-            sandboxes.push(Some(FileSystemSandboxContext::from_permission_profile(
-                permissions,
-                cwd.as_str().parse()?,
-            )));
-        } else {
-            eprintln!("sandbox case unavailable: system bubblewrap cannot run");
-        }
-        sandboxes
-    };
-    for sandbox in sandboxes {
+    {
         let mut child = tokio::process::Command::from(background_command(&binary))
             .args(["--listen", "stdio"])
             .current_dir(directory.path())
@@ -208,7 +166,7 @@ async fn standalone_initializes_reports_version_and_runs_helpers() -> anyhow::Re
         let file = directory.path().join("readable.txt");
         std::fs::write(&file, "ok")?;
         let read = json!({"id": 3, "method": "fs/readFile", "params": {
-            "path": url::Url::from_file_path(&file).unwrap(), "sandbox": sandbox,
+            "path": url::Url::from_file_path(&file).unwrap(), "sandbox": null,
         }});
         stdin.write_all(format!("{read}\n").as_bytes()).await?;
         let response: Value =
@@ -224,11 +182,11 @@ async fn standalone_initializes_reports_version_and_runs_helpers() -> anyhow::Re
             "if touch forbidden 2>/dev/null; then exit 7; fi",
         ];
         #[cfg(not(windows))]
-        let expected_exit = if sandbox.is_some() { 0 } else { 7 };
+        let expected_exit = 7;
         #[cfg(windows)]
         let expected_exit = 0;
         let start = json!({"id": 4, "method": "process/start", "params": {
-            "processId": "standalone-process", "cwd": cwd, "sandbox": sandbox,
+            "processId": "standalone-process", "cwd": cwd, "sandbox": null,
             "argv": argv, "env": {"PATH": std::env::var("PATH")?}, "tty": false, "pipeStdin": false, "arg0": null,
         }});
         stdin.write_all(format!("{start}\n").as_bytes()).await?;

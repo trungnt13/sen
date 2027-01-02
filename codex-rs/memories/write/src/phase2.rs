@@ -20,10 +20,7 @@ use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider::ModelProvider;
 use codex_protocol::ThreadId;
-use codex_protocol::models::PermissionProfile;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AgentStatus;
-use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::user_input::UserInput;
 use codex_state::MemoryStore;
@@ -45,11 +42,7 @@ struct Counters {
 
 /// Runs memory phase 2 (aka consolidation) in strict order. The method represents the linear
 /// flow of the consolidation phase.
-pub async fn run(
-    context: Arc<MemoryStartupContext>,
-    config: Arc<Config>,
-    parent_permission_profile: PermissionProfile,
-) {
+pub async fn run(context: Arc<MemoryStartupContext>, config: Arc<Config>) {
     let phase_two_e2e_timer = context.start_timer(MEMORY_PHASE_TWO_E2E_MS);
 
     let Some(db) = context.memory_store() else {
@@ -91,11 +84,7 @@ pub async fn run(
     }
 
     // 3. Build the locked-down config used by the consolidation agent.
-    let Some(agent_config) = agent::get_config(
-        config.as_ref(),
-        parent_permission_profile,
-        context.provider(),
-    ) else {
+    let Some(agent_config) = agent::get_config(config.as_ref(), context.provider()) else {
         // If we can't get the config, we can't consolidate.
         tracing::error!("failed to get agent config");
         job::failed(context.as_ref(), &db, &claim, "failed_sandbox_policy").await;
@@ -283,11 +272,7 @@ mod agent {
     use super::*;
     use tracing::warn;
 
-    pub(super) fn get_config(
-        config: &Config,
-        parent_permission_profile: PermissionProfile,
-        provider: &dyn ModelProvider,
-    ) -> Option<Config> {
+    pub(super) fn get_config(config: &Config, provider: &dyn ModelProvider) -> Option<Config> {
         let root = memory_root(&config.codex_home);
         let mut agent_config = config.clone();
 
@@ -300,8 +285,6 @@ mod agent {
         agent_config.notify = None;
         agent_config.include_apps_instructions = false;
         agent_config.mcp_servers = Constrained::allow_only(HashMap::new());
-        // Approval policy
-        agent_config.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);
         // Consolidation runs as an internal worker and must not recursively delegate.
         let _ = agent_config.features.disable(Feature::Collab);
         let _ = agent_config.features.disable(Feature::MemoryTool);
@@ -311,29 +294,11 @@ mod agent {
             .features
             .disable(Feature::SkillMcpDependencyInstall);
 
-        // Preserve the parent's explicit choice to skip Codex-managed sandboxing.
-        let permission_profile = match parent_permission_profile {
-            PermissionProfile::Managed { .. } => {
-                // The consolidation agent only needs local memory-root write access and no network.
-                let permission_profile = PermissionProfile::workspace_write_with(
-                    std::slice::from_ref(&root),
-                    NetworkSandboxPolicy::Restricted,
-                    /*exclude_tmpdir_env_var*/ true,
-                    /*exclude_slash_tmp*/ true,
-                );
-                agent_config.workspace_roots = vec![root];
-                agent_config.workspace_roots_explicit = true;
-                agent_config
-                    .permissions
-                    .set_workspace_roots(agent_config.workspace_roots.clone());
-                permission_profile
-            }
-            permission_profile => permission_profile,
-        };
+        agent_config.workspace_roots = vec![root];
+        agent_config.workspace_roots_explicit = true;
         agent_config
             .permissions
-            .set_permission_profile(permission_profile)
-            .ok()?;
+            .set_workspace_roots(agent_config.workspace_roots.clone());
 
         agent_config.model = Some(
             config
@@ -543,9 +508,6 @@ mod agent {
     }
 }
 
-#[cfg(test)]
-#[path = "phase2_sandbox_tests.rs"]
-mod sandbox_tests;
 #[cfg(test)]
 #[path = "phase2_workspace_roots_tests.rs"]
 mod workspace_roots_tests;

@@ -39,7 +39,7 @@ runs:
       shell: bash
       run: |
         sudo DEBIAN_FRONTEND=noninteractive apt-get update
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config
 
     - name: Resolve app-server/exec-server compatibility releases
       if: ${{ runner.os == 'Linux' }}

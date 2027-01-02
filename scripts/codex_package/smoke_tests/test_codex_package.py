@@ -10,23 +10,17 @@ ROOT_OF_EXTRACTED_PACKAGE
 ├── codex-path
 │   └── rg[.exe]
 └── codex-resources
-    ├── bwrap                             # Linux only
-    ├── codex-command-runner.exe          # Windows only
-    ├── codex-windows-sandbox-setup.exe   # Windows only
 
 Debug symbols for all shipped binaries arrive in a separate companion archive.
 Each package contains one entrypoint, not both codex and codex-app-server.
 """
 
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -69,231 +63,6 @@ def test_cli_version_matches_release_sources(package: SmokePackage) -> None:
     manifest = tomllib.loads((root / "codex-rs/Cargo.toml").read_text())
     version = manifest["workspace"]["package"]["version"]
     assert package.cli_version_banner == f"sen {version}\n"
-
-
-@pytest.mark.parametrize("variant", ["cli_root", "app_server_root"])
-def test_packaged_executor_initializes_and_enforces_sandbox(
-    package: SmokePackage, variant: str
-) -> None:
-    """Each package re-enters its executor helpers and enforces filesystem/process policy."""
-    root = getattr(package, variant)
-    windows = "windows" in package.target
-    suffix = ".exe" if windows else ""
-    executor = root / "bin" / f"codex-exec-server{suffix}"
-    directory = package.directory / f"{variant}-executor-sandbox"
-    directory.mkdir()
-    workspace = directory / "workspace"
-    workspace.mkdir()
-    home = directory / "home"
-    home.mkdir()
-    blocked = directory / "blocked.txt"
-    blocked.write_text("unchanged")
-    environment = {**package.environment, "CODEX_HOME": str(home)}
-    if windows:
-        # Elevated mode must discover the setup/runner in this package's resources.
-        # Exclude build outputs and host Codex installations from helper fallback.
-        environment["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
-    sandbox = {
-        "permissions": {
-            "type": "managed",
-            "file_system": {
-                "type": "restricted",
-                "entries": [
-                    {
-                        "path": {"type": "special", "value": {"kind": "root"}},
-                        "access": "read",
-                    },
-                    {
-                        "path": {"type": "path", "path": workspace.as_uri()},
-                        "access": "write",
-                    },
-                ],
-            },
-            "network": "restricted",
-        },
-        "cwd": workspace.as_uri(),
-        "windowsSandboxLevel": "elevated" if windows else "disabled",
-    }
-    version = (
-        subprocess.check_output(
-            [str(executor), "--version"], env=package.environment, text=True, timeout=45
-        )
-        .strip()
-        .split()[-1]
-    )
-    assert version == package.cli_version_banner.strip().split()[-1]
-    with (
-        ThreadPoolExecutor(max_workers=1) as reader,
-        subprocess.Popen(
-            [str(executor), "--listen", "stdio"],
-            cwd=package.directory,
-            env=environment,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        ) as process,
-    ):
-        assert process.stdin is not None and process.stdout is not None
-        try:
-            process.stdin.write(
-                json.dumps(
-                    {
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {"clientName": "package-smoke"},
-                    }
-                )
-                + "\n"
-            )
-            process.stdin.flush()
-            initialized = json.loads(
-                reader.submit(process.stdout.readline).result(timeout=45)
-            )
-            assert initialized["id"] == 1
-            assert initialized["result"]["sessionId"]
-            reported_environment = initialized["result"]["environmentInfo"]
-            metadata = json.loads((root / "codex-package.json").read_text())
-            assert reported_environment["executorVersion"] == metadata["version"]
-            process.stdin.write('{"method":"initialized","params":{}}\n')
-
-            def file_request(
-                request_id: int,
-                method: str,
-                path: Path,
-                *,
-                timeout: int = 45,
-                **params: str,
-            ) -> dict:
-                process.stdin.write(
-                    json.dumps(
-                        {
-                            "id": request_id,
-                            "method": method,
-                            "params": {
-                                "path": path.as_uri(),
-                                "sandbox": sandbox,
-                                **params,
-                            },
-                        }
-                    )
-                    + "\n"
-                )
-                process.stdin.flush()
-                return json.loads(
-                    reader.submit(process.stdout.readline).result(timeout=timeout)
-                )
-
-            if windows:
-                # Resolving the inner helper creates today's log. The first ACL scan must see it.
-                log_dir = home / ".sandbox"
-                log_dir.mkdir(exist_ok=True)
-                sibling = log_dir / "allowed.txt"
-                sibling.write_bytes(b"ok")
-                day = datetime.now(UTC).date()
-                log = log_dir / f"sandbox.{day}.log"
-                assert not log.exists()
-                sandbox["permissions"]["file_system"]["entries"].append(
-                    {
-                        "path": {
-                            "type": "glob_pattern",
-                            "pattern": (log_dir / "*.log").as_posix(),
-                        },
-                        "access": "deny",
-                    }
-                )
-                # The first Windows helper can provision sandbox accounts before replying.
-                denied = file_request(5, "fs/readFile", log, timeout=180)
-                if not log.exists() and day != datetime.now(UTC).date():
-                    # The helper crossed UTC midnight before creating its log.
-                    log = next(log_dir.glob("sandbox.*.log"))
-                    denied = file_request(7, "fs/readFile", log)
-                assert "Access is denied" in denied.get("error", {}).get("message", "")
-                assert log.is_file()
-                assert file_request(6, "fs/readFile", sibling) == {
-                    "id": 6,
-                    "result": {"dataBase64": "b2s="},
-                }
-
-            # Restricted writes always launch the filesystem helper, even when allowed.
-            for request_id, path in [(2, workspace / "allowed.txt"), (3, blocked)]:
-                response = file_request(
-                    request_id, "fs/writeFile", path, dataBase64="b2s="
-                )
-                if request_id == 2:
-                    assert response == {"id": 2, "result": {}}, response
-                    assert path.read_text() == "ok"
-                else:
-                    assert response["id"] == 3 and "error" in response, response
-                    assert blocked.read_text() == "unchanged"
-
-            command = (
-                [
-                    str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"),
-                    "/D",
-                    "/S",
-                    "/C",
-                    r"echo process>process.txt & echo forbidden>..\blocked.txt & exit /b 0",
-                ]
-                if windows
-                else [
-                    "/bin/sh",
-                    "-c",
-                    "printf process >process.txt; printf forbidden >../blocked.txt; exit 0",
-                ]
-            )
-            process.stdin.write(
-                json.dumps(
-                    {
-                        "id": 4,
-                        "method": "process/start",
-                        "params": {
-                            "processId": "package-sandbox",
-                            "argv": command,
-                            "cwd": workspace.as_uri(),
-                            "env": {
-                                key: value
-                                for key, value in environment.items()
-                                if key.casefold() in {"path", "systemroot"}
-                            },
-                            "sandbox": sandbox,
-                            "tty": False,
-                            "pipeStdin": False,
-                            "arg0": None,
-                        },
-                    }
-                )
-                + "\n"
-            )
-            process.stdin.flush()
-            started = False
-            exit_code = None
-            notifications = []
-            while not started or exit_code is None:
-                response = json.loads(
-                    reader.submit(process.stdout.readline).result(timeout=45)
-                )
-                notifications.append(response)
-                if response.get("id") == 4:
-                    expected_type = (
-                        "windowsRestrictedToken"
-                        if windows
-                        else "macosSeatbelt"
-                        if "apple-darwin" in package.target
-                        else "linuxSeccomp"
-                    )
-                    assert response["result"]["sandboxType"] == expected_type, response
-                    started = True
-                if response.get("method") == "process/exited":
-                    exit_code = response["params"]["exitCode"]
-            assert exit_code == 0, notifications
-            assert (workspace / "process.txt").is_file(), notifications
-            assert (workspace / "process.txt").read_text().strip() == "process"
-            assert blocked.read_text() == "unchanged"
-            process.stdin.close()
-            assert process.wait(timeout=45) == 0
-        finally:
-            if process.poll() is None:
-                process.kill()
 
 
 def test_packaged_executor_matches_subcommand_startup(
@@ -380,30 +149,25 @@ def test_app_server_runs_code_mode_through_python_sdk(
     responses_server: MockResponsesServer,
     entrypoint: str,
 ) -> None:
-    """Both packages run their own ripgrep through sandboxed SDK code mode."""
+    """Both packages run their own ripgrep through SDK code mode."""
     windows = "windows" in package.target
-    sandbox_config = ("--config", 'windows.sandbox="unelevated"') if windows else ()
     if entrypoint == "codex":
-        executable = package.cli
         package_root = package.cli_root
         package_path_dir = package.cli_path_dir
         config = CodexConfig(
-            codex_bin=str(executable),
-            config_overrides=sandbox_config[1:],
+            codex_bin=str(package.cli),
             cwd=str(package.directory),
             env=package.environment,
         )
     else:
-        executable = package.app_server
         package_root = package.app_server_root
         package_path_dir = package.app_server_path_dir
         config = CodexConfig(
-            launch_args_override=(str(executable), *sandbox_config),
+            launch_args_override=(str(package.app_server),),
             cwd=str(package.directory),
             env=package.environment,
         )
     if windows:
-        # TODO(anp): Assert resolved rg paths once Windows sandbox PATH finds them.
         ripgrep = str(package_path_dir / "rg.exe").replace("'", "''")
         command = (
             f"$rg = '{ripgrep}'; Write-Output $rg; & $rg --version; "
@@ -437,7 +201,7 @@ def test_app_server_runs_code_mode_through_python_sdk(
         turn = client.thread_start(
             ephemeral=True,
             approval_mode=ApprovalMode.deny_all,
-            sandbox=Sandbox.workspace_write,
+            sandbox=Sandbox.full_access,
         ).run("run package smoke")
         assert turn.final_response == "Done", turn
     # The mock also records analytics POSTs, which have no Responses input list.

@@ -104,12 +104,6 @@ pub(crate) enum ThreadListenerCommand {
     },
 }
 
-/// Retained until core resolves or withdraws the prompt, even if the client replies first.
-pub(crate) struct PendingNetworkApproval {
-    pub(crate) request_id: RequestId,
-    pub(crate) permission_guard: crate::thread_status::ThreadWatchActiveGuard,
-}
-
 /// Metadata accumulated for one turn until its terminal notification.
 #[derive(Default, Clone)]
 pub(crate) struct TurnSummary {
@@ -122,11 +116,11 @@ pub(crate) struct TurnSummary {
 }
 
 pub(crate) struct ThreadState {
+    warned_full_access: bool,
     /// Inherited project assignment for pathless forks, which have no stored metadata row.
     pub(crate) ephemeral_project_id: Option<String>,
     goal_resume_lock: Arc<Mutex<()>>,
     pub(crate) pending_interrupts: PendingInterruptQueue,
-    pub(crate) network_approvals: HashMap<String, PendingNetworkApproval>,
     // Turn termination cancels client requests before their callbacks have sent
     // serverRequest/resolved through the listener.
     pub(crate) response_tasks: tokio_util::task::TaskTracker,
@@ -155,10 +149,10 @@ pub(crate) struct ThreadState {
 impl Default for ThreadState {
     fn default() -> Self {
         Self {
+            warned_full_access: false,
             ephemeral_project_id: None,
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),
-            network_approvals: HashMap::new(),
             response_tasks: Default::default(),
             turn_summaries: HashMap::new(),
             last_started_turn_id: None,
@@ -179,6 +173,10 @@ impl Default for ThreadState {
 }
 
 impl ThreadState {
+    pub(crate) fn mark_full_access_warned(&mut self) -> bool {
+        !std::mem::replace(&mut self.warned_full_access, /*src*/ true)
+    }
+
     /// Serializes goal edits, cold resume, and terminal cleanup for this exact state.
     pub(crate) async fn lock_goal_resume(state: &Mutex<Self>) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = Arc::clone(&state.lock().await.goal_resume_lock);

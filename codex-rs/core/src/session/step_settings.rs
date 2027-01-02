@@ -202,15 +202,7 @@ impl ResolvedStepSettings {
         &self,
         constraints: &StepSettingsConstraints<'_>,
     ) -> ConstraintResult<()> {
-        // TODO: Revisit the split with StepSettings::validate, which does not
-        // check inherited approval values against the supplied managed allow-lists.
-        // Sharing these checks would also make ordinary settings updates stricter
-        // after a requirements refresh.
         self.selected.validate(constraints)?;
-        constraints
-            .requirements
-            .approval_policy
-            .can_set(&self.approval_policy())?;
         constraints
             .requirements
             .approvals_reviewer
@@ -496,9 +488,6 @@ impl StepSettings {
         if let Some(personality) = update.personality {
             next.personality = Some(personality);
         }
-        if let Some(approval_policy) = update.approval_policy {
-            next.approval_policy.set(approval_policy)?;
-        }
         if let Some(approvals_reviewer) = update.approvals_reviewer {
             constraints
                 .requirements
@@ -506,7 +495,8 @@ impl StepSettings {
                 .can_set(&approvals_reviewer)?;
             next.approvals_reviewer = approvals_reviewer;
         }
-        if !constraints.trusted_guardian_reviewer
+        if next.approval_policy.value() != AskForApproval::Never
+            && !constraints.trusted_guardian_reviewer
             && self.collaboration_mode.model() != next.collaboration_mode.model()
             && constraints
                 .requirements
@@ -559,7 +549,9 @@ impl StepSettings {
                 requirement_source: codex_config::RequirementSource::Unknown,
             });
         }
-        if constraints.trusted_guardian_reviewer {
+        if self.approval_policy.value() == AskForApproval::Never
+            || constraints.trusted_guardian_reviewer
+        {
             return Ok(());
         }
 

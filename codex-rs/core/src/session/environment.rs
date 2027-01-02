@@ -1,19 +1,12 @@
 use crate::McpRefreshReason;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
-use codex_exec_server::MAX_SELECTED_CAPABILITY_ROOTS;
 use codex_exec_server::SelectedCapabilityRootsStatus;
-use codex_execpolicy::Policy;
 use codex_features::Feature;
-use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::models::SandboxEnforcement;
-use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
@@ -23,7 +16,6 @@ use codex_protocol::sandbox::SandboxType;
 use crate::config::ConstraintError;
 use crate::config::ConstraintResult;
 use crate::config::ManagedFeatures;
-use crate::config::NetworkProxySpec;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session::session::Session;
 use crate::session::session::SessionConfiguration;
@@ -144,61 +136,6 @@ fn validate_environment_config(
         )
         .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
     }
-    if let Some(policy) = config.network_policy.as_ref() {
-        if selection.environment_id == LOCAL_ENVIRONMENT_ID {
-            return Err(CodexErr::InvalidRequest(
-                "attachment-owned network policy requires a remote executor".to_string(),
-            ));
-        }
-        if config
-            .exec_policy
-            .as_ref()
-            .is_some_and(|policy| !policy.as_ref().network_rules().is_empty())
-        {
-            return Err(CodexErr::InvalidRequest(
-                "environment network restrictions must use network_policy".to_string(),
-            ));
-        }
-        // Validate owner policy on its own; controller compatibility is checked at execution.
-        NetworkProxySpec::for_environment(
-            /*controller*/ None,
-            policy,
-            config.permission_profile.permission_profile(),
-            &Policy::empty(),
-            codex_network_proxy::LocalBindingPolicy::DefaultFalse,
-        )
-        .map_err(|error| {
-            CodexErr::InvalidRequest(format!("invalid environment network policy: {error}"))
-        })?;
-    }
-    if config.selected_capability_roots.len() > MAX_SELECTED_CAPABILITY_ROOTS {
-        return Err(CodexErr::InvalidRequest(format!(
-            "environment readiness contains more than {MAX_SELECTED_CAPABILITY_ROOTS} selected capability roots"
-        )));
-    }
-    if config
-        .exec_policy
-        .as_ref()
-        .is_some_and(|policy| !policy.as_ref().get_allowed_prefixes().is_empty())
-    {
-        return Err(CodexErr::InvalidRequest(
-            "environment command policy cannot contain allow rules".to_string(),
-        ));
-    }
-
-    let mut root_ids = HashSet::with_capacity(config.selected_capability_roots.len());
-    for root in &config.selected_capability_roots {
-        let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
-        if root.id.trim().is_empty()
-            || environment_id != &selection.environment_id
-            || !root_ids.insert(root.id.as_str())
-        {
-            return Err(CodexErr::InvalidRequest(format!(
-                "selected capability roots must have unique non-empty IDs and belong to environment `{}`",
-                selection.environment_id
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -218,58 +155,7 @@ impl Session {
             ensure_configs_stay_owner_provided(current_environments, &environments.environments)?;
         }
 
-        if updates.permission_profile.is_none() && updates.sandbox_policy.is_none() {
-            return current.apply(updates, current_environments);
-        }
-
-        // Normalize a copy so preview leaves compatibility input available for admission.
-        let mut updates = updates.clone();
-        let sandbox_policy = updates.sandbox_policy.take();
-        let current_file_system = if current_environments.len() == 1 {
-            current.file_system_sandbox_policy(current_environments)
-        } else {
-            // Keep workspace denials symbolic so each executor expands them against its own roots.
-            // TODO(anp): Render these denials against each selected environment's workspace roots.
-            current.permission_profile().file_system_sandbox_policy()
-        };
-        if let Some(profile) = updates.permission_profile.take() {
-            // Infer identity from the requested profile before merging current denials.
-            updates.active_permission_profile = updates.active_permission_profile.or_else(|| {
-                (profile == current.permission_profile())
-                    .then(|| current.active_permission_profile())
-                    .flatten()
-            });
-            let (mut file_system, network) = profile.to_runtime_permissions();
-            file_system.preserve_deny_read_restrictions_from(&current_file_system);
-            updates.permission_profile = Some(
-                PermissionProfile::from_runtime_permissions_with_enforcement(
-                    profile.enforcement(),
-                    &file_system,
-                    network,
-                ),
-            );
-        } else if let Some(policy) = sandbox_policy {
-            let cwd = updates.environments.as_ref().map_or_else(
-                || current.cwd(),
-                |environments| &environments.legacy_fallback_cwd,
-            );
-            let file_system =
-                FileSystemSandboxPolicy::from_legacy_sandbox_policy_preserving_deny_entries(
-                    &policy,
-                    cwd,
-                    &current_file_system,
-                );
-            updates.permission_profile = Some(
-                PermissionProfile::from_runtime_permissions_with_enforcement(
-                    SandboxEnforcement::from_legacy_sandbox_policy(&policy),
-                    &file_system,
-                    NetworkSandboxPolicy::from(&policy),
-                ),
-            );
-            updates.active_permission_profile = None;
-            updates.profile_workspace_roots = Some(Vec::new());
-        }
-        current.apply(&updates, current_environments)
+        current.apply(updates, current_environments)
     }
 
     /// Activates the environments accepted for a new task. Configuration may have arrived for
@@ -404,6 +290,12 @@ impl Session {
                 .finish_inherited_configuration(selection);
             return Ok(());
         }
+        let result = result.map(|mut config| {
+            config.permission_profile = codex_protocol::models::PermissionProfileSnapshot::legacy(
+                PermissionProfile::Disabled,
+            );
+            config
+        });
         if let Ok(config) = &result {
             // Return the specific readiness error before applying session-level constraints.
             validate_environment_config(selection, config, &self.features)?;

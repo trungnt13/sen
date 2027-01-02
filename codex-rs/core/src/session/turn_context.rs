@@ -17,10 +17,7 @@ use crate::cyber_access_program;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::exec_policy::AllowPrefixRules;
 use crate::skills::HostSkillDiscovery;
-use crate::tools::sandboxing::configured_windows_sandbox_selection;
-use crate::tools::sandboxing::executor_windows_sandbox_selection;
 use arc_swap::ArcSwap;
 use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::TrustedPluginRoots;
@@ -36,9 +33,7 @@ use codex_models_manager::manager::ModelsManager;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
-use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::openai_models::CatalogModel;
-use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -50,14 +45,9 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::sandbox::SandboxOverride;
 use codex_protocol::turn_input::CyberAccessProgram;
-use codex_sandboxing::policy_transforms::effective_permission_profile;
-use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use codex_skills_extension::HostSkillsSnapshot;
 use codex_skills_extension::SkillLoadOutcome;
-use codex_utils_path_uri::LegacyAppPathString;
-use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
-use codex_utils_path_uri::Platform;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -149,80 +139,26 @@ impl TurnEnvironment {
         self.config().permission_profile.permission_profile()
     }
 
-    pub(crate) fn executor_path_convention(&self) -> Option<PathConvention> {
-        if let Some(os) = self.executor_platform_os.as_deref() {
-            return Platform::from_platform_os(Some(os)).path_convention();
-        }
-        // Legacy executors report their shell path. A leading // can also be POSIX.
-        let shell = LegacyAppPathString::from_path(&self.shell.as_ref()?.shell_path);
-        if shell.as_str().starts_with('/') {
-            return Some(PathConvention::Posix);
-        }
-        shell.infer_absolute_path_convention()
-    }
-
-    pub(crate) fn has_denied_reads(&self) -> bool {
-        self.permission_profile()
-            .file_system_sandbox_policy()
-            .has_denied_read_restrictions_for_convention(self.executor_path_convention())
-    }
-
-    /// Borrows this snapshot's filesystem using its permissions and any additional grants.
-    pub(crate) fn fs_accessor(
-        &self,
-        additional_permissions: Option<AdditionalPermissionProfile>,
-    ) -> impl EnvironmentAccess + '_ {
+    /// Borrows this snapshot's filesystem.
+    pub(crate) fn fs_accessor(&self) -> impl EnvironmentAccess + '_ {
         FileSystemEnvironmentAccessor::new(
             self.environment().filesystem_ref(),
-            self.sandbox_context(additional_permissions),
+            self.sandbox_context(),
         )
     }
 
-    /// Sandbox context for this environment, including any additional permission grants.
-    pub(crate) fn sandbox_context(
-        &self,
-        additional_permissions: Option<AdditionalPermissionProfile>,
-    ) -> FileSystemSandboxContext {
+    pub(crate) fn sandbox_context(&self) -> FileSystemSandboxContext {
         let config = self.config();
-        // Grant-adjusted permissions take precedence over the environment's baseline;
-        // paths and sandbox backend settings remain environment-owned.
-        let permissions = effective_permission_profile(
-            self.permission_profile(),
-            additional_permissions.as_ref(),
-        );
         FileSystemSandboxContext {
             sandbox_override: SandboxOverride::NoOverride,
-            permissions,
+            permissions: PermissionProfile::Disabled,
             cwd: self.cwd().clone(),
             workspace_roots: self.workspace_roots().to_vec(),
             user_home_dir: self.user_home_dir.clone(),
             temporary_directories: self.temporary_directories.clone(),
-            windows_sandbox_selection: executor_windows_sandbox_selection(
-                config.windows_sandbox_type,
-                config.windows_sandbox_level,
-                self.cwd(),
-            ),
+            windows_sandbox_selection: codex_file_system::WindowsSandboxSelection::Disabled,
             windows_sandbox_proxy_settings_mode: None,
             use_legacy_landlock: config.use_legacy_landlock,
-        }
-    }
-
-    pub(crate) fn windows_sandbox_selection_for_turn_metadata(
-        &self,
-    ) -> codex_file_system::WindowsSandboxSelection {
-        let config = self.config();
-        if self.environment().is_remote() {
-            executor_windows_sandbox_selection(
-                config.windows_sandbox_type,
-                config.windows_sandbox_level,
-                self.cwd(),
-            )
-        } else {
-            configured_windows_sandbox_selection(
-                config.windows_sandbox_type,
-                config.windows_sandbox_level,
-                self.cwd(),
-            )
         }
     }
 
@@ -324,7 +260,6 @@ pub struct TurnContext {
     pub(crate) developer_instructions: Option<String>,
     pub(crate) multi_agent_version: MultiAgentVersion,
     saved_multi_agent_version: Option<MultiAgentVersion>,
-    pub(super) network: Option<NetworkProxy>,
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
@@ -339,9 +274,7 @@ pub struct TurnContext {
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     pub(super) retained_prompts: Arc<std::sync::OnceLock<crate::elicitation::Pause>>,
     /// Shares the session-owned store; session approvals remain live across turns.
-    session_grants: Arc<StdMutex<HashMap<String, AdditionalPermissionProfile>>>,
     /// Retained by background cells so a later active turn cannot replace their grants.
-    turn_grants: Arc<StdMutex<TurnGrants>>,
     pub(crate) server_model_warning_emitted: AtomicBool,
     pub(crate) model_verification_emitted: AtomicBool,
     /// Effective cyber treatment for this turn, including any child-agent inheritance.
@@ -466,7 +399,6 @@ impl TurnContext {
             developer_instructions: None,
             multi_agent_version: MultiAgentVersion::Disabled,
             saved_multi_agent_version: None,
-            network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             #[allow(deprecated)]
             cwd: self.cwd.clone(),
@@ -477,104 +409,10 @@ impl TurnContext {
             turn_timing_state: Arc::new(TurnTimingState::default()),
             terminal_error: Arc::new(Mutex::new(None)),
             retained_prompts: Arc::default(),
-            session_grants: Arc::clone(&self.session_grants),
-            turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
             cyber_access_program: None,
         }
-    }
-
-    /// Returns current session and turn grants for this environment.
-    #[expect(
-        clippy::expect_used,
-        reason = "poisoned grant state must not authorize further operations"
-    )]
-    pub(crate) fn granted_permissions(
-        &self,
-        environment_id: &str,
-    ) -> Option<AdditionalPermissionProfile> {
-        let session_grants = self
-            .session_grants
-            .lock()
-            .expect("session permission grants lock poisoned")
-            .get(environment_id)
-            .cloned();
-        let turn_grants = self
-            .turn_grants
-            .lock()
-            .expect("turn permission grants lock poisoned")
-            .granted_permissions_by_environment_id
-            .get(environment_id)
-            .cloned();
-        merge_permission_profiles(session_grants.as_ref(), turn_grants.as_ref())
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "poisoned grant state must not authorize further operations"
-    )]
-    pub(crate) fn turn_skill_filesystem_grants(
-        &self,
-        environments: &TurnEnvironmentSnapshot,
-    ) -> Option<codex_skills_extension::TurnSkillFilesystemGrants> {
-        let grants = self
-            .turn_grants
-            .lock()
-            .expect("turn permission grants lock poisoned");
-        let environment_ids = environments
-            .turn_environments()
-            .map(|environment| &environment.selection.environment_id)
-            .filter(|id| {
-                grants
-                    .granted_permissions_by_environment_id
-                    .get(*id)
-                    .and_then(|profile| profile.file_system.as_ref())
-                    .is_some_and(|fs| !fs.is_empty())
-            })
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        (!environment_ids.is_empty())
-            .then_some(codex_skills_extension::TurnSkillFilesystemGrants { environment_ids })
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "poisoned grant state must not authorize further operations"
-    )]
-    pub(crate) fn record_granted_permissions(
-        &self,
-        environment_id: &str,
-        permissions: AdditionalPermissionProfile,
-        strict_auto_review: bool,
-    ) {
-        let mut grants = self
-            .turn_grants
-            .lock()
-            .expect("turn permission grants lock poisoned");
-        let granted_permissions = merge_permission_profiles(
-            grants
-                .granted_permissions_by_environment_id
-                .get(environment_id),
-            Some(&permissions),
-        );
-        if let Some(granted_permissions) = granted_permissions {
-            grants
-                .granted_permissions_by_environment_id
-                .insert(environment_id.to_string(), granted_permissions);
-        }
-        grants.strict_auto_review_enabled |= strict_auto_review;
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "poisoned grant state must not authorize further operations"
-    )]
-    pub(crate) fn strict_auto_review_enabled(&self) -> bool {
-        self.turn_grants
-            .lock()
-            .expect("turn permission grants lock poisoned")
-            .strict_auto_review_enabled
     }
 
     pub(crate) fn attribution(&self) -> codex_history::TurnAttribution {
@@ -668,49 +506,10 @@ impl TurnContext {
             .await
     }
 
-    pub(crate) async fn plugin_attribution_for_remote_approval(
-        &self,
-        command: &[String],
-        cwd: &PathUri,
-        environment: &TurnEnvironment,
-    ) -> Option<PluginCommandAttribution> {
-        let roots = self.extension_data.get::<TrustedPluginRoots>()?;
-        let fs = environment.environment().get_filesystem_without_reconnect();
-        let grants = self.granted_permissions(&environment.selection.environment_id);
-        let sandbox = environment.sandbox_context(grants);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            roots.resolve_executor_attribution(command, cwd, fs.as_ref(), Some(&sandbox)),
-        )
-        .await
-        .ok()
-        .flatten()
-    }
-
     /// Legacy: returns the frozen initial-turn approval policy.
     /// Step-scoped consumers should use their captured `StepContext::settings`.
     pub(crate) fn approval_policy(&self) -> AskForApproval {
         self.config.permissions.approval_policy.value()
-    }
-
-    /// Legacy: returns the frozen initial-turn prefix-rule policy.
-    /// Step-scoped consumers should use their captured `StepContext::settings`.
-    pub(crate) fn allow_prefix_rules(&self) -> AllowPrefixRules {
-        let ignore_rules = self
-            .config
-            .config_layer_stack
-            .requirements_toml()
-            .auto_review
-            .as_ref()
-            .and_then(|auto_review| auto_review.ignore_rules.as_ref())
-            .is_some_and(|models| models.contains(&self.model_info().slug));
-        if self.model_info().model_specialty.as_deref() == Some(MODEL_SPECIALTY_CYBER)
-            || ignore_rules
-        {
-            AllowPrefixRules::IgnoreForCyberModel
-        } else {
-            AllowPrefixRules::Honor
-        }
     }
 
     /// Returns the thread's permissions unless its sole selected environment is ready.
@@ -733,13 +532,6 @@ impl TurnContext {
                     environments.default_workspace_root_uris(),
                 )
         })
-    }
-
-    /// A turn captures the controller proxy, but execution eligibility belongs to the target.
-    pub(crate) fn network_for(&self, profile: &PermissionProfile) -> Option<&NetworkProxy> {
-        self.network
-            .as_ref()
-            .filter(|_| Session::managed_network_proxy_active_for_permission_profile(profile))
     }
 
     /// Legacy: returns the frozen initial-turn reasoning effort, including the initial model default.
@@ -885,7 +677,6 @@ impl TurnContext {
             developer_instructions: self.developer_instructions.clone(),
             multi_agent_version: self.multi_agent_version,
             saved_multi_agent_version: self.saved_multi_agent_version,
-            network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             available_models,
             subagent_model_catalog_details,
@@ -897,8 +688,6 @@ impl TurnContext {
             turn_timing_state: Arc::clone(&self.turn_timing_state),
             terminal_error: Arc::clone(&self.terminal_error),
             retained_prompts: Arc::clone(&self.retained_prompts),
-            session_grants: Arc::clone(&self.session_grants),
-            turn_grants: Arc::clone(&self.turn_grants),
             server_model_warning_emitted: AtomicBool::new(
                 self.server_model_warning_emitted.load(Ordering::Relaxed),
             ),
@@ -953,14 +742,6 @@ impl TurnContext {
 
 /// The effort in use when it was last recorded, which System1 can change after the turn starts.
 pub(crate) struct AppliedEffort(pub(crate) ReasoningEffort);
-
-/// Grants and their review requirement share a lock so readers cannot see a new grant before
-/// its strict-review requirement.
-#[derive(Debug, Default)]
-struct TurnGrants {
-    granted_permissions_by_environment_id: HashMap<String, AdditionalPermissionProfile>,
-    strict_auto_review_enabled: bool,
-}
 
 fn local_time_context() -> (String, String) {
     match iana_time_zone::get_timezone() {
@@ -1069,7 +850,6 @@ impl Session {
         &self,
         thread_id: ThreadId,
         session_id: SessionId,
-        session_grants: Arc<StdMutex<HashMap<String, AdditionalPermissionProfile>>>,
         auth_manager: Option<Arc<AuthManager>>,
         session_telemetry: &SessionTelemetry,
         provider: SharedModelProvider,
@@ -1079,7 +859,6 @@ impl Session {
         step_settings: Arc<ResolvedStepSettings>,
         models_manager: &SharedModelsManager,
         base_catalog: Option<(&dyn ModelsManager, Vec<ModelInfo>)>,
-        network: Option<NetworkProxy>,
         environments: TurnEnvironmentSnapshot,
         cwd: AbsolutePathBuf,
         sub_id: String,
@@ -1133,17 +912,7 @@ impl Session {
         let permission_profile = environments.permission_profile_or_else(|| {
             per_turn_config.permissions.effective_permission_profile()
         });
-        // TODO(anp): Record the Windows sandbox selection for each environment in turn metadata.
-        let windows_sandbox_selection = environments
-            .resolve_env(/*target*/ None)
-            .map(TurnEnvironment::windows_sandbox_selection_for_turn_metadata)
-            .unwrap_or_else(|_| {
-                configured_windows_sandbox_selection(
-                    session_configuration.windows_sandbox_type,
-                    session_configuration.windows_sandbox_level,
-                    &PathUri::from_abs_path(&cwd),
-                )
-            });
+        let windows_sandbox_selection = codex_file_system::WindowsSandboxSelection::Disabled;
         let per_turn_config = Arc::new(per_turn_config);
         let turn_metadata_state = Arc::new(TurnMetadataState::new(
             session_id.to_string(),
@@ -1156,8 +925,7 @@ impl Session {
             cwd.clone(),
             &permission_profile,
             windows_sandbox_selection,
-            network.is_some()
-                && Self::managed_network_proxy_active_for_permission_profile(&permission_profile),
+            /*managed_network_proxy_active*/ false,
             model_info,
         ));
         turn_metadata_state
@@ -1204,7 +972,6 @@ impl Session {
             developer_instructions: session_configuration.developer_instructions.clone(),
             multi_agent_version,
             saved_multi_agent_version: self.saved_multi_agent_version,
-            network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
             available_models,
             subagent_model_catalog_details,
@@ -1215,8 +982,6 @@ impl Session {
             turn_timing_state: Arc::new(TurnTimingState::default()),
             terminal_error: Arc::new(Mutex::new(None)),
             retained_prompts: Arc::default(),
-            session_grants,
-            turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
             cyber_access_program: None,
@@ -1429,16 +1194,7 @@ impl Session {
             );
             let skills_input =
                 skills_input.with_agent_role(session_configuration.session_source.get_agent_role());
-            let access = fs.map(|environment| {
-                let grants = self
-                    .services
-                    .granted_permissions_by_environment_id
-                    .lock()
-                    .expect("session permission grants lock poisoned")
-                    .get(&environment.selection.environment_id)
-                    .cloned();
-                environment.fs_accessor(grants)
-            });
+            let access = fs.map(TurnEnvironment::fs_accessor);
             let snapshot = self
                 .services
                 .skills_service
@@ -1482,7 +1238,6 @@ impl Session {
         let mut turn_context: TurnContext = self.make_turn_context(
             self.thread_id(),
             self.session_id(),
-            Arc::clone(&self.services.granted_permissions_by_environment_id),
             Some(Arc::clone(&self.services.auth_manager)),
             &self.services.session_telemetry,
             session_configuration.provider.clone(),
@@ -1492,10 +1247,6 @@ impl Session {
             step_settings,
             catalog,
             base_catalog,
-            self.services
-                .network_proxy
-                .load_full()
-                .map(|started_proxy| started_proxy.proxy()),
             turn_environments,
             cwd,
             sub_id,

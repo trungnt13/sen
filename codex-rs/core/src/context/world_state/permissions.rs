@@ -1,4 +1,4 @@
-//! Tracks model-visible permission instructions and approved-command prefix changes.
+//! Tracks model-visible Full Access instructions.
 
 use super::PreviousSectionState;
 use super::SectionTransition;
@@ -6,30 +6,21 @@ use super::WorldStateContextFragment;
 use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
-use crate::context::ApprovedCommandPrefixSaved;
 use crate::context::ContextualUserFragment;
 use crate::context::PermissionsInstructions;
 use crate::context::environment_context::push_xml_escaped_text;
-use codex_execpolicy::Policy;
 use codex_extension_api::RenderedWorldStateFragment;
-use codex_prompts::ApprovalPromptContext;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
-use codex_protocol::models::PermissionProfile;
-use codex_protocol::models::format_allow_prefixes;
 use codex_protocol::models::input_text;
-use codex_protocol::permissions::FileSystemSandboxPolicyContext;
-use codex_protocol::protocol::AskForApproval;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// Permission instructions currently visible to the model.
 #[derive(Clone, Debug)]
 pub(crate) struct PermissionsState {
-    saved_prefix_heading: Option<String>,
     snapshot: PermissionsSnapshot,
     // None is unscoped text: the legacy description or the thread-default fallback.
     descriptions: BTreeMap<Option<String>, PermissionDescription>,
@@ -59,34 +50,10 @@ pub(crate) enum PermissionsSnapshot {
 }
 
 impl PermissionDescription {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        permission_profile: &PermissionProfile,
-        approval_policy: AskForApproval,
-        approval_context: ApprovalPromptContext<'_>,
-        exec_policy: &Policy,
-        cwd: &Path,
-        paths: Option<&FileSystemSandboxPolicyContext<'_>>,
-        exec_permission_approvals_enabled: bool,
-        request_permissions_tool_enabled: bool,
-    ) -> Self {
-        let (instructions, instructions_without_approved_prefixes) =
-            PermissionsInstructions::with_and_without_approved_prefixes(
-                permission_profile,
-                approval_policy,
-                approval_context,
-                exec_policy,
-                cwd,
-                paths,
-                exec_permission_approvals_enabled,
-                request_permissions_tool_enabled,
-            );
+    pub(crate) fn new(model_messages: codex_prompts::ResolvedModelMessages<'_>) -> Self {
+        let instructions = PermissionsInstructions::full_access(model_messages);
         Self {
-            fingerprint: WorldStateHash::from_fragment(
-                instructions_without_approved_prefixes
-                    .as_ref()
-                    .unwrap_or(&instructions),
-            ),
+            fingerprint: WorldStateHash::from_fragment(&instructions),
             instructions,
         }
     }
@@ -95,11 +62,9 @@ impl PermissionDescription {
 impl PermissionsState {
     pub(crate) fn new(
         descriptions: BTreeMap<Option<String>, PermissionDescription>,
-        exec_policy: &Policy,
-        approval_context: ApprovalPromptContext<'_>,
         per_environment: bool,
     ) -> Self {
-        let approved_command_prefixes = exec_policy.get_allowed_prefixes().into_iter().collect();
+        let approved_command_prefixes = BTreeSet::new();
         let snapshot = if per_environment {
             PermissionsSnapshot::Scoped {
                 environments: descriptions
@@ -120,9 +85,6 @@ impl PermissionsState {
             }
         };
         Self {
-            saved_prefix_heading: approval_context
-                .approved_command_prefix_saved_heading()
-                .map(str::to_owned),
             snapshot,
             descriptions,
         }
@@ -213,23 +175,6 @@ impl WorldStateSection for PermissionsState {
                     ));
                 }
             }
-            // Saved prefixes apply to every environment, including those whose own
-            // description did not change. A removal instead refreshes the full text.
-            if !prefixes_removed
-                && let Some(previous_prefixes) = previous_prefixes
-                && previous_prefixes != approved_command_prefixes
-            {
-                let added = approved_command_prefixes
-                    .difference(previous_prefixes)
-                    .cloned()
-                    .collect();
-                if let Some(prefixes) = format_allow_prefixes(added) {
-                    updates.push(WorldStateUpdate::fragment(ApprovedCommandPrefixSaved::new(
-                        prefixes,
-                        self.saved_prefix_heading.as_deref(),
-                    )));
-                }
-            }
             return (Some(current), updates);
         }
         let instructions = &self.descriptions[&None].instructions;
@@ -249,32 +194,6 @@ impl WorldStateSection for PermissionsState {
             return (Some(current), updates);
         }
         match (previous, &self.snapshot) {
-            (
-                PreviousSectionState::Known(PermissionsSnapshot::Current {
-                    instructions: previous_instructions,
-                    approved_command_prefixes: previous_prefixes,
-                }),
-                PermissionsSnapshot::Current {
-                    instructions,
-                    approved_command_prefixes,
-                },
-            ) if previous_instructions == instructions => {
-                if previous_prefixes.is_subset(approved_command_prefixes) {
-                    let added_prefixes = approved_command_prefixes
-                        .difference(previous_prefixes)
-                        .cloned()
-                        .collect();
-                    if let Some(prefixes) = format_allow_prefixes(added_prefixes) {
-                        return (
-                            Some(current),
-                            vec![WorldStateUpdate::fragment(ApprovedCommandPrefixSaved::new(
-                                prefixes,
-                                self.saved_prefix_heading.as_deref(),
-                            ))],
-                        );
-                    }
-                }
-            }
             (
                 PreviousSectionState::Known(PermissionsSnapshot::Legacy(previous)),
                 PermissionsSnapshot::Current { .. },
@@ -325,7 +244,3 @@ fn scoped_permissions_update(
         content_kind: ContentItemKind("permissions.instructions".to_string()),
     })
 }
-
-#[cfg(test)]
-#[path = "permissions_tests.rs"]
-mod tests;

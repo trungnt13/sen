@@ -24,259 +24,40 @@ fn non_empty_exec_snippet(command: &[String]) -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReviewDecision {
-    Approved,
-    ApprovedExecpolicyAmendment {
-        proposed_execpolicy_amendment: ExecPolicyAmendment,
-    },
-    ApprovedForSession,
-    NetworkPolicyAmendment {
-        network_policy_amendment: NetworkPolicyAmendment,
-    },
     Denied,
     TimedOut,
-    Abort,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ApprovalDecisionSubject {
-    Command(Vec<String>),
-    NetworkAccess { target: String },
-}
-
-pub fn new_approval_decision_cell(
-    subject: ApprovalDecisionSubject,
+pub(crate) fn new_approval_decision_cell(
+    command: Vec<String>,
     decision: ReviewDecision,
-    actor: ApprovalDecisionActor,
 ) -> Box<dyn HistoryCell> {
-    use ReviewDecision::*;
-    use codex_protocol::approvals::NetworkPolicyRuleAction;
-
-    let (symbol, summary): (Span<'static>, Vec<Span<'static>>) = match decision {
-        Approved => match subject {
-            ApprovalDecisionSubject::Command(command) => {
-                let summary = if let Some(snippet) = non_empty_exec_snippet(&command) {
-                    vec![
-                        actor.subject().into(),
-                        "approved".bold(),
-                        " SEN to run ".into(),
-                        Span::from(snippet).dim(),
-                        " this time".bold(),
-                    ]
-                } else {
-                    vec![
-                        actor.subject().into(),
-                        "approved".bold(),
-                        " this request".into(),
-                        " this time".bold(),
-                    ]
-                };
-                ("✔ ".green(), summary)
-            }
-            ApprovalDecisionSubject::NetworkAccess { target } => (
-                "✔ ".green(),
-                vec![
-                    actor.subject().into(),
-                    "approved".bold(),
-                    " SEN network access to ".into(),
-                    Span::from(target).dim(),
-                    " this time".bold(),
-                ],
-            ),
-        },
-        ApprovedExecpolicyAmendment {
-            proposed_execpolicy_amendment,
-        } => {
-            let snippet = Span::from(exec_snippet(&proposed_execpolicy_amendment.command)).dim();
-            (
-                "✔ ".green(),
-                vec![
-                    actor.subject().into(),
-                    "approved".bold(),
-                    " SEN to always run commands that start with ".into(),
-                    snippet,
-                ],
-            )
-        }
-        ApprovedForSession => match subject {
-            ApprovalDecisionSubject::Command(command) => {
-                let summary = if let Some(snippet) = non_empty_exec_snippet(&command) {
-                    vec![
-                        actor.subject().into(),
-                        "approved".bold(),
-                        " SEN to run ".into(),
-                        Span::from(snippet).dim(),
-                        " every time this session".bold(),
-                    ]
-                } else {
-                    vec![
-                        actor.subject().into(),
-                        "approved".bold(),
-                        " this request".into(),
-                        " every time this session".bold(),
-                    ]
-                };
-                ("✔ ".green(), summary)
-            }
-            ApprovalDecisionSubject::NetworkAccess { target } => (
-                "✔ ".green(),
-                vec![
-                    actor.subject().into(),
-                    "approved".bold(),
-                    " SEN network access to ".into(),
-                    Span::from(target).dim(),
-                    " every time this session".bold(),
-                ],
-            ),
-        },
-        NetworkPolicyAmendment {
-            network_policy_amendment,
-        } => {
-            let target = match subject {
-                ApprovalDecisionSubject::NetworkAccess { target } => target,
-                ApprovalDecisionSubject::Command(_) => network_policy_amendment.host,
-            };
-            match network_policy_amendment.action {
-                NetworkPolicyRuleAction::Allow => (
-                    "✔ ".green(),
-                    vec![
-                        actor.subject().into(),
-                        "persisted".bold(),
-                        " SEN network access to ".into(),
-                        Span::from(target).dim(),
-                    ],
-                ),
-                NetworkPolicyRuleAction::Deny => (
-                    "✗ ".red(),
-                    vec![
-                        actor.subject().into(),
-                        "denied".bold(),
-                        " SEN network access to ".into(),
-                        Span::from(target).dim(),
-                        " and saved that rule".into(),
-                    ],
-                ),
-            }
-        }
-        Denied => match subject {
-            ApprovalDecisionSubject::Command(command) => {
-                let summary = if let Some(snippet) = non_empty_exec_snippet(&command) {
-                    let snippet = Span::from(snippet).dim();
-                    match actor {
-                        ApprovalDecisionActor::User => vec![
-                            actor.subject().into(),
-                            "did not approve".bold(),
-                            " SEN to run ".into(),
-                            snippet,
-                        ],
-                        ApprovalDecisionActor::Guardian => vec![
-                            "Request ".into(),
-                            "denied".bold(),
-                            " for SEN to run ".into(),
-                            snippet,
-                        ],
-                    }
-                } else {
-                    match actor {
-                        ApprovalDecisionActor::User => vec![
-                            actor.subject().into(),
-                            "did not approve".bold(),
-                            " this request".into(),
-                        ],
-                        ApprovalDecisionActor::Guardian => {
-                            vec!["Request ".into(), "denied".bold()]
-                        }
-                    }
-                };
-                ("✗ ".red(), summary)
-            }
-            ApprovalDecisionSubject::NetworkAccess { target } => (
-                "✗ ".red(),
-                vec![
-                    actor.subject().into(),
-                    "did not approve".bold(),
-                    " SEN network access to ".into(),
-                    Span::from(target).dim(),
-                ],
-            ),
-        },
-        TimedOut => match subject {
-            ApprovalDecisionSubject::Command(command) => {
-                let summary = if let Some(snippet) = non_empty_exec_snippet(&command) {
-                    vec![
-                        "Review ".into(),
-                        "timed out".bold(),
-                        " before SEN could run ".into(),
-                        Span::from(snippet).dim(),
-                    ]
-                } else {
-                    vec![
-                        "Review ".into(),
-                        "timed out".bold(),
-                        " before this request could be approved".into(),
-                    ]
-                };
-                ("✗ ".red(), summary)
-            }
-            ApprovalDecisionSubject::NetworkAccess { target } => (
-                "✗ ".red(),
-                vec![
-                    "Review ".into(),
-                    "timed out".bold(),
-                    " before SEN could access ".into(),
-                    Span::from(target).dim(),
-                ],
-            ),
-        },
-        Abort => match subject {
-            ApprovalDecisionSubject::Command(command) => {
-                let summary = if let Some(snippet) = non_empty_exec_snippet(&command) {
-                    vec![
-                        actor.subject().into(),
-                        "canceled".bold(),
-                        " the request to run ".into(),
-                        Span::from(snippet).dim(),
-                    ]
-                } else {
-                    vec![
-                        actor.subject().into(),
-                        "canceled".bold(),
-                        " this request".into(),
-                    ]
-                };
-                ("✗ ".red(), summary)
-            }
-            ApprovalDecisionSubject::NetworkAccess { target } => (
-                "✗ ".red(),
-                vec![
-                    actor.subject().into(),
-                    "canceled".bold(),
-                    " the request for SEN network access to ".into(),
-                    Span::from(target).dim(),
-                ],
-            ),
-        },
+    let snippet = non_empty_exec_snippet(&command).map(|snippet| Span::from(snippet).dim());
+    let summary = match (decision, snippet) {
+        (ReviewDecision::Denied, Some(snippet)) => vec![
+            "Request ".into(),
+            "denied".bold(),
+            " for SEN to run ".into(),
+            snippet,
+        ],
+        (ReviewDecision::Denied, None) => vec!["Request ".into(), "denied".bold()],
+        (ReviewDecision::TimedOut, Some(snippet)) => vec![
+            "Review ".into(),
+            "timed out".bold(),
+            " before SEN could run ".into(),
+            snippet,
+        ],
+        (ReviewDecision::TimedOut, None) => vec![
+            "Review ".into(),
+            "timed out".bold(),
+            " before this request could be approved".into(),
+        ],
     };
-
     Box::new(PrefixedWrappedHistoryCell::new(
         Line::from(summary),
-        symbol,
+        "✗ ".red(),
         "  ",
     ))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalDecisionActor {
-    User,
-    Guardian,
-}
-
-impl ApprovalDecisionActor {
-    fn subject(self) -> &'static str {
-        match self {
-            Self::User => "You ",
-            Self::Guardian => "Auto-reviewer ",
-        }
-    }
 }
 
 pub fn new_guardian_denied_patch_request(files: Vec<String>) -> Box<dyn HistoryCell> {

@@ -1695,10 +1695,6 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
                 client_mcp_extensions,
             ),
         );
-        assert!(Arc::ptr_eq(
-            &reloaded_child.session.services.exec_policy,
-            &parent_thread.session.services.exec_policy,
-        ));
     }
     assert_eq!(
         reloaded_child.config_snapshot().await.model,

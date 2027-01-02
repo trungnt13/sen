@@ -75,6 +75,10 @@ impl ExperimentalFeaturesView {
         app_event_tx: AppEventSender,
         keymap: ListKeymap,
     ) -> Self {
+        let features: Vec<_> = features
+            .into_iter()
+            .filter(|feature| feature.key != "guardian_approval")
+            .collect();
         let mut view = Self {
             discovery_status: if catalog_rx.is_some() {
                 "Loading server experiments…"
@@ -175,17 +179,13 @@ impl ExperimentalFeaturesView {
     }
 
     fn save_special_controls(&mut self) {
-        // Keep the two unmigrated controls on their existing writer, including
-        // its runtime and permission side effects. Never retry them generically.
         let mut updates = Vec::new();
         for (item, initial) in self.features.iter().zip(&mut self.initial_enabled) {
             if item.writable
                 && item.enabled != *initial
-                && let Some(feature) = [Feature::PreventIdleSleep, Feature::GuardianApproval]
-                    .into_iter()
-                    .find(|feature| feature.key() == item.key)
+                && Feature::PreventIdleSleep.key() == item.key
             {
-                updates.push((feature, item.enabled));
+                updates.push((Feature::PreventIdleSleep, item.enabled));
                 *initial = item.enabled;
             }
         }
@@ -243,10 +243,7 @@ impl BottomPaneView for ExperimentalFeaturesView {
             match result {
                 Ok(result) => {
                     for item in &mut self.features {
-                        if matches!(
-                            item.key.as_str(),
-                            "prevent_idle_sleep" | "guardian_approval"
-                        ) {
+                        if item.key == "prevent_idle_sleep" {
                             continue;
                         }
                         if let Some(feature) = result
@@ -284,7 +281,10 @@ impl BottomPaneView for ExperimentalFeaturesView {
                     if feature.stage != ExperimentalFeatureStage::Beta
                         || matches!(
                             feature.name.as_str(),
-                            "worktrees" | "realtime_conversation" | "tui_extensions_statusline"
+                            "worktrees"
+                                | "realtime_conversation"
+                                | "tui_extensions_statusline"
+                                | "guardian_approval"
                         )
                     {
                         continue;
@@ -292,14 +292,12 @@ impl BottomPaneView for ExperimentalFeaturesView {
                     self.initial_enabled.push(feature.enabled);
                     self.features.push(ExperimentalFeatureItem {
                         // Preserve the existing metadata gate for unmigrated controls.
-                        writable: !matches!(
-                            feature.name.as_str(),
-                            "prevent_idle_sleep" | "guardian_approval"
-                        ) || FEATURES.iter().any(|spec| {
-                            spec.key == feature.name
-                                && spec.stage.experimental_menu_name().is_some()
-                                && spec.default_enabled == feature.default_enabled
-                        }),
+                        writable: feature.name != "prevent_idle_sleep"
+                            || FEATURES.iter().any(|spec| {
+                                spec.key == feature.name
+                                    && spec.stage.experimental_menu_name().is_some()
+                                    && spec.default_enabled == feature.default_enabled
+                            }),
                         key: feature.name.clone(),
                         name: feature.display_name.unwrap_or(feature.name),
                         description: feature.description.unwrap_or_default(),

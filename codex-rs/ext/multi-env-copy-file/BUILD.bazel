@@ -4,9 +4,7 @@ codex_rust_crate(
     name = "multi-env-copy-file",
     crate_name = "codex_multi_env_copy_file",
     extra_binaries = [
-        "//codex-rs/bwrap:bwrap",
         "//codex-rs/code-mode-host:codex-code-mode-host",
-        "//codex-rs/linux-sandbox:codex-linux-sandbox",
         "//codex-rs/cli:codex",
     ],
     run_tests_with_wine_exec = True,

@@ -12,11 +12,11 @@ pub(super) fn replayable_prompt(request: &ServerRequest) -> bool {
             params.request,
             codex_app_server_protocol::McpServerElicitationRequest::UserVerification { .. }
         ),
+        ServerRequest::ToolRequestUserInput { .. } => true,
         ServerRequest::CommandExecutionRequestApproval { .. }
         | ServerRequest::FileChangeRequestApproval { .. }
         | ServerRequest::PermissionsRequestApproval { .. }
-        | ServerRequest::ToolRequestUserInput { .. } => true,
-        ServerRequest::DynamicToolCall { .. }
+        | ServerRequest::DynamicToolCall { .. }
         | ServerRequest::ChatgptAuthTokensRefresh { .. }
         | ServerRequest::AttestationGenerate { .. }
         | ServerRequest::ApplyPatchApproval { .. }

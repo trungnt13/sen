@@ -73,7 +73,6 @@ pub(super) fn test_environment_config() -> EnvironmentConfig {
         use_legacy_landlock: false,
         permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::read_only()),
         shell_environment_policy: Default::default(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -99,11 +98,8 @@ async fn resolve_turn_environments(
 }
 
 fn test_runtime_paths() -> ExecServerRuntimeOptions {
-    ExecServerRuntimeOptions::new(
-        std::env::current_exe().expect("current exe"),
-        /*codex_linux_sandbox_exe*/ None,
-    )
-    .expect("runtime paths")
+    ExecServerRuntimeOptions::new(std::env::current_exe().expect("current exe"))
+        .expect("runtime paths")
 }
 
 pub(super) async fn read_websocket_json(websocket: &mut WebSocketStream<TcpStream>) -> Value {
@@ -260,7 +256,6 @@ async fn local_environment_uses_configured_shell_and_login_policy() {
             vec![cwd.join("profile-root").into()],
         ),
         shell_environment_policy: Default::default(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -295,9 +290,7 @@ async fn local_environment_uses_configured_shell_and_login_policy() {
     assert_eq!(environment.shell.as_ref(), Some(&local_shell));
     assert_eq!(environment.config(), &expected_config);
     assert_eq!(
-        environment
-            .sandbox_context(/*additional_permissions*/ None)
-            .policy_context(),
+        environment.sandbox_context().policy_context(),
         FileSystemSandboxPolicyContext {
             cwd: environment.cwd(),
             workspace_roots: &[],
@@ -544,7 +537,6 @@ async fn snapshot_refreshes_readiness_in_selection_order(
             vec![cwd.join("profile-root").into()],
         ),
         shell_environment_policy: Default::default(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -737,9 +729,7 @@ async fn snapshot_refreshes_readiness_in_selection_order(
     let expected_temporary_directories =
         [PathUri::parse("file:///tmp/remote").expect("remote temporary directory")];
     assert_eq!(
-        environment
-            .sandbox_context(/*additional_permissions*/ None)
-            .policy_context(),
+        environment.sandbox_context().policy_context(),
         FileSystemSandboxPolicyContext {
             cwd: environment.cwd(),
             workspace_roots: &[],
@@ -1014,7 +1004,6 @@ async fn inherited_environment_reuses_parent_handle_and_uses_child_config() {
             vec![cwd.join("child-profile-root").into()],
         ),
         shell_environment_policy: Default::default(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -1038,16 +1027,11 @@ async fn inherited_environment_reuses_parent_handle_and_uses_child_config() {
     assert!(Arc::ptr_eq(inherited.environment(), &inherited_environment));
     assert_eq!(inherited.config(), &child_config);
     assert_eq!(
-        inherited
-            .sandbox_context(/*additional_permissions*/ None)
-            .user_home_dir,
+        inherited.sandbox_context().user_home_dir,
         Some(PathUri::parse("file:///home/inherited").expect("home directory")),
     );
     assert_eq!(
-        inherited
-            .sandbox_context(/*additional_permissions*/ None)
-            .temporary_directories
-            .as_deref(),
+        inherited.sandbox_context().temporary_directories.as_deref(),
         Some([PathUri::parse("file:///tmp/inherited").expect("temporary directory")].as_slice())
     );
 }
@@ -1089,7 +1073,6 @@ async fn owner_environment_config_is_inherited_and_reset_for_new_cwd() {
         use_legacy_landlock: false,
         permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::read_only()),
         shell_environment_policy: Default::default(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,

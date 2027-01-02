@@ -107,7 +107,6 @@ impl AppsRequestProcessor {
                             .then(|| Arc::clone(&auth_manager));
                     self.thread_manager.runtime_auth_for_mcp_manager(&config, &mcp_manager)?;
                     let runtime = McpRuntime::new(McpRuntimeInput {
-                        network_policy_metadata: None,
                         runtime_auth: mcp_manager.runtime_auth_for_config(&config),
                         // A background reconnect could publish a new snapshot after this
                         // request has already observed a failed refresh.

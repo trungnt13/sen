@@ -31,7 +31,6 @@ use codex_core::config::Config;
 use codex_core::resolve_installation_id;
 use codex_core::shell::Shell;
 use codex_core::shell::get_shell_by_model_provided_path;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::RemoveOptions;
@@ -170,10 +169,9 @@ pub fn environment_config_for_selection(
         workspace_roots: selection.workspace_roots.clone(),
         permission_profile,
         shell_environment_policy: permissions.shell_environment_policy.clone(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(config),
+        windows_sandbox_level: WindowsSandboxLevel::Disabled,
         windows_sandbox_type: permissions.windows_sandbox_type,
         use_legacy_landlock: config.features.use_legacy_landlock(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: None,
@@ -850,17 +848,8 @@ impl TestCodexBuilder {
             .exec_server_url
             .clone()
             .or_else(|| test_env.exec_server_url.clone());
-        #[cfg(target_os = "linux")]
-        let codex_linux_sandbox_exe = Some(
-            crate::find_codex_linux_sandbox_exe()
-                .context("should find binary for codex-linux-sandbox")?,
-        );
-        #[cfg(not(target_os = "linux"))]
-        let codex_linux_sandbox_exe = None;
-        let local_runtime_paths = codex_exec_server::ExecServerRuntimeOptions::new(
-            crate::exec_server_helper_exe()?,
-            codex_linux_sandbox_exe,
-        )?;
+        let local_runtime_paths =
+            codex_exec_server::ExecServerRuntimeOptions::new(crate::exec_server_helper_exe()?)?;
         let environment_manager = Arc::new(if include_local_environment {
             codex_exec_server::EnvironmentManager::create_for_tests_with_local(
                 exec_server_url,

@@ -67,7 +67,7 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 }
 
 ssh "${remote_host}" "mkdir -p ${remote_path}"
-ssh "${remote_host}" -C "sudo apt-get install rsync libcap-dev"
+ssh "${remote_host}" -C "sudo apt-get install rsync"
 
 sync_instance_id="$(date +%s)-$$"
 

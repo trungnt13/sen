@@ -100,19 +100,6 @@ pub(super) fn project_config_warning(config: &Config) -> Option<String> {
     Some(message)
 }
 
-pub(super) fn emit_system_bwrap_warning(app_event_tx: &AppEventSender, config: &Config) {
-    let Some(message) = codex_sandboxing::system_bwrap_warning(
-        &config.permissions.effective_permission_profile(),
-        &config.cwd,
-    ) else {
-        return;
-    };
-
-    app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
-        history_cell::StartupWarningsCell::new(vec![message]),
-    )));
-}
-
 pub(super) fn model_upgrade_for_migration(
     model_provider_id: &str,
     model: &str,

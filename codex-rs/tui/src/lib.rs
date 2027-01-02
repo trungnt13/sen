@@ -109,7 +109,6 @@ mod app_info;
 mod app_server_approval_conversions;
 mod app_server_connection;
 mod app_server_session;
-mod approval_events;
 mod async_question_reply;
 mod backend_banners;
 mod backend_id;
@@ -133,7 +132,6 @@ mod device_login;
 mod experimental_features;
 mod image_decode;
 mod markdown_copy;
-mod permission_discovery;
 mod reactive;
 mod security_setup;
 mod worktree_browser;
@@ -263,6 +261,7 @@ pub use update_action::DaemonUpdateSource;
 pub use update_action::UpdateAction;
 #[cfg(not(debug_assertions))]
 pub use update_action::get_update_action;
+mod thread_environment_host;
 mod update_prompt;
 mod update_versions;
 mod updates;
@@ -272,7 +271,6 @@ mod user_prompt;
 mod version;
 mod vim_search;
 mod width;
-mod windows_sandbox;
 mod workspace_command;
 mod workspace_messages;
 
@@ -1108,7 +1106,6 @@ fn loader_overrides_are_default(loader_overrides: &LoaderOverrides) -> bool {
         && loader_overrides.system_requirements_path.is_none()
         && !loader_overrides.ignore_managed_requirements
         && !loader_overrides.ignore_user_config
-        && !loader_overrides.ignore_user_and_project_exec_policy_rules
         && loader_overrides
             .macos_managed_config_requirements_base64
             .is_none();
@@ -1381,8 +1378,6 @@ async fn run_ratatui_app(
     let mut app_server = Some(app_server_session);
     // Folder consent runs after the picker resolves the actual destination.
     let should_show_trust_screen_flag = false;
-    #[cfg(target_os = "windows")]
-    let mut trust_decision_was_made = false;
     let mut startup_model_provider = initial_config.model_provider_id.clone();
     let Some(active_app_server) = app_server.as_mut() else {
         unreachable!("app server should exist when auth is required");
@@ -1469,11 +1464,6 @@ async fn run_ratatui_app(
             shutdown_startup_session(app_server.take(), &mut terminal_restore_guard).await;
             let _ = tui.terminal.clear();
             return Ok(AppExitInfo::default());
-        }
-        #[cfg(target_os = "windows")]
-        {
-            trust_decision_was_made =
-                !uses_remote_workspace && onboarding_result.directory_trust_persisted;
         }
         if let Some(selected_id) = onboarding_result.selected_gateway {
             // Account state belongs to the provider captured by the embedded server at startup.
@@ -2052,10 +2042,6 @@ async fn run_ratatui_app(
                 )
                 .with_local_codex_home(&config.codex_home);
             }
-            #[cfg(target_os = "windows")]
-            {
-                trust_decision_was_made = true;
-            }
         } else if consent.should_exit {
             // Startup cannot return to the overview's reconnect loop until bootstrap completes.
             if let codex_app_server_client::AppServerRequestHandle::Remote(handle) =
@@ -2127,10 +2113,6 @@ async fn run_ratatui_app(
 
     set_default_client_residency_requirement(config.enforce_residency.value());
     let is_first_run = config.active_project.trust_level.is_none();
-    #[cfg(target_os = "windows")]
-    let should_prompt_windows_sandbox_nux_at_startup = trust_decision_was_made;
-    #[cfg(not(target_os = "windows"))]
-    let should_prompt_windows_sandbox_nux_at_startup = false;
 
     if matches!(
         session_selection,
@@ -2338,7 +2320,6 @@ async fn run_ratatui_app(
         initial_permission_config,
         feedback,
         is_first_run,
-        should_prompt_windows_sandbox_nux_at_startup,
         app_server_target,
         environment_manager,
         startup_elapsed_before_app,

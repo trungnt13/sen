@@ -68,14 +68,16 @@ def smoke_package(archive_path, release_target, variant, version, inspect_only):
     executables = {f"bin/{variant}", "codex-path/rg"}
     if variant != "codex-exec-server":
         executables.update({"bin/codex-code-mode-host", "bin/codex-exec-server"})
-    if spec.is_linux:
-        executables.add("codex-resources/bwrap")
     required_files = executables | {"codex-package.json"}
     with tarfile.open(archive_path, "r:gz") as archive:
         members = archive.getmembers()
+        names = {member.name for member in members}
+        allowed = required_dirs | required_files
+        if spec.is_linux and "codex-resources/bwrap" in names:
+            allowed.add("codex-resources/bwrap")
         if (
-            {member.name for member in members} != required_dirs | required_files
-            or len(members) != len(required_dirs | required_files)
+            names != allowed
+            or len(members) != len(allowed)
             or any(
                 not member.isdir()
                 if member.name in required_dirs
@@ -358,12 +360,6 @@ def smoke_resources(package, executables, is_linux):
             if "arm64" not in architectures:
                 raise SystemExit(f"{name} lacks native arm64 code")
     subprocess.run([package / "codex-path/rg", "--version"], check=True, timeout=30)
-    if is_linux:
-        output = subprocess.check_output(
-            [package / "codex-resources/bwrap", "--help"], text=True, timeout=30
-        )
-        if not all(option in output for option in ("--argv0", "--perms", "--as-pid-1")):
-            raise SystemExit("Bundled Bubblewrap lacks required sandbox options")
 
 
 if __name__ == "__main__":

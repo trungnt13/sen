@@ -12,8 +12,6 @@ use super::app_server_requests::ResolvedAppServerRequest;
 use super::dynamic_tool_tasks::DeferredTool;
 use crate::app_event::AppEvent;
 use crate::app_event::RateLimitRefreshOrigin;
-#[cfg(any(target_os = "windows", test))]
-use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_info::app_info_from_api;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::status_account_display_from_auth_mode;
@@ -36,7 +34,6 @@ use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SubAgentSource;
-use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
 use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -488,10 +485,7 @@ impl App {
                     // both the owning thread and the request before dismissing.
                     && (matches!(
                         resolved.request,
-                        ResolvedAppServerRequest::ExecApproval { .. }
-                            | ResolvedAppServerRequest::FileChangeApproval { .. }
-                            | ResolvedAppServerRequest::PermissionsApproval { .. }
-                            | ResolvedAppServerRequest::AppSignIn { .. }
+                        ResolvedAppServerRequest::AppSignIn { .. }
                     ) || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
                 {
                     self.chat_widget
@@ -778,58 +772,6 @@ impl App {
             ServerNotificationThreadTarget::Global => {}
         }
 
-        #[cfg(any(target_os = "windows", test))]
-        if let ServerNotification::WindowsSandboxSetupCompleted(result) = notification {
-            let Some((mode, preset, profile_selection)) =
-                self.windows_sandbox.pending_setup.clone()
-            else {
-                return;
-            };
-            let expected_mode = match mode {
-                WindowsSandboxEnableMode::Elevated => {
-                    codex_app_server_protocol::WindowsSandboxSetupMode::Elevated
-                }
-                WindowsSandboxEnableMode::Legacy => {
-                    codex_app_server_protocol::WindowsSandboxSetupMode::Unelevated
-                }
-            };
-            if result.mode != expected_mode {
-                return;
-            }
-            if result.success {
-                self.app_event_tx
-                    .send(AppEvent::EnableWindowsSandboxForAgentMode {
-                        preset,
-                        mode,
-                        profile_selection,
-                    });
-            } else if mode == WindowsSandboxEnableMode::Elevated {
-                self.app_event_tx
-                    .send(AppEvent::OpenWindowsSandboxFallbackPrompt {
-                        preset,
-                        profile_selection,
-                    });
-            } else {
-                self.windows_sandbox.pending_setup = None;
-                self.chat_widget.clear_windows_sandbox_setup_status();
-                self.windows_sandbox.setup_started_at = None;
-                if self
-                    .chat_widget
-                    .recover_inline_permission_profile_selection()
-                {
-                    self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-                } else {
-                    self.chat_widget
-                        .retain_input_after_failed_permission_selection();
-                }
-                self.chat_widget.add_error_message(format!(
-                    "Windows sandbox setup failed: {}",
-                    result.error.unwrap_or_else(|| "unknown error".to_string())
-                ));
-            }
-            return;
-        }
-
         self.chat_widget
             .handle_server_notification(notification, /*replay_kind*/ None);
     }
@@ -848,6 +790,26 @@ impl App {
             .is_some_and(|owner| owner != backend_id)
         {
             // A shared server may deliver a request owned by another client.
+            return;
+        }
+        if matches!(
+            request,
+            ServerRequest::CommandExecutionRequestApproval { .. }
+                | ServerRequest::FileChangeRequestApproval { .. }
+                | ServerRequest::PermissionsRequestApproval { .. }
+                | ServerRequest::ApplyPatchApproval { .. }
+                | ServerRequest::ExecCommandApproval { .. }
+        ) {
+            self.reject_unsupported_app_server_request(
+                super::app_server_requests::UnsupportedAppServerRequest {
+                    request_id: request.id().clone(),
+                    message: super::app_server_requests::EXECUTION_APPROVALS_UNSUPPORTED
+                        .to_string(),
+                },
+                &buffered_request,
+                backend_id,
+            )
+            .await;
             return;
         }
         if let Some((kind, _)) =
@@ -1054,25 +1016,8 @@ impl App {
         }
         let unsupported_request = matches!(
             &request,
-            ServerRequest::DynamicToolCall { .. }
-                | ServerRequest::AttestationGenerate { .. }
-                | ServerRequest::ApplyPatchApproval { .. }
-                | ServerRequest::ExecCommandApproval { .. }
+            ServerRequest::DynamicToolCall { .. } | ServerRequest::AttestationGenerate { .. }
         );
-        if let ServerRequest::PermissionsRequestApproval { request_id, params } = &request
-            && let Err(err) = CoreRequestPermissionProfile::try_from(params.permissions.clone())
-        {
-            self.reject_unsupported_app_server_request(
-                super::app_server_requests::UnsupportedAppServerRequest {
-                    request_id: request_id.clone(),
-                    message: format!("failed to localize requested filesystem paths: {err}"),
-                },
-                &buffered_request,
-                app_server_client.backend_id(),
-            )
-            .await;
-            return;
-        }
         // An unsubscribe reply can overtake previously queued requests. This detached
         // channel cannot answer them; resume reissues requests still pending at attach.
         if let Some(id) = thread_id

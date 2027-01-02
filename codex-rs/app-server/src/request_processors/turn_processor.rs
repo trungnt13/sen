@@ -6,6 +6,7 @@ use crate::error_code::method_not_found;
 use chrono::Utc;
 use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
+use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::ThreadEnvironmentAttachParams;
 use codex_app_server_protocol::ThreadEnvironmentAttachResponse;
 use codex_app_server_protocol::ThreadGuardianReviewParams;
@@ -642,8 +643,7 @@ impl TurnRequestProcessor {
             }
             requested_model = None;
         }
-        let requirements = self
-            .config_manager
+        self.config_manager
             .check_thread_model_provider_for_selection(
                 &thread,
                 ModelSelection::CurrentWindow(requested_model),
@@ -767,7 +767,8 @@ impl TurnRequestProcessor {
         let thread_settings = self
             .build_thread_settings_overrides(
                 thread.as_ref(),
-                Some(&requirements),
+                thread_id,
+                &request_id,
                 ThreadSettingsBuildParams {
                     method: "turn/start",
                     disabled_plugin_ids: params.disabled_plugin_ids,
@@ -846,7 +847,6 @@ impl TurnRequestProcessor {
                     thread_id,
                     Arc::clone(&thread),
                     thread.config().await,
-                    config_snapshot.permission_profile,
                     &config_snapshot.session_source,
                 );
             }
@@ -933,7 +933,8 @@ impl TurnRequestProcessor {
     async fn build_thread_settings_overrides(
         &self,
         thread: &CodexThread,
-        requirements: Option<&codex_config::ConfigRequirementsToml>,
+        thread_id: ThreadId,
+        request_id: &ConnectionRequestId,
         params: ThreadSettingsBuildParams,
     ) -> Result<codex_protocol::protocol::ThreadSettingsOverrides, JSONRPCErrorError> {
         let ThreadSettingsBuildParams {
@@ -964,13 +965,24 @@ impl TurnRequestProcessor {
 
         let collaboration_mode =
             collaboration_mode.map(|mode| self.normalize_collaboration_mode(mode));
+        if approval_policy.is_some_and(|policy| {
+            policy.to_core() != codex_protocol::protocol::AskForApproval::Never
+        }) || sandbox_policy
+            .as_ref()
+            .is_some_and(|policy| !matches!(policy, SandboxPolicy::DangerFullAccess))
+            || permissions.as_deref().is_some_and(|id| {
+                id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            })
+        {
+            warn_thread_full_access(
+                &self.thread_state_manager,
+                &self.outgoing,
+                thread_id,
+                request_id.connection_id,
+            )
+            .await;
+        }
         let has_environment_override = environment_requests.is_some();
-        let snapshot = if permissions.is_some() {
-            Some(thread.config_snapshot().await)
-        } else {
-            None
-        };
-
         let has_any_overrides = has_environment_override
             || disabled_plugin_ids.is_some()
             || approval_policy.is_some()
@@ -984,114 +996,8 @@ impl TurnRequestProcessor {
             || collaboration_mode.is_some()
             || personality.is_some();
 
-        let approval_policy =
-            approval_policy.map(codex_app_server_protocol::AskForApproval::to_core);
         let approvals_reviewer =
             approvals_reviewer.map(codex_app_server_protocol::ApprovalsReviewer::to_core);
-        let sandbox_policy = if let Some(mut policy) = sandbox_policy {
-            let requirements = match requirements {
-                Some(requirements) => requirements,
-                None => &self
-                    .config_manager
-                    .load_managed_requirements()
-                    .await
-                    .map_err(|err| config_load_error(&err))?,
-            };
-            if ConfigManager::legacy_profile_id(requirements, &policy)?.is_some()
-                && let codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
-                    writable_roots,
-                    ..
-                } = &mut policy
-                && !writable_roots.is_empty()
-            {
-                let selections;
-                let (id, roots) = match &environment_requests {
-                    Some(requests) => requests
-                        .environment_requests
-                        .as_slice()
-                        .as_array()
-                        .map(|[env]| (&env.environment_id, &env.workspace_roots)),
-                    None => {
-                        selections = thread.environment_selections().await;
-                        selections
-                            .as_slice()
-                            .as_array()
-                            .map(|[env]| (&env.environment_id, &env.workspace_roots))
-                    }
-                }
-                .ok_or_else(|| {
-                    invalid_request("sandboxPolicy.writableRoots requires one selected environment")
-                })?;
-                // The legacy response can expand /var to /private/var. Only
-                // resolve system aliases for local roots, never mutable symlinks.
-                let aliases = roots
-                    .iter()
-                    .filter(|_| id == LOCAL_ENVIRONMENT_ID)
-                    .filter_map(|root| root.to_abs_path().ok()?.normalize_system_aliases().ok())
-                    .map(|root| PathUri::from_abs_path(&root))
-                    .collect::<Vec<_>>();
-                if writable_roots.iter().any(|root| {
-                    root.to_inferred_path_uri()
-                        .is_none_or(|path| !roots.contains(&path) && !aliases.contains(&path))
-                }) {
-                    return Err(invalid_request(
-                        "sandboxPolicy.writableRoots exceeds the selected workspace roots",
-                    ));
-                }
-                // Echoed folders must follow the environment, not become absolute grants.
-                writable_roots.clear();
-            }
-            let policy = policy
-                .try_to_core()
-                .map_err(|err| invalid_request(format!("invalid sandboxPolicy: {err}")))?;
-            Some(policy)
-        } else {
-            None
-        };
-        let (permission_profile, active_permission_profile, profile_workspace_roots) =
-            if let Some(permissions) = permissions {
-                let Some(snapshot) = snapshot.as_ref() else {
-                    return Err(internal_error(format!(
-                        "{method} permission selection missing thread snapshot"
-                    )));
-                };
-                let thread_config = thread.config().await;
-                let cwd = environment_requests.as_ref().map_or_else(
-                    || snapshot.cwd().clone(),
-                    |environment_requests| environment_requests.legacy_fallback_cwd.clone(),
-                );
-                let config = self
-                    .config_manager
-                    .load_permission_config_for_thread(&thread_config, cwd, permissions)
-                    .await
-                    .map_err(|error| config_load_error(&error))?;
-                if requirements.is_some_and(|checked| {
-                    let resolved = config.config_layer_stack.requirements_toml();
-                    checked.model_provider != resolved.model_provider
-                        || checked.model_providers != resolved.model_providers
-                }) {
-                    return Err(invalid_request(
-                        "provider requirements changed during turn/start, please retry",
-                    ));
-                }
-                // Startup config is allowed to fall back when requirements
-                // disallow a configured profile. An explicit settings update
-                // is different: reject it before accepting the request.
-                if let Some(warning) = config.startup_warnings.iter().find(|warning| {
-                    warning.contains("Configured value for `permission_profile` is disallowed")
-                }) {
-                    return Err(invalid_request(format!(
-                        "invalid thread settings override: {warning}"
-                    )));
-                }
-                (
-                    Some(config.permissions.permission_profile().clone()),
-                    config.permissions.active_permission_profile(),
-                    Some(config.permissions.profile_workspace_roots().to_vec()),
-                )
-            } else {
-                (None, None, None)
-            };
         let effort = effort.map(Some);
 
         // Standalone model edits are validated by the ordered Core operation. Its
@@ -1104,13 +1010,13 @@ impl TurnRequestProcessor {
                     disabled_plugin_ids: disabled_plugin_ids.clone(),
                     environments: environment_requests.clone(),
                     runtime_workspace_roots: runtime_workspace_roots.clone(),
-                    approval_policy,
+                    approval_policy: approval_policy.map(AskForApproval::to_core),
                     approvals_reviewer,
                     requested_approvals_reviewer: None,
-                    sandbox_policy: sandbox_policy.clone(),
-                    permission_profile: permission_profile.clone(),
-                    active_permission_profile: active_permission_profile.clone(),
-                    profile_workspace_roots: profile_workspace_roots.clone(),
+                    sandbox_policy: None,
+                    permission_profile: None,
+                    active_permission_profile: None,
+                    profile_workspace_roots: None,
                     windows_sandbox_level: None,
                     model: model.clone(),
                     effort: effort.clone(),
@@ -1131,12 +1037,12 @@ impl TurnRequestProcessor {
             disabled_plugin_ids,
             environments: environment_requests,
             runtime_workspace_roots,
-            profile_workspace_roots,
-            approval_policy,
+            profile_workspace_roots: None,
+            approval_policy: approval_policy.map(AskForApproval::to_core),
             approvals_reviewer,
-            sandbox_policy,
-            permission_profile,
-            active_permission_profile,
+            sandbox_policy: None,
+            permission_profile: None,
+            active_permission_profile: None,
             windows_sandbox_level: None,
             model,
             effort,
@@ -1152,7 +1058,7 @@ impl TurnRequestProcessor {
         request_id: &ConnectionRequestId,
         params: ThreadSettingsUpdateParams,
     ) -> Result<ThreadSettingsUpdateResponse, JSONRPCErrorError> {
-        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
         ensure_direct_input_allowed(thread.as_ref()).await?;
         if let Some(model) = params
             .collaboration_mode
@@ -1182,7 +1088,8 @@ impl TurnRequestProcessor {
         let mut thread_settings = self
             .build_thread_settings_overrides(
                 thread.as_ref(),
-                /*requirements*/ None,
+                thread_id,
+                request_id,
                 ThreadSettingsBuildParams {
                     method: "thread/settings/update",
                     disabled_plugin_ids: params.disabled_plugin_ids,

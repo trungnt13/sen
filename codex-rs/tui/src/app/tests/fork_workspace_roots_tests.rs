@@ -143,12 +143,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
         .insert(source_thread_id, tokio::spawn(std::future::pending::<()>()));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let pending = if mode == ThreadParamsMode::Remote {
-        let approval = exec_approval_request(
-            source_thread_id,
-            "source-turn",
-            "command",
-            /*approval_id*/ None,
-        );
+        let approval = request_user_input_request(source_thread_id, "source-turn", "command");
         app.handle_app_server_event(
             &server,
             AppServerEvent::ServerRequest(Box::new(approval.clone())),

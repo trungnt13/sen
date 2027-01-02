@@ -306,16 +306,6 @@ impl App {
         store.note_outbound_op(op);
     }
 
-    pub(super) async fn note_active_thread_outbound_op(&mut self, op: &AppCommand) {
-        if !ThreadEventStore::op_can_change_pending_replay_state(op) {
-            return;
-        }
-        let Some(thread_id) = self.active_thread_id() else {
-            return;
-        };
-        self.note_thread_outbound_op(thread_id, op).await;
-    }
-
     pub(super) async fn active_turn_id_for_thread(&self, thread_id: ThreadId) -> Option<String> {
         let channel = self.threads.thread_event_channels.get(&thread_id)?;
         let store = channel.store.lock().await;
@@ -423,62 +413,6 @@ impl App {
         }
         let thread_label = Some(self.thread_label(thread_id));
         Ok(match request {
-            ServerRequest::CommandExecutionRequestApproval { params, .. } => {
-                let network_approval_context = params.network_approval_context.clone();
-                let additional_permissions = params.additional_permissions.clone();
-                let proposed_execpolicy_amendment = params.proposed_execpolicy_amendment.clone();
-                let proposed_network_policy_amendments =
-                    params.proposed_network_policy_amendments.clone();
-                let approval = ExecApprovalRequest {
-                    kind: params.kind,
-                    has_command_row: false,
-                    thread_id,
-                    thread_label,
-                    id: params
-                        .approval_id
-                        .clone()
-                        .unwrap_or_else(|| params.item_id.clone()),
-                    environment_id: params.environment_id.clone(),
-                    command: params
-                        .command
-                        .as_deref()
-                        .map(split_command_string)
-                        .unwrap_or_default(),
-                    reason: params.reason.clone(),
-                    available_decisions: params.available_decisions.clone().unwrap_or_else(|| {
-                        default_exec_approval_decisions(
-                            network_approval_context.as_ref(),
-                            proposed_execpolicy_amendment.as_ref(),
-                            proposed_network_policy_amendments.as_deref(),
-                            additional_permissions.as_ref(),
-                        )
-                    }),
-                    network_approval_context,
-                    additional_permissions,
-                };
-                Some(ThreadInteractiveRequest::Approval(ApprovalRequest::Exec(
-                    approval,
-                )))
-            }
-            ServerRequest::FileChangeRequestApproval { params, .. } => {
-                let approval = ApplyPatchApprovalRequest {
-                    thread_id,
-                    thread_label,
-                    id: params.item_id.clone(),
-                    reason: params.reason.clone(),
-                    cwd: self
-                        .thread_cwd(thread_id)
-                        .await
-                        .map(|cwd| cwd.to_path_buf()),
-                    changes: self
-                        .thread_file_change_changes(thread_id, &params.turn_id, &params.item_id)
-                        .await
-                        .unwrap_or_default(),
-                };
-                Some(ThreadInteractiveRequest::Approval(
-                    ApprovalRequest::ApplyPatch(approval),
-                ))
-            }
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 if let Some(params) = AppLinkViewParams::from_url_app_server_request(
                     thread_id,
@@ -503,7 +437,7 @@ impl App {
                             requested_schema,
                             ..
                         } => Some(ThreadInteractiveRequest::Approval(
-                            ApprovalRequest::McpElicitation(McpElicitationApprovalRequest {
+                            ApprovalRequest {
                                 has_required_fields: requested_schema
                                     .required
                                     .as_ref()
@@ -514,7 +448,7 @@ impl App {
                                 environment_id: params.environment_id.clone(),
                                 request_id: request_id.clone(),
                                 message: message.clone(),
-                            }),
+                            },
                         )),
                         codex_app_server_protocol::McpServerElicitationRequest::UserVerification {
                             title, description, ..
@@ -547,16 +481,6 @@ impl App {
                     }
                 }
             }
-            ServerRequest::PermissionsRequestApproval { request_id, params } => {
-                let request = PermissionsApprovalRequest::from_params(
-                    thread_label,
-                    request_id.clone(),
-                    params.clone(),
-                )?;
-                Some(ThreadInteractiveRequest::Approval(
-                    ApprovalRequest::Permissions(request),
-                ))
-            }
             _ => None,
         })
     }
@@ -571,7 +495,6 @@ impl App {
                 self.chat_widget.open_app_link_view(params);
             }
             ThreadInteractiveRequest::Approval(request) => {
-                self.render_inactive_patch_preview(&request);
                 self.chat_widget.push_approval_request(request);
                 if self.startup_protected_input_boundary && !self.chat_widget.has_active_modal() {
                     self.startup_pending_protected_request = true;
@@ -586,20 +509,6 @@ impl App {
                     .push_mcp_server_elicitation_request(request);
             }
         }
-    }
-
-    fn render_inactive_patch_preview(&mut self, request: &ApprovalRequest) {
-        let ApprovalRequest::ApplyPatch(request) = request else {
-            return;
-        };
-        if request.thread_label.is_none() || request.changes.is_empty() {
-            return;
-        }
-        self.chat_widget
-            .add_to_history(history_cell::new_patch_event(
-                request.changes.clone(),
-                request.cwd.as_deref().unwrap_or_else(|| Path::new("")),
-            ));
     }
 
     pub(super) async fn pending_inactive_thread_requests(&self) -> Vec<(ThreadId, ServerRequest)> {
@@ -1036,12 +945,6 @@ impl App {
                     .await;
                 Ok(true)
             }
-            AppCommand::ApproveGuardianDeniedAction { event } => {
-                app_server
-                    .thread_approve_guardian_denied_action(thread_id, event)
-                    .await?;
-                Ok(true)
-            }
             _ => Ok(false),
         }
     }
@@ -1101,9 +1004,7 @@ impl App {
             // Another client can resolve a prompt while our reply is queued.
             return Ok(matches!(
                 op,
-                AppCommand::UserInputAnswer { .. }
-                    | AppCommand::RequestPermissionsResponse { .. }
-                    | AppCommand::ResolveAppSignIn { .. }
+                AppCommand::UserInputAnswer { .. } | AppCommand::ResolveAppSignIn { .. }
             ));
         };
         let Some(reply) = resolution.request.reply else {
@@ -1669,7 +1570,7 @@ impl App {
         session.read_only_history = false;
         session.set_fork_parent(notification.thread.forked_from_id.as_deref());
         session.daybreak_enabled = notification.thread.daybreak_enabled.unwrap_or(false);
-        session.windows_sandbox_host = crate::windows_sandbox::host_from_environments(
+        session.environment_host = crate::thread_environment_host::host_from_environments(
             notification.thread.environments.as_deref(),
         );
         // A parent’s collaboration mode can override the child’s reported model and effort.
@@ -1813,14 +1714,6 @@ impl App {
         if let Some(profile) = &self.runtime_permission_profile_override
             && !profile.matches_config(config)
         {
-            if profile.network == config.permissions.network {
-                thread_view
-                    .chat_widget
-                    .set_permission_network(/*network*/ None);
-            }
-            if profile.network == self.config.permissions.network {
-                self.config.permissions.network = None;
-            }
             self.runtime_permission_profile_override = None;
         }
         // Keep App's own constraints when saving the next backend snapshot.
@@ -2102,8 +1995,7 @@ impl App {
         frame_deadline: Instant,
     ) -> Result<()> {
         while let Some(event) = self.pop_active_thread_event() {
-            self.handle_thread_event_now_recovering_file_changes(event)
-                .await;
+            self.handle_thread_event_now(event);
             if Instant::now() >= frame_deadline {
                 break;
             }
@@ -2162,25 +2054,6 @@ impl App {
         let replayed_final_items = realtime_delivery::completed_agent_items(&snapshot);
         let replayed_voice_texts = realtime_delivery::replayed_voice_texts(&snapshot);
         replay_filter::omit_completed_agent_deltas(&mut snapshot.events);
-        let request_changes = snapshot
-            .events
-            .iter()
-            .map(|event| {
-                let ThreadBufferedEvent::Request(request) = event else {
-                    return None;
-                };
-                let ServerRequest::FileChangeRequestApproval { params, .. } = request.as_ref()
-                else {
-                    return None;
-                };
-                file_change_changes(
-                    snapshot.events.iter(),
-                    &snapshot.turns,
-                    &params.turn_id,
-                    &params.item_id,
-                )
-            })
-            .collect::<Vec<_>>();
         let should_buffer_replay = !snapshot.turns.is_empty() || !snapshot.events.is_empty();
         if should_buffer_replay {
             self.app_event_tx
@@ -2260,14 +2133,9 @@ impl App {
                     &self.app_server_target,
                 );
         }
-        for (event, changes) in snapshot.events.into_iter().zip(request_changes) {
+        for event in snapshot.events {
             reasoning_replay.before_event(&event, &mut self.chat_widget);
-            match (event, changes) {
-                (ThreadBufferedEvent::Request(request), Some(changes)) => {
-                    self.handle_file_change_request(*request, changes)
-                }
-                (event, _) => self.handle_thread_event_replay(event),
-            }
+            self.handle_thread_event_replay(event);
         }
         reasoning_replay.restore(&mut self.chat_widget);
         if should_buffer_replay {
@@ -2551,8 +2419,7 @@ impl App {
             None
         };
         let had_active_modal = self.chat_widget.has_active_modal();
-        self.handle_thread_event_now_recovering_file_changes(event)
-            .await;
+        self.handle_thread_event_now(event);
         if let Some(user_message) = automatic_title_user_message
             && let Some(thread_id) = self.active_thread_id()
         {

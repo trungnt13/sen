@@ -167,7 +167,11 @@ async fn explicit_cloud_refresh_publishes_before_admission_and_reuses_catalogs()
     );
     let gate = Arc::new(CatalogGate::default());
     extensions.turn_lifecycle_contributor(gate.clone());
-    let mut builder = apps_enabled_builder(apps.chatgpt_base_url)
+    let mut builder = test_codex()
+        .with_config(move |config| {
+            config.features.enable(Feature::Apps).expect("enable Apps");
+            config.chatgpt_base_url = apps.chatgpt_base_url;
+        })
         .with_exec_server_url("none")
         .with_extensions(Arc::new(extensions.build()))
         .with_auth(CodexAuth::from_external_chatgpt_tokens(
@@ -339,7 +343,11 @@ async fn cloud_skills_reuse_cache_and_invalidate_on_connection_or_auth_change() 
             cloud_skill_enabled: true,
         },
     );
-    let mut builder = apps_enabled_builder(apps.chatgpt_base_url)
+    let mut builder = test_codex()
+        .with_config(move |config| {
+            config.features.enable(Feature::Apps).expect("enable Apps");
+            config.chatgpt_base_url = apps.chatgpt_base_url;
+        })
         .with_exec_server_url("none")
         .with_extensions(Arc::new(extensions.build()))
         .with_auth(CodexAuth::from_external_chatgpt_tokens(

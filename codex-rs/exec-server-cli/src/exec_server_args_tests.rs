@@ -175,9 +175,6 @@ fn standalone_help_documents_executor_options() {
     let help = ExecServerCli::command()
         .term_width(80)
         .mut_arg("exit_on_stdin_close", |arg| arg.hide_env_values(true))
-        .mut_arg("proxy_private_ips_via_upstream", |arg| {
-            arg.hide_env_values(true)
-        })
         .render_long_help()
         .to_string()
         .lines()

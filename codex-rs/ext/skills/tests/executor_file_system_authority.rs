@@ -432,10 +432,7 @@ async fn executor_skill_reads_reject_invalid_resource_handles() {
 async fn windows_executor_skill_read_requires_a_requested_sandbox() -> io::Result<()> {
     let test_root = create_local_skill_root("windows-sandbox")?;
     // Disabled sandbox selection must fail before launching any helper.
-    let runtime_paths = ExecServerRuntimeOptions::new(
-        std::env::current_exe()?,
-        /*codex_linux_sandbox_exe*/ None,
-    )?;
+    let runtime_paths = ExecServerRuntimeOptions::new(std::env::current_exe()?)?;
     let file_system: Arc<dyn ExecutorFileSystem> =
         Arc::new(LocalFileSystem::with_runtime_paths(runtime_paths));
     let provider =

@@ -143,7 +143,6 @@ pub(super) async fn prepare(
         let environment = prepared.build(
             Some(ExecServerRuntimeOptions::from_optional_paths(
                 arg0_paths.codex_self_exe.clone(),
-                arg0_paths.codex_linux_sandbox_exe.clone(),
             )?),
             embedded_network_policy
                 .bind(settings.http_client_factory(&source.application_network_policy))

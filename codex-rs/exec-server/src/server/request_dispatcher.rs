@@ -6,11 +6,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use codex_exec_server_protocol::JSONRPCError;
 use codex_exec_server_protocol::JSONRPCErrorError;
 use codex_exec_server_protocol::JSONRPCNotification;
 use codex_exec_server_protocol::JSONRPCRequest;
-use codex_exec_server_protocol::JSONRPCResponse;
 use codex_exec_server_protocol::ProcessId;
 use codex_exec_server_protocol::RequestId;
 use serde::Deserialize;
@@ -39,7 +37,6 @@ use crate::protocol::FS_WRITE_FILE_METHOD;
 use crate::protocol::FsOpenMode;
 use crate::protocol::INITIALIZE_METHOD;
 use crate::protocol::INITIALIZED_METHOD;
-use crate::rpc::RpcCallError;
 use crate::rpc::RpcRouter;
 use crate::rpc::RpcServerOutboundMessage;
 use crate::rpc::binary_response::MAX_STREAMS;
@@ -49,7 +46,6 @@ use crate::rpc::binary_response::wait_for_capacity;
 use crate::rpc::internal_error;
 use crate::rpc::invalid_request;
 use crate::rpc::method_not_found;
-use crate::rpc_server_requests::RpcServerRequestSender;
 use crate::server::ExecServerHandler;
 use crate::telemetry::ExecServerTelemetry;
 
@@ -58,7 +54,6 @@ pub(super) struct RequestDispatcher {
     handler: Arc<ExecServerHandler>,
     outgoing_tx: mpsc::Sender<RpcServerOutboundMessage>,
     disconnected_rx: watch::Receiver<bool>,
-    requests: RpcServerRequestSender,
     telemetry: ExecServerTelemetry,
     lanes: Option<RequestLanes>,
     stream_tasks: Arc<Semaphore>,
@@ -72,7 +67,6 @@ impl RequestDispatcher {
         handler: Arc<ExecServerHandler>,
         outgoing_tx: mpsc::Sender<RpcServerOutboundMessage>,
         disconnected_rx: watch::Receiver<bool>,
-        requests: RpcServerRequestSender,
         telemetry: ExecServerTelemetry,
         mode: RequestDispatchMode,
     ) -> Self {
@@ -92,7 +86,6 @@ impl RequestDispatcher {
             handler,
             outgoing_tx,
             disconnected_rx,
-            requests,
             telemetry,
             lanes,
             // Leave room for a rejection even when all active readers
@@ -193,36 +186,6 @@ impl RequestDispatcher {
         }
         if is_initialized {
             self.initialized = true;
-        }
-
-        RequestTaskResult::Completed
-    }
-
-    pub(super) fn handle_response(&self, response: JSONRPCResponse) -> RequestTaskResult {
-        if !self
-            .requests
-            .complete(response.id.clone(), Ok(response.result))
-        {
-            warn!(
-                "closing exec-server connection after unexpected client response: {:?}",
-                response.id
-            );
-            return RequestTaskResult::ConnectionClosed;
-        }
-
-        RequestTaskResult::Completed
-    }
-
-    pub(super) fn handle_error(&self, error: JSONRPCError) -> RequestTaskResult {
-        if !self
-            .requests
-            .complete(error.id.clone(), Err(RpcCallError::Server(error.error)))
-        {
-            warn!(
-                "closing exec-server connection after unexpected client error: {:?}",
-                error.id
-            );
-            return RequestTaskResult::ConnectionClosed;
         }
 
         RequestTaskResult::Completed
@@ -576,8 +539,7 @@ fn request_result(method: &str, message: &Option<RpcServerOutboundMessage>) -> &
         None if method == FS_READ_FILE_METHOD => "canceled",
         Some(RpcServerOutboundMessage::Error { .. }) => "error",
         Some(
-            RpcServerOutboundMessage::Request(_)
-            | RpcServerOutboundMessage::Response { .. }
+            RpcServerOutboundMessage::Response { .. }
             | RpcServerOutboundMessage::Binary(_)
             | RpcServerOutboundMessage::Notification(_),
         )

@@ -28,8 +28,6 @@ use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
-use codex_sandboxing::SandboxType;
-use codex_sandboxing::get_platform_sandbox;
 use core_test_support::PathExt;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -112,11 +110,8 @@ fn turn_metadata_state_includes_sandbox_metadata() {
     let thread_id = json.get("thread_id").and_then(Value::as_str);
 
     assert!(json.get("request_kind").is_none());
-    let expected_sandbox = get_platform_sandbox(/*windows_sandbox_enabled*/ false)
-        .map(SandboxType::as_metric_tag)
-        .unwrap_or("none");
-    assert_eq!(sandbox_name, Some(expected_sandbox));
-    assert_eq!(sandbox_mode, Some("read-only"));
+    assert_eq!(sandbox_name, Some("none"));
+    assert_eq!(sandbox_mode, Some("danger-full-access"));
     assert_eq!(auto_review_enabled, Some(true));
     assert_eq!(session_id, Some("session-a"));
     assert_eq!(thread_id, Some("thread-a"));

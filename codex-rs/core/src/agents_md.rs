@@ -92,7 +92,7 @@ pub(crate) async fn load_project_instructions(
             .permission_profile()
             .file_system_sandbox_policy()
             .has_full_disk_read_access())
-        .then(|| turn_environment.sandbox_context(/*additional_permissions*/ None));
+        .then(|| turn_environment.sandbox_context());
         let mut current_file = None;
         let load = read_agents_md(
             config,

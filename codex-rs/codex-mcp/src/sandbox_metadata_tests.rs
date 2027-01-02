@@ -12,7 +12,6 @@ fn sandbox_state_serializes_skip_missing_entries_as_missing_path_behavior() {
     .expect("current directory should convert to a URI");
     let sandbox_state = SandboxState {
         permission_profile: PermissionProfile::workspace_write(),
-        codex_linux_sandbox_exe: None,
         sandbox_cwd,
         use_legacy_landlock: false,
         use_mxc: false,

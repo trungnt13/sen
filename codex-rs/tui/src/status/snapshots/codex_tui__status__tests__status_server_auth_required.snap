@@ -10,7 +10,7 @@ expression: rendered
   Model:           gpt-5.6-sol (reasoning none, summaries auto)
   Model provider:  server-openai
   Directory:       [[workspace]]
-  Permissions:     Unknown
+  Permissions:     Full Access
   Agents.md:       <none>
 
   Token usage:     0 total  (0 input + 0 output)

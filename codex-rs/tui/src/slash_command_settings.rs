@@ -16,7 +16,6 @@ pub(crate) struct Settings {
 pub(crate) fn for_command(command: SlashCommand) -> Settings {
     let (values, switches, booleans): (Names, Names, Names) = match command {
         SlashCommand::Model => (&["--reasoning", "--speed"], &[], &[]),
-        SlashCommand::Permissions => (&["--approval-policy", "--reviewer"], &[], &[]),
         SlashCommand::Title => (&[], &["--clear"], &[]),
         SlashCommand::Statusline => (&[], &["--clear"], &["colors"]),
         SlashCommand::Mcp => (&["--environment"], &[], &[]),
@@ -31,8 +30,6 @@ pub(crate) fn for_command(command: SlashCommand) -> Settings {
 
 pub(crate) fn value_choices(command: SlashCommand, name: &str) -> &'static [&'static str] {
     match (command, name) {
-        (SlashCommand::Permissions, "--approval-policy") => &["untrusted", "on-request", "never"],
-        (SlashCommand::Permissions, "--reviewer") => &["user", "auto_review"],
         _ => &[],
     }
 }

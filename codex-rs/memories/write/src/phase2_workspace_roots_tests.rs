@@ -36,7 +36,6 @@ async fn consolidation_rebinds_workspace_roots_to_memory_root() -> anyhow::Resul
         Some(test.thread_manager.auth_manager()),
     );
 
-    let parent_permission_profile = test.config.permissions.effective_permission_profile();
     let root = memory_root(&test.config.codex_home);
 
     for metadata_exists in [false, true] {
@@ -45,12 +44,8 @@ async fn consolidation_rebinds_workspace_roots_to_memory_root() -> anyhow::Resul
                 std::fs::create_dir_all(root.join(name))?;
             }
         }
-        let agent_config = agent::get_config(
-            &test.config,
-            parent_permission_profile.clone(),
-            provider.as_ref(),
-        )
-        .expect("agent config should be created");
+        let agent_config = agent::get_config(&test.config, provider.as_ref())
+            .expect("agent config should be created");
 
         assert_eq!(
             (

@@ -327,7 +327,7 @@ impl App {
     ) -> color_eyre::Result<()> {
         let key = app_server.backend_id().thread(thread_id);
         let overview = &self.threads.overview;
-        if self.windows_sandbox_blocks_thread_switch() || overview.blocks_archive(key) {
+        if overview.blocks_archive(key) {
             return Ok(());
         }
         let archive = action == AgentsOverviewAction::Archive;

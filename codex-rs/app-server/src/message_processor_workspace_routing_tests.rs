@@ -62,7 +62,6 @@ async fn background_routing_call_sites_skip_config(api_key: Option<&str>) -> any
     let processor = Arc::new(MessageProcessor::new(MessageProcessorArgs {
         cloud_skill_provider: None,
         outgoing,
-        arg0_paths: Arg0DispatchPaths::default(),
         startup_cwd: Some(config.cwd.to_path_buf()),
         config,
         config_manager,

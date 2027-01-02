@@ -594,7 +594,6 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Vim
                 | SlashCommand::Keymap
                 | SlashCommand::Config
-                | SlashCommand::ElevateSandbox
                 | SlashCommand::Experimental
                 | SlashCommand::Memories
                 | SlashCommand::Quit
@@ -748,7 +747,6 @@ pub(crate) struct ChatComposer {
     persistent_command_description: Option<&'static str>,
     voice_command_enabled: bool,
     worktrees_enabled: bool,
-    windows_degraded_sandbox_active: bool,
     side_conversation_active: bool,
     pub(super) mode: ComposerMode,
     history_search: Option<HistorySearchSession>,
@@ -915,7 +913,6 @@ impl ChatComposer {
             persistent_command_description: None,
             voice_command_enabled: false,
             worktrees_enabled: false,
-            windows_degraded_sandbox_active: false,
             side_conversation_active: false,
             mode: ComposerMode::Main,
             history_search: None,
@@ -1253,12 +1250,6 @@ impl ChatComposer {
 
     fn image_paste_enabled(&self) -> bool {
         self.config.image_paste_enabled
-    }
-    #[cfg(target_os = "windows")]
-    pub fn set_windows_degraded_sandbox_active(&mut self, enabled: bool) {
-        self.update_slash_command_catalog(|composer| {
-            composer.windows_degraded_sandbox_active = enabled
-        });
     }
 
     pub fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {

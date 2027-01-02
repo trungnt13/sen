@@ -3,7 +3,6 @@ use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
-use crate::tools::sandboxing::configured_windows_sandbox_selection;
 use codex_analytics::SkillInvocation;
 use codex_analytics::SkillInvocationLocation;
 use codex_core_plugins::PluginsManager;
@@ -98,16 +97,10 @@ pub(crate) fn pathless_host_skills_enabled(turn: &TurnContext, model_info: &Mode
 }
 
 fn fallback_host_skill_sandbox(turn: &TurnContext, cwd: PathUri) -> FileSystemSandboxContext {
-    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
+    FileSystemSandboxContext::from_permission_profile(
         turn.config.permissions.effective_permission_profile(),
         cwd,
-    );
-    sandbox.windows_sandbox_selection = configured_windows_sandbox_selection(
-        turn.config.effective_local_windows_sandbox_type(),
-        turn.windows_sandbox_level,
-        &sandbox.cwd,
-    );
-    sandbox
+    )
 }
 
 impl Session {
@@ -117,8 +110,7 @@ impl Session {
         environments: &TurnEnvironmentSnapshot,
     ) -> HostSkillsRead {
         let sandbox = if let Some(local) = environments.local() {
-            let grants = turn.granted_permissions(&local.selection.environment_id);
-            local.sandbox_context(grants)
+            local.sandbox_context()
         } else {
             fallback_host_skill_sandbox(turn, PathUri::from_abs_path(&turn.config.cwd))
         };
@@ -155,8 +147,7 @@ impl Session {
         let environment = environments.resolve_env(/*target*/ None).ok();
         let workspace = environment.and_then(|environment| {
             let cwd = environment.cwd().to_abs_path().ok()?;
-            let grants = turn.granted_permissions(&environment.selection.environment_id);
-            Some((environment, cwd, environment.fs_accessor(grants)))
+            Some((environment, cwd, environment.fs_accessor()))
         });
         let repository = workspace
             .as_ref()

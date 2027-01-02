@@ -721,28 +721,6 @@ impl LocalAgentControl {
     }
 }
 
-async fn inherited_exec_policy_for_source(
-    state: &ThreadManagerState,
-    session_source: Option<&SessionSource>,
-    child_config: &Config,
-) -> Option<Arc<crate::exec_policy::ExecPolicyManager>> {
-    let parent_thread_id = session_source?.parent_thread_id()?;
-    let parent_thread = state.get_thread(parent_thread_id).await.ok()?;
-    inherited_exec_policy_for_parent(&parent_thread, child_config).await
-}
-
-pub(in crate::agent) async fn inherited_exec_policy_for_parent(
-    parent_thread: &crate::CodexThread,
-    child_config: &Config,
-) -> Option<Arc<crate::exec_policy::ExecPolicyManager>> {
-    let parent_config = parent_thread.session.get_config().await;
-    if !crate::exec_policy::child_uses_parent_exec_policy(&parent_config, child_config) {
-        return None;
-    }
-
-    Some(Arc::clone(&parent_thread.session.services.exec_policy))
-}
-
 fn agent_matches_prefix(agent_path: Option<&AgentPath>, prefix: &AgentPath) -> bool {
     if prefix.is_root() {
         return true;

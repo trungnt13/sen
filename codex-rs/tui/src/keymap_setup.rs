@@ -1024,7 +1024,6 @@ mod tests {
                 "Pager.page_down",
                 "Approval.open_fullscreen",
                 "Approval.approve",
-                "Approval.approve_for_session",
                 "Approval.decline",
                 "Approval.cancel",
             ]
@@ -1055,8 +1054,6 @@ mod tests {
                 "Approval.open_fullscreen",
                 "Approval.open_thread",
                 "Approval.approve",
-                "Approval.approve_for_session",
-                "Approval.approve_for_prefix",
                 "Approval.deny",
                 "Approval.decline",
                 "Approval.cancel",
@@ -1164,8 +1161,6 @@ mod tests {
             vec![
                 ("Open Agents", Some("unbound"), false),
                 ("Toggle Vim Mode", Some("unbound"), false),
-                ("Previous Permission Mode", Some("unbound"), false),
-                ("Next Permission Mode", Some("unbound"), false),
                 ("Scroll Up", Some("unbound"), false),
                 ("Scroll Down", Some("unbound"), false),
                 ("Kill Whole Line", Some("unbound"), false),

@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::config_toml::ConfigToml;
-use codex_network_proxy::ProxySecretSource;
 use pretty_assertions::assert_eq;
 
 const SIGNING: &str = r#"
@@ -33,39 +32,6 @@ methods = ["PUT"]
 path_prefixes = ["/workspace/"]
 action = ["substitute", "body", "aws"]
 "#;
-
-#[test]
-fn resolves_native_signing_and_substitution_actions_from_toml() {
-    let config: NetworkMitmToml = toml::from_str(SIGNING).unwrap();
-    let hooks = config.to_runtime_hooks(config.actions.as_ref());
-    assert_eq!(hooks[0].matcher.schemes, vec!["https"]);
-    assert_eq!(hooks[0].matcher.ports, vec![443]);
-    let signer = hooks[0].actions.aws_sigv4.as_ref().unwrap();
-    assert_eq!(
-        hooks[0]
-            .actions
-            .body_secret_substitution
-            .as_ref()
-            .unwrap()
-            .replacements[0]
-            .secret,
-        ProxySecretSource::EnvVar("BODY_SECRET".into())
-    );
-    assert_eq!(
-        signer.access_key_id,
-        ProxySecretSource::EnvVar("PROXY_ACCESS_KEY".into())
-    );
-    assert_eq!(signer.port, 443);
-    assert_eq!(
-        hooks[0].actions.inject_request_headers[0]
-            .placeholder
-            .as_deref(),
-        Some("dummy-key")
-    );
-    let wire = serde_json::to_value(&hooks).unwrap();
-    let decoded: Vec<MitmHookConfig> = serde_json::from_value(wire).unwrap();
-    assert_eq!(decoded, hooks);
-}
 
 #[test]
 fn scoped_rules_reject_rollback_to_the_legacy_format() {

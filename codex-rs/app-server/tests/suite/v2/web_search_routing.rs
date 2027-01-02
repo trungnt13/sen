@@ -160,7 +160,7 @@ async fn standalone_web_search_uses_workspace_routing(
         ("SSL_CERT_FILE", cert_path.to_str()),
     ];
     env_overrides.extend(
-        codex_network_proxy::PROXY_ENV_KEYS
+        codex_http_client::PROXY_ENV_KEYS
             .iter()
             .map(|key| (*key, None)),
     );

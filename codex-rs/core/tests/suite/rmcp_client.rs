@@ -32,7 +32,6 @@ use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
 use codex_core::X_CODEX_ROUTING_HINT_HEADER;
 use codex_core::config::Config;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::Environment;
 use codex_exec_server::HttpRedirectPolicy;
@@ -140,12 +139,8 @@ use tokio::time::Instant;
 use tokio::time::sleep;
 use wiremock::MockServer;
 
-#[path = "mcp_network_policy_compat_tests.rs"]
-mod network_policy_compat_tests;
 #[path = "mcp_oauth_refresh_tests.rs"]
 mod oauth_refresh_tests;
-#[path = "mcp_sandbox_tests.rs"]
-mod sandbox_tests;
 #[path = "mcp_storage_telemetry_tests.rs"]
 mod storage_telemetry_tests;
 
@@ -1053,10 +1048,9 @@ async fn environment_mcp_policy_filters_runtime_config_and_model_tools(
                     fixture.config.permissions.permission_profile().clone(),
                 ),
                 shell_environment_policy: Default::default(),
-                windows_sandbox_level: WindowsSandboxLevel::from_config(&fixture.config),
+                windows_sandbox_level: WindowsSandboxLevel::Disabled,
                 windows_sandbox_type: fixture.config.permissions.windows_sandbox_type,
                 use_legacy_landlock: fixture.config.features.use_legacy_landlock(),
-                exec_policy: None,
                 plugins: Default::default(),
                 mcp_policy: Some(mcp_policy),
                 network_policy: None,
@@ -1174,10 +1168,9 @@ async fn future_environment_mcp_policy_applies_on_the_next_turn() -> anyhow::Res
             fixture.config.permissions.permission_profile().clone(),
         ),
         shell_environment_policy: Default::default(),
-        windows_sandbox_level: WindowsSandboxLevel::from_config(&fixture.config),
+        windows_sandbox_level: WindowsSandboxLevel::Disabled,
         windows_sandbox_type: fixture.config.permissions.windows_sandbox_type,
         use_legacy_landlock: fixture.config.features.use_legacy_landlock(),
-        exec_policy: None,
         plugins: Default::default(),
         mcp_policy: Some(EnvironmentMcpPolicy {
             servers: Some(BTreeMap::from([(
@@ -2666,7 +2659,6 @@ async fn local_stdio_server_uses_runtime_fallback_cwd_when_config_omits_cwd() ->
                 Some(&serde_json::to_value(SandboxState {
                     permission_profile: PermissionProfile::workspace_write()
                         .materialize_project_roots_with_workspace_roots(&expected_roots),
-                    codex_linux_sandbox_exe: fixture.config.codex_linux_sandbox_exe.clone(),
                     sandbox_cwd: PathUri::from_abs_path(&fixture.config.cwd),
                     use_legacy_landlock: false,
                     use_mxc: false,
@@ -2862,10 +2854,9 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
                         owner_permission_profile.clone(),
                     ),
                     shell_environment_policy: Default::default(),
-                    windows_sandbox_level: WindowsSandboxLevel::from_config(&fixture.config),
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
                     windows_sandbox_type: fixture.config.permissions.windows_sandbox_type,
                     use_legacy_landlock: fixture.config.features.use_legacy_landlock(),
-                    exec_policy: None,
                     plugins: Default::default(),
                     mcp_policy: None,
                     network_policy: None,
@@ -2973,7 +2964,6 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
     let expected_state = serde_json::to_value(SandboxState {
         permission_profile: owner_permission_profile
             .materialize_project_roots_with_path_uris(&owner_workspace_roots),
-        codex_linux_sandbox_exe: fixture.config.codex_linux_sandbox_exe.clone(),
         sandbox_cwd: PathUri::from_abs_path(&fixture.config.cwd),
         use_legacy_landlock: false,
         use_mxc: prefer_mxc && cfg!(windows) && !attachment_owned_permissions,

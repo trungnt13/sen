@@ -2,7 +2,6 @@ use anyhow::Context;
 use anyhow::Result;
 use codex_core::AgentTreeShutdownFailure;
 use codex_core::AgentTreeShutdownFailureReason;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -376,10 +375,9 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             workspace_roots: owner_workspace_roots,
             permission_profile: PermissionProfileSnapshot::legacy(child_permissions),
             shell_environment_policy: Default::default(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
             use_legacy_landlock: test.config.features.use_legacy_landlock(),
-            exec_policy: None,
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -650,9 +648,6 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
 
     Ok(())
 }
-
-#[path = "agent_permission_reload_tests.rs"]
-mod permission_reload_tests;
 
 /// Tree shutdown waits for all admitted members, even after registry removal, without crossing
 /// into another root's tree.

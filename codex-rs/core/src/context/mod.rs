@@ -1,7 +1,6 @@
 //! Context fragments injected into model input.
 
 mod agent_message_board_notification;
-mod approved_command_prefix_saved;
 mod apps_instructions;
 mod audio_transcript_provider;
 mod available_plugins_instructions;
@@ -27,7 +26,6 @@ mod memory;
 mod model_instructions;
 mod model_switch_instructions;
 mod multi_agent_usage_hint;
-mod network_rule_saved;
 mod plugin_instructions;
 mod realtime_delegation;
 mod realtime_end_instructions;
@@ -45,9 +43,6 @@ mod user_verification_notice;
 pub(crate) mod world_state;
 
 pub(crate) use agent_message_board_notification::AgentMessageBoardNotification;
-pub(crate) use approved_command_prefix_saved::APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX;
-pub(crate) use approved_command_prefix_saved::ApprovedCommandPrefixSaved;
-pub(crate) use approved_command_prefix_saved::SAVED_PREFIX_KIND;
 pub(crate) use apps_instructions::AppsInstructions;
 pub(crate) use apps_instructions::CatalogAppsInstructions;
 pub use audio_transcript_provider::AudioTranscriptProvider;
@@ -91,7 +86,6 @@ pub(crate) use model_instructions::ModelInstructions;
 pub(crate) use model_switch_instructions::ModelSwitchInstructions;
 pub(crate) use multi_agent_usage_hint::MultiAgentUsageHint;
 pub(crate) use multi_agent_usage_hint::is_legacy_multi_agent_mode;
-pub(crate) use network_rule_saved::NetworkRuleSaved;
 pub(crate) use plugin_instructions::PluginInstructions;
 pub(crate) use realtime_delegation::RealtimeDelegation;
 pub(crate) use realtime_delegation::RealtimeDelegationSource;

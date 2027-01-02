@@ -11,7 +11,6 @@ use crate::models::PermissionProfile;
 use crate::models::PermissionProfileSnapshot;
 use crate::protocol::AskForApproval;
 use crate::sandbox::SandboxType;
-use codex_execpolicy_rules::RequirementsExecPolicy;
 use codex_network_policy_types::EnvironmentNetworkPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
@@ -240,8 +239,6 @@ pub struct EnvironmentConfig {
     pub windows_sandbox_type: SandboxType,
     /// Whether this environment requests legacy Landlock mode.
     pub use_legacy_landlock: bool,
-    /// Additional managed command restrictions for this environment attachment.
-    pub exec_policy: Option<RequirementsExecPolicy>,
     /// Executor-local activation preferences. Thread settings take precedence.
     pub plugins: EnvironmentPluginsConfig,
     /// Additional managed MCP restrictions for this environment attachment.
@@ -264,7 +261,6 @@ impl std::fmt::Debug for EnvironmentConfig {
             .field("windows_sandbox_level", &self.windows_sandbox_level)
             .field("windows_sandbox_type", &self.windows_sandbox_type)
             .field("use_legacy_landlock", &self.use_legacy_landlock)
-            .field("exec_policy", &self.exec_policy)
             .field("plugins", &self.plugins.plugins.len())
             .field("mcp_policy", &self.mcp_policy)
             .field("network_policy", &self.network_policy)

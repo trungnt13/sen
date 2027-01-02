@@ -3755,50 +3755,6 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
     Ok(())
 }
 
-fn spawn_approved_task_tool_call(
-    app: &App,
-    app_server: &AppServerSession,
-    request_id: AppServerRequestId,
-    params: codex_app_server_protocol::DynamicToolCallParams,
-) {
-    let request_handle = app_server.request_handle();
-    let backend_id = app_server.backend_id();
-    let generation = uuid::Uuid::new_v4();
-    let app_event_tx = app.app_event_tx.for_backend(backend_id);
-    let status_updates = app.dynamic_tool_status_updates.subscribe();
-    let mut thread_start_params = crate::app_server_session::thread_start_params_from_config(
-        crate::app_server_session::LaunchOverrides::for_session(
-            &app.config,
-            app_server.thread_params_mode(),
-        ),
-        &app.config,
-        app_server.thread_params_mode(),
-        app_server.remote_cwd_override(),
-        /*session_start_source*/ None,
-    );
-    app_server
-        .thread_tool_transport()
-        .configure(&mut thread_start_params);
-    let features = app.config.features.get().clone();
-    tokio::spawn(async move {
-        let response = crate::dynamic_tools::execute(
-            request_handle,
-            params,
-            thread_start_params,
-            features,
-            status_updates,
-            Some(&app_event_tx),
-        )
-        .await;
-        app_event_tx.send(AppEvent::DynamicToolCallCompleted {
-            backend_id,
-            generation,
-            request_id,
-            response,
-        });
-    });
-}
-
 #[tokio::test]
 async fn external_transport_registers_dynamic_tools_and_finds_task_mentions() -> Result<()> {
     let (app, _codex_home) = make_history_test_app().await?;
@@ -5252,12 +5208,9 @@ async fn check_dynamic_tool_requests(
     assert_eq!(turn["sandboxPolicy"], source_sandbox);
     app.handle_app_server_event(
         &app_server,
-        codex_app_server_client::AppServerEvent::ServerRequest(Box::new(exec_approval_request(
-            created_thread_id,
-            "turn-2",
-            "item-1",
-            /*approval_id*/ None,
-        ))),
+        codex_app_server_client::AppServerEvent::ServerRequest(Box::new(
+            request_user_input_request(created_thread_id, "turn-2", "item-1"),
+        )),
     )
     .await;
     assert_eq!(
@@ -8124,329 +8077,6 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
         .expect("named fresh session test thread")
 }
 
-#[test]
-fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
-    const TEST_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
-
-    std::thread::Builder::new()
-        .name("tui-session-lifecycle-requests".to_string())
-        .stack_size(TEST_STACK_SIZE_BYTES)
-        .spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            runtime.block_on(async {
-                let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-                let codex_home = tempdir()?;
-                app.config.codex_home = codex_home.path().to_path_buf().abs();
-                app.config.sqlite =
-                    codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
-                let root_timestamp = "2026-01-01T00-00-00";
-                let root_thread_id = ThreadId::from_string(
-                    &create_fake_rollout(
-                        codex_home.path(),
-                        root_timestamp,
-                        "2026-01-01T00:00:00Z",
-                        "Saved user message",
-                        Some(app.config.model_provider_id.as_str()),
-                        /*git_info*/ None,
-                    )
-                    .expect("create root rollout"),
-                )?;
-                let child_thread_id = ThreadId::from_string(
-                    &create_fake_parented_rollout_with_source(
-                        codex_home.path(),
-                        "2026-01-01T00-00-01",
-                        "2026-01-01T00:00:01Z",
-                        "Saved child message",
-                        Some(app.config.model_provider_id.as_str()),
-                        /*git_info*/ None,
-                        RolloutSessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                            parent_thread_id: root_thread_id,
-                            depth: 1,
-                            agent_path: Some(
-                                AgentPath::try_from("/root/worker").expect("valid agent path"),
-                            ),
-                            agent_nickname: Some("worker".to_string()),
-                            agent_role: Some("worker".to_string()),
-                        }),
-                        root_thread_id.into(),
-                        root_thread_id,
-                    )
-                    .expect("create child rollout"),
-                )?;
-                let root_rollout_path = rollout_path(
-                    codex_home.path(),
-                    root_timestamp,
-                    &root_thread_id.to_string(),
-                );
-                let (started_tx, started_rx) = oneshot::channel();
-                let (release_tx, release_rx) = oneshot::channel();
-                let (mut app_server, requests, proxy) = start_recording_app_server(
-                    &app.config,
-                    Some((root_thread_id, started_tx, release_rx)),
-                    Some("Failed Fork"),
-                )
-                .await?;
-                let backend_id = app_server.backend_id();
-                let root = app_server
-                    .resume_thread(
-                        &app.local_settings,
-                        app.config.clone(),
-                        root_thread_id,
-                        app.resume_model_settings(&app.config),
-                    )
-                    .await?;
-                app.enqueue_primary_thread_session(root.session, root.turns)
-                    .await?;
-                app_server
-                    .resume_thread(
-                        &app.local_settings,
-                        app.config.clone(),
-                        child_thread_id,
-                        app.resume_model_settings(&app.config),
-                    )
-                    .await?;
-                let mut tui = crate::tui::test_support::make_test_tui()?;
-                take_backfill_counts(&requests);
-
-                let control = Box::pin(app.handle_event(
-                    &mut tui,
-                    &mut app_server,
-                    AppEvent::ForkCurrentSession {
-                        name: Some("Add User Fork".to_string()),
-                    },
-                ))
-                .await?;
-
-                assert!(matches!(control, AppRunControl::Continue));
-                assert_ne!(app.chat_widget.thread_id(), Some(root_thread_id));
-                let named_fork_id = app
-                    .chat_widget
-                    .thread_id()
-                    .expect("named fork should have a thread id");
-                assert_eq!(
-                    app.chat_widget.thread_name(),
-                    Some("Add User Fork".to_string())
-                );
-                // Forking may read the source metadata once when the response includes its parent
-                // id. It must not scan or backfill loaded threads for the newly created fork.
-                assert!(matches!(take_backfill_counts(&requests), (0, 0) | (0, 1)));
-                let named_fork = app_server
-                    .thread_read(named_fork_id, /*include_turns*/ false)
-                    .await?;
-                assert_eq!(named_fork.name.as_deref(), Some("Add User Fork"));
-                take_backfill_counts(&requests);
-
-                let control = Box::pin(app.handle_event(
-                    &mut tui,
-                    &mut app_server,
-                    AppEvent::ForkCurrentSession {
-                        name: Some("Failed Fork".to_string()),
-                    },
-                ))
-                .await?;
-
-                assert!(matches!(control, AppRunControl::Continue));
-                assert_ne!(app.chat_widget.thread_id(), Some(named_fork_id));
-                let name_error = std::iter::from_fn(|| app_event_rx.try_recv().ok())
-                    .find_map(|event| match event {
-                        AppEvent::InsertHistoryCell(cell) => {
-                            let rendered =
-                                lines_to_single_string(&cell.display_lines(/*width*/ 80));
-                            rendered
-                                .contains("Failed to name the forked session")
-                                .then_some(rendered)
-                        }
-                        _ => None,
-                    })
-                    .expect("fork naming error history cell");
-                insta::assert_snapshot!(
-                    name_error,
-                    @"■ Failed to name the forked session: thread/name/set failed in TUI"
-                );
-                assert!(matches!(take_backfill_counts(&requests), (0, 0) | (0, 1)));
-
-                app.start_fresh_session(
-                    &mut tui,
-                    &mut app_server,
-                    FreshSessionStart::PreserveCurrentView(None),
-                    /*initial_user_message*/ None,
-                    /*new_thread_name*/ None,
-                )
-                .await;
-
-                assert_ne!(app.chat_widget.thread_id(), Some(root_thread_id));
-                assert_eq!(take_backfill_counts(&requests), (0, 0));
-
-                let loaded_threads = app_server
-                    .thread_loaded_list(ThreadLoadedListParams {
-                        cursor: None,
-                        limit: None,
-                    })
-                    .await?
-                    .data;
-                let expected_reads = loaded_threads
-                    .iter()
-                    .filter(|thread_id| *thread_id != &root_thread_id.to_string())
-                    .count();
-                assert!(loaded_threads.contains(&child_thread_id.to_string()));
-                take_backfill_counts(&requests);
-                crate::legacy_core::config::set_project_trust_level(
-                    app.config.codex_home.as_path(),
-                    app.config.cwd.as_path(),
-                    codex_protocol::config_types::TrustLevel::Trusted,
-                )
-                .map_err(std::io::Error::other)?;
-                app.harness_overrides.cwd = Some(app.config.cwd.to_path_buf());
-
-                let control = app
-                    .resume_target_session(
-                        &mut tui,
-                        &mut app_server,
-                        crate::resume_picker::SessionTarget {
-                            backend_id,
-                            path: Some(root_rollout_path),
-                            thread_id: root_thread_id,
-                            cwd: None,
-                            history_mode: None,
-                        },
-                    )
-                    .await?;
-
-                assert!(matches!(control, AppRunControl::Continue));
-                assert_eq!(app.chat_widget.thread_id(), Some(root_thread_id));
-                // Include the selected root’s receipt as well as the loaded child metadata.
-                assert_eq!(take_backfill_counts(&requests), (1, expected_reads + 1));
-                assert_eq!(
-                    app.threads.agent_navigation.get(&child_thread_id),
-                    Some(&AgentPickerThreadEntry {
-                        agent_nickname: Some("worker".to_string()),
-                        agent_role: Some("worker".to_string()),
-                        agent_path: Some("/root/worker".to_string()),
-                        is_running: false,
-                        is_closed: false,
-                    })
-                );
-
-                let child_store = Arc::clone(
-                    &app.threads
-                        .thread_event_channels
-                        .entry(child_thread_id)
-                        .or_insert_with(|| ThreadEventChannel::new(/*capacity*/ 1))
-                        .store,
-                );
-                let child_store_guard = child_store.lock().await;
-                futures::FutureExt::now_or_never(app.open_agent_picker(&mut app_server))
-                    .expect("opening the agent picker waited for the app server");
-                drop(child_store_guard);
-                insta::assert_snapshot!(
-                    render_bottom_popup(&app.chat_widget, /*width*/ 100)
-                        .replace(&root_thread_id.to_string(), "[root]")
-                        .replace(&child_thread_id.to_string(), "[child]"),
-                    @"
-                  Subagents
-                  Select an agent to watch. ⌥← previous, ⌥→ next.
-
-
-                › 1. • Main [default] sol61-low (current)  [root]
-                  2. • /root/worker sol61-low              [child]
-
-                  enter select · esc back
-                "
-                );
-                assert_eq!(take_backfill_counts(&requests), (0, 0));
-                tokio::time::timeout(Duration::from_secs(5), started_rx).await??;
-                app.chat_widget
-                    .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-                futures::FutureExt::now_or_never(app.open_agent_picker(&mut app_server))
-                    .expect("reopening the agent picker waited for the app server");
-                assert_eq!(
-                    requests
-                        .lock()
-                        .expect("request recorder lock")
-                        .iter()
-                        .filter(|request| request.method == "thread/list")
-                        .count(),
-                    1
-                );
-                app.chat_widget
-                    .handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-                app.chat_widget.handle_server_request(
-                    exec_approval_request(
-                        root_thread_id,
-                        "turn",
-                        "item",
-                        /*approval_id*/ None,
-                    ),
-                    /*replay_kind*/ None,
-                );
-                app.threads.agent_navigation.mark_stopped(child_thread_id);
-                release_tx.send(()).expect("release blocked thread list");
-                let discovered_thread_id = ThreadId::new();
-                let mut completion = tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        let event = app_event_rx.recv().await.expect("app event channel");
-                        if matches!(event, AppEvent::AgentPickerThreadsLoaded { .. }) {
-                            break event;
-                        }
-                    }
-                })
-                .await?;
-                if let AppEvent::AgentPickerThreadsLoaded {
-                    result: Ok(refresh),
-                    ..
-                } = &mut completion
-                {
-                    let child = refresh
-                        .threads
-                        .iter_mut()
-                        .find(|thread| thread.id == child_thread_id.to_string())
-                        .expect("root-scoped response includes the cached child");
-                    let mut discovered = child.clone();
-                    discovered.id = discovered_thread_id.to_string();
-                    discovered.can_accept_direct_input = None;
-                    child.status = ThreadStatus::Active {
-                        active_flags: Vec::new(),
-                    };
-                    refresh.threads.push(discovered);
-                }
-                Box::pin(app.handle_event(&mut tui, &mut app_server, completion)).await?;
-                assert_eq!(
-                    app.threads
-                        .agent_navigation
-                        .ordered_threads()
-                        .last()
-                        .map(|(thread_id, _)| *thread_id),
-                    Some(discovered_thread_id)
-                );
-                assert!(
-                    !app.threads
-                        .agent_navigation
-                        .is_parent_owned(discovered_thread_id)
-                );
-                assert_eq!(
-                    app.chat_widget.selected_index_for_present_view(
-                        super::super::agent_picker::AGENT_PICKER_VIEW_ID
-                    ),
-                    Some(1)
-                );
-                assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("echo hello"));
-                assert!(
-                    app.threads
-                        .agent_navigation
-                        .get(&child_thread_id)
-                        .is_some_and(|entry| !entry.is_running)
-                );
-                app_server.shutdown().await?;
-                proxy.await??;
-                Ok(())
-            })
-        })?
-        .join()
-        .expect("session lifecycle request test thread")
-}
-
 #[path = "new_session_tests.rs"]
 mod new_session_tests;
 #[path = "startup_defaults_tests.rs"]
@@ -8898,4 +8528,322 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
     assert!(rendered.contains("Next thread prompt"));
     app_server.shutdown().await?;
     Ok(())
+}
+
+#[test]
+fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
+    const TEST_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
+    std::thread::Builder::new()
+        .name("tui-session-lifecycle-requests".to_string())
+        .stack_size(TEST_STACK_SIZE_BYTES)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
+                let codex_home = tempdir()?;
+                app.config.codex_home = codex_home.path().to_path_buf().abs();
+                app.config.sqlite =
+                    codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
+                let root_timestamp = "2026-01-01T00-00-00";
+                let root_thread_id = ThreadId::from_string(
+                    &create_fake_rollout(
+                        codex_home.path(),
+                        root_timestamp,
+                        "2026-01-01T00:00:00Z",
+                        "Saved user message",
+                        Some(app.config.model_provider_id.as_str()),
+                        /*git_info*/ None,
+                    )
+                    .expect("create root rollout"),
+                )?;
+                let child_thread_id = ThreadId::from_string(
+                    &create_fake_parented_rollout_with_source(
+                        codex_home.path(),
+                        "2026-01-01T00-00-01",
+                        "2026-01-01T00:00:01Z",
+                        "Saved child message",
+                        Some(app.config.model_provider_id.as_str()),
+                        /*git_info*/ None,
+                        RolloutSessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                            parent_thread_id: root_thread_id,
+                            depth: 1,
+                            agent_path: Some(
+                                AgentPath::try_from("/root/worker").expect("valid agent path"),
+                            ),
+                            agent_nickname: Some("worker".to_string()),
+                            agent_role: Some("worker".to_string()),
+                        }),
+                        root_thread_id.into(),
+                        root_thread_id,
+                    )
+                    .expect("create child rollout"),
+                )?;
+                let root_rollout_path = rollout_path(
+                    codex_home.path(),
+                    root_timestamp,
+                    &root_thread_id.to_string(),
+                );
+                let (started_tx, started_rx) = oneshot::channel();
+                let (release_tx, release_rx) = oneshot::channel();
+                let (mut app_server, requests, proxy) = start_recording_app_server(
+                    &app.config,
+                    Some((root_thread_id, started_tx, release_rx)),
+                    Some("Failed Fork"),
+                )
+                .await?;
+                let backend_id = app_server.backend_id();
+                let root = app_server
+                    .resume_thread(
+                        &app.local_settings,
+                        app.config.clone(),
+                        root_thread_id,
+                        app.resume_model_settings(&app.config),
+                    )
+                    .await?;
+                app.enqueue_primary_thread_session(root.session, root.turns)
+                    .await?;
+                app_server
+                    .resume_thread(
+                        &app.local_settings,
+                        app.config.clone(),
+                        child_thread_id,
+                        app.resume_model_settings(&app.config),
+                    )
+                    .await?;
+                let mut tui = crate::tui::test_support::make_test_tui()?;
+                take_backfill_counts(&requests);
+
+                let control = Box::pin(app.handle_event(
+                    &mut tui,
+                    &mut app_server,
+                    AppEvent::ForkCurrentSession {
+                        name: Some("Add User Fork".to_string()),
+                    },
+                ))
+                .await?;
+
+                assert!(matches!(control, AppRunControl::Continue));
+                assert_ne!(app.chat_widget.thread_id(), Some(root_thread_id));
+                let named_fork_id = app
+                    .chat_widget
+                    .thread_id()
+                    .expect("named fork should have a thread id");
+                assert_eq!(
+                    app.chat_widget.thread_name(),
+                    Some("Add User Fork".to_string())
+                );
+                // Forking may read the source metadata once when the response includes its parent
+                // id. It must not scan or backfill loaded threads for the newly created fork.
+                assert!(matches!(take_backfill_counts(&requests), (0, 0) | (0, 1)));
+                let named_fork = app_server
+                    .thread_read(named_fork_id, /*include_turns*/ false)
+                    .await?;
+                assert_eq!(named_fork.name.as_deref(), Some("Add User Fork"));
+                take_backfill_counts(&requests);
+
+                let control = Box::pin(app.handle_event(
+                    &mut tui,
+                    &mut app_server,
+                    AppEvent::ForkCurrentSession {
+                        name: Some("Failed Fork".to_string()),
+                    },
+                ))
+                .await?;
+
+                assert!(matches!(control, AppRunControl::Continue));
+                assert_ne!(app.chat_widget.thread_id(), Some(named_fork_id));
+                let name_error = std::iter::from_fn(|| app_event_rx.try_recv().ok())
+                    .find_map(|event| match event {
+                        AppEvent::InsertHistoryCell(cell) => {
+                            let rendered =
+                                lines_to_single_string(&cell.display_lines(/*width*/ 80));
+                            rendered
+                                .contains("Failed to name the forked session")
+                                .then_some(rendered)
+                        }
+                        _ => None,
+                    })
+                    .expect("fork naming error history cell");
+                insta::assert_snapshot!(
+                    name_error,
+                    @"■ Failed to name the forked session: thread/name/set failed in TUI"
+                );
+                assert!(matches!(take_backfill_counts(&requests), (0, 0) | (0, 1)));
+
+                app.start_fresh_session(
+                    &mut tui,
+                    &mut app_server,
+                    FreshSessionStart::PreserveCurrentView(None),
+                    /*initial_user_message*/ None,
+                    /*new_thread_name*/ None,
+                )
+                .await;
+
+                assert_ne!(app.chat_widget.thread_id(), Some(root_thread_id));
+                assert_eq!(take_backfill_counts(&requests), (0, 0));
+
+                let loaded_threads = app_server
+                    .thread_loaded_list(ThreadLoadedListParams {
+                        cursor: None,
+                        limit: None,
+                    })
+                    .await?
+                    .data;
+                let expected_reads = loaded_threads
+                    .iter()
+                    .filter(|thread_id| *thread_id != &root_thread_id.to_string())
+                    .count();
+                assert!(loaded_threads.contains(&child_thread_id.to_string()));
+                take_backfill_counts(&requests);
+                crate::legacy_core::config::set_project_trust_level(
+                    app.config.codex_home.as_path(),
+                    app.config.cwd.as_path(),
+                    codex_protocol::config_types::TrustLevel::Trusted,
+                )
+                .map_err(std::io::Error::other)?;
+                app.harness_overrides.cwd = Some(app.config.cwd.to_path_buf());
+
+                let control = app
+                    .resume_target_session(
+                        &mut tui,
+                        &mut app_server,
+                        crate::resume_picker::SessionTarget {
+                            backend_id,
+                            path: Some(root_rollout_path),
+                            thread_id: root_thread_id,
+                            cwd: None,
+                            history_mode: None,
+                        },
+                    )
+                    .await?;
+
+                assert!(matches!(control, AppRunControl::Continue));
+                assert_eq!(app.chat_widget.thread_id(), Some(root_thread_id));
+                // Include the selected root’s receipt as well as the loaded child metadata.
+                assert_eq!(take_backfill_counts(&requests), (1, expected_reads + 1));
+                assert_eq!(
+                    app.threads.agent_navigation.get(&child_thread_id),
+                    Some(&AgentPickerThreadEntry {
+                        agent_nickname: Some("worker".to_string()),
+                        agent_role: Some("worker".to_string()),
+                        agent_path: Some("/root/worker".to_string()),
+                        is_running: false,
+                        is_closed: false,
+                    })
+                );
+
+                let child_store = Arc::clone(
+                    &app.threads
+                        .thread_event_channels
+                        .entry(child_thread_id)
+                        .or_insert_with(|| ThreadEventChannel::new(/*capacity*/ 1))
+                        .store,
+                );
+                let child_store_guard = child_store.lock().await;
+                futures::FutureExt::now_or_never(app.open_agent_picker(&mut app_server))
+                    .expect("opening the agent picker waited for the app server");
+                drop(child_store_guard);
+                insta::assert_snapshot!(
+                    render_bottom_popup(&app.chat_widget, /*width*/ 100)
+                        .replace(&root_thread_id.to_string(), "[root]")
+                        .replace(&child_thread_id.to_string(), "[child]"),
+                    @"
+                  Subagents
+                  Select an agent to watch. ⌥← previous, ⌥→ next.
+
+
+                › 1. • Main [default] sol61-low (current)  [root]
+                  2. • /root/worker sol61-low              [child]
+
+                  enter select · esc back
+                "
+                );
+                assert_eq!(take_backfill_counts(&requests), (0, 0));
+                tokio::time::timeout(Duration::from_secs(5), started_rx).await??;
+                app.chat_widget
+                    .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                futures::FutureExt::now_or_never(app.open_agent_picker(&mut app_server))
+                    .expect("reopening the agent picker waited for the app server");
+                assert_eq!(
+                    requests
+                        .lock()
+                        .expect("request recorder lock")
+                        .iter()
+                        .filter(|request| request.method == "thread/list")
+                        .count(),
+                    1
+                );
+                app.chat_widget
+                    .handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                app.chat_widget.handle_server_request(
+                    mcp_approval_request(root_thread_id, "turn", "item"),
+                    /*replay_kind*/ None,
+                );
+                app.threads.agent_navigation.mark_stopped(child_thread_id);
+                release_tx.send(()).expect("release blocked thread list");
+                let discovered_thread_id = ThreadId::new();
+                let mut completion = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let event = app_event_rx.recv().await.expect("app event channel");
+                        if matches!(event, AppEvent::AgentPickerThreadsLoaded { .. }) {
+                            break event;
+                        }
+                    }
+                })
+                .await?;
+                if let AppEvent::AgentPickerThreadsLoaded {
+                    result: Ok(refresh),
+                    ..
+                } = &mut completion
+                {
+                    let child = refresh
+                        .threads
+                        .iter_mut()
+                        .find(|thread| thread.id == child_thread_id.to_string())
+                        .expect("root-scoped response includes the cached child");
+                    let mut discovered = child.clone();
+                    discovered.id = discovered_thread_id.to_string();
+                    discovered.can_accept_direct_input = None;
+                    child.status = ThreadStatus::Active {
+                        active_flags: Vec::new(),
+                    };
+                    refresh.threads.push(discovered);
+                }
+                Box::pin(app.handle_event(&mut tui, &mut app_server, completion)).await?;
+                assert_eq!(
+                    app.threads
+                        .agent_navigation
+                        .ordered_threads()
+                        .last()
+                        .map(|(thread_id, _)| *thread_id),
+                    Some(discovered_thread_id)
+                );
+                assert!(
+                    !app.threads
+                        .agent_navigation
+                        .is_parent_owned(discovered_thread_id)
+                );
+                assert_eq!(
+                    app.chat_widget.selected_index_for_present_view(
+                        super::super::agent_picker::AGENT_PICKER_VIEW_ID
+                    ),
+                    Some(1)
+                );
+                assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("echo hello"));
+                assert!(
+                    app.threads
+                        .agent_navigation
+                        .get(&child_thread_id)
+                        .is_some_and(|entry| !entry.is_running)
+                );
+                app_server.shutdown().await?;
+                proxy.await??;
+                Ok(())
+            })
+        })?
+        .join()
+        .expect("session lifecycle request test thread")
 }

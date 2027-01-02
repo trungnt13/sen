@@ -492,7 +492,7 @@ where
     fn inset(self, insets: Insets) -> RenderableItem<'a> {
         let child: RenderableItem<'a> =
             RenderableItem::Owned(Box::new(self) as Box<dyn Renderable + 'a>);
-        RenderableItem::Owned(Box::new(InsetRenderable { child, insets }))
+        RenderableItem::Owned(Box::new(InsetRenderable::new(child, insets)))
     }
 }
 

@@ -12,7 +12,6 @@ use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::models::PermissionProfile;
 #[cfg(unix)]
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandEndEvent;
@@ -346,55 +345,6 @@ async fn shell_snapshot_v2_recovers_after_failed_prewarm() -> Result<()> {
         "x"
     );
     harness.test().codex.shutdown_and_wait().await?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shell_snapshot_v2_prewarm_preserves_the_sandbox() -> Result<()> {
-    skip_if_remote!(Ok(()), "profile fixture uses a host-local HOME directory");
-    let profile_home = tempfile::tempdir()?;
-    let outside = tempfile::tempdir()?;
-    let forbidden = outside.path().join("profile-write");
-    let writable_home = profile_home.path().to_path_buf().try_into()?;
-    let forbidden_path = forbidden.to_string_lossy().into_owned();
-    fs::write(
-        profile_home.path().join(".bashrc"),
-        "(printf escaped > \"$OUTSIDE\") 2>/dev/null\nprintf done > \"$HOME/captures\"\n",
-    )
-    .await?;
-    let builder =
-        shell_snapshot_v2_prewarm_builder(profile_home.path()).with_config(move |config| {
-            config
-                .permissions
-                .set_permission_profile(PermissionProfile::workspace_write_with(
-                    std::slice::from_ref(&writable_home),
-                    NetworkSandboxPolicy::Restricted,
-                    /*exclude_tmpdir_env_var*/ true,
-                    /*exclude_slash_tmp*/ true,
-                ))
-                .expect("set sandboxed permissions");
-            config
-                .permissions
-                .shell_environment_policy
-                .r#set
-                .insert("OUTSIDE".to_string(), forbidden_path);
-            let rules = config.codex_home.join("rules");
-            std::fs::create_dir_all(&rules).expect("create rules directory");
-            std::fs::write(
-                rules.join("default.rules"),
-                "prefix_rule(pattern=[\"true\"], decision=\"allow\")\n",
-            )
-            .expect("allow the former warm-up sentinel");
-        });
-    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    run_no_shell_turn(&harness).await?;
-    wait_for_file_contents(&profile_home.path().join("captures"), "done").await?;
-    harness.test().codex.shutdown_and_wait().await?;
-    assert!(
-        !forbidden.exists(),
-        "profile startup must stay sandboxed even when true is allowed"
-    );
     Ok(())
 }
 

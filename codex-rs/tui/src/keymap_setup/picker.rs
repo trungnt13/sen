@@ -80,7 +80,6 @@ const KEYMAP_COMMON_ACTIONS: &[(&str, &str)] = &[
     ("pager", "page_down"),
     ("approval", "open_fullscreen"),
     ("approval", "approve"),
-    ("approval", "approve_for_session"),
     ("approval", "decline"),
     ("approval", "cancel"),
 ];

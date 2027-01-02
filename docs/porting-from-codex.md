@@ -69,9 +69,11 @@ For CI and release targets, see the [build matrix](#release-and-installation). M
 | `x86_64-unknown-linux-musl` | Hosted static build for Ubuntu 22.04 and Alpine | Thin LTO, 4 codegen units, PGO |
 | `x86_64-unknown-linux-musl-v3` | Independent local build | Fat LTO, 1 codegen unit, PGO |
 
-The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The v3 package builds each program separately with its own optimization levels and layout. Linux Bubblewrap uses neither PGO nor the size override. Both Linux variants use explicit LLD RELR packing, including Bubblewrap. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
+The release programs are `codex`, `codex-app-server`, `codex-code-mode-host` and `codex-exec-server`. Release and postmerge builds use `opt-level = "s"` and abort on panic. The v3 package builds each program separately with its own optimization levels and layout. Both Linux variants use explicit LLD RELR packing. Native V8 uses a separate `fork-v8-local` build with `-Os` and `-O2` for hot paths.
 
-The standalone executor excludes Core. All packages bundle private `rg` and, on Linux, `bwrap`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
+The standalone executor excludes Core. All packages bundle private `rg`. Readers accept historical ASM names and older Linux voice packages. New releases exclude legacy aliases and the GNU voice sidecar.
+
+Linux packages keep a small `codex-resources/bwrap` script that only prints an error. Releases through 0.181.1-alpha.34.3 embed an installer that rejects an update without this file. SEN never runs it. Delete it from [the package layout](../scripts/codex_package/layout.py) after every host runs a later release.
 
 Disable automatic checks, prompts, daemon update loops and upstream downloads. An explicit update switches only the invoking package's `current` link to a verified newer Latest release. Visible links stay unchanged. `SEN_PACKAGE_BIN` identifies the shell host’s package.
 
@@ -129,41 +131,59 @@ Linux process labels differ from executable names. Other platforms retain upstre
 | Code Mode host and UI plugin helpers | `sen-code-host` | `sen-code-mode-host` |
 | Standalone exec-server | `sen-exec-server` | `sen-exec-server` |
 
-CLI sandbox and filesystem helpers retain upstream labels. A label failure gives a warning but does not stop startup. Name-based monitors must use the new labels.
+A label failure gives a warning but does not stop startup. Name-based monitors must use the new labels.
 
 Managed daemons that use the same executable and the packaged Code Mode sibling get their names at launch. Other processes can restart at startup to set the name. This must occur before they read the startup environment or create helper aliases. All trailing arguments remain visible and unchanged. File names, path and package discovery, parsing, helper dispatch, protocol identity and canonical help and error names do not change.
 
 ## Runtime boundaries
 
-SEN preserves Desktop protocol and configuration compatibility. It retains canonical rollouts and the effective permissions and approval policy of each request. Desktop startup needs the inherited cloud configuration. SEN does not support Cloud conversations. A compatible config key or reader does not make a retired feature available.
+SEN preserves Desktop protocol and configuration compatibility. It retains canonical rollouts. Execution is [Full Access only](#full-access-only). Desktop startup needs the inherited cloud configuration. SEN does not support Cloud conversations. A compatible config key or reader does not make a retired feature available.
 
 | Area | SEN keeps | SEN excludes |
 | --- | --- | --- |
 | Execution | Local execution, Noise, Desktop SSH proxy, workspace delegation, `exec` and `review` | Direct exec-server transport and AWS signing, managed network proxy and credential broker, TCP tunnel, workload identity, `--oss` |
-| Approvals | User review when policy permits it, legacy Guardian data and policy decoding | Guardian engines and pools, new Guardian context, automatic substitution of another reviewer |
+| Permissions | Parsing of stock permission fields, legacy Guardian data | Sandboxes, command rules, execution approvals, Guardian engines and context |
 | Automation | Plugin declarations, Desktop verification, allowlisted cleanup and historical records | Configurable lifecycle hooks, hook trust writes, hook execution, hook input rewrites and hook payload generation |
 | Sessions | Ordinary history, resume, shared config and immutable migrations | External-agent import of configs or sessions, including its UI, RPCs, history APIs, flags and telemetry |
 | Clients | Desktop `thread/realtime/*` RPCs, estimated audio durations, themes, Mermaid source and plain-text fallback | TUI voice, Cloud conversations, Dot, Work Pets, inline Mermaid, Windows MXC backend, voice host and WebRTC crates |
 
-SEN rejects requests that require an unavailable reviewer. It captures the environment only for configured `notify`.
+SEN captures the environment only for configured `notify`.
 
-SEN accepts declarative `prefix_rule(...)`, `network_rule(...)` and `host_executable(...)` entries, not arbitrary Starlark. It keeps cross-platform PowerShell extraction and the web search, Bubblewrap and V8 crates. Removal of managed proxy execution does not bypass sandboxing or give network access.
+SEN does not read `.rules` files. It keeps cross-platform PowerShell extraction and the web search and V8 crates.
 
 Desktop SSH without the TUI uses the complete Unix headless package. An external `codex` command link points to `bin/codex-app-server`. The package supports direct stdio startup, `codex app-server daemon` lifecycle commands and `codex app-server proxy`. SEN keeps existing daemon selections. A new daemon home stages its own copy. An externally selected package can use the same files for both processes.
 
 On Linux, TUI text copy uses OSC 52 with terminal clipboard support and available `wl-copy`, `xclip`, or `xsel` helpers. macOS keeps native clipboard access. On Linux, `auto` stores credentials in `auth.json`. Explicit `keyring` still selects the OS keyring.
 
-### Full Access and restricted execution
+### Full Access only
 
-SEN defaults to [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) for new sessions, including local folders without projects. This sets `sandbox_mode = "danger-full-access"` and `approval_policy = "never"` at runtime. It does not write shared config or change protocol defaults.
+SEN has one permission mode. Every session, worker, command and patch runs with the host account’s privileges, without an execution prompt. SEN has no filesystem sandbox, network sandbox, command rules or execution approvals. OS controls still apply. Project trust, account verification, requests for user input and the V8 sandbox are separate and remain.
 
-- Full Access runs commands with the host account’s privileges, subject to OS controls. With `never`, SEN runs allowed operations without an execution prompt. It rejects operations that still need approval. Account verification and requests for user input remain separate.
-- SEN keeps explicit settings, workspace restrictions and project distrust. Restricted profiles keep their approval defaults. The destination resolves implicit Full Access on TUI starts and on TUI or CLI forks. The source does not send an explicit grant.
-- The built-in Full Access profile does not give project trust, even when a background task inherits it. Explicit legacy sandbox overrides keep [app-server trust handling](../codex-rs/app-server/src/request_processors/thread_processor.rs).
-- SEN keeps per-command restrictions, saved permissions and narrower worker grants. On cold resume or fork, it evaluates the saved built-in Full Access profile again at the destination. The profile ID does not distinguish an explicit selection from a default.
-- If a user chat has no saved permission record, SEN uses config as for a new chat. A crash during a checkpoint can cause this condition. A worker without a record or reusable profile gets read-only access unless an explicit override applies.
-- If a required sandbox fails to start or saved sandbox paths cannot be reused, SEN does not silently substitute Full Access. Linux Bubblewrap and macOS Seatbelt enforcement remain separate from the V8 sandbox.
-- The effective profile is the one on the execution host. With full disk read access, [local reads](../codex-rs/exec-server/src/local_file_system.rs) bypass the sandbox helper even if writes are restricted. On Linux, [app-server](../codex-rs/app-server/src/lib.rs) skips the [Bubblewrap probe](../codex-rs/sandboxing/src/bwrap.rs) when its startup profile is Full Access. A later thread selection cannot change this check. A host denial is not an approval request.
+- SEN still parses stock permission fields in `config.toml`, rollouts and app-server requests, because Codex and SEN share them. The values do not restrict execution.
+- A dedicated command-line flag that requests a restriction, such as `--sandbox read-only`, is an error. Config (including `-c`), a saved session or a Desktop request that asks for one runs with Full Access and shows a warning. The warning can repeat after a restart, and one connection warning can cover several threads. The internal exec-server protocol is the exception: SEN sends it no restrictions, and it does not warn other clients that do.
+- The configured `approval_policy` still controls MCP and app tool confirmation, MCP elicitation and the prompt to install a skill’s MCP server. `never` always means automatic approval there, even if the config also names a restricted sandbox. A policy set for one thread lasts until that thread unloads. After a restart, the configured policy applies.
+- A Desktop workspace-write request can still mark a project as trusted, but not if managed config or requirements restrict the sandbox.
+- SEN does not rewrite shared config or saved records to match. Stock Codex continues to apply its own restrictions to the same files.
+
+### Upstream changes to skip
+
+Do not port a change, or list it in the backlog, if its only effect is in one of these areas:
+
+| Area | Examples |
+| --- | --- |
+| Sandbox engines | Linux sandbox, Bubblewrap, Seatbelt, Windows sandbox and MXC, sandboxed file helpers, metadata and credential masks, denied reads |
+| Network control | Managed proxy, network approvals, credential masking for proxied commands |
+| Permission policy | Command rules, permission profiles and presets, grants, intersections, worker permission reduction |
+| Review | Execution approvals, Guardian, automatic approval review |
+
+Always assess these, even when the title or path mentions a permission:
+
+- Changes to the format of shared config, rollouts or app-server messages. SEN must keep reading what stock Codex writes.
+- Process launch, timeout, cancellation, output, environment filtering and cleanup fixes that also apply without a sandbox.
+- Project and hook trust, system HTTP proxy support and the destination policy for SEN’s own HTTP clients.
+- Confirmation for MCP and app tools, sign-in, and requests for user input.
+
+Decide by effect, not by path. A path and title count of 4,276 upstream commits from 2026-09-29 to `cfbdbdcc4a` gives the scale. It includes all Windows-only code, which SEN does not build. 392 commits (9%) changed only skipped or Windows paths. Another 430 name one of these topics in the title but also change other code, so they need a short review.
 
 ### Catalog-bound model providers
 
@@ -548,7 +568,7 @@ On startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AG
 
 ### Subagent context windows, reasoning defaults, service tiers, and picker
 
-- Resolve explicit spawn `model`, then role model, then inheritance. Select effort and runtime after model resolution. Keep `agent_type`, constraints, and role effort. Reject incompatible settings without switching runtimes. Spawned subagents can select or inherit Antigravity only with fresh history and a local environment. Without Full Access, warn and continue. Keep root-only capabilities restricted.
+- Resolve explicit spawn `model`, then role model, then inheritance. Select effort and runtime after model resolution. Keep `agent_type`, constraints, and role effort. Reject incompatible settings without switching runtimes. Spawned subagents can select or inherit Antigravity only with fresh history and a local environment. Keep root-only capabilities restricted.
 - V2 `spawn_agent` requires `fork_turns="none"` or `"all"`. Legacy positive integer strings request all. Only SEN-managed models on the same provider route support full history. Reject unsupported full forks before launch. Do not downgrade them or copy portable context. Mark incompatible destinations in the catalog and check admission again at spawn. Use `"none"` and a self-contained assignment for an eligible fresh child.
 - Top-level `max_child_fork_percent` (1–100, omitted by default) compares inherited history after compaction and rollback to the destination's usable window after overrides and headroom. Reject unknown windows or forks over the limit. Compact first or give a fresh child the task. This setting applies in a new parent chat. It does not limit billing.
 - Top-level `require_spawn_agent_model` defaults to true. False permits inheritance. The default requires an explicit model only for the V2 tool with `expose_spawn_agent_model_overrides`, not for RPC or internal spawns. Stock rejects this key in `[features.multi_agent_v2]`.

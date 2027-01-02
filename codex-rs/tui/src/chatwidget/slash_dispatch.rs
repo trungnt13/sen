@@ -6,7 +6,6 @@
 //! slash-command recall follows the same submitted-input rule as ordinary text.
 
 use super::*;
-use crate::app::WindowsSandboxHost;
 use crate::app_event::ManagedWorktreeMode;
 use crate::app_event::System1Action;
 use crate::app_event::ThreadGoalSetMode;
@@ -573,71 +572,14 @@ impl ChatWidget {
             SlashCommand::MultiAgents => {
                 self.app_event_tx.send(AppEvent::OpenAgentPicker);
             }
-            SlashCommand::Permissions => {
-                // Hold queued prompts while the app checks whether it can open the menu.
-                self.set_queue_autosend_suppressed(/*suppressed*/ true);
-                self.permission_popup_pending = true;
-                self.app_event_tx.send(AppEvent::OpenPermissionsPopup);
-            }
             SlashCommand::Vim => {
                 self.toggle_vim_mode_and_notify();
             }
             SlashCommand::Keymap => {
                 self.open_keymap_picker();
             }
-            SlashCommand::ElevateSandbox => {
-                #[cfg(target_os = "windows")]
-                {
-                    if !self.builtin_command_flags().allow_elevate_sandbox {
-                        // This command should not be visible/recognized outside degraded mode,
-                        // but guard anyway in case something dispatches it directly.
-                        return;
-                    }
-
-                    let Some(preset) = builtin_approval_presets()
-                        .into_iter()
-                        .find(|preset| preset.id == "auto")
-                    else {
-                        // Avoid panicking in interactive UI; treat this as a recoverable
-                        // internal error.
-                        self.add_error_message(
-                            "Internal error: missing the 'auto' approval preset.".to_string(),
-                        );
-                        return;
-                    };
-
-                    if let Err(err) = self
-                        .config
-                        .permissions
-                        .approval_policy
-                        .can_set(&preset.approval)
-                    {
-                        self.add_error_message(err.to_string());
-                        return;
-                    }
-
-                    self.session_telemetry.counter(
-                        "codex.windows_sandbox.setup_elevated_sandbox_command",
-                        /*inc*/ 1,
-                        &[],
-                    );
-                    self.app_event_tx
-                        .send(AppEvent::BeginWindowsSandboxElevatedSetup {
-                            preset,
-                            profile_selection: None,
-                        });
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = &self.session_telemetry;
-                    // Not supported; on non-Windows this command should never be reachable.
-                }
-            }
             SlashCommand::Experimental => {
                 self.open_experimental_popup();
-            }
-            SlashCommand::AutoReview => {
-                self.open_auto_review_denials_popup();
             }
             SlashCommand::Memories => {
                 self.open_memories_popup();
@@ -785,37 +727,6 @@ impl ChatWidget {
                         /*hint*/ None,
                     );
                 }
-            }
-            SlashCommand::TestApproval => {
-                use crate::approval_events::ApplyPatchApprovalRequestEvent;
-                use codex_app_server_protocol::PatchChangeKind;
-
-                self.on_apply_patch_approval_request(
-                    "1".to_string(),
-                    ApplyPatchApprovalRequestEvent {
-                        call_id: "1".to_string(),
-                        turn_id: "turn-1".to_string(),
-                        changes: vec![
-                            FileUpdateChange {
-                                path: "/tmp/test.txt".into(),
-                                path_uri: None,
-                                kind: PatchChangeKind::Add,
-                                diff: "test".into(),
-                            },
-                            FileUpdateChange {
-                                path: "/tmp/test2.txt".into(),
-                                path_uri: None,
-                                kind: PatchChangeKind::Update {
-                                    move_path: None,
-                                    move_path_uri: None,
-                                },
-                                diff: "+test\n-test2".into(),
-                            },
-                        ],
-                        reason: None,
-                        grant_root: Some(PathBuf::from("/tmp")),
-                    },
-                );
             }
         }
     }
@@ -984,17 +895,6 @@ impl ChatWidget {
                 self.handle_status_line_command_args(trimmed);
                 self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
             }
-            SlashCommand::Permissions
-                if self.windows_sandbox_local_server
-                    && self.windows_sandbox_host != WindowsSandboxHost::Remote
-                    && self.windows_sandbox_config.requirements.is_none() =>
-            {
-                self.set_queue_autosend_suppressed(/*suppressed*/ true);
-                self.app_event_tx.send(AppEvent::ResolvePermissionProfile {
-                    profile_id: trimmed.to_string(),
-                });
-            }
-            SlashCommand::Permissions => self.select_permission_profile(trimmed),
             SlashCommand::Export => {
                 self.set_queue_autosend_suppressed(/*suppressed*/ true);
                 self.app_event_tx.send(AppEvent::ExportTranscript {
@@ -1449,19 +1349,6 @@ impl ChatWidget {
     }
 
     pub(super) fn builtin_command_flags(&self) -> BuiltinCommandFlags {
-        #[cfg(target_os = "windows")]
-        let allow_elevate_sandbox = {
-            let windows_sandbox_level = self.windows_sandbox_config.level();
-            matches!(windows_sandbox_level, WindowsSandboxLevel::RestrictedToken)
-                && self.windows_sandbox_local_server
-                && self.windows_sandbox_host == crate::app::WindowsSandboxHost::Local
-                && self
-                    .windows_sandbox_config
-                    .allows(WindowsSandboxSetupMode::Elevated)
-        };
-        #[cfg(not(target_os = "windows"))]
-        let allow_elevate_sandbox = false;
-
         BuiltinCommandFlags {
             collaboration_modes_enabled: self.collaboration_modes_enabled(),
             connectors_enabled: self.connectors_enabled(),
@@ -1473,7 +1360,6 @@ impl ChatWidget {
             daybreak_command_description: self.daybreak_command_description(),
             voice_command_enabled: false,
             worktrees_enabled: self.local_worktree_operations,
-            allow_elevate_sandbox,
             side_conversation_active: self.active_side_conversation,
         }
     }
@@ -1526,8 +1412,7 @@ impl ChatWidget {
             | SlashCommand::App
             | SlashCommand::Rename
             | SlashCommand::Voice
-            | SlashCommand::Recap
-            | SlashCommand::TestApproval => QueueDrain::Continue,
+            | SlashCommand::Recap => QueueDrain::Continue,
             SlashCommand::Refresh if self.thread_id.is_some() => QueueDrain::Stop,
             SlashCommand::Refresh => QueueDrain::Continue,
             SlashCommand::Cd => match self.thread_id {
@@ -1568,10 +1453,7 @@ impl ChatWidget {
             | SlashCommand::Keymap
             | SlashCommand::Agents
             | SlashCommand::MultiAgents
-            | SlashCommand::Permissions
-            | SlashCommand::ElevateSandbox
             | SlashCommand::Experimental
-            | SlashCommand::AutoReview
             | SlashCommand::Memories
             | SlashCommand::Quit
             | SlashCommand::Exit

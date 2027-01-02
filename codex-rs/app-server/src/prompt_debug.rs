@@ -38,10 +38,8 @@ pub async fn build_prompt_request(
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
     codex_login::GatewayLoginControl::for_runtime(&auth_manager.runtime_config())
         .require_explicit_login();
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        config.codex_self_exe.clone(),
-        config.codex_linux_sandbox_exe.clone(),
-    )?;
+    let local_runtime_paths =
+        ExecServerRuntimeOptions::from_optional_paths(config.codex_self_exe.clone())?;
     let environment_manager = Arc::new(
         EnvironmentManager::from_codex_home(
             config.codex_home.clone(),

@@ -38,10 +38,6 @@ smoke='
         check_binary "$directory/bin/codex-code-mode-host"
       fi
       check_binary "$directory/bin/codex-exec-server" "codex-exec-server $version"
-      "$directory/codex-resources/bwrap" --help > "$directory/bwrap-help"
-      for option in --argv0 --perms --as-pid-1; do
-        grep -q -- "$option" "$directory/bwrap-help"
-      done
       "$directory/codex-path/rg" --version
       rm -rf "$directory"
     done

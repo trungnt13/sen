@@ -6,7 +6,6 @@ use codex_core::McpRefreshReason;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
-use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_core_plugins::ExecutorPluginProvider;
 use codex_core_plugins::PluginCatalog;
 use codex_core_plugins::PluginCatalogEntry;
@@ -54,7 +53,6 @@ use codex_skills_extension::catalog::SkillPackageId;
 use codex_skills_extension::catalog::SkillResourceId;
 use codex_skills_extension::catalog::SkillSourceKind;
 use codex_skills_extension::install_with_providers;
-use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
@@ -216,8 +214,6 @@ pub(super) enum DiscoveryFailure {
     Server,
     Disconnect,
     NoReply,
-    #[cfg_attr(windows, expect(dead_code, reason = "executor hook tests run on Unix"))]
-    TurnGrant,
 }
 
 impl Executor {
@@ -367,15 +363,11 @@ impl Executor {
                                 DiscoveryFailure::NoReply if attempt == 0 => continue,
                                 // Exhaust the environment's one transport replay so the cache sees Err.
                                 DiscoveryFailure::Disconnect if attempt < 2 => break,
-                                DiscoveryFailure::TurnGrant if request["params"]["sandbox"].to_string().contains("turn-only-skills") => {
-                                    socket.send(Message::Text(json!({"id":request["id"],"error":{"code":-32004,"message":"turn discovery failed"}}).to_string().into())).await?;
-                                    continue;
-                                }
                                 DiscoveryFailure::Server if attempt == 0 => {
                                     socket.send(Message::Text(json!({"id":request["id"],"error":{"code":-32603,"message":"fixture discovery failure"}}).to_string().into())).await?;
                                     continue;
                                 }
-                                DiscoveryFailure::None | DiscoveryFailure::Server | DiscoveryFailure::Disconnect | DiscoveryFailure::NoReply | DiscoveryFailure::TurnGrant => {}
+                                DiscoveryFailure::None | DiscoveryFailure::Server | DiscoveryFailure::Disconnect | DiscoveryFailure::NoReply => {}
                             }
                         }
                         let response = match result {
@@ -1041,7 +1033,7 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
     let prewarm_failed = match failure {
         DiscoveryFailure::None => false,
         DiscoveryFailure::Server => true,
-        DiscoveryFailure::Disconnect | DiscoveryFailure::NoReply | DiscoveryFailure::TurnGrant => {
+        DiscoveryFailure::Disconnect | DiscoveryFailure::NoReply => {
             unreachable!("transport recovery and cancellation have separate coverage")
         }
     };
@@ -1450,7 +1442,7 @@ async fn v2_discovery_caches_successes_and_retries_failed_loads(force_reload: bo
             DiscoveryFailure::Server => 2,
             // Two disconnected attempts, then one shared successful retry in the same cache.
             DiscoveryFailure::Disconnect => 3,
-            DiscoveryFailure::None | DiscoveryFailure::NoReply | DiscoveryFailure::TurnGrant => {
+            DiscoveryFailure::None | DiscoveryFailure::NoReply => {
                 unreachable!("the test only exercises startup failures")
             }
         };
@@ -1673,10 +1665,9 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
                 test.config.permissions.permission_profile().clone(),
             ),
             shell_environment_policy: Default::default(),
-            windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
+            windows_sandbox_level: WindowsSandboxLevel::Disabled,
             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
             use_legacy_landlock: test.config.features.use_legacy_landlock(),
-            exec_policy: None,
             plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
@@ -1810,126 +1801,6 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
     for request in discovery {
         assert!(request["params"]["sandbox"].is_object());
     }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v1_reuses_session_and_turn_discovery_across_model_steps() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let executor = Executor::start(/*supports_v2*/ false, DiscoveryFailure::None).await?;
-    let model = responses::start_mock_server().await;
-    let test = test_codex()
-        .with_exec_server_url(executor.url.clone())
-        .with_config(|config| {
-            config.update_plan_enabled = true;
-            config
-                .features
-                .enable(Feature::RequestPermissionsTool)
-                .unwrap();
-            config
-                .features
-                .disable(Feature::ExecutorCapabilityDiscoveryV2)
-                .unwrap();
-            config.permissions.approval_policy = codex_core::config::Constrained::allow_any(
-                codex_protocol::protocol::AskForApproval::OnRequest,
-            );
-            config
-                .permissions
-                .set_permission_profile(
-                    codex_protocol::models::PermissionProfile::from_runtime_permissions(
-                        &codex_protocol::permissions::FileSystemSandboxPolicy::restricted(
-                            Vec::new(),
-                        ),
-                        codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
-                    ),
-                )
-                .unwrap();
-        })
-        .build_with_auto_env(&model)
-        .await?;
-    let selection = test.codex.environment_selections().await.remove(0);
-    let mut config =
-        core_test_support::test_codex::environment_config_for_selection(&test.config, &selection);
-    config.selected_capability_roots = vec![codex_protocol::capabilities::SelectedCapabilityRoot {
-        id: "legacy-root".to_string(),
-        location: codex_protocol::capabilities::CapabilityRootLocation::Environment {
-            environment_id: selection.environment_id.clone(),
-            path: selection.cwd.clone(),
-        },
-    }];
-    test.codex.environment_ready(&selection, config).await?;
-    let permissions = codex_protocol::request_permissions::RequestPermissionProfile {
-        file_system: Some(
-            codex_protocol::models::FileSystemPermissions::from_read_write_path_uris(
-                Some(vec![selection.cwd.join("approved")?]),
-                /*write*/ None,
-            ),
-        ),
-        ..Default::default()
-    };
-    let mut sequence = vec![responses::sse(vec![
-        responses::ev_function_call(
-            "grant",
-            "request_permissions",
-            &json!({
-                "permissions": permissions,
-            })
-            .to_string(),
-        ),
-        responses::ev_completed("grant"),
-    ])];
-    for id in ["first-step", "second-step"] {
-        sequence.push(responses::sse(vec![
-            responses::ev_function_call(
-                id,
-                "update_plan",
-                r#"{"plan":[{"step":"Inspect skills","status":"completed"}]}"#,
-            ),
-            responses::ev_completed(id),
-        ]));
-    }
-    sequence.push(responses::sse(vec![responses::ev_completed("done")]));
-    let responses = responses::mount_sse_sequence(&model, sequence).await;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Inspect the approved skills across two steps.".into(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    let request = core_test_support::wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::RequestPermissions(request) => Some(request.clone()),
-        _ => None,
-    })
-    .await;
-    test.codex
-        .answer_permissions(
-            &request,
-            codex_protocol::request_permissions::RequestPermissionsResponse {
-                permissions,
-                scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
-                strict_auto_review: false,
-            },
-        )
-        .await?;
-    core_test_support::wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    assert_eq!(responses.requests().len(), 4);
-    let requests = executor.requests.lock().await;
-    let discovery = requests
-        .iter()
-        .filter(|request| request["method"] == "capabilityRoots/discoverV1")
-        .collect::<Vec<_>>();
-    assert_eq!(
-        discovery.len(),
-        2,
-        "unchanged steps reuse both discovery scopes"
-    );
-    assert_ne!(
-        discovery[0]["params"]["roots"][0]["sandbox"],
-        discovery[1]["params"]["roots"][0]["sandbox"]
-    );
     Ok(())
 }
 
@@ -2795,5 +2666,65 @@ async fn v2_cleanup_hooks_follow_plugin_selection_without_legacy_roots(
             .iter()
             .any(|request| request["method"] == "capabilityRoots/discoverV1")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn v1_reuses_session_and_turn_discovery_across_model_steps() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let executor = Executor::start(/*supports_v2*/ false, DiscoveryFailure::None).await?;
+    let model = responses::start_mock_server().await;
+    let test = test_codex()
+        .with_exec_server_url(executor.url.clone())
+        .with_config(|config| {
+            config.update_plan_enabled = true;
+            config
+                .features
+                .disable(Feature::ExecutorCapabilityDiscoveryV2)
+                .unwrap();
+        })
+        .build_with_auto_env(&model)
+        .await?;
+    let selection = test.codex.environment_selections().await.remove(0);
+    let mut config =
+        core_test_support::test_codex::environment_config_for_selection(&test.config, &selection);
+    config.selected_capability_roots = vec![codex_protocol::capabilities::SelectedCapabilityRoot {
+        id: "legacy-root".to_string(),
+        location: codex_protocol::capabilities::CapabilityRootLocation::Environment {
+            environment_id: selection.environment_id.clone(),
+            path: selection.cwd.clone(),
+        },
+    }];
+    test.codex.environment_ready(&selection, config).await?;
+    let mut sequence = Vec::new();
+    for id in ["first-step", "second-step"] {
+        sequence.push(responses::sse(vec![
+            responses::ev_function_call(
+                id,
+                "update_plan",
+                r#"{"plan":[{"step":"Inspect skills","status":"completed"}]}"#,
+            ),
+            responses::ev_completed(id),
+        ]));
+    }
+    sequence.push(responses::sse(vec![responses::ev_completed("done")]));
+    let responses = responses::mount_sse_sequence(&model, sequence).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Inspect the skills across two steps.".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    core_test_support::wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert_eq!(responses.requests().len(), 3);
+    let requests = executor.requests.lock().await;
+    let discovery = requests
+        .iter()
+        .filter(|request| request["method"] == "capabilityRoots/discoverV1")
+        .collect::<Vec<_>>();
+    assert_eq!(discovery.len(), 1, "unchanged steps reuse discovery");
     Ok(())
 }

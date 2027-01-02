@@ -2,8 +2,6 @@ use std::fmt;
 use std::path::PathBuf;
 
 use codex_app_server_protocol::AskForApproval;
-use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::FileChangeApprovalDecision;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ReviewTarget;
@@ -13,13 +11,11 @@ use codex_app_server_protocol::UserVerificationErrorDetails;
 use codex_app_server_protocol::UserVerificationProof;
 use codex_config::types::ApprovalsReviewer;
 use codex_protocol::ThreadId;
-use codex_protocol::approvals::GuardianAssessmentEvent;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_utils_path_uri::PathUri;
 use serde_json::Value;
 
@@ -112,15 +108,6 @@ pub(crate) enum AppCommand {
         service_tier: Option<Option<String>>,
         collaboration_mode: Option<CollaborationMode>,
     },
-    ExecApproval {
-        id: String,
-        turn_id: Option<String>,
-        decision: CommandExecutionApprovalDecision,
-    },
-    PatchApproval {
-        id: String,
-        decision: FileChangeApprovalDecision,
-    },
     ResolveElicitation {
         server_name: String,
         request_id: AppServerRequestId,
@@ -143,10 +130,6 @@ pub(crate) enum AppCommand {
         id: AppServerRequestId,
         response: ToolRequestUserInputResponse,
     },
-    RequestPermissionsResponse {
-        id: AppServerRequestId,
-        response: RequestPermissionsResponse,
-    },
     ReloadUserConfig,
     ListSkills {
         cwd: PathUri,
@@ -158,9 +141,6 @@ pub(crate) enum AppCommand {
     },
     Review {
         target: ReviewTarget,
-    },
-    ApproveGuardianDeniedAction {
-        event: GuardianAssessmentEvent,
     },
 }
 
@@ -261,22 +241,6 @@ impl AppCommand {
         }
     }
 
-    pub(crate) fn exec_approval(
-        id: String,
-        turn_id: Option<String>,
-        decision: CommandExecutionApprovalDecision,
-    ) -> Self {
-        Self::ExecApproval {
-            id,
-            turn_id,
-            decision,
-        }
-    }
-
-    pub(crate) fn patch_approval(id: String, decision: FileChangeApprovalDecision) -> Self {
-        Self::PatchApproval { id, decision }
-    }
-
     pub(crate) fn resolve_elicitation(
         server_name: String,
         request_id: AppServerRequestId,
@@ -312,13 +276,6 @@ impl AppCommand {
         Self::UserInputAnswer { id, response }
     }
 
-    pub(crate) fn request_permissions_response(
-        id: AppServerRequestId,
-        response: RequestPermissionsResponse,
-    ) -> Self {
-        Self::RequestPermissionsResponse { id, response }
-    }
-
     pub(crate) fn reload_user_config() -> Self {
         Self::ReloadUserConfig
     }
@@ -337,10 +294,6 @@ impl AppCommand {
 
     pub(crate) fn review(target: ReviewTarget) -> Self {
         Self::Review { target }
-    }
-
-    pub(crate) fn approve_guardian_denied_action(event: GuardianAssessmentEvent) -> Self {
-        Self::ApproveGuardianDeniedAction { event }
     }
 
     pub(crate) fn is_review(&self) -> bool {

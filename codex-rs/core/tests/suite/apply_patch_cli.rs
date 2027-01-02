@@ -18,8 +18,6 @@ use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_exec_server::REMOTE_ENVIRONMENT_ID;
 use codex_features::Feature;
-#[cfg(unix)]
-use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
@@ -34,28 +32,22 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 #[cfg(unix)]
-use codex_protocol::protocol::Op;
 #[cfg(unix)]
-use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::user_input::UserInput;
-#[cfg(target_os = "linux")]
-use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_path_uri::RegisteredPath;
 use core_test_support::TestTargetOs;
 use core_test_support::assert_regex_match;
-use core_test_support::is_wine_exec_test_environment;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_exec_command_call_with_args;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_function_call_agent_response;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -184,30 +176,6 @@ fn workspace_write_with_read_only_root(read_only_root: AbsolutePathBuf) -> Permi
 }
 
 #[cfg(unix)]
-fn workspace_write_with_unreadable_path(unreadable_path: AbsolutePathBuf) -> PermissionProfile {
-    let file_system_sandbox_policy = FileSystemSandboxPolicy::restricted(vec![
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Path {
-                path: unreadable_path.into(),
-            },
-            access: FileSystemAccessMode::Deny,
-            missing_path_behavior: None,
-        },
-        FileSystemSandboxEntry {
-            path: FileSystemPath::Special {
-                value: FileSystemSpecialPath::project_roots(/*subpath*/ None),
-            },
-            access: FileSystemAccessMode::Write,
-            missing_path_behavior: None,
-        },
-    ]);
-    PermissionProfile::from_runtime_permissions(
-        &file_system_sandbox_policy,
-        NetworkSandboxPolicy::Restricted,
-    )
-}
-
-#[cfg(unix)]
 fn create_file_symlink(source: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, link)
 }
@@ -241,59 +209,6 @@ pub async fn mount_apply_patch(
         ),
     )
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mxc_config_routes_command_and_patch_to_the_windows_executor() -> Result<()> {
-    if !is_wine_exec_test_environment() {
-        return Ok(());
-    }
-
-    let harness = apply_patch_harness_with(|builder| {
-        builder.with_pre_build_hook(|home| {
-            fs::write(home.join("config.toml"), "[windows]\nsandbox = \"mxc\"\n")
-                .expect("write MXC config");
-        })
-    })
-    .await?;
-    mount_function_call_agent_response(
-        harness.server(),
-        "mxc-exec",
-        &json!({"cmd": "Write-Output should-not-run"}).to_string(),
-        "exec_command",
-    )
-    .await;
-    harness
-        .submit_with_permission_profile(
-            "exercise MXC command routing",
-            PermissionProfile::workspace_write(),
-        )
-        .await?;
-    mount_apply_patch(
-        &harness,
-        "mxc-patch",
-        "*** Begin Patch\n*** Add File: should-not-exist.txt\n+blocked\n*** End Patch",
-        "done",
-    )
-    .await;
-    harness
-        .submit_with_permission_profile(
-            "exercise MXC patch routing",
-            PermissionProfile::workspace_write(),
-        )
-        .await?;
-
-    let exec_output = harness.function_call_stdout("mxc-exec").await;
-    assert!(
-        exec_output.contains("native MXC is unavailable"),
-        "expected MXC unavailability error, got: {exec_output:?}"
-    );
-    let patch_output = harness.apply_patch_output("mxc-patch").await;
-    assert!(
-        patch_output.contains("Failed to write file"),
-        "expected apply_patch failure, got: {patch_output:?}"
-    );
-    Ok(())
 }
 
 async fn mount_apply_patch_model_output(
@@ -388,41 +303,6 @@ async fn apply_patch_preserves_crlf_by_default() -> Result<()> {
 async fn apply_patch_shell_heredoc_preserves_crlf_by_default() -> Result<()> {
     skip_if_wine_exec!(Ok(()), "uses a POSIX shell heredoc");
     assert_apply_patch_crlf_update(CrLfApplyPatchModelOutput::ExecCommandViaHeredoc).await
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn apply_patch_cli_uses_codex_self_exe_with_linux_sandbox_helper_alias() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let harness = apply_patch_harness().await?;
-    let codex_linux_sandbox_exe = harness
-        .test()
-        .config
-        .codex_linux_sandbox_exe
-        .as_ref()
-        .expect("linux test config should include codex-linux-sandbox helper");
-    assert_eq!(
-        codex_linux_sandbox_exe
-            .file_name()
-            .and_then(|name| name.to_str()),
-        Some(CODEX_LINUX_SANDBOX_ARG0),
-    );
-
-    let patch = "*** Begin Patch\n*** Add File: helper-alias.txt\n+hello\n*** End Patch";
-    let call_id = "apply-helper-alias";
-    mount_apply_patch(&harness, call_id, patch, "done").await;
-
-    harness.submit("please apply helper alias patch").await?;
-
-    let out = harness.apply_patch_output(call_id).await;
-    assert_regex_match(
-        r"(?s)^Exit code: 0.*Success\. Updated the following files:\nA helper-alias\.txt\n?$",
-        &out,
-    );
-    assert_eq!(harness.read_file_text("helper-alias.txt").await?, "hello\n");
-
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -882,65 +762,6 @@ async fn apply_patch_cli_rejects_path_traversal_outside_workspace() -> Result<()
     Ok(())
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn intercepted_apply_patch_verification_uses_local_sandbox() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_remote!(Ok(()), "symlink setup needs local filesystem link creation");
-
-    let harness = apply_patch_harness().await?;
-    let denied_target = harness.path("denied-target.txt");
-    std::fs::write(&denied_target, "outside content\n")?;
-
-    let link_rel = "soft-link.txt";
-    create_file_symlink(&denied_target, &harness.path(link_rel))?;
-
-    let patch = format!(
-        r#"*** Begin Patch
-*** Update File: {link_rel}
-@@
--outside content
-+pwned
-*** End Patch"#
-    );
-    let call_id = "apply-sandboxed-read";
-    mount_apply_patch_model_output(
-        &harness,
-        call_id,
-        &patch,
-        "fail",
-        ApplyPatchModelOutput::ExecCommandViaHeredoc,
-    )
-    .await;
-
-    harness
-        .submit_with_permission_profile(
-            "attempt to read denied target via intercepted apply_patch",
-            workspace_write_with_unreadable_path(AbsolutePathBuf::try_from(denied_target.clone())?),
-        )
-        .await?;
-
-    let out = harness.function_call_stdout(call_id).await;
-    assert!(
-        serde_json::from_str::<serde_json::Value>(&out).is_err(),
-        "expected heredoc apply_patch output to be plain text"
-    );
-    assert!(
-        out.contains("apply_patch verification failed"),
-        "expected sandboxed verification failure: {out}"
-    );
-    assert!(
-        out.contains("Failed to read"),
-        "expected read failure: {out}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&denied_target)?,
-        "outside content\n",
-        "verification failure should leave the denied target unchanged"
-    );
-    Ok(())
-}
-
 /// An intercepted update can verify allowed absolute paths after the turn cwd disappears,
 /// while the same turn still cannot read or update an explicitly denied target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1083,92 +904,6 @@ async fn intercepted_apply_patch_updates_absolute_target_after_turn_cwd_is_remov
         ),
         ("changed\n".to_string(), "private\n".to_string()),
     );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn escalated_patch_rejects_symlink_swapped_after_approval_request() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_remote!(
-        Ok(()),
-        "approval-time symlink swap uses the local filesystem"
-    );
-    let temp = tempfile::tempdir_in(std::env::current_dir()?)?;
-    let root = temp.path().canonicalize()?;
-    let work = root.join("work");
-    let outside = root.join("victim.txt");
-    fs::create_dir(&work)?;
-    fs::write(work.join("file.txt"), "original\n")?;
-    fs::write(&outside, "original\n")?;
-    let harness = apply_patch_harness_with(move |builder| {
-        builder.with_model("gpt-5.5").with_config(move |config| {
-            config.cwd = work.try_into().expect("absolute workspace");
-            config.workspace_roots = vec![config.cwd.clone()];
-            config
-                .permissions
-                .set_workspace_roots(config.workspace_roots.clone());
-            config.approvals_reviewer = ApprovalsReviewer::User;
-        })
-    })
-    .await?;
-    let test = harness.test();
-    let call_id = "apply-patch-approval-swap";
-    let patch =
-        "*** Begin Patch\n*** Update File: file.txt\n@@\n-original\n+changed\n*** End Patch";
-    mount_apply_patch(&harness, call_id, patch, "done").await;
-    let (sandbox_policy, permission_profile) = turn_permission_fields(
-        restrictive_workspace_write_profile(),
-        test.config.cwd.as_path(),
-    );
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "apply the patch".to_string(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                approval_policy: Some(AskForApproval::UnlessTrusted),
-                approvals_reviewer: Some(ApprovalsReviewer::User),
-                sandbox_policy: Some(sandbox_policy),
-                permission_profile,
-                ..Default::default()
-            }),
-        )
-        .await?;
-    let event = wait_for_event(&test.codex, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-    let EventMsg::ApplyPatchApprovalRequest(approval) = event else {
-        panic!("expected patch approval before completion");
-    };
-    assert_eq!(approval.call_id, call_id);
-    let target = harness.path("file.txt");
-    fs::remove_file(&target)?;
-    create_file_symlink(&outside, &target)?;
-    test.codex
-        .submit(Op::PatchApproval {
-            id: approval.call_id,
-            decision: ReviewDecision::Approved,
-        })
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-
-    let output = harness.apply_patch_output(call_id).await;
-    assert_eq!(fs::read_to_string(&outside)?, "original\n", "{output:?}");
-    assert!(fs::symlink_metadata(&target)?.is_symlink());
-    assert!(
-        output.contains("Failed to read file to update"),
-        "{output:?}"
-    );
-    test.codex.shutdown_and_wait().await?;
     Ok(())
 }
 

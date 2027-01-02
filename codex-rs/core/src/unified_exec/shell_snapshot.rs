@@ -2,15 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use codex_exec_server::ExecParams;
-use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::SHARED_SHELL_SNAPSHOT_SCOPE_PREFIX;
 use codex_exec_server::ShellInfo;
 use codex_exec_server::ShellSnapshotRequest;
 use codex_features::Feature;
-use codex_protocol::protocol::AskForApproval;
-use codex_protocol::sandbox::SandboxOverride;
-use codex_sandboxing::SandboxManager;
-use codex_sandboxing::SandboxablePreference;
 use codex_tools::ToolName;
 use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
@@ -18,7 +13,6 @@ use uuid::Uuid;
 use super::UnifiedExecContext;
 use super::process_manager::apply_unified_exec_env;
 use super::process_manager::exec_env_policy_from_shell_policy;
-use crate::config::NetworkProxySpec;
 use crate::exec_env::CODEX_THREAD_ID_ENV_VAR;
 use crate::exec_env::inject_apply_patch_env;
 use crate::exec_env::inject_permission_profile_env;
@@ -27,7 +21,6 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::shell::ShellType;
 use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
-use crate::tools::sandboxing::executor_windows_sandbox_selection;
 
 impl Session {
     pub(crate) fn prewarm_shell_snapshots(
@@ -45,23 +38,7 @@ impl Session {
 
         let config = Arc::clone(&step_context.turn.config);
         let user_shell = self.user_shell();
-        if config.active_project.is_untrusted()
-            || matches!(
-                step_context.settings.approval_policy(),
-                AskForApproval::UnlessTrusted
-            )
-            || step_context.environments.turn_environments().any(|env| {
-                step_context
-                    .turn
-                    .network_for(env.permission_profile())
-                    .is_some()
-            })
-            || config
-                .permissions
-                .network
-                .as_ref()
-                .is_some_and(NetworkProxySpec::enabled)
-        {
+        if config.active_project.is_untrusted() {
             return None;
         }
 
@@ -70,11 +47,10 @@ impl Session {
         Some(AbortOnDropHandle::new(tokio::spawn(async move {
             for environment in environments.turn_environments() {
                 // Remote starts cannot cancel an in-flight capture. Leave them, deferred
-                // environments, and managed networking on the normal lazy capture path.
+                // environments on the normal lazy capture path.
                 if environment.environment().is_remote()
                     || !environment.shell_snapshot_v2_supported
                     || !environment.config().allow_login_shell
-                    || environment.config().network_policy.is_some()
                 {
                     continue;
                 }
@@ -86,29 +62,6 @@ impl Session {
                 ) {
                     continue;
                 }
-                let sandbox = SandboxManager::new()
-                    .should_sandbox(
-                        environment.permission_profile(),
-                        SandboxablePreference::Auto,
-                        /*has_managed_network_requirements*/ false,
-                    )
-                    .then(|| FileSystemSandboxContext {
-                        sandbox_override: SandboxOverride::NoOverride,
-                        permissions: environment.permission_profile().clone(),
-                        cwd: environment.cwd().clone(),
-                        workspace_roots: environment.workspace_roots().to_vec(),
-                        user_home_dir: None,
-                        temporary_directories: None,
-                        windows_sandbox_selection: executor_windows_sandbox_selection(
-                            environment.config().windows_sandbox_type,
-                            environment.config().windows_sandbox_level,
-                            environment.cwd(),
-                        ),
-                        windows_sandbox_proxy_settings_mode: Some(
-                            session.windows_sandbox_proxy_settings_mode,
-                        ),
-                        use_legacy_landlock: environment.config().use_legacy_landlock,
-                    });
                 let mut env = apply_unified_exec_env(HashMap::new());
                 env.insert(
                     CODEX_THREAD_ID_ENV_VAR.to_string(),
@@ -154,7 +107,7 @@ impl Session {
                     tty: false,
                     pipe_stdin: false,
                     arg0: None,
-                    sandbox,
+                    sandbox: None,
                     enforce_managed_network: false,
                     managed_network: None,
                     network_proxy: None,

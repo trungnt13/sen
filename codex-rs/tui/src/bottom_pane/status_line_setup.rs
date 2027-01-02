@@ -14,8 +14,7 @@
 //! - Directory paths (current dir, project root)
 //! - Machine hostname
 //! - Git information (branch name)
-//! - Permissions profile
-//! - Approval mode
+//! - Full Access
 //! - Context usage (remaining %, used %, window size)
 //! - Usage limits (primary, secondary)
 //! - Session info (thread title, thread ID, tokens used)
@@ -95,12 +94,8 @@ pub(crate) enum StatusLineItem {
     /// Running subagents and side chats for the primary conversation.
     ActiveAgents,
 
-    /// Active permission profile or sandbox summary.
+    /// Full Access.
     Permissions,
-
-    /// Active command approval mode.
-    #[strum(to_string = "approval-mode", serialize = "approval")]
-    ApprovalMode,
 
     /// Percentage of context window remaining.
     ContextRemaining,
@@ -207,8 +202,7 @@ impl StatusLineItem {
             }
             StatusLineItem::Status => "Compact session run-state text (Ready, Working, Thinking)",
             StatusLineItem::ActiveAgents => "Subagents (↳running:total) and running side chats (◫)",
-            StatusLineItem::Permissions => "Active permission profile or sandbox mode",
-            StatusLineItem::ApprovalMode => "Active command approval mode",
+            StatusLineItem::Permissions => "Full Access",
             StatusLineItem::ContextRemaining => {
                 "Percentage of context window remaining (omitted when unknown)"
             }
@@ -271,7 +265,6 @@ impl StatusLineItem {
             StatusLineItem::Status => StatusSurfacePreviewItem::Status,
             StatusLineItem::ActiveAgents => StatusSurfacePreviewItem::ActiveAgents,
             StatusLineItem::Permissions => StatusSurfacePreviewItem::Permissions,
-            StatusLineItem::ApprovalMode => StatusSurfacePreviewItem::ApprovalMode,
             StatusLineItem::ContextRemaining => StatusSurfacePreviewItem::ContextRemaining,
             StatusLineItem::ContextUsed => StatusSurfacePreviewItem::ContextUsed,
             StatusLineItem::FiveHourLimit => StatusSurfacePreviewItem::FiveHourLimit,

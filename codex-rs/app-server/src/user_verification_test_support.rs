@@ -152,7 +152,6 @@ impl Harness {
         let processor = Arc::new(MessageProcessor::new(MessageProcessorArgs {
             cloud_skill_provider: None,
             outgoing: Arc::clone(&outgoing),
-            arg0_paths: Arg0DispatchPaths::default(),
             startup_cwd: Some(config.cwd.to_path_buf()),
             config,
             config_manager,

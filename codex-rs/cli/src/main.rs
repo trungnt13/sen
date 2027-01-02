@@ -22,7 +22,6 @@ use codex_cli::run_logout;
 use codex_exec::Cli as ExecCli;
 use codex_exec::Command as ExecCommand;
 use codex_exec::ReviewArgs;
-use codex_execpolicy::ExecPolicyCheckCommand;
 use codex_state::StateRuntime;
 use codex_tui::AppExitInfo;
 use codex_tui::Cli as TuiCli;
@@ -83,9 +82,6 @@ mod migrate_rollouts;
 mod plugin_cmd;
 mod queue_cmd;
 mod remote_control_cmd;
-#[cfg(target_os = "windows")]
-mod sandbox_setup;
-mod sandbox_uninstall;
 mod state_db_recovery;
 mod system1_cmd;
 #[cfg(not(windows))]
@@ -215,15 +211,8 @@ enum Subcommand {
 
     #[command(subcommand, about = "Inspect local System1 decisions")]
     System1(system1_cmd::System1Command),
-    /// Run commands within a SEN-provided sandbox.
-    Sandbox(SandboxCommand),
-
     /// Debugging tools.
     Debug(DebugCommand),
-
-    /// Execpolicy tooling.
-    #[clap(hide = true)]
-    Execpolicy(ExecpolicyCommand),
 
     /// Resume a saved session (picker by default; use --last to continue the most recent).
     Resume(ResumeCommand),
@@ -345,7 +334,7 @@ struct ReviewCommand {
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
-    /// Save trust for this project and future chats, including MCP commands outside the sandbox.
+    /// Save trust for this project and future chats, including project MCP commands.
     /// Persists even with --ephemeral. Does not override an explicitly untrusted project.
     #[arg(long)]
     trust: bool,
@@ -495,58 +484,6 @@ impl clap::FromArgMatches for SessionTuiCli {
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
         self.0.update_from_arg_matches(matches)
     }
-}
-
-#[derive(Debug, Parser)]
-struct SandboxCommand {
-    #[command(flatten)]
-    host: HostSandboxArgs,
-
-    #[command(subcommand)]
-    subcommand: Option<SandboxSubcommand>,
-}
-
-#[derive(Debug, clap::Subcommand)]
-enum SandboxSubcommand {
-    Uninstall(sandbox_uninstall::SandboxUninstallCommand),
-}
-
-#[cfg(target_os = "macos")]
-type HostSandboxArgs = codex_cli::SeatbeltCommand;
-#[cfg(target_os = "linux")]
-type HostSandboxArgs = codex_cli::LinuxSandboxCommand;
-#[cfg(target_os = "windows")]
-type HostSandboxArgs = codex_cli::WindowsCommand;
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-type HostSandboxArgs = UnsupportedSandboxArgs;
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-#[derive(Debug, Parser)]
-struct UnsupportedSandboxArgs {
-    /// Layer $CODEX_HOME/<name>.config.toml on top of the base user config.
-    #[arg(long = "profile", short = 'p')]
-    pub config_profile: Option<ProfileV2Name>,
-
-    #[clap(skip)]
-    pub config_overrides: CliConfigOverrides,
-
-    /// Full command args to run under the host sandbox.
-    #[arg(trailing_var_arg = true)]
-    pub command: Vec<String>,
-}
-
-#[derive(Debug, Parser)]
-struct ExecpolicyCommand {
-    #[command(subcommand)]
-    sub: ExecpolicySubcommand,
-}
-
-#[derive(Debug, clap::Subcommand)]
-enum ExecpolicySubcommand {
-    /// Check execpolicy files against a command.
-    #[clap(name = "check")]
-    Check(ExecPolicyCheckCommand),
 }
 
 #[derive(Debug, Parser)]
@@ -879,10 +816,6 @@ fn resolve_windows_update_command_from_path(
         .ok_or_else(|| anyhow::anyhow!("could not find update command `{command}` on PATH"))
 }
 
-fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
-    cmd.run()
-}
-
 async fn run_session_archive_cli_command(
     action: codex_tui::SessionArchiveAction,
     cmd: SessionArchiveCommand,
@@ -1014,17 +947,6 @@ fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if std::env::args_os().nth(1).as_deref()
-            == Some(std::ffi::OsStr::new("--codex-run-as-sandbox-launcher"))
-        {
-            anyhow::ensure!(
-                std::env::args_os().len() == 2,
-                "--codex-run-as-sandbox-launcher does not accept additional arguments"
-            );
-            return codex_cli::shared_sandbox_launcher::run(arg0_paths.codex_linux_sandbox_exe)
-                .await;
-        }
         codex_arg0::start_memory_purge_thread();
         // Finish polling the large subcommand dispatcher before polling interactive TUI events.
         if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
@@ -1735,69 +1657,6 @@ async fn dispatch_cli(
             anyhow::ensure!(remote.is_none(), "local report only");
             cmd.run()?;
         }
-        Some(Subcommand::Sandbox(SandboxCommand {
-            host: mut sandbox_cli,
-            subcommand,
-        })) => {
-            let config_profile = sandbox_cli
-                .config_profile
-                .as_ref()
-                .or(interactive.config_profile_v2.as_ref());
-            prepend_config_flags(
-                &mut sandbox_cli.config_overrides,
-                root_config_overrides.clone(),
-            );
-            #[cfg(target_os = "windows")]
-            if let Some(setup_cli) = sandbox_setup::parse_setup_command(&sandbox_cli.command)? {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "sandbox setup",
-                )?;
-                let cli_overrides = sandbox_cli
-                    .config_overrides
-                    .parse_overrides()
-                    .map_err(anyhow::Error::msg)?;
-                sandbox_setup::run(setup_cli, config_profile.cloned(), cli_overrides).await?;
-                return Ok(None);
-            }
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "sandbox",
-            )?;
-            if let Some(SandboxSubcommand::Uninstall(command)) = subcommand {
-                command.run()?;
-                return Ok(None);
-            }
-            let loader_overrides = loader_overrides_for_profile(config_profile)?;
-            #[cfg(target_os = "macos")]
-            codex_cli::run_command_under_seatbelt(
-                sandbox_cli,
-                arg0_paths.codex_linux_sandbox_exe.clone(),
-                loader_overrides,
-            )
-            .await?;
-            #[cfg(target_os = "linux")]
-            codex_cli::run_command_under_linux_sandbox(
-                sandbox_cli,
-                arg0_paths.codex_linux_sandbox_exe.clone(),
-                loader_overrides,
-            )
-            .await?;
-            #[cfg(target_os = "windows")]
-            codex_cli::run_command_under_windows_sandbox(
-                sandbox_cli,
-                arg0_paths.codex_linux_sandbox_exe.clone(),
-                loader_overrides,
-            )
-            .await?;
-            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-            {
-                let _ = loader_overrides;
-                anyhow::bail!("`sen sandbox` is not supported on this operating system");
-            }
-        }
         Some(Subcommand::Debug(DebugCommand { subcommand })) => match subcommand {
             DebugSubcommand::Models(cmd) => {
                 reject_remote_mode_for_subcommand(
@@ -1855,16 +1714,6 @@ async fn dispatch_cli(
                     "debug clear-memories",
                 )?;
                 run_debug_clear_memories_command(&root_config_overrides).await?;
-            }
-        },
-        Some(Subcommand::Execpolicy(ExecpolicyCommand { sub })) => match sub {
-            ExecpolicySubcommand::Check(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "execpolicy check",
-                )?;
-                run_execpolicycheck(cmd)?
             }
         },
         Some(Subcommand::ExecServer(mut cmd)) => {
@@ -1952,12 +1801,11 @@ fn profile_v2_for_subcommand<'a>(
         | Subcommand::Fork(_)
         | Subcommand::Mcp(_)
         | Subcommand::MigrateNfsDb(_)
-        | Subcommand::Sandbox(_)
         | Subcommand::Debug(DebugCommand {
             subcommand: DebugSubcommand::PromptInput(_) | DebugSubcommand::PromptRequest(_),
         }) => Ok(Some(profile_v2)),
         _ => anyhow::bail!(
-            "--profile only applies to runtime commands, `sen mcp`, and `sen migrate-nfs-db`: `sen`, `sen exec`, `sen review`, `sen resume`, `sen queue`, `sen archive`, `sen delete`, `sen unarchive`, `sen fork`, `sen mcp`, `sen migrate-nfs-db`, `sen sandbox`, `sen debug prompt-input`, and `sen debug prompt-request`."
+            "--profile only applies to runtime commands, `sen mcp`, and `sen migrate-nfs-db`: `sen`, `sen exec`, `sen review`, `sen resume`, `sen queue`, `sen archive`, `sen delete`, `sen unarchive`, `sen fork`, `sen mcp`, `sen migrate-nfs-db`, `sen debug prompt-input`, and `sen debug prompt-request`."
         ),
     }
 }
@@ -2085,7 +1933,6 @@ async fn run_debug_prompt_command(
         sandbox_mode,
         cwd: shared.cwd,
         codex_self_exe: arg0_paths.codex_self_exe,
-        codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe,
         show_raw_agent_reasoning: shared.oss.then_some(true),
         ephemeral: Some(true),
         bypass_hook_trust: shared.bypass_hook_trust.then_some(true),
@@ -2381,9 +2228,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
         Some(Subcommand::System1(_)) => Some("system1 report"),
-        Some(Subcommand::Sandbox(_)) => Some("sandbox"),
         Some(Subcommand::Debug(_)) => Some("debug"),
-        Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),
         Some(Subcommand::Features(_)) => Some("features"),
     }
 }
@@ -3023,12 +2868,6 @@ enabled = true
                 .as_deref(),
             Some("work")
         );
-        assert_eq!(
-            profile_v2_for_args(&["codex", "--profile", "work", "sandbox"])
-                .expect("sandbox supports config profile")
-                .as_deref(),
-            Some("work")
-        );
     }
 
     #[test]
@@ -3628,138 +3467,6 @@ enabled = true
             err.to_string(),
             "--force requires a session UUID; names must be confirmed interactively"
         );
-    }
-
-    #[test]
-    fn sandbox_runs_launcher_executable() {
-        let cli = MultitoolCli::try_parse_from(["codex", "sandbox", "launcher", "--help"])
-            .expect("parse sandbox executable");
-        let Some(Subcommand::Sandbox(command)) = cli.subcommand else {
-            panic!("expected sandbox command");
-        };
-        assert!(command.subcommand.is_none());
-        assert_eq!(command.host.command, vec!["launcher", "--help"]);
-    }
-
-    #[test]
-    fn sandbox_uninstall_respects_command_separator() {
-        let cli = MultitoolCli::try_parse_from(["codex", "sandbox", "uninstall"]).expect("parse");
-        assert!(matches!(
-            cli.subcommand,
-            Some(Subcommand::Sandbox(SandboxCommand {
-                subcommand: Some(SandboxSubcommand::Uninstall(_)),
-                ..
-            }))
-        ));
-
-        for args in [
-            vec!["codex", "sandbox", "--", "uninstall", "--help"],
-            vec![
-                "codex",
-                "sandbox",
-                "--profile",
-                "uninstall",
-                "--",
-                "uninstall",
-                "--help",
-            ],
-        ] {
-            let cli = MultitoolCli::try_parse_from(args).expect("parse forwarded command");
-            let Some(Subcommand::Sandbox(command)) = cli.subcommand else {
-                panic!("expected sandbox command");
-            };
-            assert!(command.subcommand.is_none());
-            assert_eq!(command.host.command, vec!["uninstall", "--help"]);
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_parses_permission_profile() {
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "sandbox",
-            "--permission-profile",
-            ":workspace",
-            "--",
-            "echo",
-        ])
-        .expect("parse");
-
-        let Some(Subcommand::Sandbox(SandboxCommand { host: command, .. })) = cli.subcommand else {
-            panic!("expected sandbox command");
-        };
-
-        assert_eq!(command.permissions_profile.as_deref(), Some(":workspace"));
-        assert_eq!(command.command, vec!["echo"]);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_parses_legacy_permissions_profile_alias() {
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "sandbox",
-            "--permissions-profile",
-            ":workspace",
-            "--",
-            "echo",
-        ])
-        .expect("parse");
-
-        let Some(Subcommand::Sandbox(SandboxCommand { host: command, .. })) = cli.subcommand else {
-            panic!("expected sandbox command");
-        };
-
-        assert_eq!(command.permissions_profile.as_deref(), Some(":workspace"));
-        assert_eq!(command.command, vec!["echo"]);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_help_only_shows_singular_permission_profile() {
-        let help = help_from_args(&["codex", "sandbox", "--help"]);
-        assert!(help.contains("--permission-profile"), "{help}");
-        assert!(!help.contains("--permissions-profile"), "{help}");
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_parses_permissions_profile_short_alias() {
-        let cli =
-            MultitoolCli::try_parse_from(["codex", "sandbox", "-P", ":workspace", "--", "echo"])
-                .expect("parse");
-
-        let Some(Subcommand::Sandbox(SandboxCommand { host: command, .. })) = cli.subcommand else {
-            panic!("expected sandbox command");
-        };
-
-        assert_eq!(command.permissions_profile.as_deref(), Some(":workspace"));
-        assert_eq!(command.command, vec!["echo"]);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_parses_config_profile() {
-        let cli =
-            MultitoolCli::try_parse_from(["codex", "sandbox", "--profile", "work", "--", "echo"])
-                .expect("parse");
-
-        let Some(Subcommand::Sandbox(SandboxCommand { host: command, .. })) = cli.subcommand else {
-            panic!("expected sandbox command");
-        };
-
-        assert_eq!(command.config_profile.as_deref(), Some("work"));
-        assert_eq!(command.command, vec!["echo"]);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn sandbox_rejects_explicit_profile_controls_without_profile() {
-        let err = MultitoolCli::try_parse_from(["codex", "sandbox", "-C", "/tmp"])
-            .expect_err("parse should fail");
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]

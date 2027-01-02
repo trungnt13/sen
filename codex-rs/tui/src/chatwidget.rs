@@ -43,8 +43,6 @@ use std::time::Instant;
 use crate::app::app_server_requests::ResolvedAppServerRequest;
 use crate::app_command::AppCommand;
 use crate::app_event::HistoryLookupResponse;
-use crate::approval_events::ApplyPatchApprovalRequestEvent;
-use crate::approval_events::ExecApprovalRequestEvent;
 use crate::backend_id::BackendId;
 use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::StatusLineSetupView;
@@ -82,11 +80,9 @@ use codex_app_server_protocol::AppSummary;
 use codex_app_server_protocol::CodexErrorInfo as AppServerCodexErrorInfo;
 use codex_app_server_protocol::CollabAgentTool;
 use codex_app_server_protocol::CollabAgentToolCallStatus;
-use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
 use codex_app_server_protocol::CreditsSnapshot;
 use codex_app_server_protocol::ErrorNotification;
-use codex_app_server_protocol::FileChangeRequestApprovalParams;
 use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::GuardianApprovalReviewAction;
 use codex_app_server_protocol::ItemCompletedNotification;
@@ -112,7 +108,6 @@ use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnPlanStepStatus;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
-use codex_app_server_protocol::WindowsSandboxSetupMode;
 use codex_config::Constrained;
 use codex_config::ConstraintResult;
 use codex_config::types::ApprovalsReviewer;
@@ -137,8 +132,6 @@ use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::Settings;
-#[cfg(target_os = "windows")]
-use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::AgentMessageItem;
 use codex_protocol::models::MessagePhase;
@@ -146,7 +139,6 @@ use codex_protocol::plan_tool::PlanItemArg as UpdatePlanItemArg;
 use codex_protocol::plan_tool::StepStatus as UpdatePlanItemStatus;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::TextElement;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use crossterm::event::KeyCode;
@@ -185,13 +177,10 @@ fn normalize_thread_name(name: &str) -> Option<String> {
 
 use crate::app_event::AppEvent;
 use crate::app_event::ExitMode;
-use crate::app_event::PermissionProfileSelection;
 use crate::app_event::RateLimitRefreshOrigin;
 use crate::app_event::RateLimitSource;
 use crate::app_event_sender::AppEventSender;
 use crate::auto_review_denials;
-use crate::auto_review_denials::RecentAutoReviewDenials;
-use crate::bottom_pane::ApplyPatchApprovalRequest;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::BottomPane;
 use crate::bottom_pane::BottomPaneParams;
@@ -199,17 +188,14 @@ use crate::bottom_pane::CancellationEvent;
 use crate::bottom_pane::CollaborationModeIndicator;
 use crate::bottom_pane::ColumnWidthMode;
 use crate::bottom_pane::DOUBLE_PRESS_QUIT_SHORTCUT_ENABLED;
-use crate::bottom_pane::ExecApprovalRequest;
 use crate::bottom_pane::ExperimentalFeaturesView;
 use crate::bottom_pane::GoalStatusIndicator;
 use crate::bottom_pane::HistoryEntry;
 use crate::bottom_pane::InputResult;
 use crate::bottom_pane::LocalImageAttachment;
-use crate::bottom_pane::McpElicitationApprovalRequest;
 use crate::bottom_pane::McpServerElicitationFormRequest;
 use crate::bottom_pane::MemoriesSettingsView;
 use crate::bottom_pane::MentionBinding;
-use crate::bottom_pane::PermissionsApprovalRequest;
 use crate::bottom_pane::QUIT_SHORTCUT_TIMEOUT;
 use crate::bottom_pane::QueuedInputAction;
 use crate::bottom_pane::SelectionAction;
@@ -218,7 +204,6 @@ use crate::bottom_pane::SelectionViewParams;
 use crate::bottom_pane::custom_prompt_view::CustomPromptView;
 use crate::bottom_pane::popup_consts::standard_popup_hint_line;
 use crate::collaboration_modes;
-use crate::diff_render::compact_change_label;
 use crate::exec_cell::ExecCell;
 use crate::exec_cell::new_active_exec_command;
 use crate::exec_command::split_command_string;
@@ -332,12 +317,6 @@ pub(crate) mod quick_dials;
 mod session_model_selection;
 use self::notifications::Notification;
 pub(crate) use self::session_model_selection::AstraModelPickerAction;
-mod permission_discovery;
-mod permission_popups;
-mod permission_shortcuts;
-mod permissions_menu;
-pub(crate) use self::permissions_menu::auto_review_available;
-pub(crate) use self::permissions_menu::cyber_model_approval_reviewer;
 mod backend_banners;
 mod compaction;
 mod luna_reserve_model;
@@ -390,7 +369,6 @@ mod settings_popups;
 mod side;
 use self::safety_buffering::SafetyBufferingState;
 mod status_state;
-mod windows_sandbox_prompts;
 use self::status_state::StatusIndicatorState;
 use self::status_state::StatusState;
 use self::status_state::TerminalTitleStatusKind;
@@ -461,23 +439,16 @@ use crate::workspace_command::WorkspaceCommandRunner;
 use chrono::Local;
 use codex_app_server_protocol::AskForApproval;
 use codex_file_search::FileMatch;
-use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_protocol::plan_tool::StepStatus;
 use codex_protocol::plan_tool::UpdatePlanArgs;
-use codex_utils_approval_presets::ApprovalPreset;
-use codex_utils_approval_presets::builtin_approval_presets;
 use strum::IntoEnumIterator;
 use unicode_segmentation::UnicodeSegmentation;
 
 const USER_SHELL_COMMAND_HELP_TITLE: &str = "Prefix a command with ! to run it locally";
 const USER_SHELL_COMMAND_HELP_HINT: &str = "Example: !ls";
-const ASK_FOR_APPROVAL_LABEL: &str = "Ask for approval";
-const APPROVE_FOR_ME_LABEL: &str = "Approve for me";
-const AUTO_REVIEW_DESCRIPTION: &str = "Only ask for actions detected as potentially unsafe";
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_STATUS_LINE_ITEMS: [&str; 3] = ["model-with-reasoning", "current-dir", "thread-name"];
 
@@ -571,13 +542,7 @@ pub(crate) struct ChatWidget {
     pub(crate) pending_cloud_turn_settings:
         Option<crate::app_server_session::user_message_submission::PendingCloudTurnSettings>,
     /// An app event has been queued to open the permissions picker, but no view exists yet.
-    pub(crate) permission_popup_pending: bool,
-    permission_popup_request_id: Option<uuid::Uuid>,
-    permission_discovery: Option<crate::permission_discovery::PermissionDiscovery>,
-    inline_permission_profile_selection:
-        Option<permission_discovery::InlinePermissionProfileSelection>,
     worktree_popup_request_id: Option<uuid::Uuid>,
-    permission_profiles_menu_opened: bool,
     model_popup_model_ids: Vec<String>,
     session_telemetry: SessionTelemetry,
     session_header: SessionHeader,
@@ -593,11 +558,7 @@ pub(crate) struct ChatWidget {
     pub(crate) thread_params_mode: crate::app_server_session::ThreadParamsMode,
     pending_image_submission: Option<image_submission::PendingImageSubmission>,
     pub(crate) local_worktree_operations: bool,
-    pub(crate) windows_sandbox_local_server: bool,
-    pub(crate) windows_sandbox_config: crate::windows_sandbox::WindowsSandboxConfig,
-    pub(crate) windows_sandbox_host: crate::app::WindowsSandboxHost,
-    #[cfg(any(target_os = "windows", test))]
-    pub(crate) windows_sandbox_elevated_setup_complete: bool,
+    pub(crate) environment_host: crate::thread_environment_host::ThreadEnvironmentHost,
     token_info: Option<TokenUsageInfo>,
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
@@ -746,7 +707,6 @@ pub(crate) struct ChatWidget {
     quick_dial_menu: bool,
     /// Ignore a held key after it dismisses the preset submenu.
     quick_dial_menu_key_guard: Option<crate::activation_key_guard::ActivationKeyGuard>,
-    permission_shortcut_pending: bool,
     // Pending notification to show when unfocused on next Draw
     pub(crate) pending_notification: Option<Notification>,
     /// When `Some`, the user has pressed a quit shortcut and the second press
@@ -917,49 +877,6 @@ impl ThreadItemRenderSource {
     }
 }
 
-fn exec_approval_request_from_params(
-    params: CommandExecutionRequestApprovalParams,
-    fallback_cwd: &AbsolutePathBuf,
-) -> ExecApprovalRequestEvent {
-    // TODO(anp): Keep this as PathUri once `tui::approval_events::ExecApprovalRequestEvent` and
-    // approval rendering support foreign paths.
-    let cwd = params
-        .cwd
-        .and_then(|cwd| cwd.to_inferred_abs_path())
-        .unwrap_or_else(|| fallback_cwd.clone());
-    ExecApprovalRequestEvent {
-        kind: params.kind,
-        call_id: params.item_id,
-        command: params
-            .command
-            .as_deref()
-            .map(split_command_string)
-            .unwrap_or_default(),
-        cwd,
-        reason: params.reason,
-        network_approval_context: params.network_approval_context,
-        additional_permissions: params.additional_permissions,
-        turn_id: params.turn_id,
-        approval_id: params.approval_id,
-        environment_id: params.environment_id,
-        proposed_execpolicy_amendment: params.proposed_execpolicy_amendment,
-        proposed_network_policy_amendments: params.proposed_network_policy_amendments,
-        available_decisions: params.available_decisions,
-    }
-}
-
-fn patch_approval_request_from_params(
-    params: FileChangeRequestApprovalParams,
-) -> ApplyPatchApprovalRequestEvent {
-    ApplyPatchApprovalRequestEvent {
-        call_id: params.item_id,
-        turn_id: params.turn_id,
-        changes: Vec::new(),
-        reason: params.reason,
-        grant_root: params.grant_root,
-    }
-}
-
 fn token_usage_info_from_app_server(token_usage: ThreadTokenUsage) -> TokenUsageInfo {
     TokenUsageInfo {
         total_token_usage: token_usage.total.into(),
@@ -1053,12 +970,7 @@ impl ChatWidget {
         // A remotely resolved request must not remain user-actionable. It may be
         // materialized in the bottom pane or still deferred behind active streaming.
         let request_thread_id = match request {
-            ResolvedAppServerRequest::ExecApproval { thread_id, .. }
-            | ResolvedAppServerRequest::FileChangeApproval { thread_id, .. }
-            | ResolvedAppServerRequest::AppSignIn { thread_id, .. }
-            | ResolvedAppServerRequest::PermissionsApproval { thread_id, .. } => {
-                Some(thread_id.as_str())
-            }
+            ResolvedAppServerRequest::AppSignIn { thread_id, .. } => Some(thread_id.as_str()),
             ResolvedAppServerRequest::UserInput { .. }
             | ResolvedAppServerRequest::McpElicitation { .. } => None,
         };

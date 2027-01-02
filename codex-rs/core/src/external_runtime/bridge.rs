@@ -510,14 +510,7 @@ impl BridgeTurn {
                 .drain_active_cells()
                 .await
                 .map_err(anyhow::Error::msg)?;
-        } else if let Some(mut message) = warning {
-            if code_mode
-                .discard_parked_cells(ParkedCellCleanup::AdditionalGrants)
-                .await
-                .map_err(anyhow::Error::msg)?
-            {
-                message = "The native response ended with uncollected Code Mode cells. Completions with newly granted permissions and unobserved partial output from stopped scripts were discarded.".to_string();
-            }
+        } else if let Some(message) = warning {
             session
                 .send_event(turn, EventMsg::Warning(WarningEvent { message }))
                 .await;
