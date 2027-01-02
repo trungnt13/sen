@@ -169,6 +169,8 @@ pub(super) fn prompt_hint(
         "list_agents" => "No trailing slash.",
         "followup_task" => "Non-root ID or canonical name; wakes idle workers.",
         "wait_agent" => "Returns early on agent updates or user input; wait minutes, don't poll.",
+        // Workers report through the board, so a hidden signature costs each one a lookup.
+        "post" => "Exactly one destination; thread_id is the first post's message ID.",
         _ => return None,
     }.to_owned();
     if let Some(fields) = &function.parameters.properties {
