@@ -42,7 +42,9 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
 ) -> anyhow::Result<()> {
     let prewarm_fails_first = initial_purpose == CapturePurpose::Prewarm;
     let home = tempfile::TempDir::new()?;
-    let profile = home.path().join(".bashrc");
+    // Recovery must come from the retry budget, so edit a file that startup identity ignores.
+    std::fs::write(home.path().join(".bashrc"), ". \"$HOME/profile\"\n")?;
+    let profile = home.path().join("profile");
     std::fs::write(&profile, "printf x >> \"$HOME/captures\"\nexit 7\n")?;
     let params = ExecParams {
         metadata: Default::default(),
@@ -141,8 +143,8 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
             let mut request = prepared.into_command_request().expect("shell command");
             if let Some(reader) = reader {
                 let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
-                request.command[2] =
-                    request.command[2].replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
+                let script = request.command.last_mut().expect("shell script");
+                *script = script.replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
             }
             (request.command, request.env)
         };
@@ -338,7 +340,7 @@ fn snapshot_filters_profile_exports_after_capture() {
         HashMap::from([("PROFILE_ALLOWED".to_string(), "override".to_string())])
     );
     assert_eq!(
-        snapshot.state,
+        &*snapshot.state,
         "# Snapshot file\nfunction profile_helper() { :; }\nalias profile_alias='profile_helper'\n"
     );
 }

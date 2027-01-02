@@ -141,10 +141,9 @@ impl WrappedSandboxCommand {
     pub fn shell_snapshot_replay_mut(
         &mut self,
         expected: &[String],
-    ) -> Option<(&mut String, &mut String, &mut HashMap<String, String>)> {
+    ) -> Option<(&mut Vec<String>, usize, &mut HashMap<String, String>)> {
         let index = self.shell_script_index(expected)?;
-        let [flag, script] = self.request.command[index - 1..].first_chunk_mut()?;
-        Some((flag, script, &mut self.request.env))
+        Some((&mut self.request.command, index, &mut self.request.env))
     }
 
     /// Spawn the command in its prepared sandbox.

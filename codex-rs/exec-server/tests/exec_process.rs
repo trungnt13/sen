@@ -546,8 +546,11 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
         CaptureFailure::Exit(code) => format!("exit {code}"),
         CaptureFailure::Cancel | CaptureFailure::Timeout => "wait".to_string(),
     };
+    // Recovery must come from the retry budget, so edit a file that startup identity ignores.
+    std::fs::write(home.path().join(profile_name), ". \"$HOME/profile\"\n")?;
+    let profile = home.path().join("profile");
     std::fs::write(
-        home.path().join(profile_name),
+        &profile,
         format!("printf x >> \"$HOME/captures\"\n{startup_child}{finish}\n"),
     )?;
     let policy = ExecEnvPolicy {
@@ -645,7 +648,7 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
     );
 
     std::fs::write(
-        home.path().join(profile_name),
+        &profile,
         "printf x >> \"$HOME/captures\"\nprofile_helper() { printf recovered; }\n",
     )?;
     let (expected_output, expected_captures) = if failures_before_repair == 3 {

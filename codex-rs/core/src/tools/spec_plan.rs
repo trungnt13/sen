@@ -1341,7 +1341,7 @@ fn register_code_mode_executors(
         let deferred = tool.exposure == ToolExposure::Deferred;
         if deferred || !compact_native && !is_directly_visible(turn_context, model_info, tool) {
             if compact_signatures
-                && tool.is_trusted
+                && (tool.is_trusted || is_native_agent_tool(tool, turn_context))
                 && tool.model_spec.is_none()
                 && !tool.runtime.is_third_party_tool()
                 && let Some(hint) = deferred_builtins::prompt_hint(

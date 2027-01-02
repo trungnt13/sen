@@ -282,7 +282,8 @@ pub(super) async fn prepare(
     snapshot.state = format!(
         "{before}\n{exports}{}\n{overrides}\n\\builtin test \"$?\" -eq 0 || exit 1\n{after}\n",
         prepared.script
-    );
+    )
+    .into();
     let environment_bytes = snapshot
         .environment
         .iter()

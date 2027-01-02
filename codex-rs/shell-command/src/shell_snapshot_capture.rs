@@ -27,6 +27,39 @@ else
 fi
 "#;
 
+// Process attributes that login startup can change. Replay them before user functions
+// and shell options can affect these builtins. Lower the soft limit before the hard one.
+const SNAPSHOT_PROCESS_STATE: &str = r#"echo "umask $(umask)"
+# A subshell keeps the loop variables out of captured state.
+(for limit in c d e f i l m n p q r s t u v w x; do
+  if soft=$(ulimit -S -$limit 2>/dev/null) && hard=$(ulimit -H -$limit 2>/dev/null); then
+    echo "ulimit -S -$limit $soft 2>/dev/null || :; ulimit -H -$limit $hard 2>/dev/null || :"
+  fi
+done)"#;
+
+// Shell variables that startup set without exporting them. Skip those that Bash or the
+// launch owns, and exported ones, which the executor filters and restores separately.
+const SNAPSHOT_BASH_VARIABLES: &str = r#"printf 'IFS=%q\n' "$IFS"
+(IFS=$'\n'; __codex_exported="$IFS$(compgen -e)$IFS"
+for __codex_name in $(compgen -v); do
+  case $__codex_name in
+    BASH|BASHOPTS|BASHPID|BASH_ALIASES|BASH_ARGC|BASH_ARGV|BASH_ARGV0|BASH_CMDS|BASH_COMMAND|BASH_COMPAT|BASH_ENV|BASH_EXECUTION_STRING|BASH_LINENO|BASH_MONOSECONDS|BASH_REMATCH|BASH_SOURCE|BASH_SUBSHELL|BASH_TRAPSIG|BASH_VERSINFO|BASH_VERSION) continue ;;
+    COLUMNS|COMP_*|DIRSTACK|EPOCH*|EUID|FUNCNAME|GROUPS|HISTCMD|IFS|LINENO|LINES|OLDPWD|OPTERR|OPTIND|PATH|PIPESTATUS|PPID|PWD|RANDOM|SECONDS|SHELL|SHELLOPTS|SHLVL|SRANDOM|TERM|UID|_|__codex_*) continue ;;
+  esac
+  case $__codex_exported in *"$IFS$__codex_name$IFS"*) continue ;; esac
+  declare -p "$__codex_name" 2>/dev/null
+done
+# The environment carries exported values but not other attributes. Arrays are never in it.
+declare -px | while IFS=' ' read -r __codex_word __codex_flags __codex_name; do
+  __codex_name=${__codex_name%%=*}
+  case "$__codex_word $__codex_flags $__codex_name" in
+    *" BASHOPTS"|*" BASH_COMPAT"|*" SHELLOPTS"|*" __codex_"*|*" CODEX_THREAD_ID"|*" CODEX_TOOL_CALL_ID") ;;
+    "declare -"*[aA]*) declare -p "$__codex_name" ;;
+    "declare -x "*) ;;
+    "declare -"*) echo "declare $__codex_flags $__codex_name" ;;
+  esac
+done)"#;
+
 /// Selects startup behavior and the records needed by a snapshot consumer.
 /// Shell state and aliases are always captured. Credential preparation needs both
 /// declarations and environment values; executor replay needs only the environment.
@@ -97,6 +130,21 @@ fn capture_script(
                 Replay::Eval => "\\alias -L",
                 Replay::Source => "(\\setopt NO_RC_QUOTES; \\alias -L)",
             })
+            .replace("SNAPSHOT_PROCESS_STATE", SNAPSHOT_PROCESS_STATE)
+            .replace(
+                "SNAPSHOT_BASH_VARIABLES",
+                match options.startup {
+                    SnapshotStartup::NonInteractive => SNAPSHOT_BASH_VARIABLES,
+                    SnapshotStartup::Interactive => "",
+                },
+            )
+            .replace(
+                "SNAPSHOT_BASH_TRAPS",
+                match options.startup {
+                    SnapshotStartup::NonInteractive => "builtin trap -p",
+                    SnapshotStartup::Interactive => "",
+                },
+            )
             .replace("SNAPSHOT_EXPORTS", &declarations)
             .replace(
                 "SNAPSHOT_DECLARATION_ENVIRONMENT",
@@ -130,6 +178,7 @@ fn zsh_snapshot_script(shell_startup: SnapshotStartup) -> String {
     let script = r##"print '# Snapshot file'
 print '# Unset all aliases to avoid conflicts with functions'
 print 'unalias -a 2>/dev/null || true'
+SNAPSHOT_PROCESS_STATE
 print '# Functions'
 functions
 print ''
@@ -161,28 +210,28 @@ fn bash_snapshot_script(shell_startup: SnapshotStartup) -> String {
     let script = r##"echo '# Snapshot file'
 echo '# Unset all aliases to avoid conflicts with functions'
 echo 'unalias -a 2>/dev/null || true'
+SNAPSHOT_PROCESS_STATE
+SNAPSHOT_BASH_VARIABLES
 shopt -p || true
+# Replaying the compat options sets this variable.
+declare -p BASH_COMPAT 2>/dev/null || echo 'unset BASH_COMPAT'
 echo '# Functions'
 declare -f
 echo ''
 SNAPSHOT_OPTIONS_BEGIN
 SNAPSHOT_COMMAND_HELPER
-bash_opts=$(set -o | __codex_snapshot_command awk '$2=="on"{print $1}')
-bash_opt_count=$(printf '%s\n' "$bash_opts" | __codex_snapshot_command sed '/^$/d' | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
-echo "# setopts $bash_opt_count"
-if [ -n "$bash_opts" ]; then
-  printf 'set -o %s\n' $bash_opts
-fi
+set +o
 echo ''
 printf '\0'
-alias_count=$(\alias -p | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
-echo "# aliases $alias_count"
+SNAPSHOT_BASH_TRAPS
+echo "# aliases $(\alias -p | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')"
 \alias -p
 echo ''
 SNAPSHOT_ALIASES_END
 printf '\0'
 SNAPSHOT_EXPORTS
 printf '\0'
+command unset -f __codex_snapshot_command
 SNAPSHOT_ENVIRONMENT
 "##;
     format!("{startup}{script}")
@@ -218,6 +267,7 @@ if [ -n "${BASH_VERSINFO-}" ]; then
 fi
 echo '# Unset all aliases to avoid conflicts with functions'
 unalias -a 2>/dev/null || true
+SNAPSHOT_PROCESS_STATE
 echo '# Functions'
 if command -v typeset >/dev/null 2>&1; then
   typeset -f
@@ -227,16 +277,7 @@ fi
 echo ''
 SNAPSHOT_OPTIONS_BEGIN
 SNAPSHOT_COMMAND_HELPER
-if set -o >/dev/null 2>&1; then
-  sh_opts=$(set -o | __codex_snapshot_command awk '$2=="on"{print $1}')
-  sh_opt_count=$(printf '%s\n' "$sh_opts" | __codex_snapshot_command sed '/^$/d' | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
-  echo "# setopts $sh_opt_count"
-  if [ -n "$sh_opts" ]; then
-    printf 'set -o %s\n' $sh_opts
-  fi
-else
-  echo '# setopts 0'
-fi
+set +o
 echo ''
 printf '\0'
 if alias >/dev/null 2>&1; then
