@@ -666,6 +666,47 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
         [Deny, Write]
     );
 
+    // A broader denial does not hold once :tmpdir is bound below it.
+    let pattern = format!("{}/**", outside.as_path().display());
+    for broad in [entry(outside.as_path(), Deny), deny_glob(&pattern)] {
+        let reopened = intersection(
+            &profile(true, &[], std::slice::from_ref(&broad)),
+            &profile(true, &["nested"], &[broad]),
+            root,
+        );
+        let nested_temp = outside.join("git-data");
+        assert_ne!(
+            access_with_tmpdir(
+                &reopened,
+                &nested_temp.join("config"),
+                root,
+                Some(&nested_temp)
+            ),
+            Write
+        );
+    }
+
+    // A repository that stays a writable root keeps protecting its git directory.
+    let repository_only = |extra: &[FileSystemSandboxEntry]| {
+        let entries = [
+            entry(repository.nested.as_path(), Write),
+            special(Tmpdir, Write),
+        ];
+        managed([&entries, extra].concat())
+    };
+    let extra = entry(root.join("git-data").as_path(), Write);
+    let retained = intersection(
+        &repository_only(&[]),
+        &repository_only(&[extra]),
+        &repository.nested,
+    );
+    assert!(
+        retained
+            .file_system_sandbox_policy()
+            .entries
+            .contains(&special(Tmpdir, Write))
+    );
+
     // A grant that only one profile has must not become a lasting read.
     let read = entry(gitdir.as_path(), Read);
     let mut worker = profile(false, &["nested"], &[read]).file_system_sandbox_policy();
@@ -675,6 +716,25 @@ fn gitdir_stays_protected_wherever_a_command_binds_tmpdir() {
     let worker = PermissionProfile::from_runtime_permissions(&worker, Restricted);
     let kept = intersection(&profile(false, &["nested"], &[]), &worker, root);
     assert_eq!(access_with_tmpdir(&kept, &gitdir, root, None), Deny);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_gitdir_behind_a_symlink_does_not_block_later_intersections() {
+    let repository = LinkedRepository::new("../link-git");
+    let outside = TempDir::new().expect("outside directory");
+    let link = repository.root.join("link-git");
+    std::os::unix::fs::symlink(canonical(&outside).as_path(), link.as_path()).expect("link");
+    let reduced = repository.grant(&[]);
+    let once = intersect_effective_permission_profiles(
+        &reduced,
+        &repository.grant(&["nested"]),
+        repository.root.as_path(),
+    );
+    let twice = once.clone().and_then(|once| {
+        intersect_effective_permission_profiles(&reduced, &once, repository.root.as_path())
+    });
+    assert_eq!([once.is_ok(), twice.is_ok()], [true, true]);
 }
 
 #[test]

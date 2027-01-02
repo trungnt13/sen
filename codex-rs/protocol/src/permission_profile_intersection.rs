@@ -147,7 +147,7 @@ pub fn intersect_effective_permission_profiles(
         let entries = policy.entries.len();
         policy.entries.retain(|entry| entry.path != tmpdir);
         let has_temp = policy.entries.len() != entries;
-        gitdirs.extend(protect_linked_gitdirs(policy, cwd));
+        gitdirs.extend(protect_linked_gitdirs(policy, common_temp.is_some(), cwd));
         has_temp
     });
 
@@ -262,7 +262,9 @@ pub fn intersect_effective_permission_profiles(
             intersection.entries.push(entry);
         }
     }
-    // Withhold the shared grant if a command could bind it over an unrestricted git directory.
+    // A command could bind the shared grant below any broader rule. Keep it only if each git
+    // directory has its own restriction or still belongs to a writable repository.
+    let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
     let common_temp = common_temp.filter(|_| {
         gitdirs.iter().all(|gitdir| {
             let path = FileSystemPath::from(gitdir.clone());
@@ -270,9 +272,9 @@ pub fn intersect_effective_permission_profiles(
                 .entries
                 .iter()
                 .any(|entry| entry.path == path && !entry.access.can_write())
-                || intersection_denies
-                    .as_ref()
-                    .is_some_and(|denies| denies.is_local_path_read_denied(gitdir.as_path()))
+                || writable_roots
+                    .iter()
+                    .any(|root| canonical_gitdir(&root.root).as_ref() == Some(gitdir))
         })
     });
     if let Some(temp) = common_temp {
@@ -281,7 +283,6 @@ pub fn intersect_effective_permission_profiles(
     } else {
         // The next intersection rejects optional restrictions unrelated to a writable
         // root, so drop those that do not change access.
-        let writable_roots = intersection.get_writable_roots_with_cwd(cwd);
         for entry in intersection.entries.clone() {
             let Some(path) = entry_path(&entry, cwd)?.filter(|path| {
                 entry.skips_missing_path() && !is_root_metadata(&writable_roots, path)
@@ -406,12 +407,12 @@ fn is_root_metadata(writable_roots: &[WritableRoot], path: &AbsolutePathBuf) -> 
 /// Returns the directories that the policy does not explicitly let commands write.
 fn protect_linked_gitdirs(
     policy: &mut FileSystemSandboxPolicy,
+    shares_temp: bool,
     cwd: &Path,
 ) -> Vec<AbsolutePathBuf> {
     let mut gitdirs = Vec::new();
     for root in policy.get_writable_roots_with_cwd(cwd) {
-        let Some(gitdir) = linked_gitdir(&root.root).and_then(|gitdir| gitdir.canonicalize().ok())
-        else {
+        let Some(gitdir) = canonical_gitdir(&root.root) else {
             continue;
         };
         let path = FileSystemPath::from(gitdir.clone());
@@ -420,7 +421,10 @@ fn protect_linked_gitdirs(
             continue;
         }
         // A pointer must never add read access, only remove write access.
-        if explicit.is_none() && policy.can_read_local_path_with_cwd(gitdir.as_path(), cwd) {
+        if explicit.is_none()
+            && (policy.can_write_local_path_with_cwd(gitdir.as_path(), cwd)
+                || shares_temp && policy.can_read_local_path_with_cwd(gitdir.as_path(), cwd))
+        {
             policy
                 .entries
                 .push(FileSystemSandboxEntry::skip_missing_path(
@@ -431,6 +435,10 @@ fn protect_linked_gitdirs(
         gitdirs.push(gitdir);
     }
     gitdirs
+}
+
+fn canonical_gitdir(root: &AbsolutePathBuf) -> Option<AbsolutePathBuf> {
+    linked_gitdir(root)?.canonicalize().ok()
 }
 
 fn entry_path(
