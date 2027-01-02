@@ -42,7 +42,9 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
 ) -> anyhow::Result<()> {
     let prewarm_fails_first = initial_purpose == CapturePurpose::Prewarm;
     let home = tempfile::TempDir::new()?;
-    let profile = home.path().join(".bashrc");
+    // Recovery must come from the retry budget, so edit a file that startup identity ignores.
+    std::fs::write(home.path().join(".bashrc"), ". \"$HOME/profile\"\n")?;
+    let profile = home.path().join("profile");
     std::fs::write(&profile, "printf x >> \"$HOME/captures\"\nexit 7\n")?;
     let params = ExecParams {
         metadata: Default::default(),

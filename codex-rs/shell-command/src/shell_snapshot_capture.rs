@@ -27,6 +27,16 @@ else
 fi
 "#;
 
+// Process attributes that login startup can change. Replay them before user functions
+// and shell options can affect these builtins. Lower the soft limit before the hard one.
+const SNAPSHOT_PROCESS_STATE: &str = r#"echo "umask $(umask)"
+# A subshell keeps the loop variables out of captured state.
+(for limit in c d f l m n s t u v; do
+  if soft=$(ulimit -S -$limit 2>/dev/null) && hard=$(ulimit -H -$limit 2>/dev/null); then
+    echo "ulimit -S -$limit $soft 2>/dev/null; ulimit -H -$limit $hard 2>/dev/null"
+  fi
+done)"#;
+
 /// Selects startup behavior and the records needed by a snapshot consumer.
 /// Shell state and aliases are always captured. Credential preparation needs both
 /// declarations and environment values; executor replay needs only the environment.
@@ -97,6 +107,7 @@ fn capture_script(
                 Replay::Eval => "\\alias -L",
                 Replay::Source => "(\\setopt NO_RC_QUOTES; \\alias -L)",
             })
+            .replace("SNAPSHOT_PROCESS_STATE", SNAPSHOT_PROCESS_STATE)
             .replace("SNAPSHOT_EXPORTS", &declarations)
             .replace(
                 "SNAPSHOT_DECLARATION_ENVIRONMENT",
@@ -130,6 +141,7 @@ fn zsh_snapshot_script(shell_startup: SnapshotStartup) -> String {
     let script = r##"print '# Snapshot file'
 print '# Unset all aliases to avoid conflicts with functions'
 print 'unalias -a 2>/dev/null || true'
+SNAPSHOT_PROCESS_STATE
 print '# Functions'
 functions
 print ''
@@ -161,6 +173,7 @@ fn bash_snapshot_script(shell_startup: SnapshotStartup) -> String {
     let script = r##"echo '# Snapshot file'
 echo '# Unset all aliases to avoid conflicts with functions'
 echo 'unalias -a 2>/dev/null || true'
+SNAPSHOT_PROCESS_STATE
 shopt -p || true
 echo '# Functions'
 declare -f
@@ -173,6 +186,8 @@ echo "# setopts $bash_opt_count"
 if [ -n "$bash_opts" ]; then
   printf 'set -o %s\n' $bash_opts
 fi
+# Command substitution clears errexit, so the list above omits it.
+case $- in *e*) echo 'set -e' ;; esac
 echo ''
 printf '\0'
 alias_count=$(\alias -p | __codex_snapshot_command wc -l | __codex_snapshot_command tr -d ' ')
@@ -218,6 +233,7 @@ if [ -n "${BASH_VERSINFO-}" ]; then
 fi
 echo '# Unset all aliases to avoid conflicts with functions'
 unalias -a 2>/dev/null || true
+SNAPSHOT_PROCESS_STATE
 echo '# Functions'
 if command -v typeset >/dev/null 2>&1; then
   typeset -f

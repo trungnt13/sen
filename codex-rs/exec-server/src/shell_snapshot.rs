@@ -5,11 +5,17 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use codex_exec_server_protocol::JSONRPCErrorError;
 use codex_network_proxy::CHILD_ONLY_CA_ENV_KEYS;
@@ -78,11 +84,65 @@ pub(crate) struct ShellSnapshotCache {
 struct CachedShellSnapshot {
     request: ShellSnapshotRequest,
     cwd: PathUri,
+    startup: StartupIdentity,
     env_policy: Option<ExecEnvPolicy>,
     sandbox: Option<FileSystemSandboxContext>,
     attempts: usize,
-    // Failed captures store the earliest time another attempt may start.
-    snapshot: Arc<OnceCell<Result<ShellSnapshot, Instant>>>,
+    snapshot: Arc<OnceCell<Result<ShellSnapshot, CaptureRetry>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureRetry {
+    /// The earliest time another attempt may start.
+    At(Instant),
+    /// This directory's startup cannot be replayed.
+    Never,
+    /// Startup hangs during capture. Other directories skip capture too.
+    TimedOut,
+}
+
+/// Detects a replaced directory or edited startup file. Files that these source
+/// are not tracked; a nested `bash -lc` always runs live startup.
+#[derive(Clone, PartialEq, Eq)]
+struct StartupIdentity {
+    directory: Option<(u64, u64, Option<SystemTime>)>,
+    files: Vec<Option<(u64, u64, i64, i64)>>,
+}
+
+impl StartupIdentity {
+    fn new(cwd: &PathUri, env: &HashMap<String, String>) -> Self {
+        let directory = cwd
+            .to_abs_path()
+            .and_then(std::fs::metadata)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino(), metadata.created().ok()));
+        let user_files = ["HOME", "ZDOTDIR"]
+            .into_iter()
+            .filter_map(|name| env.get(name))
+            .flat_map(|home| {
+                [
+                    ".bash_profile",
+                    ".bash_login",
+                    ".profile",
+                    ".bashrc",
+                    ".zshenv",
+                    ".zprofile",
+                    ".zshrc",
+                    ".zlogin",
+                ]
+                .map(|file| Path::new(home).join(file))
+            });
+        let files = ["/etc/profile", "/etc/bash.bashrc", "/etc/bashrc"]
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(user_files)
+            .map(|path| {
+                let file = std::fs::metadata(path).ok()?;
+                Some((file.ino(), file.len(), file.mtime(), file.mtime_nsec()))
+            })
+            .collect();
+        Self { directory, files }
+    }
 }
 
 struct ShellSnapshot {
@@ -91,6 +151,8 @@ struct ShellSnapshot {
     state: Arc<str>,
     file_source: bool,
     environment: HashMap<String, String>,
+    /// Inherited variables that login startup removed.
+    removed: Vec<String>,
 }
 
 // Keep a bounded metric label alongside the original RPC error.
@@ -172,20 +234,29 @@ impl ShellSnapshotCache {
             // Protected captures are prepared for this launch and never enter the cache.
             (Arc::new(OnceCell::new()), 1)
         } else {
+            let empty = HashMap::new();
+            let env = prepared
+                .shell_snapshot_replay_mut(&params.argv)
+                .map_or(&empty, |(_, _, env)| &*env);
+            let startup = StartupIdentity::new(&params.cwd, env);
             let mut entries = self.entries.lock().await;
-            let position = entries.iter().position(|entry| {
+            let mut position = entries.iter().position(|entry| {
                 &entry.request == request
                     && entry.cwd == params.cwd
                     && entry.env_policy == params.env_policy
                     && entry.sandbox == params.sandbox
             });
+            if let Some(stale) = position.filter(|index| entries[*index].startup != startup) {
+                entries.remove(stale);
+                position = None;
+            }
             let cached = position.and_then(|position| {
                 let mut entry = entries.remove(position)?;
                 // Share each failed attempt during backoff. After the retry
                 // budget is exhausted, keep falling back until eviction.
                 if purpose == CapturePurpose::Execution
                     && entry.attempts < MAX_SNAPSHOT_ATTEMPTS
-                    && let Some(Err(retry_at)) = entry.snapshot.get()
+                    && let Some(Err(CaptureRetry::At(retry_at))) = entry.snapshot.get()
                     && Instant::now() >= *retry_at
                 {
                     entry.attempts += 1;
@@ -198,19 +269,35 @@ impl ShellSnapshotCache {
             });
             if let Some(snapshot) = cached {
                 snapshot
+            } else if purpose == CapturePurpose::Execution
+                && entries.iter().any(|entry| {
+                    &entry.request == request
+                        && entry.env_policy == params.env_policy
+                        && entry.startup.files == startup.files
+                        && matches!(entry.snapshot.get(), Some(Err(CaptureRetry::TimedOut)))
+                })
+            {
+                telemetry.shell_snapshot_command(Duration::ZERO, "unavailable", "fallback");
+                return Ok(None);
             } else {
                 let snapshot = Arc::new(OnceCell::new());
                 let entry = CachedShellSnapshot {
                     request: request.clone(),
                     cwd: params.cwd.clone(),
+                    startup,
                     env_policy: params.env_policy.clone(),
                     sandbox: params.sandbox.clone(),
                     attempts: 1,
                     snapshot: Arc::clone(&snapshot),
                 };
                 entries.push_back(entry);
-                if entries.len() > MAX_CACHED_SNAPSHOTS {
-                    entries.pop_front();
+                // Evicting a running capture would start a duplicate.
+                if entries.len() > MAX_CACHED_SNAPSHOTS
+                    && let Some(oldest) = entries
+                        .iter()
+                        .position(|entry| entry.snapshot.initialized())
+                {
+                    entries.remove(oldest);
                 }
 
                 (snapshot, 1)
@@ -259,7 +346,7 @@ impl ShellSnapshotCache {
         let snapshot = if protected {
             uncached = match capture.await {
                 Err(("credential_proxy", error)) => return Err(error),
-                result => result.map_err(|_| Instant::now()),
+                result => result.map_err(|_| CaptureRetry::Never),
             };
             &uncached
         } else {
@@ -268,9 +355,13 @@ impl ShellSnapshotCache {
                     snapshot
                         .get_or_init(|| async {
                             availability = "on_demand";
-                            capture.await.map_err(|(_, err)| {
+                            capture.await.map_err(|(reason, err)| {
                                 tracing::warn!("failed to capture shell snapshot: {err:?}");
-                                Instant::now() + SNAPSHOT_RETRY_BACKOFF
+                                match reason {
+                                    "timeout" => CaptureRetry::TimedOut,
+                                    "changed_directory" => CaptureRetry::Never,
+                                    _ => CaptureRetry::At(Instant::now() + SNAPSHOT_RETRY_BACKOFF),
+                                }
                             })
                         })
                         .await
@@ -393,6 +484,13 @@ impl ShellSnapshotCache {
             ShellType::Sh => ("-c", ""),
             ShellType::PowerShell | ShellType::Cmd => unreachable!(),
         };
+        let mut startup = startup.to_string();
+        // Unset inside the shell: the sandbox launcher may need the original variables.
+        for name in &snapshot.removed {
+            if !params.env.contains_key(name) {
+                startup.push_str(&format!("unset {name}\n"));
+            }
+        }
         *flag = shell_flag.to_string();
         *script = if protected {
             format!(
@@ -461,6 +559,7 @@ done
         MAX_SNAPSHOT_CAPTURE_BYTES
     };
     const SOURCE_MARKER: &str = "CODEX_SNAPSHOT_SOURCE";
+    const CWD_MARKER: &str = "__CODEX_SNAPSHOT_CWD=";
     script = if let Some(probe) = &probe {
         let fd = probe.as_raw_fd();
         // Automatic startup has already run: do not call exec/unset here,
@@ -471,6 +570,7 @@ done
     } else {
         format!("printf '\\0%s\\0%s\\0' '{SOURCE_MARKER}' 0\n{script}")
     };
+    script.push_str(&format!("\nprintf '{CWD_MARKER}%s\\0' \"$(pwd -P)\"\n"));
     // Capture replaces only the inner shell script. Replay keeps this same sandbox and proxy.
     let command = prepared
         .shell_snapshot_capture_command(&params.argv, &script)
@@ -480,6 +580,10 @@ done
                 internal_error("missing shell snapshot command".to_string()),
             )
         })?;
+    let mut inherited = command
+        .get_envs()
+        .filter_map(|(name, value)| value.and(name.to_str()).map(str::to_string))
+        .collect::<Vec<_>>();
     let mut command = Command::from(command);
     command
         .env_remove(CODEX_TOOL_CALL_ID_ENV_VAR)
@@ -597,10 +701,53 @@ done
         }
         SnapshotReplay::Environment
     };
+    let cwd_start = captured
+        .windows(CWD_MARKER.len())
+        .rposition(|part| part == CWD_MARKER.as_bytes())
+        .ok_or_else(|| {
+            (
+                "invalid_capture",
+                internal_error("missing snapshot directory".to_string()),
+            )
+        })?;
+    let (captured, cwd) = captured.split_at(cwd_start);
+    let cwd = cwd[CWD_MARKER.len()..]
+        .split(|byte| *byte == 0)
+        .next()
+        .map(|cwd| Path::new(OsStr::from_bytes(cwd)));
+    let expected = params
+        .cwd
+        .to_abs_path()
+        .and_then(std::fs::canonicalize)
+        .ok();
+    if cwd != expected.as_deref() {
+        return Err((
+            "changed_directory",
+            internal_error("shell startup changed the working directory".to_string()),
+        ));
+    }
     let snapshot = if let Some(proxy) = proxy {
         credentials::prepare(params, captured, replay, proxy, credential_brokers).await?
     } else {
-        parse_snapshot(shell_type, captured, params.env_policy.as_ref(), replay)?
+        let snapshot = parse_snapshot(shell_type, captured, params.env_policy.as_ref(), replay)?;
+        inherited.retain(|name| {
+            let prefix = format!("{name}=");
+            !name.starts_with(|first: char| first.is_ascii_digit())
+                && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+                && ![
+                    CODEX_THREAD_ID_ENV_VAR,
+                    CODEX_PERMISSION_PROFILE_ENV_VAR,
+                    CODEX_TOOL_CALL_ID_ENV_VAR,
+                ]
+                .contains(&name.as_str())
+                && !captured
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry.starts_with(prefix.as_bytes()))
+        });
+        ShellSnapshot {
+            removed: inherited,
+            ..snapshot
+        }
     };
     child.preserve_helpers();
     Ok(snapshot)
@@ -669,6 +816,7 @@ fn parse_snapshot(
         state: state.into(),
         file_source: matches!(replay, SnapshotReplay::File),
         environment,
+        removed: Vec::new(),
     })
 }
 

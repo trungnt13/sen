@@ -179,6 +179,9 @@ pub(super) fn shell_snapshot_request(
 ) -> Option<ShellSnapshotRequest> {
     if !context.session.features().enabled(Feature::ShellSnapshotV2)
         || !request.turn_environment.shell_snapshot_v2_supported
+        // An older remote executor does not restore everything that login startup sets.
+        || (request.turn_environment.environment().is_remote()
+            && request.turn_environment.selection.cwd != request.cwd)
         || !request.resolved.shell.is_posix_login()
     {
         return None;
