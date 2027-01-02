@@ -322,7 +322,6 @@ use codex_chatgpt::connectors;
 use codex_config::CloudConfigBundleLoadError;
 use codex_config::CloudConfigBundleLoadErrorCode;
 use codex_config::ConfigLayerStack;
-use codex_config::loader::project_trust_key;
 use codex_config::types::McpServerTransportConfig;
 use codex_connectors::AppInfo;
 use codex_core::CodexThread;
@@ -385,7 +384,6 @@ use codex_core_plugins::remote::RemotePluginSummary as RemoteCatalogPluginSummar
 use codex_exec_server::EnvironmentManager;
 use codex_exec_server::EnvironmentObservedStatus;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
-use codex_exec_server::LOCAL_FS;
 use codex_features::FEATURES;
 use codex_features::Feature;
 use codex_features::Stage;
@@ -393,7 +391,6 @@ use codex_feedback::CodexFeedback;
 use codex_feedback::FeedbackAttachmentPath;
 use codex_feedback::FeedbackUploadOptions;
 use codex_git_utils::git_diff_to_remote;
-use codex_git_utils::resolve_root_git_project_for_trust;
 use codex_login::AuthManager;
 use codex_login::CODEX_OPEN_APP_URL;
 use codex_login::CodexAuth;
@@ -421,7 +418,6 @@ use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
-use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
@@ -783,4 +779,13 @@ fn desktop_speed_selection(client: Option<&str>, tier: Option<&str>) -> bool {
         client,
         Some("Codex Desktop" | "codex_desktop" | "codex_work_desktop")
     ) && matches!(tier, Some("fast" | "priority" | "flex" | "ultrafast"))
+}
+
+fn full_access_config_warning() -> ServerNotification {
+    ServerNotification::ConfigWarning(ConfigWarningNotification {
+        summary: codex_core::config::FULL_ACCESS_WARNING.to_owned(),
+        details: None,
+        path: None,
+        range: None,
+    })
 }

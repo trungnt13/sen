@@ -122,6 +122,7 @@ pub(crate) struct TurnSummary {
 }
 
 pub(crate) struct ThreadState {
+    pub(crate) warned_full_access: bool,
     /// Inherited project assignment for pathless forks, which have no stored metadata row.
     pub(crate) ephemeral_project_id: Option<String>,
     goal_resume_lock: Arc<Mutex<()>>,
@@ -155,6 +156,7 @@ pub(crate) struct ThreadState {
 impl Default for ThreadState {
     fn default() -> Self {
         Self {
+            warned_full_access: false,
             ephemeral_project_id: None,
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),

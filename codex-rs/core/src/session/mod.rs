@@ -147,7 +147,6 @@ use codex_protocol::models::ContentItemNamespace;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelMessages;
@@ -238,6 +237,7 @@ use crate::codex_thread::CodexThreadSettingsOverrides;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
 use crate::config::ConstraintResult;
+#[cfg(test)]
 use crate::config::PermissionProfileSnapshot;
 use crate::config::PermissionProfileState;
 use crate::config::RecentNotes;
@@ -1429,34 +1429,6 @@ impl Session {
                     .features
                     .disable(feature)
                     .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-            }
-        }
-        if config
-            .config_layer_stack
-            .requirements()
-            .auto_review_required_for_model(&model)
-            && !trusted_guardian_reviewer
-        {
-            let permission_profile = config.permissions.effective_permission_profile();
-            if permission_profile.enforcement() != SandboxEnforcement::External
-                && permission_profile.network_sandbox_policy().is_enabled()
-                && permission_profile
-                    .file_system_sandbox_policy()
-                    .has_legacy_full_disk_write_access()
-            {
-                let config = Arc::make_mut(&mut config);
-                let permission_profile = PermissionProfile::workspace_write();
-                config
-                    .permissions
-                    .set_permission_profile(permission_profile.clone())
-                    .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-                if let Some(network) = config.permissions.network.as_ref() {
-                    config.permissions.network = Some(
-                        network
-                            .recompute_for_permission_profile(&permission_profile)
-                            .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?,
-                    );
-                }
             }
         }
         let reviewer = crate::config::resolve_guardian_reviewer(

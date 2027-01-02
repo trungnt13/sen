@@ -546,7 +546,6 @@ impl MessageProcessor {
             arg0_paths.clone(),
             Arc::clone(&config),
             outgoing.clone(),
-            config_manager.clone(),
             Arc::clone(&environment_manager_for_requests),
         );
         let process_exec_processor = ProcessExecRequestProcessor::new(

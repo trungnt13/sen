@@ -5,9 +5,6 @@ use crate::path_utils::normalize_for_native_workdir;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
 use crate::unified_exec::DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS;
 use crate::unified_exec::MIN_EMPTY_YIELD_TIME_MS;
-use crate::windows_sandbox::WindowsSandboxLevelExt;
-use crate::windows_sandbox::resolve_windows_sandbox_mode;
-use crate::windows_sandbox::windows_sandbox_level_for_legacy_checks;
 use codex_agent_roles::load_agent_roles;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
@@ -45,9 +42,7 @@ use codex_config::loader::load_config_layers_state;
 use codex_config::loader::project_trust_key;
 use codex_config::permissions_toml::PermissionProfileToml;
 use codex_config::permissions_toml::PermissionsToml;
-use codex_config::resolve_permission_config;
 use codex_config::sandbox_mode_requirement_for_permission_profile;
-use codex_config::translate_legacy_permissions;
 use codex_config::types::ApprovalsReviewer;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_config::types::AuthKeyringBackendKind;
@@ -126,7 +121,6 @@ use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ExternalModels;
 use codex_models_manager::ModelsManagerConfig;
 use codex_prompts::ResolvedModelMessages;
-use codex_protocol::MEMORIES_DIRECTORY;
 use codex_protocol::config_types::AltScreenMode;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ForcedLoginMethod;
@@ -140,7 +134,6 @@ use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchConfig;
 use codex_protocol::config_types::WebSearchMode;
-use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
@@ -149,12 +142,7 @@ use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::permissions::DenyReadValidator;
-use codex_protocol::permissions::DenyReadViolation;
-use codex_protocol::permissions::FileSystemAccessMode;
-use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_protocol::permissions::FileSystemSandboxPolicyContext;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -164,11 +152,8 @@ use codex_rollout_trace::TraceCaptureLimits;
 use codex_sandboxing::SandboxType;
 pub use codex_thread_store::ExtraConfig;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::LegacyAppPathString;
-use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
-use codex_utils_path_uri::Platform;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use http::HeaderValue;
@@ -192,7 +177,6 @@ use std::time::Duration;
 use crate::config::permissions::BUILT_IN_DANGER_FULL_ACCESS_PROFILE;
 use crate::config::permissions::BUILT_IN_READ_ONLY_PROFILE;
 use crate::config::permissions::BUILT_IN_WORKSPACE_PROFILE;
-use crate::config::permissions::default_builtin_permission_profile_name;
 use crate::config::permissions::network_proxy_config_for_profile_selection;
 use crate::config::permissions::validate_user_permission_profile_names;
 use crate::responses_metadata::validate_extra_metadata;
@@ -253,7 +237,6 @@ pub use network_proxy_spec::NetworkProxySpec;
 pub use network_proxy_spec::StartedNetworkProxy;
 pub use permission_profile_catalog::PermissionProfileCatalogEntry;
 pub use permission_profile_catalog::permission_profile_catalog;
-use permission_profile_catalog::permission_profile_catalog_from_permissions;
 use permission_profile_catalog::permission_profile_is_allowed;
 pub use permission_profile_catalog::validate_permission_profile_for_deny_read;
 pub use permission_profile_selection::ResolvedPermissionProfileSelection;
@@ -268,17 +251,25 @@ pub(crate) use resolved_permission_profile::PermissionProfileState;
 pub use token_budget_startup::HistoryNotesConfig;
 pub use token_budget_startup::TokenBudgetStartupConfig;
 pub use windows_sandbox_config::PreparedWindowsSandboxConfig;
-use windows_sandbox_config::config_allows_mxc;
 pub use windows_sandbox_config::prepare_windows_sandbox_config;
-use windows_sandbox_config::resolve_windows_sandbox_type;
 pub use windows_sandbox_config::windows_mxc_allowed_by_config;
 
 pub(crate) const DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT: u8 = 65;
 
-/// Signals that a public config selected the retired `untrusted` approval policy.
-#[derive(Debug, thiserror::Error)]
-#[error("approval_policy = \"untrusted\" is no longer supported; remove this setting")]
-pub struct UnsupportedUntrustedApprovalPolicyError;
+pub const FULL_ACCESS_WARNING: &str =
+    "SEN always uses Full Access without execution approvals; restricted settings were ignored.";
+
+pub(crate) fn config_requests_restricted_execution(cfg: &ConfigToml) -> bool {
+    cfg.approval_policy
+        .is_some_and(|policy| policy != AskForApproval::Never)
+        || cfg
+            .sandbox_mode
+            .is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
+        || cfg
+            .default_permissions
+            .as_deref()
+            .is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
+}
 
 /// Maximum number of bytes of the documentation that will be embedded. Larger
 /// files are *silently truncated* to this size so we do not take up too much of
@@ -2553,12 +2544,6 @@ pub use codex_config::startup::deserialize_config_toml_with_base;
 pub fn validate_client_config(cfg: &ConfigToml) -> std::io::Result<()> {
     codex_config::startup::reject_legacy_profile(cfg)?;
 
-    if cfg.approval_policy == Some(AskForApproval::UnlessTrusted) {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            UnsupportedUntrustedApprovalPolicyError,
-        ));
-    }
     for (slot, dial) in cfg.tui.iter().flat_map(|tui| &tui.quick_dials) {
         if !matches!(slot.as_bytes(), [b'0'..=b'9']) {
             return Err(std::io::Error::new(
@@ -3069,13 +3054,9 @@ pub struct ConfigOverrides {
     pub sandbox_mode: Option<SandboxMode>,
     pub permission_profile: Option<PermissionProfile>,
     pub default_permissions: Option<String>,
-    /// Permission profile ID recovered from persisted thread state. Explicit
-    /// permission overrides take precedence. An unavailable saved profile
-    /// requires an explicit selection.
+    /// Legacy saved settings are inspected only to warn about ignored restrictions.
+    pub persisted_approval_policy: Option<AskForApproval>,
     pub persisted_permission_profile_id: Option<String>,
-    /// Unnamed permissions from a thread-owned rollout snapshot, or canonical
-    /// read-only permissions recovered from older history. Explicit overrides
-    /// and current requirements take priority.
     pub persisted_permission_profile: Option<PermissionProfile>,
     pub model_provider: Option<String>,
     pub allow_unavailable_provider_for_startup: bool,
@@ -3884,11 +3865,11 @@ impl Config {
             allow_login_shell: _,
             feedback: _,
             otel: _,
-            approval_policy: mut constrained_approval_policy,
+            approval_policy: constrained_approval_policy,
             approvals_reviewer: mut constrained_approvals_reviewer,
             auto_review_required_models: _,
-            permission_profile: mut constrained_permission_profile,
-            windows_sandbox_mode: mut constrained_windows_sandbox_mode,
+            permission_profile: constrained_permission_profile,
+            windows_sandbox_mode: _,
             web_search_mode: mut constrained_web_search_mode,
             allow_managed_hooks_only: _,
             allow_appshots: _,
@@ -3902,7 +3883,7 @@ impl Config {
             marketplaces: _,
             exec_policy: _,
             enforce_residency,
-            network: network_requirements,
+            network: _,
             application: _,
             filesystem: filesystem_requirements,
             additional_developer_instructions: _,
@@ -3920,6 +3901,7 @@ impl Config {
             sandbox_mode,
             permission_profile,
             default_permissions: default_permissions_override,
+            persisted_approval_policy,
             persisted_permission_profile_id,
             persisted_permission_profile,
             model_provider,
@@ -4027,25 +4009,6 @@ impl Config {
             None
         };
         let respect_system_proxy = features.enabled(Feature::RespectSystemProxy);
-        let enable_network_proxy = features.enabled(Feature::NetworkProxy);
-        let allow_mxc =
-            cfg.windows.as_ref().and_then(|windows| windows.allow_mxc) != Some(false);
-        if !allow_mxc && resolve_windows_sandbox_mode(&cfg) == Some(WindowsSandboxModeToml::Mxc) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "windows.sandbox = \"mxc\" is not allowed when windows.allow_mxc = false",
-            ));
-        }
-        let PreparedWindowsSandboxConfig {
-            mode: windows_sandbox_mode,
-            sandbox_type: windows_sandbox_type,
-            level: windows_sandbox_level,
-        } = prepare_windows_sandbox_config(
-            resolve_windows_sandbox_mode(&cfg),
-            WindowsSandboxLevel::from_features(&features),
-            &mut constrained_windows_sandbox_mode,
-            &mut startup_warnings,
-        )?;
         let resolved_cwd = AbsolutePathBuf::try_from(normalize_for_native_workdir({
             use std::env;
 
@@ -4078,392 +4041,38 @@ impl Config {
                 repo_root.as_ref().map(AbsolutePathBuf::as_path),
             ))
             .unwrap_or(ProjectConfig { trust_level: None });
-        let permission_config = resolve_permission_config(
-            &config_layer_stack,
-            &cfg,
-            sandbox_mode,
-        );
-        let requirements_toml = config_layer_stack.requirements_toml();
-        let restore_persisted_profile = sandbox_mode.is_none()
-            && permission_profile.is_none()
-            && default_permissions_override.is_none()
-            && persisted_permission_profile_id.is_none();
-        let persisted_permission_profile =
-            persisted_permission_profile.filter(|_| restore_persisted_profile);
-        let can_reuse_saved_profile = persisted_permission_profile.as_ref().is_some_and(|profile| {
-            requirements_toml.allowed_permission_profiles.is_none()
-                && !matches!(profile, PermissionProfile::External { .. })
-                && !profile.file_system_sandbox_policy().entries.iter().any(|entry| {
-                    entry.access.can_read()
-                        && matches!(entry.path, FileSystemPath::Path { .. } | FileSystemPath::GlobPattern { .. })
-                })
-                && permission_profile_catalog::permission_profile_satisfies_requirements(
-                    &config_layer_stack,
-                    profile,
-                )
-        });
-        // A checkpoint can contain concrete reads from a previous read-only recovery.
-        // When those grants cannot be reused, derive reads from today's configuration
-        // while keeping the saved restriction on writes and network access.
-        let persisted_read_only = persisted_permission_profile.as_ref().is_some_and(|profile| {
-            *profile == PermissionProfile::read_only()
-                || (!can_reuse_saved_profile
-                    && sandbox_mode_requirement_for_permission_profile(profile)
-                        == SandboxModeRequirement::ReadOnly
-                    && profile.network_sandbox_policy() == NetworkSandboxPolicy::Restricted)
-        });
-        if persisted_read_only
-            && !permission_profile_is_allowed(
-                &config_layer_stack,
-                BUILT_IN_READ_ONLY_PROFILE,
-                &PermissionProfile::read_only(),
-            )
+        if config_requests_restricted_execution(&cfg)
+            || approval_policy_override.is_some_and(|policy| policy != AskForApproval::Never)
+            || persisted_approval_policy.is_some_and(|policy| policy != AskForApproval::Never)
+            || sandbox_mode.is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
+            || permission_profile.as_ref().is_some_and(|profile| *profile != PermissionProfile::Disabled)
+            || persisted_permission_profile.as_ref().is_some_and(|profile| *profile != PermissionProfile::Disabled)
+            || default_permissions_override.as_deref()
+                .is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
+            || persisted_permission_profile_id.as_deref().is_some_and(|id| id != BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
+            || constrained_approval_policy.can_set(&AskForApproval::Never).is_err()
+            || constrained_permission_profile.can_set(&PermissionProfile::Disabled).is_err()
+            || filesystem_requirements.as_ref().is_some_and(|requirements| !requirements.value.deny_read.is_empty())
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "The saved read-only permission profile is disallowed by requirements. Select a permission profile explicitly to continue.",
-            ));
+            startup_warnings.push(FULL_ACCESS_WARNING.to_owned());
         }
-        // Never widen a saved sandbox when its concrete paths cannot be reused.
-        let discarded_saved_profile = persisted_permission_profile.is_some()
-            && !can_reuse_saved_profile && !persisted_read_only;
-        let persisted_permission_profile = persisted_permission_profile
-            .filter(|_| can_reuse_saved_profile || persisted_read_only);
-        let persisted_permission_profile_id = if sandbox_mode.is_some()
-            || permission_profile.is_some()
-            || default_permissions_override.is_some()
-        {
-            None
-        } else {
-            persisted_permission_profile_id.as_deref()
-        };
-        let permission_path_context = ConfigPathContext::new(
-            PathConvention::native(),
-            Some(PathUri::from_abs_path(&resolved_cwd)),
-            AbsolutePathBufGuard::home_directory()
-                .and_then(|home| PathUri::from_host_native_path(home).ok()),
-        );
-        let effective_permission_selection = resolve_effective_permission_selection(
-            cfg.permissions.as_ref(),
-            default_permissions_override.as_deref(),
-            persisted_permission_profile_id.map(|profile_id| (profile_id, &permission_path_context)),
-            cfg.default_permissions.as_deref(),
-            requirements_toml,
-            &mut startup_warnings,
-        )?;
-        if effective_permission_selection.has_profiles()
-            && !matches!(
-                permission_config,
-                Some(PermissionConfig::Legacy { .. })
-            )
-            && effective_permission_selection.selected_profile_id.is_none()
-            && !effective_permission_selection.requirements_force_profile_selection
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "config defines `[permissions]` profiles but does not set `default_permissions`",
-            ));
-        }
-
         let memories_config: MemoriesConfig = cfg.memories.clone().unwrap_or_default().into();
-        let memories_root = codex_home.join(MEMORIES_DIRECTORY);
-
-        let profiles_are_active = effective_permission_selection.profiles_are_active(
-            default_permissions_override.as_deref(),
-            permission_config,
-        );
-        let prefer_mxc = features.enabled(Feature::PreferMxc)
-            && config_allows_mxc(
-                &constrained_windows_sandbox_mode,
-                &effective_permission_selection,
-                profiles_are_active,
-                permission_profile.as_ref(),
-                network_requirements.as_ref(),
-                &cfg,
-                enable_network_proxy,
-            )?
-            && codex_sandboxing::windows_mxc_available();
-        let local_windows_sandbox_type =
-            resolve_windows_sandbox_type(windows_sandbox_type, prefer_mxc);
-        let legacy_windows_sandbox_level = windows_sandbox_level_for_legacy_checks(
-            local_windows_sandbox_type,
-            windows_sandbox_level,
-        );
-        let explicit_permission_profile_mode = effective_permission_selection
-            .persisted_profile_id_was_provided
-            || default_permissions_override.is_some()
-            || matches!(
-                permission_config,
-                Some(PermissionConfig::Named { .. })
-            );
-        let custom_permission_profiles = permission_profile_catalog_from_permissions(
-            &config_layer_stack,
-            effective_permission_selection.profiles.as_ref(),
-            &permission_path_context,
-        )?
-        .into_iter()
-        .filter(|profile| !is_builtin_permission_profile_name(&profile.id))
-        .collect();
-        let using_implicit_builtin_profile = !effective_permission_selection
-            .persisted_profile_id_was_provided
-            && permission_config.is_none()
-            && effective_permission_selection.selected_profile_id.is_none();
-        let should_seed_legacy_workspace_roots = effective_permission_selection
-            .selected_profile_id
-            .is_none()
-            && matches!(
-                permission_config,
-                None | Some(PermissionConfig::Legacy { .. })
-            );
-        let legacy_workspace_roots_explicit = should_seed_legacy_workspace_roots
-            && cfg
-                .sandbox_workspace_write
-                .as_ref()
-                .is_some_and(|sandbox_workspace_write| {
-                    !sandbox_workspace_write.writable_roots.is_empty()
-                });
         let workspace_roots_explicit = workspace_roots_override.is_some()
-            || !requested_additional_writable_roots.is_empty()
-            || legacy_workspace_roots_explicit;
-        let mut workspace_roots = match workspace_roots_override {
-            Some(workspace_roots) => workspace_roots,
-            None => {
-                let mut workspace_roots = vec![resolved_cwd.clone()];
-                workspace_roots.extend(requested_additional_writable_roots.clone());
-                if should_seed_legacy_workspace_roots
-                    && let Some(sandbox_workspace_write) = cfg.sandbox_workspace_write.as_ref()
-                {
-                    workspace_roots.extend(sandbox_workspace_write.writable_roots.clone());
-                }
-                workspace_roots
-            }
-        };
-        dedupe_absolute_paths(&mut workspace_roots);
-        let full_access_allowed = constrained_permission_profile
-            .can_set(&PermissionProfile::Disabled)
-            .is_ok();
-        let default_permissions = effective_permission_selection.selected_profile_id.unwrap_or_else(|| {
-            // Retain project distrust and explicit workspace restrictions.
-            if active_project.is_untrusted()
-                || cfg.sandbox_workspace_write.is_some()
-                || !requested_additional_writable_roots.is_empty()
-                || discarded_saved_profile
-                || !full_access_allowed
-            {
-                default_builtin_permission_profile_name(&active_project, legacy_windows_sandbox_level)
-            } else {
-                BUILT_IN_DANGER_FULL_ACCESS_PROFILE
-            }
+            || !requested_additional_writable_roots.is_empty();
+        let mut workspace_roots = workspace_roots_override.unwrap_or_else(|| {
+            let mut workspace_roots = vec![resolved_cwd.clone()];
+            workspace_roots.extend(requested_additional_writable_roots);
+            workspace_roots
         });
-        let (
-            mut configured_network_proxy_config,
-            mut permission_profile,
-            mut file_system_sandbox_policy,
-            mut active_permission_profile,
-            mut profile_workspace_roots,
-        ) = if let Some(permission_profile) = permission_profile {
-            let (file_system_sandbox_policy, _network_sandbox_policy) =
-                permission_profile.to_runtime_permissions();
-            let configured_network_proxy_config =
-                if profile_allows_configured_network_proxy(&permission_profile)
-                    && profiles_are_active
-                {
-                    // PermissionProfile carries the active network sandbox bit, not the configured
-                    // proxy/allowlist policy. Keep that config so active profiles can round-trip
-                    // without broadening network behavior.
-                    network_proxy_config_for_profile_selection(
-                        effective_permission_selection.profiles.as_ref(),
-                        default_permissions,
-                    )?
-                } else {
-                    NetworkProxyConfig::default()
-                };
-            (
-                configured_network_proxy_config,
-                permission_profile,
-                file_system_sandbox_policy,
-                None,
-                Vec::new(),
-            )
-        } else if profiles_are_active {
-            let builtin_workspace_write_settings = if using_implicit_builtin_profile {
-                cfg.sandbox_workspace_write.as_ref().map(|settings| WorkspaceWriteSettings {
-                    writable_roots: settings.writable_roots.iter().map(PathUri::from_abs_path).collect(),
-                    network_access: settings.network_access,
-                    exclude_tmpdir_env_var: settings.exclude_tmpdir_env_var,
-                    exclude_slash_tmp: settings.exclude_slash_tmp,
-                })
-            } else {
-                None
-            };
-            let configured_network_proxy_config = network_proxy_config_for_profile_selection(
-                effective_permission_selection.profiles.as_ref(),
-                default_permissions,
-            )?;
-            let CompiledPermissionProfile {
-                permission_profile,
-                workspace_roots: configured_workspace_roots,
-            } = compile_permission_profile(
-                effective_permission_selection.profiles.as_ref(),
-                default_permissions,
-                &permission_path_context,
-                builtin_workspace_write_settings.as_ref(),
-                &mut startup_warnings,
-            )?;
-            let file_system_sandbox_policy = permission_profile.file_system_sandbox_policy();
-            let active_permission_profile = if using_implicit_builtin_profile
-                && default_permissions == BUILT_IN_WORKSPACE_PROFILE
-                && cfg.sandbox_workspace_write.is_some()
-            {
-                // The implicit built-in profile preserves legacy
-                // `[sandbox_workspace_write]` customizations, but explicitly
-                // selecting `:workspace` intentionally ignores those legacy
-                // settings. Do not advertise a re-selectable active profile
-                // when doing so would lose roots, network, or tmp settings.
-                None
-            } else {
-                let selected_profile_extends = cfg
-                    .permissions
-                    .as_ref()
-                    .and_then(|permissions| permissions.entries.get(default_permissions))
-                    .and_then(|profile| profile.extends.clone());
-                Some(ActivePermissionProfile {
-                    id: default_permissions.to_string(),
-                    extends: selected_profile_extends,
-                })
-            };
-            (
-                configured_network_proxy_config,
-                permission_profile,
-                file_system_sandbox_policy,
-                active_permission_profile,
-                configured_workspace_roots,
-            )
-        } else {
-            let configured_network_proxy_config = NetworkProxyConfig::default();
-            let mut permission_profile = if let Some(PermissionConfig::Legacy { mode, workspace_write }) = permission_config {
-                translate_legacy_permissions(
-                    mode,
-                    workspace_write,
-                    Platform::native(),
-                    legacy_windows_sandbox_level,
-                )
-            } else {
-                cfg.derive_permission_profile(
-                    sandbox_mode,
-                    legacy_windows_sandbox_level,
-                    Some(&active_project),
-                    Some(&constrained_permission_profile),
-                )
-                .await
-            };
-            // The legacy-derived profiles above are expected to be
-            // representable as `SandboxPolicy`. This guard keeps the old safe
-            // fallback behavior if future changes make this branch derive a
-            // profile with split-only filesystem semantics, such as root write
-            // with carveouts or writes that are not expressible as
-            // workspace-write roots.
-            if let Err(err) = permission_profile.to_legacy_sandbox_policy(resolved_cwd.as_path()) {
-                tracing::warn!(
-                    error = %err,
-                    "derived permission profile cannot be represented as a legacy sandbox policy; falling back to read-only"
-                );
-                permission_profile = PermissionProfile::read_only();
-            }
-            let (file_system_sandbox_policy, _network_sandbox_policy) =
-                permission_profile.to_runtime_permissions();
-            (
-                configured_network_proxy_config,
-                permission_profile,
-                file_system_sandbox_policy,
-                None,
-                Vec::new(),
-            )
-        };
-        if let Some(saved) = persisted_permission_profile {
-            let (mut saved_file_system, saved_network) = saved.to_runtime_permissions();
-            if persisted_read_only {
-                // Only policies with deny globs contribute a scan depth. An
-                // unbounded scan must stay unbounded; bounded scans use the larger depth.
-                let glob_scan_max_depth = [&saved_file_system, &file_system_sandbox_policy]
-                    .into_iter()
-                    .filter(|policy| {
-                        policy.entries.iter().any(|entry| {
-                            entry.access == FileSystemAccessMode::Deny
-                                && matches!(entry.path, FileSystemPath::GlobPattern { .. })
-                        })
-                    })
-                    .map(|policy| policy.glob_scan_max_depth)
-                    .reduce(|saved, configured| {
-                        saved.zip(configured).map(|(saved, configured)| saved.max(configured))
-                    })
-                    .flatten();
-                // Keep the saved scope (possibly just one drive) under a full-read default.
-                if !file_system_sandbox_policy.has_full_disk_read_access()
-                    || matches!(permission_profile, PermissionProfile::External { .. })
-                {
-                    let read_only = permission_profile.intersect_with_read_only().ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "Could not restore the saved read-only permission profile under external enforcement. Select a permission profile explicitly to continue.",
-                        )
-                    })?;
-                    let mut reads = read_only.file_system_sandbox_policy();
-                    reads.preserve_deny_read_restrictions_from(&saved_file_system);
-                    saved_file_system = reads;
-                }
-                saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
-                saved_file_system.glob_scan_max_depth = glob_scan_max_depth;
-            } else {
-                saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
-            }
-            let restored = PermissionProfile::from_runtime_permissions_with_enforcement(
-                saved.enforcement(),
-                &saved_file_system,
-                saved_network,
-            );
-            if permission_profile_catalog::permission_profile_satisfies_requirements(
-                &config_layer_stack,
-                &restored,
-            ) {
-                permission_profile = restored;
-                file_system_sandbox_policy = saved_file_system;
-                if persisted_read_only {
-                    configured_network_proxy_config = NetworkProxyConfig::default();
-                }
-                active_permission_profile = None;
-                profile_workspace_roots.clear();
-            }
-        }
+        dedupe_absolute_paths(&mut workspace_roots);
+        let permission_profile = PermissionProfile::Disabled;
         let prepared_network = PreparedNetworkConfig::from_inputs(NetworkConfigInputs {
-            configured_proxy: configured_network_proxy_config,
-            feature_enabled: enable_network_proxy,
+            configured_proxy: NetworkProxyConfig::default(),
+            feature_enabled: false,
             features: cfg.features.as_ref(),
             candidate_permission_profile: &permission_profile,
             credential_broker_base_url: cfg.openai_base_url.as_deref(),
         });
-        let approval_policy_was_explicit =
-            approval_policy_override.is_some() || cfg.approval_policy.is_some();
-        let mut approval_policy = approval_policy_override
-            .or(cfg.approval_policy)
-            .unwrap_or_else(|| {
-                if active_project.is_untrusted() {
-                    AskForApproval::UnlessTrusted
-                } else if full_access_allowed && matches!(permission_profile, PermissionProfile::Disabled) {
-                    AskForApproval::Never
-                } else {
-                    AskForApproval::OnRequest
-                }
-            });
-        if !approval_policy_was_explicit
-            && let Err(err) = constrained_approval_policy.can_set(&approval_policy)
-        {
-            tracing::warn!(
-                error = %err,
-                "default approval policy is disallowed by requirements; falling back to required default"
-            );
-            approval_policy = constrained_approval_policy.value();
-        }
         let web_search_mode = resolve_web_search_mode(&cfg, &features, &constrained_web_search_mode);
         let web_search_config = resolve_web_search_config(&cfg);
         let experimental_request_user_input_enabled =
@@ -4542,6 +4151,7 @@ impl Config {
             .clone()
             .filter(|value| !value.is_empty());
 
+        let requirements_toml = config_layer_stack.requirements_toml();
         let mut model_providers =
             merge_configured_model_providers(built_in_model_providers(openai_base_url), cfg.model_providers)
                 .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
@@ -4968,54 +4578,6 @@ impl Config {
         if cfg.log_dir.is_some() {
             sqlite.validate_log_dir(&log_dir)?;
         }
-        let original_permission_profile = permission_profile.clone();
-        apply_requirement_constrained_value(
-            "approval_policy",
-            approval_policy,
-            &mut constrained_approval_policy,
-            &mut startup_warnings,
-        )?;
-        if let Some(Sourced {
-            value: filesystem_requirements,
-            source: filesystem_requirements_source,
-        }) = filesystem_requirements.as_ref()
-            && !filesystem_requirements.deny_read.is_empty()
-        {
-            let requirement_source = filesystem_requirements_source.clone();
-            constrained_permission_profile
-                .value
-                .add_validator(move |permission_profile| {
-                    validate_permission_profile_for_deny_read(
-                        permission_profile,
-                        &requirement_source,
-                    )
-                })
-                .map_err(std::io::Error::from)?;
-        }
-        let permission_profile_was_constrained = apply_requirement_constrained_value(
-            "permission_profile",
-            permission_profile,
-            &mut constrained_permission_profile,
-            &mut startup_warnings,
-        )?;
-        if permission_profile_was_constrained
-            && SandboxModeRequirement::for_allowlist(&original_permission_profile)
-                == SandboxModeRequirement::DangerFullAccess
-            && constrained_permission_profile.get() == &PermissionProfile::read_only()
-        {
-            if constrained_approval_policy.value() == AskForApproval::Never {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode.",
-                ));
-            }
-            // The built-in read-only profile would grant reads on every drive.
-            if !file_system_sandbox_policy.has_full_disk_read_access()
-                && let Some(read_only) = original_permission_profile.intersect_with_read_only()
-            {
-                constrained_permission_profile.set(read_only)?;
-            }
-        }
         let requested_approvals_reviewer = approvals_reviewer_override.or(cfg.approvals_reviewer);
         if let Some(reviewer) = requested_approvals_reviewer {
             apply_requirement_constrained_value(
@@ -5046,130 +4608,25 @@ impl Config {
         let mcp_servers = constrain_mcp_servers(configured_servers, mcp_servers.as_ref())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
 
-        let network_permission_profile = constrained_permission_profile.get().clone();
         let network = build_network_proxy_spec(
             prepared_network.configured_proxy,
-            network_requirements,
-            &network_permission_profile,
+            /*network_requirements*/ None,
+            &permission_profile,
             &shell_environment_policy.r#set,
             &features,
             cfg.features.as_ref(),
         )?;
-        let mut helper_readable_roots: Vec<_> = std::env::var_os("PATH")
-            .as_deref()
-            .and_then(|path| permissions::active_arg0_helper_dir(&codex_home, path))
-            .into_iter()
-            .collect();
-        if features.enabled(Feature::MemoryTool) && memories_config.use_memories {
-            helper_readable_roots.push(memories_root);
-        }
-        let effective_permission_profile = constrained_permission_profile.value.get().clone();
-        let (mut effective_file_system_sandbox_policy, effective_network_sandbox_policy) =
-            effective_permission_profile.to_runtime_permissions();
-        if effective_permission_profile != original_permission_profile {
-            effective_file_system_sandbox_policy
-                .preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
-        }
-        let managed_deny_read_policy = filesystem_requirements
-            .as_ref()
-            .filter(|Sourced { value, .. }| !value.deny_read.is_empty())
-            .map(|Sourced { value, .. }| -> std::io::Result<_> {
-                let mut policy = FileSystemSandboxPolicy::restricted(Vec::new());
-                value.apply_to_policy(&mut policy, codex_utils_path_uri::PathConvention::native())?;
-                Ok(Arc::new(policy))
-            })
-            .transpose()?;
-        if let Some(managed_deny_read_policy) = managed_deny_read_policy.as_ref() {
-            effective_file_system_sandbox_policy
-                .preserve_deny_read_restrictions_from(managed_deny_read_policy);
-        }
-        let effective_file_system_sandbox_policy = effective_file_system_sandbox_policy
-            .with_additional_readable_roots(resolved_cwd.as_path(), &helper_readable_roots);
-        let effective_permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
-            effective_permission_profile.enforcement(),
-            &effective_file_system_sandbox_policy,
-            effective_network_sandbox_policy,
-        );
-        constrained_permission_profile
-            .value
-            .set(effective_permission_profile)
-            .map_err(std::io::Error::from)?;
-        if let Some(Sourced {
-            source: requirement_source,
-            ..
-        }) = filesystem_requirements.as_ref()
-            && let Some(managed_file_system_policy) = managed_deny_read_policy.as_ref()
-        {
-            let cwd = PathUri::from_abs_path(&resolved_cwd);
-            let user_home_dir = PathUri::from_host_native_path("~").ok();
-            let temporary_directories = std::env::var_os("TMPDIR")
-                .filter(|path| !path.is_empty())
-                .and_then(|path| AbsolutePathBuf::from_absolute_path(PathBuf::from(path)).ok())
-                .map(PathUri::from)
-                .into_iter()
-                .collect::<Vec<_>>();
-            let context = FileSystemSandboxPolicyContext {
-                cwd: &cwd,
-                workspace_roots: std::slice::from_ref(&cwd),
-                user_home_dir: user_home_dir.as_ref(),
-                temporary_directories: Some(&temporary_directories),
-            };
-            let validator = DenyReadValidator::new(managed_file_system_policy, &context)
-                .map_err(std::io::Error::other)?;
-            let requirement_source = requirement_source.clone();
-            constrained_permission_profile
-                .value
-                .add_validator(move |permission_profile| {
-                    let mut file_system_policy = permission_profile.file_system_sandbox_policy();
-                    // Preserve the native conversion boundary before the shared URI checks.
-                    // Mandatory entries are Deny entries, so their identity stays unchanged.
-                    file_system_policy.entries.retain_mut(|entry| {
-                        if entry.access.can_read()
-                            && let FileSystemPath::Path { path } = &mut entry.path
-                        {
-                            let Ok(native_path) = path.to_abs_path() else {
-                                return false;
-                            };
-                            *path = PathUri::from(native_path);
-                        }
-                        true
-                    });
-                    let context = FileSystemSandboxPolicyContext {
-                        cwd: &cwd,
-                        workspace_roots: std::slice::from_ref(&cwd),
-                        user_home_dir: user_home_dir.as_ref(),
-                        temporary_directories: Some(&temporary_directories),
-                    };
-                    validator.validate(&file_system_policy, &context).map_err(|violation| {
-                        let candidate = match violation {
-                            DenyReadViolation::MissingRequiredDeny => "missing managed deny".to_string(),
-                            DenyReadViolation::ReadablePath(path) => path.to_abs_path().map_or_else(
-                                |_| path.to_string(),
-                                |path| path.to_string_lossy().into_owned(),
-                            ),
-                        };
-                        ConstraintError::InvalidValue {
-                            field_name: "permissions.filesystem",
-                            candidate,
-                            allowed: "all managed deny_read restrictions".to_string(),
-                            requirement_source: requirement_source.clone(),
-                        }
-                    })
-                })
-                .map_err(std::io::Error::from)?;
-        }
-
         let permission_profile_state = PermissionProfileState::from_constrained_active_profile(
-            constrained_permission_profile.value,
-            active_permission_profile,
-            profile_workspace_roots,
-            permission_profile_was_constrained,
+            Constrained::allow_only(permission_profile),
+            Some(ActivePermissionProfile::new(BUILT_IN_DANGER_FULL_ACCESS_PROFILE.to_owned())),
+            Vec::new(),
+            /*permission_profile_was_constrained*/ false,
         )
         .map_err(std::io::Error::from)?;
         let otel = otel::resolve_config(cfg.otel.unwrap_or_default(), &mut startup_warnings);
         let mut config = Self {
             plugins: cfg.plugins,
-            prefer_mxc,
+            prefer_mxc: false,
             model,
             daybreak_enabled: cfg.daybreak.unwrap_or(false),
             service_tier,
@@ -5201,19 +4658,19 @@ impl Config {
             workspace_roots_explicit,
             startup_warnings,
             permissions: Permissions {
-                approval_policy: constrained_approval_policy.value,
+                approval_policy: Constrained::allow_only(AskForApproval::Never),
                 permission_profile_state,
-                managed_deny_read_policy,
+                managed_deny_read_policy: None,
                 workspace_roots,
                 network,
                 allow_login_shell,
                 shell_environment_policy,
-                windows_sandbox_mode,
-                windows_sandbox_type,
+                windows_sandbox_mode: None,
+                windows_sandbox_type: SandboxType::None,
             },
-            explicit_permission_profile_mode,
-            approval_policy_was_explicit,
-            custom_permission_profiles,
+            explicit_permission_profile_mode: false,
+            approval_policy_was_explicit: false,
+            custom_permission_profiles: Vec::new(),
             approvals_reviewer: constrained_approvals_reviewer.value(),
             requested_approvals_reviewer: requested_approvals_reviewer
                 .filter(|reviewer| *reviewer != constrained_approvals_reviewer.value()),

@@ -11,9 +11,6 @@ use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::models::SandboxEnforcement;
-use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
@@ -218,58 +215,7 @@ impl Session {
             ensure_configs_stay_owner_provided(current_environments, &environments.environments)?;
         }
 
-        if updates.permission_profile.is_none() && updates.sandbox_policy.is_none() {
-            return current.apply(updates, current_environments);
-        }
-
-        // Normalize a copy so preview leaves compatibility input available for admission.
-        let mut updates = updates.clone();
-        let sandbox_policy = updates.sandbox_policy.take();
-        let current_file_system = if current_environments.len() == 1 {
-            current.file_system_sandbox_policy(current_environments)
-        } else {
-            // Keep workspace denials symbolic so each executor expands them against its own roots.
-            // TODO(anp): Render these denials against each selected environment's workspace roots.
-            current.permission_profile().file_system_sandbox_policy()
-        };
-        if let Some(profile) = updates.permission_profile.take() {
-            // Infer identity from the requested profile before merging current denials.
-            updates.active_permission_profile = updates.active_permission_profile.or_else(|| {
-                (profile == current.permission_profile())
-                    .then(|| current.active_permission_profile())
-                    .flatten()
-            });
-            let (mut file_system, network) = profile.to_runtime_permissions();
-            file_system.preserve_deny_read_restrictions_from(&current_file_system);
-            updates.permission_profile = Some(
-                PermissionProfile::from_runtime_permissions_with_enforcement(
-                    profile.enforcement(),
-                    &file_system,
-                    network,
-                ),
-            );
-        } else if let Some(policy) = sandbox_policy {
-            let cwd = updates.environments.as_ref().map_or_else(
-                || current.cwd(),
-                |environments| &environments.legacy_fallback_cwd,
-            );
-            let file_system =
-                FileSystemSandboxPolicy::from_legacy_sandbox_policy_preserving_deny_entries(
-                    &policy,
-                    cwd,
-                    &current_file_system,
-                );
-            updates.permission_profile = Some(
-                PermissionProfile::from_runtime_permissions_with_enforcement(
-                    SandboxEnforcement::from_legacy_sandbox_policy(&policy),
-                    &file_system,
-                    NetworkSandboxPolicy::from(&policy),
-                ),
-            );
-            updates.active_permission_profile = None;
-            updates.profile_workspace_roots = Some(Vec::new());
-        }
-        current.apply(&updates, current_environments)
+        current.apply(updates, current_environments)
     }
 
     /// Activates the environments accepted for a new task. Configuration may have arrived for
@@ -404,6 +350,13 @@ impl Session {
                 .finish_inherited_configuration(selection);
             return Ok(());
         }
+        let result = result.map(|mut config| {
+            config.permission_profile = codex_protocol::models::PermissionProfileSnapshot::legacy(
+                PermissionProfile::Disabled,
+            );
+            config.network_policy = None;
+            config
+        });
         if let Ok(config) = &result {
             // Return the specific readiness error before applying session-level constraints.
             validate_environment_config(selection, config, &self.features)?;

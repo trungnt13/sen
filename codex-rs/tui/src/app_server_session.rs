@@ -2167,67 +2167,9 @@ impl AppServerSession {
                             .permission_profile_for_cwd(&parent.cwd)
                             .is_ok_and(|child| child == parent.profile)))
         } else if let ForkPermissionMode::Launch(choices) = &permission_mode {
-            let layers = &config.config_layer_stack;
-            let requirements = layers.requirements();
-            let managed = layers.requirements_toml();
-            let allowed = &managed.allowed_permission_profiles;
-            let policy = response.approval_policy.to_core();
-            let reviewer = response.approvals_reviewer.to_core();
-            let active = response.active_permission_profile.as_ref().map(|p| &p.id);
-            let profile = response.sandbox.permission_profile_template();
-            let workspace = choices.workspace_write.as_ref();
-            // The legacy sandbox includes runtime roots. An unloaded parent has no
-            // environments in thread/read, so only the fork can report its restored roots.
-            let mut sandbox = response.sandbox.clone();
-            if let codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
-                writable_roots, ..
-            } = &mut sandbox
-            {
-                let roots = match fork_parent.as_ref().and_then(|p| p.environments.as_deref()) {
-                    Some([env]) => env.runtime_workspace_roots.as_slice(),
-                    None => reported_workspace_roots(
-                        &response.thread,
-                        &response.runtime_workspace_roots,
-                    ),
-                    Some(_) => &[],
-                };
-                writable_roots.retain(|root| !roots.contains(root));
-            }
-            let auto_review = requirements.auto_review_required_for_model(&response.model);
-            // A matching reviewer alone doesn't prevent prefix rules from bypassing review.
-            let requires_ignore = managed
-                .auto_review
-                .as_ref()
-                .and_then(|r| r.ignore_rules.as_ref())
-                .is_some_and(|models| models.contains(&response.model));
-            let missing_rule = requires_ignore
-                && !self
-                    .request_handle()
-                    .request_typed::<ConfigRequirementsReadResponse>(
-                        ClientRequest::ConfigRequirementsRead {
-                            request_id: self.next_request_id(),
-                            params: None,
-                        },
-                    )
-                    .await
-                    .ok()
-                    .and_then(|r| r.requirements?.auto_review?.ignore_rules)
-                    .is_some_and(|models| models.contains(&response.model));
-            !profile.is_ok_and(|p| {
-                requirements.permission_profile.can_set(&p).is_ok()
-                    && !(auto_review && p.file_system_sandbox_policy().has_full_disk_write_access())
-            }) || missing_rule
-                || requirements.approval_policy.can_set(&policy).is_err()
-                || requirements.approvals_reviewer.can_set(&reviewer).is_err()
-                || (auto_review
-                    && reviewer != codex_protocol::config_types::ApprovalsReviewer::AutoReview)
-                || choices.approval_policy.is_some_and(|value| policy != value)
-                || choices.approvals_reviewer.is_some_and(|r| r != reviewer)
-                || (choices.profile_id.is_some() && choices.profile_id.as_ref() != active)
-                || allowed
-                    .as_ref()
-                    .is_some_and(|ids| active.and_then(|id| ids.get(id)) != Some(&true))
-                || workspace.is_some_and(|expected| &sandbox != expected)
+            choices
+                .approvals_reviewer
+                .is_some_and(|reviewer| response.approvals_reviewer.to_core() != reviewer)
         } else {
             false
         };

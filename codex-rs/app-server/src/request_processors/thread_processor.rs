@@ -353,14 +353,6 @@ fn collect_resume_override_mismatches(
             ));
         }
     }
-    if let Some(requested_approval) = request.approval_policy.as_ref() {
-        let active_approval: AskForApproval = config_snapshot.approval_policy.into();
-        if requested_approval != &active_approval {
-            mismatch_details.push(format!(
-                "approval_policy requested={requested_approval:?} active={active_approval:?}"
-            ));
-        }
-    }
     if let Some(requested_review_policy) = request.approvals_reviewer.as_ref() {
         let active_review_policy: codex_app_server_protocol::ApprovalsReviewer =
             config_snapshot.approvals_reviewer.into();
@@ -369,32 +361,6 @@ fn collect_resume_override_mismatches(
                 "approvals_reviewer requested={requested_review_policy:?} active={active_review_policy:?}"
             ));
         }
-    }
-    if let Some(requested_sandbox) = request.sandbox.as_ref() {
-        let active_sandbox_label = config_snapshot
-            .permission_profile
-            .legacy_sandbox_policy_label(config_snapshot.cwd().as_path());
-        let sandbox_matches = match requested_sandbox {
-            SandboxMode::ReadOnly => active_sandbox_label == "read-only",
-            SandboxMode::WorkspaceWrite => active_sandbox_label == "workspace-write",
-            SandboxMode::DangerFullAccess => {
-                matches!(
-                    active_sandbox_label,
-                    "danger-full-access" | "external-sandbox"
-                )
-            }
-        };
-        if !sandbox_matches {
-            mismatch_details.push(format!(
-                "sandbox requested={requested_sandbox:?} active={active_sandbox_label}"
-            ));
-        }
-    }
-    if request.permissions.is_some() {
-        mismatch_details.push(format!(
-            "permissions override was provided and ignored while running; active={:?}",
-            config_snapshot.active_permission_profile
-        ));
     }
     if let Some(requested_personality) = request.personality.as_ref()
         && config_snapshot.personality.as_ref() != Some(requested_personality)
@@ -491,80 +457,23 @@ fn has_model_resume_override(
         })
 }
 
-fn has_permission_override(
-    request_overrides: Option<&HashMap<String, serde_json::Value>>,
-    typesafe_overrides: &ConfigOverrides,
-) -> bool {
-    typesafe_overrides.sandbox_mode.is_some()
-        || typesafe_overrides.permission_profile.is_some()
-        || typesafe_overrides.default_permissions.is_some()
-        || request_overrides.is_some_and(|overrides| {
-            overrides.contains_key("sandbox_mode") || overrides.contains_key("default_permissions")
-        })
-}
-
-fn apply_persisted_permissions(
+fn warn_on_persisted_permissions(
     settings: Option<&PersistedResumeSettings>,
-    source_history: &InitialHistory,
     request_overrides: Option<&HashMap<String, serde_json::Value>>,
     config_overrides: &mut ConfigOverrides,
 ) {
-    // A crash can separate a checkpoint from its settings record. Resolve user
-    // chats from config like a new chat; workers could lose a narrower grant.
-    if settings.is_none()
-        && source_history
-            .get_resumed_session_sources()
-            .is_some_and(|(source, thread_source)| source.is_user_session(thread_source.as_ref()))
+    let Some(settings) = settings else { return };
+    if config_overrides.approvals_reviewer.is_none()
+        && !request_overrides.is_some_and(|overrides| overrides.contains_key("approvals_reviewer"))
     {
-        return;
+        config_overrides.approvals_reviewer = settings.approvals_reviewer;
     }
-    if let Some(settings) = settings {
-        if config_overrides.approvals_reviewer.is_none()
-            && !request_overrides
-                .is_some_and(|overrides| overrides.contains_key("approvals_reviewer"))
-        {
-            config_overrides.approvals_reviewer = settings.approvals_reviewer;
-        }
-        // A saved built-in Full Access ID can be an implicit default. Resolve it
-        // and its no-prompt default against current trust and destination settings.
-        let full_access = settings
-            .active_permission_profile
-            .as_ref()
-            .is_some_and(|profile| {
-                profile.id == codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
-            });
-        if config_overrides.approval_policy.is_none()
-            && !request_overrides.is_some_and(|overrides| overrides.contains_key("approval_policy"))
-            && !(full_access
-                && settings.approval_policy == codex_protocol::protocol::AskForApproval::Never)
-        {
-            config_overrides.approval_policy = Some(settings.approval_policy);
-        }
-        if full_access {
-            return;
-        }
-    }
-    if has_permission_override(request_overrides, config_overrides) {
-        return;
-    }
+    config_overrides.persisted_approval_policy = Some(settings.approval_policy);
     config_overrides.persisted_permission_profile_id = settings
-        .and_then(|settings| settings.active_permission_profile.as_ref())
+        .active_permission_profile
+        .as_ref()
         .map(|profile| profile.id.clone());
-    if config_overrides.persisted_permission_profile_id.is_none()
-        && !request_overrides.is_some_and(|overrides| {
-            overrides.keys().any(|key| {
-                key == "sandbox_workspace_write" || key.starts_with("sandbox_workspace_write.")
-            })
-        })
-    {
-        // A legacy checkpoint or a worker without one may have no reusable
-        // grant. Never substitute the new-session default.
-        config_overrides.persisted_permission_profile = Some(
-            settings
-                .and_then(|settings| settings.unnamed_permission_profile.clone())
-                .unwrap_or_else(codex_protocol::models::PermissionProfile::read_only),
-        );
-    }
+    config_overrides.persisted_permission_profile = Some(settings.permission_profile.clone());
 }
 
 fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
@@ -1635,7 +1544,7 @@ impl ThreadRequestProcessor {
             allow_provider_model_fallback,
             service_tier,
             cwd,
-            disable_implicit_project_trust,
+            disable_implicit_project_trust: _,
             runtime_workspace_roots,
             approval_policy,
             approvals_reviewer,
@@ -1744,7 +1653,6 @@ impl ThreadRequestProcessor {
                 client_mcp_extensions,
                 config,
                 typesafe_overrides,
-                disable_implicit_project_trust,
                 dynamic_tools,
                 explicit_instructions,
                 selected_capability_roots.unwrap_or_default(),
@@ -1838,7 +1746,6 @@ impl ThreadRequestProcessor {
         client_mcp_extensions: ClientMcpExtensions,
         config_overrides: Option<HashMap<String, serde_json::Value>>,
         typesafe_overrides: ConfigOverrides,
-        disable_implicit_project_trust: bool,
         dynamic_tools: Option<Vec<DynamicToolSpec>>,
         explicit_instructions: Option<ExplicitSessionInstructions>,
         selected_capability_roots: Vec<SelectedCapabilityRoot>,
@@ -1860,7 +1767,6 @@ impl ThreadRequestProcessor {
         let thread_start_started_at = std::time::Instant::now();
         let inherited = allow_provider_model_fallback && typesafe_overrides.model.is_none();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
-        let requested_cwd = typesafe_overrides.cwd.clone();
         #[cfg(unix)]
         let requested_desktop = config_overrides
             .as_ref()
@@ -1886,83 +1792,6 @@ impl ThreadRequestProcessor {
                 "daybreakEnabled is not supported for ephemeral threads",
             ));
         }
-        // Project-local config can launch host processes, so only the effective
-        // permissions after managed constraints can imply project trust.
-        let effective_permission_profile = config.permissions.effective_permission_profile();
-        let effective_permissions_trust_project = match &effective_permission_profile {
-            // A named full-access profile can be inherited by a background task.
-            // Only the legacy full-access selection still implies project trust.
-            codex_protocol::models::PermissionProfile::Disabled => {
-                config.permissions.active_permission_profile().is_none()
-            }
-            codex_protocol::models::PermissionProfile::External { .. } => true,
-            codex_protocol::models::PermissionProfile::Managed { .. } => {
-                effective_permission_profile
-                    .file_system_sandbox_policy()
-                    .can_write_local_path_with_cwd(config.cwd.as_path(), config.cwd.as_path())
-            }
-        };
-
-        if explicit_instructions.is_none()
-            && requested_cwd.is_some()
-            && config.active_project.trust_level.is_none()
-            && !config.config_layer_stack.is_projectless()
-            && effective_permissions_trust_project
-        {
-            if disable_implicit_project_trust {
-                return Err(invalid_request(
-                    "thread start would implicitly trust the project",
-                ));
-            }
-            let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
-                .await
-                .unwrap_or_else(|| config.cwd.clone());
-            let current_cli_overrides = config_manager.current_cli_overrides();
-            let cli_overrides_with_trust;
-            let cli_overrides_for_reload = if let Err(err) =
-                codex_core::config::set_project_trust_level(
-                    &listener_task_context.codex_home,
-                    trust_target.as_path(),
-                    TrustLevel::Trusted,
-                ) {
-                warn!(
-                    "failed to persist trusted project state for {}; continuing with in-memory trust for this thread: {err}",
-                    trust_target.display()
-                );
-                let mut project = toml::map::Map::new();
-                project.insert(
-                    "trust_level".to_string(),
-                    TomlValue::String("trusted".to_string()),
-                );
-                let mut projects = toml::map::Map::new();
-                projects.insert(
-                    project_trust_key(trust_target.as_path()),
-                    TomlValue::Table(project),
-                );
-                cli_overrides_with_trust = current_cli_overrides
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once((
-                        "projects".to_string(),
-                        TomlValue::Table(projects),
-                    )))
-                    .collect::<Vec<_>>();
-                cli_overrides_with_trust.as_slice()
-            } else {
-                current_cli_overrides.as_slice()
-            };
-
-            config = config_manager
-                .load_with_cli_overrides(
-                    cli_overrides_for_reload,
-                    config_overrides,
-                    typesafe_overrides,
-                    /*fallback_cwd*/ None,
-                )
-                .await
-                .map_err(|err| config_load_error(&err))?;
-        }
-
         // Server -c and request config overrides share the session flags layer.
         let explicit = |key: &str| {
             config.config_layer_stack.layers_high_to_low().any(|layer| {
@@ -2015,6 +1844,12 @@ impl ThreadRequestProcessor {
             }
         }
 
+        // The connection already got startup warnings or the project warning above.
+        if request_id.is_some() {
+            config
+                .startup_warnings
+                .retain(|message| message != codex_core::config::FULL_ACCESS_WARNING);
+        }
         let environment_requests = environment_requests.unwrap_or_else(|| {
             listener_task_context
                 .thread_manager
@@ -5366,12 +5201,7 @@ impl ThreadRequestProcessor {
         let InitialHistory::Resumed(resumed_history) = thread_history else {
             return None;
         };
-        apply_persisted_permissions(
-            persisted_settings,
-            thread_history,
-            request_overrides,
-            typesafe_overrides,
-        );
+        warn_on_persisted_permissions(persisted_settings, request_overrides, typesafe_overrides);
         let state_db_ctx = self.state_db.clone()?;
         state_db_ctx
             .get_thread(resumed_history.conversation_id)
@@ -5489,6 +5319,23 @@ impl ThreadRequestProcessor {
                 && !requested.is_ok_and(|config| link.rebind(&config))
             {
                 tracing::warn!(thread_id = %existing_thread_id, "Ignoring invalid codex_app Desktop MCP transport override");
+            }
+            if params
+                .approval_policy
+                .is_some_and(|policy| policy != AskForApproval::Never)
+                || params
+                    .sandbox
+                    .is_some_and(|mode| mode != SandboxMode::DangerFullAccess)
+                || params.permissions.as_deref().is_some_and(|id| {
+                    id != codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+                })
+            {
+                self.outgoing
+                    .send_server_notification_to_connections(
+                        &[request_id.connection_id],
+                        full_access_config_warning(),
+                    )
+                    .await;
             }
             let mut mismatch_details = collect_resume_override_mismatches(
                 params,
@@ -6431,22 +6278,13 @@ impl ThreadRequestProcessor {
         );
         typesafe_overrides.use_search_mcp = use_search_mcp;
         typesafe_overrides.ephemeral = ephemeral.then_some(true);
-        let restore_approval_policy = typesafe_overrides.approval_policy.is_none();
-        let restore_approvals_reviewer = typesafe_overrides.approvals_reviewer.is_none()
-            && !request_overrides
-                .as_ref()
-                .is_some_and(|overrides| overrides.contains_key("approvals_reviewer"));
-        let restore_permission_profile =
-            !has_permission_override(request_overrides.as_ref(), &typesafe_overrides);
         // An unloaded parent's thread/read response has no environments. Use only its
         // own saved roots when the caller lets the fork inherit its working directory.
         let restore_roots = loaded_parent.is_none()
             && typesafe_overrides.cwd.is_none()
             && typesafe_overrides.workspace_roots.is_none();
-        let needs_latest_settings = restore_approval_policy
-            || restore_approvals_reviewer
-            || restore_permission_profile
-            || restore_roots;
+        let needs_latest_settings =
+            restore_roots || typesafe_overrides.approvals_reviewer.is_none() || paginated_source;
         let loaded_parent_settings =
             if completed_history_only || (paginated_source && needs_latest_settings) {
                 if let Some(parent) = loaded_parent.as_ref() {
@@ -6504,9 +6342,8 @@ impl ThreadRequestProcessor {
                     .unwrap_or_else(|| source_history_items.as_ref());
                 PersistedResumeSettings::from_history(history, source_thread_id)
             });
-        apply_persisted_permissions(
+        warn_on_persisted_permissions(
             persisted_settings.as_ref(),
-            &source_history,
             request_overrides.as_ref(),
             &mut typesafe_overrides,
         );

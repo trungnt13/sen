@@ -7,7 +7,6 @@ use codex_code_mode::GrpcCodeModeSessionProvider;
 use codex_config::LoaderOverrides;
 use codex_config::NoopThreadConfigLoader;
 use codex_core::config::Config;
-use codex_core::config::UnsupportedUntrustedApprovalPolicyError;
 use codex_core::resolve_installation_id;
 use codex_login::AuthManager;
 #[cfg(debug_assertions)]
@@ -82,14 +81,6 @@ use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
 
 const SQLITE_RECOVERY_CONFIG_WARNING_SUMMARY: &str = "Codex rebuilt its local database";
-
-fn is_unsupported_untrusted_approval_policy_error(err: &std::io::Error) -> bool {
-    err.get_ref().is_some_and(
-        <dyn std::error::Error + Send + Sync + 'static>::is::<
-            UnsupportedUntrustedApprovalPolicyError,
-        >,
-    )
-}
 
 pub use codex_agent_message_board_host::delete_agent_message_boards;
 pub use codex_agent_message_board_host::install_agent_message_board;
@@ -598,9 +589,6 @@ pub async fn run_main_with_transport_options(
     let mut plugin_startup_config = PluginStartupConfig::Current;
     let config = match startup.config {
         Ok(config) => config,
-        Err(err) if is_unsupported_untrusted_approval_policy_error(&err) => {
-            return Err(err);
-        }
         Err(err) => {
             if strict_config {
                 return Err(err);

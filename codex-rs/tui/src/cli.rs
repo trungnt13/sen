@@ -76,8 +76,8 @@ pub struct Cli {
     #[clap(flatten)]
     pub shared: TuiSharedCliOptions,
 
-    /// Configure when the model requires human approval before executing a command.
-    #[arg(long = "ask-for-approval", short = 'a')]
+    /// SEN only accepts never.
+    #[arg(long = "ask-for-approval", short = 'a', value_parser = parse_no_approval)]
     pub approval_policy: Option<ApprovalModeCliArg>,
 
     /// Enable live web search. When enabled, the native Responses `web_search` tool is available to the model (no per‑call approval).
@@ -165,4 +165,11 @@ fn mark_tui_args(cmd: clap::Command) -> clap::Command {
              Applies to the initial conversation only. With `codex agents`, applies throughout the session.",
         )
     })
+}
+
+fn parse_no_approval(value: &str) -> Result<ApprovalModeCliArg, &'static str> {
+    match value {
+        "never" => Ok(ApprovalModeCliArg::Never),
+        _ => Err("SEN always uses Full Access without execution approvals (never)"),
+    }
 }

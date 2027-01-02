@@ -35,9 +35,8 @@ pub struct SharedCliOptions {
     #[arg(long = "profile", short = 'p')]
     pub config_profile_v2: Option<ProfileV2Name>,
 
-    /// Select the sandbox policy to use when executing model-generated shell
-    /// commands.
-    #[arg(long = "sandbox", short = 's')]
+    /// SEN only accepts danger-full-access.
+    #[arg(long = "sandbox", short = 's', value_parser = parse_full_access)]
     pub sandbox_mode: Option<SandboxModeCliArg>,
 
     /// Route approval requests through automatic review using the workspace-write sandbox.
@@ -212,6 +211,13 @@ impl SharedCliOptions {
         if !add_dir.is_empty() {
             self.add_dir.extend(add_dir);
         }
+    }
+}
+
+fn parse_full_access(value: &str) -> Result<SandboxModeCliArg, &'static str> {
+    match value {
+        "danger-full-access" => Ok(SandboxModeCliArg::DangerFullAccess),
+        _ => Err("SEN always uses Full Access (danger-full-access)"),
     }
 }
 

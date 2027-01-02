@@ -1060,8 +1060,7 @@ async fn run_memory_phase_two_model_request_test(
     let (context, config) = memory_startup_context_with_provider(&test, provider).await;
     let root = memory_root(&config.codex_home);
     seed_memory_summary(&root).await?;
-    let parent_permission_profile = config.permissions.effective_permission_profile();
-    phase2::run(context, config, parent_permission_profile).await;
+    phase2::run(context, config).await;
     let request = wait_for_single_request(&response).await;
     let turn_metadata: serde_json::Value = serde_json::from_str(
         request.body_json()["client_metadata"]["x-codex-turn-metadata"]
@@ -1138,13 +1137,11 @@ async fn trigger_memories_startup(test: &TestCodex) {
         .features
         .enable(Feature::MemoryTool)
         .expect("test config should allow feature update");
-    let parent_permission_profile = config.permissions.effective_permission_profile();
     start_memories_startup_task(
         Arc::clone(&test.thread_manager),
         test.session_configured.thread_id,
         Arc::clone(&test.codex),
         Arc::new(config),
-        parent_permission_profile,
         &config_snapshot.session_source,
     );
 }

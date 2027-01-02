@@ -165,19 +165,10 @@ pub(super) async fn run_main_inner(
         && loader_overrides_are_default(&launch_loader_overrides)
         && !strict_config
         && !cli.bypass_hook_trust;
-    // Only explicit launch overrides participate in daemon selection.
     if cli.auto_review {
-        let mut config = cli.config_overrides.clone();
-        cli.shared.take_auto_review_config_overrides(&mut config);
-        if cli.agents_overview {
-            // The overview has no initial thread. Keep its invocation defaults locally.
-            cli_kv_overrides = config.parse_overrides().map_err(std::io::Error::other)?;
-        } else {
-            cli.initial_approval_preset = Some(InitialApprovalPreset {
-                config,
-                overrides_root_permissions: false,
-            });
-        }
+        return Err(std::io::Error::other(
+            "SEN always uses Full Access without execution approvals; --approve-for-me is unsupported",
+        ));
     }
     // Like --model, --search applies to the thread without configuring the daemon.
     // Append it after explicit -c overrides to preserve its precedence.

@@ -96,7 +96,7 @@ fn latest_settings_snapshot_wins() {
         approval_policy: AskForApproval::OnRequest,
         approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
         active_permission_profile: Some(ActivePermissionProfile::new("dev")),
-        unnamed_permission_profile: None,
+        permission_profile: PermissionProfile::read_only(),
     };
     let history = vec![
         settings_item(
@@ -122,7 +122,7 @@ fn latest_turn_context_wins_over_earlier_settings_update() {
         approval_policy: AskForApproval::UnlessTrusted,
         approvals_reviewer: Some(ApprovalsReviewer::User),
         active_permission_profile: Some(ActivePermissionProfile::read_only()),
-        unnamed_permission_profile: None,
+        permission_profile: PermissionProfile::read_only(),
     };
     let history = vec![
         settings_item(
@@ -183,7 +183,7 @@ fn newer_legacy_permissions_only_supersede_their_own_threads_checkpoint() {
         approval_policy: AskForApproval::OnRequest,
         approvals_reviewer: Some(ApprovalsReviewer::User),
         active_permission_profile: Some(read_only),
-        unnamed_permission_profile: None,
+        permission_profile: PermissionProfile::read_only(),
     });
     assert_eq!(
         PersistedResumeSettings::from_history(&history, thread_id),
@@ -200,7 +200,7 @@ fn newer_legacy_permissions_only_supersede_their_own_threads_checkpoint() {
             approval_policy: AskForApproval::Never,
             approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
             active_permission_profile: Some(workspace),
-            unnamed_permission_profile: None,
+            permission_profile: PermissionProfile::read_only(),
         })
     );
 }
@@ -228,13 +228,13 @@ fn older_reviewer_is_used_when_latest_turn_context_omits_it() {
             approval_policy: AskForApproval::OnRequest,
             approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
             active_permission_profile: None,
-            unnamed_permission_profile: Some(PermissionProfile::read_only()),
+            permission_profile: PermissionProfile::read_only(),
         })
     );
 }
 
 #[test]
-fn an_unattributed_snapshot_restores_only_portable_read_only_permissions() {
+fn an_unattributed_snapshot_retains_permissions_for_warning() {
     let mut item = settings_item(
         /*thread_id*/ None,
         AskForApproval::OnRequest,
@@ -246,7 +246,7 @@ fn an_unattributed_snapshot_restores_only_portable_read_only_permissions() {
         approval_policy: AskForApproval::OnRequest,
         approvals_reviewer: Some(ApprovalsReviewer::User),
         active_permission_profile: None,
-        unnamed_permission_profile: Some(PermissionProfile::read_only()),
+        permission_profile: PermissionProfile::read_only(),
     };
     assert_eq!(
         PersistedResumeSettings::from_history(std::slice::from_ref(&item), thread_id),
@@ -262,5 +262,5 @@ fn an_unattributed_snapshot_restores_only_portable_read_only_permissions() {
     event.thread_settings.permission_profile = PermissionProfile::Disabled;
     let settings =
         PersistedResumeSettings::from_history(&[item], thread_id).expect("legacy settings");
-    assert_eq!(settings.unnamed_permission_profile, None);
+    assert_eq!(settings.permission_profile, PermissionProfile::Disabled);
 }

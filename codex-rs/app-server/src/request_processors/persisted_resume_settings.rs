@@ -13,7 +13,7 @@ pub(super) struct PersistedResumeSettings {
     pub(super) approval_policy: AskForApproval,
     pub(super) approvals_reviewer: Option<ApprovalsReviewer>,
     pub(super) active_permission_profile: Option<ActivePermissionProfile>,
-    pub(super) unnamed_permission_profile: Option<PermissionProfile>,
+    pub(super) permission_profile: PermissionProfile,
 }
 
 impl PersistedResumeSettings {
@@ -53,10 +53,7 @@ impl From<&ThreadSettingsSnapshot> for PersistedResumeSettings {
                     .unwrap_or(settings.approvals_reviewer),
             ),
             active_permission_profile: settings.active_permission_profile.clone(),
-            unnamed_permission_profile: settings
-                .active_permission_profile
-                .is_none()
-                .then(|| settings.permission_profile.clone()),
+            permission_profile: settings.permission_profile.clone(),
         }
     }
 }
@@ -85,10 +82,7 @@ fn latest_persisted_resume_settings(history: &[RolloutItem]) -> Option<Persisted
                     })
                 }),
                 active_permission_profile: turn_context.active_permission_profile.clone(),
-                unnamed_permission_profile: unattributed_read_only_profile(
-                    &turn_context.permission_profile,
-                    turn_context.active_permission_profile.as_ref(),
-                ),
+                permission_profile: turn_context.permission_profile.clone(),
             }),
             RolloutItem::EventMsg {
                 event: EventMsg::ThreadSettingsApplied(event),
@@ -103,31 +97,11 @@ fn latest_persisted_resume_settings(history: &[RolloutItem]) -> Option<Persisted
                             .unwrap_or(settings.approvals_reviewer),
                     ),
                     active_permission_profile: settings.active_permission_profile.clone(),
-                    unnamed_permission_profile: if event.thread_id.is_none() {
-                        unattributed_read_only_profile(
-                            &settings.permission_profile,
-                            settings.active_permission_profile.as_ref(),
-                        )
-                    } else {
-                        None
-                    },
+                    permission_profile: settings.permission_profile.clone(),
                 })
             }
             _ => None,
         })
-}
-
-fn unattributed_read_only_profile(
-    profile: &PermissionProfile,
-    active_profile: Option<&ActivePermissionProfile>,
-) -> Option<PermissionProfile> {
-    // Retain a sandbox without replaying another thread's concrete grants or
-    // allowing an unnamed legacy workspace to inherit unrestricted defaults.
-    if active_profile.is_none() && matches!(profile, PermissionProfile::Managed { .. }) {
-        profile.intersect_with_read_only()
-    } else {
-        None
-    }
 }
 
 pub(super) fn latest_persisted_model_settings(

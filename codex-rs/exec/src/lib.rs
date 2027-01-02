@@ -355,7 +355,10 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         }
     }
     let mut shared = shared.into_inner();
-    shared.take_auto_review_config_overrides(&mut config_overrides);
+    anyhow::ensure!(
+        !shared.auto_review,
+        "SEN always uses Full Access without execution approvals; --approve-for-me is unsupported",
+    );
     let SharedCliOptions {
         images,
         model: model_cli_arg,
@@ -629,6 +632,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         default_permissions: None,
         persisted_permission_profile_id: None,
         persisted_permission_profile: None,
+        persisted_approval_policy: None,
         cwd: resolved_cwd,
         workspace_roots: None,
         model_provider: None,
