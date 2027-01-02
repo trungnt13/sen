@@ -448,7 +448,9 @@ impl CursorRuntime {
         cancel: &CancellationToken,
     ) -> anyhow::Error {
         let closed_by_helper = !cancel.is_cancelled()
-            && (is_broken_pipe(&error) || error.chain().any(|cause| cause.is::<StdoutClosed>()));
+            && error
+                .chain()
+                .any(|cause| cause.is::<StdoutClosed>() || is_broken_pipe(cause));
         let status = if closed_by_helper {
             self.process.wait_for_exit().await
         } else {
@@ -498,12 +500,10 @@ fn api_key() -> Result<String> {
         .context("Set CURSOR_API_KEY in the SEN process environment to use Cursor SDK")
 }
 
-fn is_broken_pipe(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
-    })
+fn is_broken_pipe(cause: &(dyn std::error::Error + 'static)) -> bool {
+    cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
 }
 
 fn cursor_transport_failed(error: &anyhow::Error) -> bool {
@@ -581,7 +581,7 @@ async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value>
         timeout(SETUP_TIMEOUT, async {
             // A helper that failed while loading closes stdin after reporting why.
             if let Err(error) = process.write_frame(request).await
-                && !is_broken_pipe(&error)
+                && !error.chain().any(is_broken_pipe)
             {
                 return Err(error);
             }

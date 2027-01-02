@@ -470,11 +470,20 @@ async function init(frame) {
 function shareTokenExchange() {
   const fetch = globalThis.fetch;
   let shared, sharedUntil = 0;
-  const rejected = ({ response }) => {
-    if (response.statusCode === 401) sharedUntil = 0;
+  const observe = (status) => {
+    if (status === 401) sharedUntil = 0;
   };
-  subscribe("http.client.response.finish", rejected);
-  subscribe("undici:request:headers", rejected);
+  subscribe("http.client.response.finish", ({ response }) => observe(response.statusCode));
+  subscribe("undici:request:headers", ({ response }) => observe(response.statusCode));
+  const connect = http2.connect;
+  http2.connect = (...args) => {
+    const session = connect(...args);
+    const request = session.request;
+    session.request = (...requestArgs) => request.apply(session, requestArgs)
+      .once("response", (headers) => observe(headers[":status"]));
+    return session;
+  };
+  syncBuiltinESMExports();
   globalThis.fetch = async (url, options) => {
     // A caller with its own deadline keeps its own request.
     if (!String(url).endsWith("/auth/exchange_user_api_key") || options?.signal) return fetch(url, options);
@@ -485,7 +494,7 @@ function shareTokenExchange() {
         try {
           const response = await fetch(url, options);
           const body = await response.text();
-          usable = response.ok && /"accessToken"\s*:\s*"[^"]/.test(body);
+          usable = response.ok && hasAccessToken(body);
           return { body, status: response.status, headers: response.headers };
         } finally {
           if (!usable && shared === exchange) sharedUntil = 0;
@@ -495,6 +504,14 @@ function shareTokenExchange() {
     const { body, ...response } = await shared;
     return new Response(body, response);
   };
+}
+
+function hasAccessToken(body) {
+  try {
+    return isId(JSON.parse(body).accessToken);
+  } catch {
+    return false;
+  }
 }
 
 function configureProxy(httpsProxy) {
