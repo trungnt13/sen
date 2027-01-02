@@ -913,7 +913,8 @@ fn websocket_config() -> WebSocketConfig {
     let mut extensions = ExtensionsConfig::default();
     extensions.permessage_deflate = Some(DeflateConfig::default());
 
-    let mut config = WebSocketConfig::default();
+    // Each read zero-fills this buffer, and streamed events are usually under 1 KiB.
+    let mut config = WebSocketConfig::default().read_buffer_size(16 * 1024);
     config.extensions = extensions;
     config
 }
