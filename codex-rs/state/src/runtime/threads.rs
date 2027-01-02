@@ -415,6 +415,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
                 sort_key: crate::SortKey::UpdatedAt,
                 sort_direction: SortDirection::Desc,
                 search_term: None,
+                hide_temporary_exec: false,
             },
             /*include_thread_id_tiebreaker*/ false,
         );
@@ -1506,6 +1507,8 @@ pub struct ThreadFilterOptions<'a> {
     pub sort_key: SortKey,
     pub sort_direction: SortDirection,
     pub search_term: Option<&'a str>,
+    /// Leave out headless runs in temporary folders, before the page limit.
+    pub hide_temporary_exec: bool,
 }
 
 pub(super) fn push_thread_filters<'a>(
@@ -1539,8 +1542,16 @@ fn push_thread_filters_with_preview<'a>(
         sort_key,
         sort_direction,
         search_term,
+        hide_temporary_exec,
     } = options;
     builder.push(" WHERE 1 = 1");
+    if hide_temporary_exec {
+        builder.push(" AND NOT (threads.source = 'exec' AND (0");
+        for root in SessionSource::TEMP_ROOTS {
+            builder.push(format!(" OR threads.cwd || '/' GLOB '{root}/*'"));
+        }
+        builder.push("))");
+    }
     if archived_only {
         builder.push(" AND threads.archived = 1");
     } else {
@@ -1851,6 +1862,7 @@ mod tests {
             sort_key: SortKey::CreatedAt,
             sort_direction: SortDirection::Desc,
             search_term: None,
+            hide_temporary_exec: false,
         };
         let named = runtime
             .find_thread_by_exact_title(
@@ -1922,6 +1934,7 @@ mod tests {
             sort_key: SortKey::CreatedAt,
             sort_direction: SortDirection::Desc,
             search_term: None,
+            hide_temporary_exec: false,
         };
         let active = runtime
             .list_threads(/*page_size*/ 10, filters(/*archived_only*/ false))
@@ -2009,6 +2022,7 @@ mod tests {
             sort_key: SortKey::RecencyAt,
             sort_direction: SortDirection::Desc,
             search_term: None,
+            hide_temporary_exec: false,
         };
         let first_page = runtime
             .list_threads(
@@ -2143,6 +2157,7 @@ mod tests {
             sort_key: SortKey::SectionPosition,
             sort_direction: SortDirection::Asc,
             search_term: None,
+            hide_temporary_exec: false,
         };
         let first_page = runtime
             .list_threads(/*page_size*/ 1, filters(None))
@@ -2423,6 +2438,7 @@ mod tests {
                     sort_key: SortKey::UpdatedAt,
                     sort_direction: SortDirection::Asc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2454,6 +2470,7 @@ mod tests {
                     sort_key: SortKey::UpdatedAt,
                     sort_direction: SortDirection::Asc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2515,6 +2532,7 @@ mod tests {
                     sort_key: SortKey::UpdatedAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2550,6 +2568,7 @@ mod tests {
                     sort_key: SortKey::UpdatedAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2578,6 +2597,7 @@ mod tests {
                     sort_key: SortKey::UpdatedAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2613,6 +2633,7 @@ mod tests {
                     sort_key: SortKey::CreatedAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -2652,6 +2673,7 @@ mod tests {
                     sort_key: SortKey::SectionPosition,
                     sort_direction: SortDirection::Asc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
                 relation,
                 /*limit*/ 2,
@@ -2745,6 +2767,7 @@ mod tests {
                         sort_key,
                         sort_direction: SortDirection::Desc,
                         search_term: None,
+                        hide_temporary_exec: false,
                     },
                     /*relation_filter*/ None,
                     /*limit*/ 201,
@@ -2834,6 +2857,7 @@ mod tests {
                 sort_key: SortKey::UpdatedAt,
                 sort_direction: SortDirection::Desc,
                 search_term: None,
+                hide_temporary_exec: false,
             },
             /*relation_filter*/ None,
             /*limit*/ 56,
@@ -2888,6 +2912,7 @@ mod tests {
                             sort_key,
                             sort_direction,
                             search_term: None,
+                            hide_temporary_exec: false,
                         },
                         /*relation_filter*/ None,
                         /*limit*/ 2,
@@ -2986,6 +3011,7 @@ mod tests {
                 sort_key: SortKey::CreatedAt,
                 sort_direction: SortDirection::Desc,
                 search_term: None,
+                hide_temporary_exec: false,
             },
             Some(crate::ThreadRelationFilter::DescendantsOf(parent_id)),
             /*limit*/ 10,
@@ -3017,6 +3043,7 @@ mod tests {
             sort_key: SortKey::CreatedAt,
             sort_direction: SortDirection::Desc,
             search_term: None,
+            hide_temporary_exec: false,
         };
         let global_page = runtime
             .list_threads(/*page_size*/ 10, filters(None))
@@ -3830,6 +3857,7 @@ mod tests {
                     sort_key: SortKey::RecencyAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -3865,6 +3893,7 @@ mod tests {
                     sort_key: SortKey::RecencyAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await
@@ -3900,6 +3929,7 @@ mod tests {
                     sort_key: SortKey::RecencyAt,
                     sort_direction: SortDirection::Desc,
                     search_term: None,
+                    hide_temporary_exec: false,
                 },
             )
             .await

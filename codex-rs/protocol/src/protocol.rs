@@ -3657,21 +3657,23 @@ impl SessionSource {
             )
     }
 
+    /// Folders whose headless runs are left out of default lists.
+    /// macOS keeps temporary folders in /var/folders and resolves them under /private.
+    pub const TEMP_ROOTS: [&str; 6] = [
+        "/tmp",
+        "/var/tmp",
+        "/var/folders",
+        "/private/tmp",
+        "/private/var/tmp",
+        "/private/var/folders",
+    ];
+
     /// User sessions shown without an explicit source filter. Headless runs in temporary
     /// folders are saved but left out; origin alone would also hide real headless work.
     pub fn is_listed_by_default(&self, thread_source: Option<&ThreadSource>, cwd: &Path) -> bool {
-        // macOS keeps temporary folders in /var/folders and resolves them under /private.
-        const TEMP_ROOTS: [&str; 6] = [
-            "/tmp",
-            "/var/tmp",
-            "/var/folders",
-            "/private/tmp",
-            "/private/var/tmp",
-            "/private/var/folders",
-        ];
         self.is_user_session(thread_source)
             && !(matches!(self, SessionSource::Exec)
-                && TEMP_ROOTS.iter().any(|root| cwd.starts_with(root)))
+                && Self::TEMP_ROOTS.iter().any(|root| cwd.starts_with(root)))
     }
 
     pub fn get_nickname(&self) -> Option<String> {
